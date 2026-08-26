@@ -1,0 +1,281 @@
+{
+  "name": "hurl",
+  "displayName": "Hurl",
+  "description": "Language support for Hurl HTTP testing files",
+  "version": "0.1.0",
+  "publisher": "schroeder247",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/schroeder247/hurl-tools"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters",
+    "Debuggers",
+    "Testing"
+  ],
+  "keywords": [
+    "hurl",
+    "http",
+    "api",
+    "testing",
+    "rest"
+  ],
+  "activationEvents": [
+    "onLanguage:hurl",
+    "onLanguage:dotenv",
+    "workspaceContains:**/*.hurl"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "hurl",
+        "aliases": ["Hurl", "hurl"],
+        "extensions": [".hurl"],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/hurl-light.svg",
+          "dark": "./icons/hurl-dark.svg"
+        }
+      },
+      {
+        "id": "dotenv",
+        "aliases": ["Dotenv", "dotenv"],
+        "filenames": [".env", ".env.local", ".env.development", ".env.production", ".env.test"],
+        "filenamePatterns": [".env.*", "*.env"],
+        "configuration": "./dotenv-language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "hurl",
+        "scopeName": "source.hurl",
+        "path": "./syntaxes/hurl.tmLanguage.json"
+      },
+      {
+        "language": "dotenv",
+        "scopeName": "source.dotenv",
+        "path": "./syntaxes/dotenv.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "hurl",
+        "path": "./snippets/hurl.json"
+      }
+    ],
+    "configuration": {
+      "title": "Hurl",
+      "properties": {
+        "hurl.lsp.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to hurl-lsp executable. If empty, searches PATH."
+        },
+        "hurl.dap.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to hurl-dap executable. If empty, searches PATH."
+        },
+        "hurl.runner.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to hurl-runner executable. If empty, searches PATH."
+        },
+        "hurl.trace.server": {
+          "type": "string",
+          "enum": ["off", "messages", "verbose"],
+          "default": "off",
+          "description": "Trace communication between VS Code and the Hurl language server."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "hurl.runFile",
+        "title": "Hurl: Run Current File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "hurl.runFileVerbose",
+        "title": "Hurl: Run Current File (Verbose)"
+      },
+      {
+        "command": "hurl.runFileWithProfile",
+        "title": "Hurl: Run Current File with Profile..."
+      },
+      {
+        "command": "hurl.formatFile",
+        "title": "Hurl: Format Current File"
+      },
+      {
+        "command": "hurl.restartLsp",
+        "title": "Hurl: Restart Language Server"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "hurl.runFile",
+          "when": "resourceLangId == hurl",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "hurl.runFile",
+          "when": "resourceLangId == hurl",
+          "group": "1_run"
+        },
+        {
+          "command": "hurl.runFileVerbose",
+          "when": "resourceLangId == hurl",
+          "group": "1_run"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "hurl.runFile",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "editorTextFocus && resourceLangId == hurl"
+      },
+      {
+        "command": "hurl.runFileVerbose",
+        "key": "ctrl+shift+enter",
+        "mac": "cmd+shift+enter",
+        "when": "editorTextFocus && resourceLangId == hurl"
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "hurl"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "hurl",
+        "label": "Hurl Debug",
+        "languages": ["hurl"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "Path to the .hurl file to debug",
+                "default": "${file}"
+              },
+              "profile": {
+                "type": "string",
+                "description": "Profile name from hurl.settings.json"
+              },
+              "variables": {
+                "type": "object",
+                "description": "Variables to pass to Hurl",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "envFile": {
+                "type": "string",
+                "description": "Path to .env file"
+              },
+              "insecure": {
+                "type": "boolean",
+                "description": "Allow insecure SSL connections",
+                "default": false
+              }
+            }
+          }
+        },
+        "configurationSnippets": [
+          {
+            "label": "Hurl: Debug Current File",
+            "description": "Debug the current .hurl file",
+            "body": {
+              "type": "hurl",
+              "request": "launch",
+              "name": "Debug Hurl File",
+              "program": "${file}"
+            }
+          },
+          {
+            "label": "Hurl: Debug with Profile",
+            "description": "Debug with a specific profile",
+            "body": {
+              "type": "hurl",
+              "request": "launch",
+              "name": "Debug Hurl (${1:profile})",
+              "program": "${file}",
+              "profile": "${1:dev}"
+            }
+          }
+        ]
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "hurl",
+        "required": ["file"],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The .hurl file to run"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Profile name"
+          },
+          "verbose": {
+            "type": "boolean",
+            "description": "Enable verbose output"
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "hurl",
+        "owner": "hurl",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^error: (.+)$",
+          "message": 1
+        }
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "hurl.settings.json",
+        "url": "./schemas/hurl.settings.schema.json"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "lint": "eslint src --ext ts",
+    "package": "npx @vscode/vsce package"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "@types/vscode": "^1.85.0",
+    "@typescript-eslint/eslint-plugin": "^6.13.0",
+    "@typescript-eslint/parser": "^6.13.0",
+    "eslint": "^8.54.0",
+    "typescript": "^5.3.0",
+    "@vscode/vsce": "^2.22.0"
+  }
+}

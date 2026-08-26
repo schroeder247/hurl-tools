@@ -1,0 +1,31 @@
+[package]
+name = "hurl-lsp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Language Server Protocol implementation for Hurl files"
+
+[[bin]]
+name = "hurl-lsp"
+path = "src/main.rs"
+
+[dependencies]
+tower-lsp.workspace = true
+tokio.workspace = true
+dashmap.workspace = true
+globwalk.workspace = true
+hurl_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+jsonschema.workspace = true
+quick-xml.workspace = true
+once_cell = "1.19"
+memchr = "2.7"
+
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemallocator.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,40 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Dotenv",
+  "scopeName": "source.dotenv",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#variable-definition" }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.number-sign.dotenv",
+      "match": "^\\s*#.*$"
+    },
+    "variable-definition": {
+      "name": "meta.variable.dotenv",
+      "match": "^([A-Za-z_][A-Za-z0-9_]*)\\s*(=)\\s*(.*)$",
+      "captures": {
+        "1": { "name": "variable.other.dotenv" },
+        "2": { "name": "keyword.operator.assignment.dotenv" },
+        "3": { "name": "string.unquoted.dotenv", "patterns": [{ "include": "#value" }] }
+      }
+    },
+    "value": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.dotenv",
+          "match": "\"[^\"]*\""
+        },
+        {
+          "name": "string.quoted.single.dotenv",
+          "match": "'[^']*'"
+        },
+        {
+          "name": "variable.other.reference.dotenv",
+          "match": "\\$\\{?([A-Za-z_][A-Za-z0-9_]*)\\}?"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,79 @@
+[workspace]
+resolver = "2"
+members = ["hurl-lsp", "hurl-runner", "hurl-dap", "hurl-tools-cli"]
+
+[workspace.package]
+authors = ["Thomas <thomas@example.com>"]
+edition = "2021"
+license = "MIT"
+version = "0.1.0"
+
+[workspace.dependencies]
+# Async runtime
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
+
+# LSP
+tower-lsp = "0.20"
+
+# Hurl
+hurl = "7.1"
+hurl_core = "7.1"
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+
+# CLI
+clap = { version = "4.5", features = ["derive"] }
+
+# Error handling
+anyhow = "1.0"
+
+# Utilities
+dashmap = "6"
+globwalk = "0.9"
+regex = "1.10"
+chrono = "0.4"
+jsonschema = "0.29"
+quick-xml = "0.37"
+openapiv3 = "2"
+serde_yaml = "0.9"
+
+# Allocator
+tikv-jemallocator = "0.6"
+
+# For static musl builds
+openssl = { version = "0.10", features = ["vendored"] }
+
+# Testing
+tempfile = "3"
+
+# =============================================================================
+# Release Profile Optimizations
+# =============================================================================
+# These settings maximize runtime performance at the cost of longer compile times.
+
+[profile.release]
+# Link-Time Optimization: enables whole-program optimization across crate boundaries
+# "fat" provides maximum optimization, "thin" is faster to compile
+lto = "fat"
+
+# Single codegen unit: allows better cross-module optimizations
+# Trades compilation speed for runtime performance
+codegen-units = 1
+
+# Abort on panic: smaller binaries, better cache efficiency
+# Note: disables stack unwinding, may break libraries depending on catch_unwind
+panic = "abort"
+
+# Maximum optimization level
+opt-level = 3
+
+# Strip symbols for smaller binaries (optional, comment out for debugging)
+strip = "symbols"
+
+[profile.release-with-debug]
+inherits = "release"
+debug = true
+strip = "none"

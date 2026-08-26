@@ -1,0 +1,267 @@
+//! Project initialization command.
+
+use anyhow::{Context, Result};
+use std::fs;
+use std::path::Path;
+
+/// Initialize a new Hurl project with config files and optional examples.
+pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
+    if !path.exists() {
+        fs::create_dir_all(path)
+            .with_context(|| format!("Failed to create directory: {}", path.display()))?;
+    }
+
+    // Create .hurl directory structure
+    let hurl_dir = path.join(".hurl");
+    fs::create_dir_all(&hurl_dir)?;
+    println!("Created: {}", hurl_dir.display());
+
+    // Create .hurl/.env file
+    let env_path = hurl_dir.join(".env");
+    if !env_path.exists() {
+        let env_content = format!(
+            "# Hurl Environment Variables\n\
+             # These variables are automatically loaded by hurl-runner\n\n\
+             host={}\n",
+            base_url
+        );
+        fs::write(&env_path, env_content)?;
+        println!("Created: {}", env_path.display());
+    } else {
+        println!("Skipped (exists): {}", env_path.display());
+    }
+
+    // Create .hurl/settings.json
+    let settings_path = hurl_dir.join("settings.json");
+    if !settings_path.exists() {
+        let settings_content = format!(
+            r#"{{
+  "$schema": "https://raw.githubusercontent.com/schroeder247/hurl-tools/main/settings.schema.json",
+  "variables": {{
+    "inline": {{
+      "host": "{}"
+    }}
+  }},
+  "http": {{
+    "location": true
+  }},
+  "profiles": {{
+    "dev": {{
+      "variables": {{
+        "host": "http://localhost:3000"
+      }}
+    }},
+    "verbose": {{
+      "output": {{
+        "verbose": true
+      }}
+    }}
+  }}
+}}
+"#,
+            base_url
+        );
+        fs::write(&settings_path, settings_content)?;
+        println!("Created: {}", settings_path.display());
+    } else {
+        println!("Skipped (exists): {}", settings_path.display());
+    }
+
+    // Create schemas directory
+    let schemas_dir = hurl_dir.join("schemas");
+    fs::create_dir_all(schemas_dir.join("request"))?;
+
+    // Create .hurl/cache directory
+    let cache_dir = hurl_dir.join("cache");
+    fs::create_dir_all(&cache_dir)?;
+
+    // Create .gitignore if it doesn't exist
+    let gitignore_path = path.join(".gitignore");
+    if !gitignore_path.exists() {
+        let gitignore_content = "\
+# Hurl outputs\n\
+*.html\n\
+\n\
+# Hurl cache (auto-generated)\n\
+.hurl/cache/\n\
+.hurl/.env.cache\n\
+.hurl/.env.local\n";
+        fs::write(&gitignore_path, gitignore_content)?;
+        println!("Created: {}", gitignore_path.display());
+    }
+
+    // Create example files if requested
+    if examples {
+        let example_path = path.join("example.hurl");
+        if !example_path.exists() {
+            let example_content = r#"# JSONPlaceholder API Tests
+# https://jsonplaceholder.typicode.com
+# Run with: hurl-runner example.hurl
+
+# ===== List Posts =====
+
+GET {{host}}/posts
+HTTP 200
+[Asserts]
+jsonpath "$" isCollection
+jsonpath "$" count == 100
+jsonpath "$[0].userId" isInteger
+jsonpath "$[0].title" isString
+duration < 2000
+
+# ===== Get Single Post =====
+
+GET {{host}}/posts/1
+HTTP 200
+[Asserts]
+jsonpath "$.id" == 1
+jsonpath "$.userId" == 1
+jsonpath "$.title" isString
+jsonpath "$.body" isString
+
+# ===== Filter Posts by User =====
+
+GET {{host}}/posts
+[Query]
+userId: 1
+HTTP 200
+[Asserts]
+jsonpath "$" count == 10
+
+# ===== Create a Post =====
+
+POST {{host}}/posts
+Content-Type: application/json
+{
+  "title": "My Test Post",
+  "body": "This is a test post created by Hurl.",
+  "userId": 1
+}
+HTTP 201
+[Captures]
+post_id: jsonpath "$.id"
+[Asserts]
+jsonpath "$.id" isInteger
+jsonpath "$.title" == "My Test Post"
+
+# ===== Update the Post =====
+
+PUT {{host}}/posts/{{post_id}}
+Content-Type: application/json
+{
+  "id": {{post_id}},
+  "title": "Updated Post Title",
+  "body": "This post has been updated.",
+  "userId": 1
+}
+HTTP 200
+[Asserts]
+jsonpath "$.title" == "Updated Post Title"
+
+# ===== Delete the Post =====
+
+DELETE {{host}}/posts/{{post_id}}
+HTTP 200
+
+# ===== Get Comments =====
+
+GET {{host}}/comments
+[Query]
+postId: 1
+HTTP 200
+[Asserts]
+jsonpath "$" count == 5
+jsonpath "$[0].email" matches "^.+@.+\\..+$"
+
+# ===== Get User Profile =====
+
+GET {{host}}/users/1
+HTTP 200
+[Asserts]
+jsonpath "$.name" == "Leanne Graham"
+jsonpath "$.username" == "Bret"
+jsonpath "$.address.city" isString
+"#;
+            fs::write(&example_path, example_content)?;
+            println!("Created: {}", example_path.display());
+        }
+    }
+
+    println!("\nHurl project initialized!");
+    println!("\nNext steps:");
+    println!("  1. Edit .hurl/.env to set your API base URL");
+    println!("  2. Create .hurl test files");
+    println!("  3. Run tests with: hurl-runner *.hurl");
+    if !examples {
+        println!("\nTip: Use --examples to create a sample test file");
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Regression test suite. Do not modify existing tests — only add new ones for new features.
+
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn init_creates_hurl_dir() {
+        let tmp = TempDir::new().unwrap();
+        init_project(tmp.path(), "http://localhost:8080", false).unwrap();
+        assert!(tmp.path().join(".hurl").is_dir());
+    }
+
+    #[test]
+    fn init_creates_env_file() {
+        let tmp = TempDir::new().unwrap();
+        init_project(tmp.path(), "http://localhost:8080", false).unwrap();
+        let env_path = tmp.path().join(".hurl/.env");
+        assert!(env_path.exists());
+        let content = std::fs::read_to_string(&env_path).unwrap();
+        assert!(content.contains("host="));
+    }
+
+    #[test]
+    fn init_creates_settings_json() {
+        let tmp = TempDir::new().unwrap();
+        init_project(tmp.path(), "http://localhost:8080", false).unwrap();
+        let settings_path = tmp.path().join(".hurl/settings.json");
+        assert!(settings_path.exists());
+        let content = std::fs::read_to_string(&settings_path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
+        assert!(parsed.get("$schema").is_some());
+    }
+
+    #[test]
+    fn init_creates_schemas_dir() {
+        let tmp = TempDir::new().unwrap();
+        init_project(tmp.path(), "http://localhost:8080", false).unwrap();
+        assert!(tmp.path().join(".hurl/schemas/request").is_dir());
+    }
+
+    #[test]
+    fn init_creates_cache_dir() {
+        let tmp = TempDir::new().unwrap();
+        init_project(tmp.path(), "http://localhost:8080", false).unwrap();
+        assert!(tmp.path().join(".hurl/cache").is_dir());
+    }
+
+    #[test]
+    fn init_creates_gitignore() {
+        let tmp = TempDir::new().unwrap();
+        init_project(tmp.path(), "http://localhost:8080", false).unwrap();
+        let gitignore_path = tmp.path().join(".gitignore");
+        assert!(gitignore_path.exists());
+        let content = std::fs::read_to_string(&gitignore_path).unwrap();
+        assert!(content.contains(".hurl/cache/"));
+    }
+
+    #[test]
+    fn init_with_examples() {
+        let tmp = TempDir::new().unwrap();
+        init_project(tmp.path(), "http://localhost:8080", true).unwrap();
+        assert!(tmp.path().join("example.hurl").exists());
+    }
+}

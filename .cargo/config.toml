@@ -1,0 +1,25 @@
+# Cargo configuration for hurl-tools
+#
+# Performance optimizations for local development.
+# Uncomment settings as needed.
+
+[build]
+# Use all available CPU cores for compilation
+jobs = -1
+
+# Uncomment for CPU-specific optimizations (non-portable binaries)
+# This enables AVX2, SSE4, and other CPU-specific instructions
+# Only use for local builds, not for distribution
+# [target.'cfg(target_arch = "x86_64")']
+# rustflags = ["-C", "target-cpu=native"]
+
+# For distributed builds, you can target a specific CPU baseline:
+# rustflags = ["-C", "target-cpu=x86-64-v3"]  # Haswell+ (AVX2)
+# rustflags = ["-C", "target-cpu=x86-64-v2"]  # Nehalem+ (SSE4.2)
+
+[net]
+# Parallel git fetches for faster dependency downloads
+git-fetch-with-cli = true
+
+[registries.crates-io]
+protocol = "sparse"

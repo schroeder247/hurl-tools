@@ -1,0 +1,591 @@
+{
+  "_comment": "Snippets ordered by frequency of use in REST API development",
+
+  "// ==================== CRUD OPERATIONS (Most Common) ====================": {},
+
+  "GET Request": {
+    "prefix": ["get", "read"],
+    "body": [
+      "GET {{${1:host}}/${2:resource}",
+      "HTTP ${3:200}",
+      "$0"
+    ],
+    "description": "GET request - Read resource (most common HTTP method)"
+  },
+  "GET Request with ID": {
+    "prefix": ["getid", "getone", "readone"],
+    "body": [
+      "GET {{${1:host}}/${2:resource}/${3:id}",
+      "HTTP ${4:200}",
+      "[Asserts]",
+      "jsonpath \"\\$.id\" == ${3:id}",
+      "$0"
+    ],
+    "description": "GET single resource by ID"
+  },
+  "POST Request - Create": {
+    "prefix": ["post", "create"],
+    "body": [
+      "POST {{${1:host}}/${2:resource}",
+      "Content-Type: application/json",
+      "{",
+      "  \"${3:name}\": \"${4:value}\"",
+      "}",
+      "HTTP ${5:201}",
+      "$0"
+    ],
+    "description": "POST request - Create new resource"
+  },
+  "PUT Request - Replace": {
+    "prefix": ["put", "replace", "update"],
+    "body": [
+      "PUT {{${1:host}}/${2:resource}/${3:id}",
+      "Content-Type: application/json",
+      "{",
+      "  \"${4:name}\": \"${5:value}\"",
+      "}",
+      "HTTP ${6:200}",
+      "$0"
+    ],
+    "description": "PUT request - Replace entire resource"
+  },
+  "PATCH Request - Partial Update": {
+    "prefix": ["patch", "partial"],
+    "body": [
+      "PATCH {{${1:host}}/${2:resource}/${3:id}",
+      "Content-Type: application/json",
+      "{",
+      "  \"${4:field}\": \"${5:newValue}\"",
+      "}",
+      "HTTP ${6:200}",
+      "$0"
+    ],
+    "description": "PATCH request - Partial resource update"
+  },
+  "DELETE Request": {
+    "prefix": ["delete", "remove"],
+    "body": [
+      "DELETE {{${1:host}}/${2:resource}/${3:id}",
+      "HTTP ${4:204}",
+      "$0"
+    ],
+    "description": "DELETE request - Remove resource"
+  },
+
+  "// ==================== AUTHENTICATION (Very Common) ====================": {},
+
+  "Bearer Token Auth": {
+    "prefix": ["bearer", "jwt", "token"],
+    "body": [
+      "${1:GET} {{${2:host}}/${3:endpoint}",
+      "Authorization: Bearer {{${4:token}}}",
+      "HTTP ${5:200}",
+      "$0"
+    ],
+    "description": "Request with Bearer/JWT token authentication"
+  },
+  "API Key Header": {
+    "prefix": ["apikey", "xapikey"],
+    "body": [
+      "${1:GET} {{${2:host}}/${3:endpoint}",
+      "X-API-Key: {{${4:api_key}}}",
+      "HTTP ${5:200}",
+      "$0"
+    ],
+    "description": "Request with X-API-Key header"
+  },
+  "Basic Authentication": {
+    "prefix": ["basic", "basicauth"],
+    "body": [
+      "${1:GET} {{${2:host}}/${3:endpoint}",
+      "[BasicAuth]",
+      "{{${4:username}}}: {{${5:password}}}",
+      "HTTP ${6:200}",
+      "$0"
+    ],
+    "description": "Request with HTTP Basic authentication"
+  },
+  "OAuth2 Login Flow": {
+    "prefix": ["oauth", "oauth2", "login"],
+    "body": [
+      "# OAuth2 Token Request",
+      "POST {{${1:auth_host}}}/oauth/token",
+      "Content-Type: application/x-www-form-urlencoded",
+      "[FormParams]",
+      "grant_type: ${2:client_credentials}",
+      "client_id: {{${3:client_id}}}",
+      "client_secret: {{${4:client_secret}}}",
+      "HTTP 200",
+      "[Captures]",
+      "access_token: jsonpath \"\\$.access_token\"",
+      "",
+      "# Use the token",
+      "GET {{${5:api_host}}}/${6:endpoint}",
+      "Authorization: Bearer {{access_token}}",
+      "HTTP 200",
+      "$0"
+    ],
+    "description": "OAuth2 client credentials flow with token capture"
+  },
+
+  "// ==================== JSON OPERATIONS (Common) ====================": {},
+
+  "POST JSON Body": {
+    "prefix": ["postjson", "json"],
+    "body": [
+      "POST {{${1:host}}/${2:endpoint}",
+      "Content-Type: application/json",
+      "{",
+      "  \"${3:key}\": \"${4:value}\",",
+      "  \"${5:key2}\": ${6:123}",
+      "}",
+      "HTTP ${7:200}",
+      "$0"
+    ],
+    "description": "POST with JSON request body"
+  },
+  "JSON Array Body": {
+    "prefix": ["jsonarray", "postarray"],
+    "body": [
+      "POST {{${1:host}}/${2:endpoint}",
+      "Content-Type: application/json",
+      "[",
+      "  {",
+      "    \"${3:key}\": \"${4:value}\"",
+      "  }",
+      "]",
+      "HTTP ${5:200}",
+      "$0"
+    ],
+    "description": "POST with JSON array body"
+  },
+  "JSON Response Assertions": {
+    "prefix": ["assertjson", "jsonassert"],
+    "body": [
+      "[Asserts]",
+      "jsonpath \"\\$.${1:field}\" == \"${2:value}\"",
+      "jsonpath \"\\$.${3:array}\" count == ${4:10}",
+      "jsonpath \"\\$.${5:nested.field}\" exists",
+      "$0"
+    ],
+    "description": "Common JSON response assertions"
+  },
+
+  "// ==================== QUERY PARAMETERS (Common) ====================": {},
+
+  "GET with Query Params": {
+    "prefix": ["getquery", "query", "filter"],
+    "body": [
+      "GET {{${1:host}}/${2:resource}",
+      "[QueryStringParams]",
+      "${3:page}: ${4:1}",
+      "${5:limit}: ${6:20}",
+      "HTTP ${7:200}",
+      "$0"
+    ],
+    "description": "GET with query string parameters"
+  },
+  "Pagination Request": {
+    "prefix": ["page", "paginate", "pagination"],
+    "body": [
+      "GET {{${1:host}}/${2:resource}",
+      "[QueryStringParams]",
+      "page: ${3:1}",
+      "per_page: ${4:20}",
+      "sort: ${5:created_at}",
+      "order: ${6:desc}",
+      "HTTP 200",
+      "[Asserts]",
+      "jsonpath \"\\$.data\" count <= ${4:20}",
+      "$0"
+    ],
+    "description": "Paginated list request"
+  },
+  "Filter and Search": {
+    "prefix": ["search", "filtersearch"],
+    "body": [
+      "GET {{${1:host}}/${2:resource}",
+      "[QueryStringParams]",
+      "q: ${3:searchterm}",
+      "status: ${4:active}",
+      "created_after: ${5:2024-01-01}",
+      "HTTP 200",
+      "$0"
+    ],
+    "description": "Search/filter request with query params"
+  },
+
+  "// ==================== CAPTURES & CHAINING (Important) ====================": {},
+
+  "Capture Response Value": {
+    "prefix": ["capture", "cap"],
+    "body": [
+      "[Captures]",
+      "${1:variable}: jsonpath \"\\$.${2:path}\"",
+      "$0"
+    ],
+    "description": "Capture a value from JSON response"
+  },
+  "Capture ID and Use": {
+    "prefix": ["captureid", "createandget"],
+    "body": [
+      "# Create resource",
+      "POST {{${1:host}}/${2:resource}",
+      "Content-Type: application/json",
+      "{",
+      "  \"${3:name}\": \"${4:value}\"",
+      "}",
+      "HTTP 201",
+      "[Captures]",
+      "id: jsonpath \"\\$.id\"",
+      "",
+      "# Get created resource",
+      "GET {{${1:host}}/${2:resource}/{{id}}",
+      "HTTP 200",
+      "[Asserts]",
+      "jsonpath \"\\$.${3:name}\" == \"${4:value}\"",
+      "$0"
+    ],
+    "description": "Create resource, capture ID, then retrieve"
+  },
+  "Full CRUD Chain": {
+    "prefix": ["crud", "fullcrud"],
+    "body": [
+      "# CREATE",
+      "POST {{${1:host}}/${2:resource}",
+      "Content-Type: application/json",
+      "{",
+      "  \"name\": \"${3:Test Item}\"",
+      "}",
+      "HTTP 201",
+      "[Captures]",
+      "id: jsonpath \"\\$.id\"",
+      "",
+      "# READ",
+      "GET {{${1:host}}/${2:resource}/{{id}}",
+      "HTTP 200",
+      "[Asserts]",
+      "jsonpath \"\\$.name\" == \"${3:Test Item}\"",
+      "",
+      "# UPDATE",
+      "PUT {{${1:host}}/${2:resource}/{{id}}",
+      "Content-Type: application/json",
+      "{",
+      "  \"name\": \"${4:Updated Item}\"",
+      "}",
+      "HTTP 200",
+      "",
+      "# DELETE",
+      "DELETE {{${1:host}}/${2:resource}/{{id}}",
+      "HTTP 204",
+      "",
+      "# VERIFY DELETED",
+      "GET {{${1:host}}/${2:resource}/{{id}}",
+      "HTTP 404",
+      "$0"
+    ],
+    "description": "Complete CRUD lifecycle test"
+  },
+
+  "// ==================== FORM DATA & FILE UPLOAD ====================": {},
+
+  "Form URL Encoded": {
+    "prefix": ["form", "formdata", "urlencoded"],
+    "body": [
+      "POST {{${1:host}}/${2:endpoint}",
+      "Content-Type: application/x-www-form-urlencoded",
+      "[FormParams]",
+      "${3:field1}: ${4:value1}",
+      "${5:field2}: ${6:value2}",
+      "HTTP ${7:200}",
+      "$0"
+    ],
+    "description": "POST with form URL encoded data"
+  },
+  "Multipart File Upload": {
+    "prefix": ["upload", "multipart", "file"],
+    "body": [
+      "POST {{${1:host}}/${2:upload}",
+      "[MultipartFormData]",
+      "${3:file}: file,${4:path/to/file.pdf};",
+      "${5:description}: ${6:File description}",
+      "HTTP ${7:200}",
+      "$0"
+    ],
+    "description": "Multipart form data with file upload"
+  },
+
+  "// ==================== STATUS CODE ASSERTIONS ====================": {},
+
+  "Assert Success": {
+    "prefix": ["assert200", "success"],
+    "body": [
+      "[Asserts]",
+      "status >= 200",
+      "status < 300",
+      "$0"
+    ],
+    "description": "Assert 2xx success status"
+  },
+  "Assert Created": {
+    "prefix": ["assert201", "created"],
+    "body": [
+      "HTTP 201",
+      "[Asserts]",
+      "header \"Location\" exists",
+      "jsonpath \"\\$.id\" exists",
+      "$0"
+    ],
+    "description": "Assert 201 Created with Location header"
+  },
+  "Assert Error Response": {
+    "prefix": ["asserterror", "error"],
+    "body": [
+      "HTTP ${1:400}",
+      "[Asserts]",
+      "jsonpath \"\\$.error\" exists",
+      "jsonpath \"\\$.message\" exists",
+      "$0"
+    ],
+    "description": "Assert error response structure"
+  },
+  "Assert Unauthorized": {
+    "prefix": ["assert401", "unauthorized"],
+    "body": [
+      "HTTP 401",
+      "[Asserts]",
+      "header \"WWW-Authenticate\" exists",
+      "$0"
+    ],
+    "description": "Assert 401 Unauthorized"
+  },
+  "Assert Not Found": {
+    "prefix": ["assert404", "notfound"],
+    "body": [
+      "HTTP 404",
+      "[Asserts]",
+      "jsonpath \"\\$.error\" contains \"not found\"",
+      "$0"
+    ],
+    "description": "Assert 404 Not Found"
+  },
+  "Assert Rate Limited": {
+    "prefix": ["assert429", "ratelimit"],
+    "body": [
+      "HTTP 429",
+      "[Asserts]",
+      "header \"Retry-After\" exists",
+      "header \"X-RateLimit-Remaining\" == \"0\"",
+      "$0"
+    ],
+    "description": "Assert 429 Rate Limited"
+  },
+
+  "// ==================== HEADERS ====================": {},
+
+  "Common Headers": {
+    "prefix": ["headers", "commonheaders"],
+    "body": [
+      "Content-Type: ${1|application/json,application/xml,text/plain,text/html|}",
+      "Accept: ${2|application/json,application/xml,*/*|}",
+      "Authorization: ${3:Bearer {{token}}}",
+      "$0"
+    ],
+    "description": "Common HTTP headers"
+  },
+  "Header Assertion": {
+    "prefix": ["headerassert", "assertheader"],
+    "body": [
+      "[Asserts]",
+      "header \"${1:Content-Type}\" ${2|contains,==,startsWith,matches|} \"${3:application/json}\"",
+      "$0"
+    ],
+    "description": "Assert response header"
+  },
+  "CORS Headers Check": {
+    "prefix": ["cors", "corsheaders"],
+    "body": [
+      "OPTIONS {{${1:host}}/${2:endpoint}",
+      "Origin: ${3:https://example.com}",
+      "Access-Control-Request-Method: ${4:POST}",
+      "HTTP 200",
+      "[Asserts]",
+      "header \"Access-Control-Allow-Origin\" exists",
+      "header \"Access-Control-Allow-Methods\" contains \"${4:POST}\"",
+      "$0"
+    ],
+    "description": "CORS preflight check"
+  },
+
+  "// ==================== OPTIONS & RETRY ====================": {},
+
+  "Request with Options": {
+    "prefix": ["options", "opts"],
+    "body": [
+      "[Options]",
+      "${1|insecure,verbose,very-verbose,retry,location|}: ${2:true}",
+      "$0"
+    ],
+    "description": "Add request options"
+  },
+  "Retry on Failure": {
+    "prefix": ["retry", "retryfail"],
+    "body": [
+      "${1:GET} {{${2:host}}/${3:endpoint}",
+      "[Options]",
+      "retry: ${4:3}",
+      "retry-interval: ${5:1000}",
+      "HTTP 200",
+      "$0"
+    ],
+    "description": "Request with automatic retry"
+  },
+  "Insecure SSL": {
+    "prefix": ["insecure", "ssl"],
+    "body": [
+      "[Options]",
+      "insecure: true",
+      "$0"
+    ],
+    "description": "Allow insecure SSL connections"
+  },
+  "Follow Redirects": {
+    "prefix": ["redirect", "follow"],
+    "body": [
+      "[Options]",
+      "location: true",
+      "max-redirs: ${1:10}",
+      "$0"
+    ],
+    "description": "Follow HTTP redirects"
+  },
+
+  "// ==================== VARIABLES ====================": {},
+
+  "Variable": {
+    "prefix": ["var", "{{"],
+    "body": [
+      "{{${1:variable}}}"
+    ],
+    "description": "Insert variable interpolation"
+  },
+  "Inline Variable Option": {
+    "prefix": ["setvar", "varopt"],
+    "body": [
+      "[Options]",
+      "variable: ${1:name}=${2:value}",
+      "$0"
+    ],
+    "description": "Set inline variable in options"
+  },
+
+  "// ==================== SPECIALIZED PATTERNS ====================": {},
+
+  "GraphQL Query": {
+    "prefix": ["graphql", "gql"],
+    "body": [
+      "POST {{${1:host}}/${2:graphql}",
+      "Content-Type: application/json",
+      "{",
+      "  \"query\": \"${3:query { users { id name } \\}}\"",
+      "}",
+      "HTTP 200",
+      "[Asserts]",
+      "jsonpath \"\\$.errors\" not exists",
+      "jsonpath \"\\$.data\" exists",
+      "$0"
+    ],
+    "description": "GraphQL query request"
+  },
+  "GraphQL Mutation": {
+    "prefix": ["graphqlmut", "gqlmut"],
+    "body": [
+      "POST {{${1:host}}/${2:graphql}",
+      "Content-Type: application/json",
+      "{",
+      "  \"query\": \"mutation { ${3:createUser}(input: { name: \\\"${4:Test}\\\" }) { id } }\"",
+      "}",
+      "HTTP 200",
+      "[Asserts]",
+      "jsonpath \"\\$.errors\" not exists",
+      "$0"
+    ],
+    "description": "GraphQL mutation request"
+  },
+  "Health Check": {
+    "prefix": ["health", "healthcheck", "ping"],
+    "body": [
+      "GET {{${1:host}}}/${2:health}",
+      "HTTP 200",
+      "[Asserts]",
+      "jsonpath \"\\$.status\" == \"${3:ok}\"",
+      "$0"
+    ],
+    "description": "Health check endpoint test"
+  },
+  "WebSocket Upgrade": {
+    "prefix": ["websocket", "ws"],
+    "body": [
+      "GET {{${1:host}}/${2:ws}",
+      "Connection: Upgrade",
+      "Upgrade: websocket",
+      "Sec-WebSocket-Version: 13",
+      "Sec-WebSocket-Key: ${3:dGhlIHNhbXBsZSBub25jZQ==}",
+      "HTTP 101",
+      "[Asserts]",
+      "header \"Upgrade\" == \"websocket\"",
+      "$0"
+    ],
+    "description": "WebSocket upgrade request"
+  },
+
+  "// ==================== TESTING PATTERNS ====================": {},
+
+  "Response Time Assert": {
+    "prefix": ["duration", "responsetime", "performance"],
+    "body": [
+      "[Asserts]",
+      "duration < ${1:1000}",
+      "$0"
+    ],
+    "description": "Assert response time in milliseconds"
+  },
+  "Content Type Assert": {
+    "prefix": ["contenttype", "assertcontenttype"],
+    "body": [
+      "[Asserts]",
+      "header \"Content-Type\" contains \"${1:application/json}\"",
+      "$0"
+    ],
+    "description": "Assert Content-Type header"
+  },
+  "Body Size Assert": {
+    "prefix": ["bodysize", "bytes"],
+    "body": [
+      "[Asserts]",
+      "bytes count < ${1:1000000}",
+      "$0"
+    ],
+    "description": "Assert response body size"
+  },
+  "Regex Match": {
+    "prefix": ["regex", "regexassert"],
+    "body": [
+      "[Asserts]",
+      "jsonpath \"\\$.${1:field}\" matches \"${2:^[a-z]+$}\"",
+      "$0"
+    ],
+    "description": "Assert field matches regex pattern"
+  },
+  "Cookie Assertion": {
+    "prefix": ["cookie", "assertcookie"],
+    "body": [
+      "[Asserts]",
+      "cookie \"${1:session}\" exists",
+      "cookie \"${1:session}[HttpOnly]\" exists",
+      "cookie \"${1:session}[Secure]\" exists",
+      "$0"
+    ],
+    "description": "Assert cookie properties"
+  }
+}

@@ -1,0 +1,429 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/yourusername/zed-hurl-runner/hurl.settings.schema.json",
+  "title": "Hurl Runner Settings",
+  "description": "Configuration schema for hurl-runner. All options mirror the hurl CLI.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "JSON Schema reference"
+    },
+    "http": {
+      "type": "object",
+      "description": "HTTP request options",
+      "properties": {
+        "awsSigv4": {
+          "type": "string",
+          "description": "AWS Signature V4 authentication. Format: PROVIDER1[:PROVIDER2[:REGION[:SERVICE]]]",
+          "examples": ["aws:amz:us-east-1:s3"]
+        },
+        "cacert": {
+          "type": "string",
+          "description": "CA certificate file path to verify peer against (PEM format)"
+        },
+        "cert": {
+          "type": "string",
+          "description": "Client certificate file and optional password. Format: CERTIFICATE[:PASSWORD]"
+        },
+        "compressed": {
+          "type": "boolean",
+          "default": false,
+          "description": "Request compressed response (deflate or gzip)"
+        },
+        "connectTimeout": {
+          "type": "integer",
+          "default": 300,
+          "minimum": 0,
+          "description": "Maximum time allowed for connection in seconds"
+        },
+        "connectTo": {
+          "type": "string",
+          "description": "Connect to alternative host:port. Format: HOST1:PORT1:HOST2:PORT2"
+        },
+        "headers": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Custom headers to pass to server",
+          "examples": [["X-Custom-Header: value", "Authorization: Bearer token"]]
+        },
+        "httpVersion": {
+          "type": "string",
+          "enum": ["1.0", "1.1", "2", "3"],
+          "description": "HTTP version to use"
+        },
+        "insecure": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow insecure SSL connections (skip certificate verification)"
+        },
+        "ipv4": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use IPv4 addresses only"
+        },
+        "ipv6": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use IPv6 addresses only"
+        },
+        "key": {
+          "type": "string",
+          "description": "Private key file path for client certificate"
+        },
+        "limitRate": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Maximum transfer rate in bytes/second (0 = unlimited)"
+        },
+        "location": {
+          "type": "boolean",
+          "default": true,
+          "description": "Follow HTTP redirects"
+        },
+        "locationTrusted": {
+          "type": "boolean",
+          "default": false,
+          "description": "Follow redirects and send credentials to all hosts"
+        },
+        "maxFilesize": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Maximum file size to download in bytes (0 = unlimited)"
+        },
+        "maxRedirs": {
+          "type": "integer",
+          "default": 50,
+          "minimum": -1,
+          "description": "Maximum number of redirects (-1 = unlimited)"
+        },
+        "maxTime": {
+          "type": "integer",
+          "default": 300,
+          "minimum": 0,
+          "description": "Maximum time for entire transfer in seconds"
+        },
+        "negotiate": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use Negotiate (SPNEGO) authentication"
+        },
+        "noproxy": {
+          "type": "string",
+          "description": "Hosts that should bypass proxy (comma-separated)"
+        },
+        "ntlm": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use NTLM authentication"
+        },
+        "pathAsIs": {
+          "type": "boolean",
+          "default": false,
+          "description": "Don't normalize /../ or /./ in URLs"
+        },
+        "pinnedpubkey": {
+          "type": "string",
+          "description": "Pin public key for SSL verification (hash)"
+        },
+        "proxy": {
+          "type": "string",
+          "description": "Proxy server URL. Format: [PROTOCOL://]HOST[:PORT]"
+        },
+        "resolve": {
+          "type": "string",
+          "description": "Custom DNS resolution. Format: HOST:PORT:ADDR"
+        },
+        "sslNoRevoke": {
+          "type": "boolean",
+          "default": false,
+          "description": "(Windows) Disable certificate revocation checks"
+        },
+        "unixSocket": {
+          "type": "string",
+          "description": "Connect through Unix domain socket path"
+        },
+        "user": {
+          "type": "string",
+          "description": "Basic authentication credentials. Format: USER:PASSWORD"
+        },
+        "userAgent": {
+          "type": "string",
+          "description": "User-Agent string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "output": {
+      "type": "object",
+      "description": "Output formatting options",
+      "properties": {
+        "color": {
+          "type": "boolean",
+          "default": true,
+          "description": "Colorize terminal output"
+        },
+        "curlExport": {
+          "type": "string",
+          "description": "Export requests to curl commands file path"
+        },
+        "errorFormat": {
+          "type": "string",
+          "enum": ["short", "long"],
+          "default": "short",
+          "description": "Error message format"
+        },
+        "includeHeaders": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include HTTP headers in output"
+        },
+        "json": {
+          "type": "boolean",
+          "default": false,
+          "description": "Output results as JSON"
+        },
+        "noOutput": {
+          "type": "boolean",
+          "default": false,
+          "description": "Suppress response body output"
+        },
+        "noPretty": {
+          "type": "boolean",
+          "default": false,
+          "description": "Don't prettify JSON responses"
+        },
+        "outputFile": {
+          "type": "string",
+          "description": "Output file path (instead of stdout)"
+        },
+        "pretty": {
+          "type": "boolean",
+          "default": true,
+          "description": "Prettify JSON response output"
+        },
+        "progressBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show progress bar in test mode"
+        },
+        "verbose": {
+          "type": "boolean",
+          "default": false,
+          "description": "Verbose output (show request/response headers)"
+        },
+        "veryVerbose": {
+          "type": "boolean",
+          "default": false,
+          "description": "Very verbose output (includes libcurl debug info)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "run": {
+      "type": "object",
+      "description": "Execution options",
+      "properties": {
+        "continueOnError": {
+          "type": "boolean",
+          "default": false,
+          "description": "Continue executing even if a request fails"
+        },
+        "delay": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "description": "Delay before each request in milliseconds"
+        },
+        "fromEntry": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Start execution from entry number (1-based)"
+        },
+        "ignoreAsserts": {
+          "type": "boolean",
+          "default": false,
+          "description": "Ignore all asserts in the file"
+        },
+        "jobs": {
+          "type": "integer",
+          "default": 1,
+          "minimum": 0,
+          "description": "Maximum parallel jobs (0 = sequential)"
+        },
+        "parallel": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run files in parallel"
+        },
+        "repeat": {
+          "type": "integer",
+          "default": 1,
+          "minimum": -1,
+          "description": "Repeat execution N times (-1 = infinite)"
+        },
+        "retry": {
+          "type": "integer",
+          "default": 0,
+          "minimum": -1,
+          "description": "Maximum retry attempts (0 = no retry, -1 = unlimited)"
+        },
+        "retryInterval": {
+          "type": "integer",
+          "default": 1000,
+          "minimum": 0,
+          "description": "Interval between retries in milliseconds"
+        },
+        "test": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run in test mode (parallel execution, exit codes)"
+        },
+        "toEntry": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Stop execution at entry number (1-based)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "variables": {
+      "type": "object",
+      "description": "Variable definitions",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Additional variable files to load (beyond auto-discovered .env files)"
+        },
+        "inline": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              { "type": "string" },
+              { "type": "number" },
+              { "type": "boolean" }
+            ]
+          },
+          "description": "Inline variable definitions"
+        },
+        "secrets": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Secret variables (values hidden in verbose output)"
+        },
+        "secretsFile": {
+          "type": "string",
+          "description": "Path to secrets file"
+        }
+      },
+      "additionalProperties": false
+    },
+    "reports": {
+      "type": "object",
+      "description": "Report generation options",
+      "properties": {
+        "html": {
+          "type": "string",
+          "description": "Generate HTML report in this directory"
+        },
+        "json": {
+          "type": "string",
+          "description": "Generate JSON report in this directory"
+        },
+        "junit": {
+          "type": "string",
+          "description": "Generate JUnit XML report file path"
+        },
+        "tap": {
+          "type": "string",
+          "description": "Generate TAP (Test Anything Protocol) report file path"
+        }
+      },
+      "additionalProperties": false
+    },
+    "cookies": {
+      "type": "object",
+      "description": "Cookie handling options",
+      "properties": {
+        "input": {
+          "type": "string",
+          "description": "Read cookies from this file before requests"
+        },
+        "output": {
+          "type": "string",
+          "description": "Write cookies to this file after requests"
+        }
+      },
+      "additionalProperties": false
+    },
+    "files": {
+      "type": "object",
+      "description": "File handling options",
+      "properties": {
+        "root": {
+          "type": "string",
+          "description": "Root directory for file imports in .hurl files"
+        },
+        "patterns": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Glob patterns for input files"
+        }
+      },
+      "additionalProperties": false
+    },
+    "netrc": {
+      "type": "object",
+      "description": "Netrc authentication options",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use .netrc for authentication"
+        },
+        "file": {
+          "type": "string",
+          "description": "Custom .netrc file path"
+        },
+        "optional": {
+          "type": "boolean",
+          "default": false,
+          "description": "Make .netrc optional (don't fail if missing)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "profiles": {
+      "type": "object",
+      "description": "Named profiles for different environments",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "variables": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                { "type": "string" },
+                { "type": "number" },
+                { "type": "boolean" }
+              ]
+            },
+            "description": "Profile-specific variables"
+          },
+          "insecure": {
+            "type": "boolean",
+            "description": "Allow insecure SSL for this profile"
+          },
+          "retry": {
+            "type": "integer",
+            "minimum": -1,
+            "description": "Retry attempts for this profile"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}
