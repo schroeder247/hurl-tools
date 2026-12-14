@@ -3204,7 +3204,7 @@ impl HurlLanguageServer {
             JsonPathExpr => "E012",
             Method { .. } => "E013",
             Multiline => "E014",
-            MultilineAttribute(_) => "E015",
+            MultilineLanguageHint(_) => "E015",
             OddNumberOfHexDigits => "E016",
             Predicate => "E017",
             PredicateValue => "E018",
@@ -3303,6 +3303,12 @@ impl HurlLanguageServer {
 
             Json(variant) => {
                 let (msg, sug) = match variant {
+                    parser::JsonErrorVariant::MaxDepthExceeded { max_depth } => {
+                        return (
+                            format!("JSON body is nested deeper than the maximum of {max_depth} levels."),
+                            "Flatten the structure or move it to a file body.".to_string(),
+                        );
+                    }
                     parser::JsonErrorVariant::TrailingComma => (
                         "Trailing comma in JSON is not allowed.",
                         "Remove the trailing comma before the closing brace/bracket."
@@ -3337,8 +3343,8 @@ impl HurlLanguageServer {
                 "Use ``` to start and end multiline strings. Optional type hint: ```json, ```xml, ```graphql".to_string()
             ),
 
-            MultilineAttribute(attr) => (
-                format!("Invalid multiline attribute `{}`. Valid attributes are: base64, hex, json, xml, graphql.", attr),
+            MultilineLanguageHint(attr) => (
+                format!("Invalid multiline language hint `{}`. Valid hints are: base64, hex, json, xml, graphql, raw.", attr),
                 "Use a valid multiline type or remove the attribute.".to_string()
             ),
 
