@@ -1441,7 +1441,11 @@ fn cache_path_for(root: &Path, hurl_file: &Path) -> PathBuf {
     // Relative paths are relative to the project root. Canonicalize both sides so a
     // symlinked folder (macOS /var -> /private/var) still strips.
     let abs = |p: &Path| {
-        let joined = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        };
         joined.canonicalize().unwrap_or(joined)
     };
     let file = abs(hurl_file);
