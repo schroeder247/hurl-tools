@@ -28,6 +28,8 @@ across minor versions. Release tags are `vscode-v<version>`.
 - Hook comments: completion, missing-script diagnostics, go to definition.
 - Debugger steps with hooks, captures and cookies, shows hook output in the Debug
   Console, and stops after the last request so its response can be inspected.
+- Breakpoints in JavaScript hooks: VS Code's JavaScript debugger attaches to each hook
+  as a child debug session.
 - Restricted Mode support: requests, tests, notebooks, scripts and debugging need a
   trusted folder.
 - Runs use VS Code's `http.proxy` and `http.noProxy`.
