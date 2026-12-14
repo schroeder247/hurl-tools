@@ -1,0 +1,548 @@
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as http from 'http';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import type { HurlExtensionApi } from '../extension';
+import type { RunResult } from '../run';
+import { eventually, eventuallyAsync, within } from './helpers';
+import { Prompts, Shown } from './prompts';
+
+/**
+ * Runs every command the extension contributes, in a copy of a small Hurl project, the way
+ * a person would: from the Command Palette with a file open, or with the argument its
+ * menu or view passes. Prompts get scripted answers. Each command must not fail, show no
+ * error, ask every question it is expected to ask, and do what it says.
+ *
+ * A command added to package.json without a case here fails "has a case for every command".
+ */
+
+const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8')) as {
+    contributes: { commands: { command: string }[] };
+};
+
+interface Case {
+    /** What the person does, for the test name. */
+    how: string;
+    run: () => Promise<void>;
+    /** Non-modal warnings or errors this case expects. */
+    allowMessages?: RegExp;
+}
+
+describe('Every Hurl command', function () {
+    this.timeout(90000);
+    const prompts = new Prompts();
+    let api: HurlExtensionApi;
+    let server: http.Server;
+
+    const ws = () => vscode.workspace.workspaceFolders![0].uri.fsPath;
+    const f = (...p: string[]) => path.join(ws(), ...p);
+    const uri = (...p: string[]) => vscode.Uri.file(f(...p));
+    const read = (...p: string[]) => (fs.existsSync(f(...p)) ? fs.readFileSync(f(...p), 'utf8') : '');
+    const exec = <T = unknown>(id: string, ...args: unknown[]) => vscode.commands.executeCommand<T>(id, ...args);
+    const clip = () => vscode.env.clipboard.readText();
+
+    /** Opens a file with the cursor on a 1-based line, as before running a palette command. */
+    const open = async (rel: string, line1 = 1) => {
+        const ed = await vscode.window.showTextDocument(uri(rel));
+        ed.selection = new vscode.Selection(line1 - 1, 0, line1 - 1, 0);
+        return ed;
+    };
+    const docText = async (rel: string) => (await vscode.workspace.openTextDocument(uri(rel))).getText();
+    /** Saves and closes every editor, so no "save changes?" dialog can appear. */
+    const closeAll = async () => {
+        await exec('workbench.action.files.saveAll');
+        await exec('workbench.action.closeAllEditors');
+    };
+    const tabs = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs);
+    const webview = (type: string) => tabs().find((t) => t.input instanceof vscode.TabInputWebview && t.input.viewType.endsWith(type));
+    /** Runs `fn` and waits for the extension to record a new run. */
+    const newRun = async (fn: () => Thenable<unknown> | Promise<unknown>): Promise<RunResult> => {
+        const before = api.lastRun();
+        await fn();
+        return eventually('a new run', () => (api.lastRun() !== before ? api.lastRun() : undefined));
+    };
+    const statuses = (run: RunResult) => run.files.flatMap((x) => x.entries.map((e) => e.calls.at(-1)?.response.status));
+    const envLayer = () => ({ kind: 'env', root: ws(), file: '.env' });
+
+    const cases: [string, Case][] = [
+        // Running requests
+        ['hurl.runFile', {
+            how: 'palette, api.hurl open',
+            run: async () => {
+                await open('api.hurl');
+                const run = await newRun(() => exec('hurl.runFile'));
+                assert.deepStrictEqual(statuses(run), [200, 200], run.stderr);
+                assert.ok(run.files[0].entries[1].calls[0].request.url.endsWith('id=42'), 'the capture flows into the second request');
+            }
+        }],
+        ['hurl.sendRequest', {
+            how: 'palette, cursor in the second request',
+            run: async () => {
+                await open('api.hurl', 7);
+                const run = await newRun(() => exec('hurl.sendRequest'));
+                assert.deepStrictEqual(run.files[0].entries.map((e) => e.line), [7]);
+            }
+        }],
+        ['hurl.runToHere', {
+            how: 'palette, cursor in the second request',
+            run: async () => {
+                await open('api.hurl', 7);
+                const run = await newRun(() => exec('hurl.runToHere'));
+                assert.deepStrictEqual(run.files[0].entries.map((e) => e.line), [2, 7]);
+            }
+        }],
+        ['hurl.rerunLast', {
+            how: 'palette',
+            run: async () => {
+                const run = await newRun(() => exec('hurl.rerunLast'));
+                assert.deepStrictEqual(run.files[0].entries.map((e) => e.line), [2, 7]);
+            }
+        }],
+        ['hurl.runFileWithProfile', {
+            how: 'palette, picks "dev"',
+            run: async () => {
+                await open('api.hurl');
+                prompts.answer('dev');
+                const run = await newRun(() => exec('hurl.runFileWithProfile'));
+                assert.deepStrictEqual(statuses(run), [200, 200], run.stderr);
+            }
+        }],
+        ['hurl.runFileVerbose', {
+            how: 'palette, attach.hurl open: runs as a task in the terminal',
+            run: async () => {
+                await open('attach.hurl');
+                const ended = new Promise<number | undefined>((r) => {
+                    const sub = vscode.tasks.onDidEndTaskProcess((e) => {
+                        sub.dispose();
+                        r(e.exitCode);
+                    });
+                });
+                await exec('hurl.runFileVerbose');
+                assert.strictEqual(await within(ended, 60000, -1), 0, 'the task exits 0');
+            }
+        }],
+        ['hurl.runFolder', {
+            how: 'palette, picks the nested folder',
+            run: async () => {
+                prompts.answer([uri('nested')]);
+                const run = await newRun(() => exec('hurl.runFolder'));
+                assert.ok(run.files.some((x) => x.filename.endsWith('more.hurl')), JSON.stringify(run.files.map((x) => x.filename)));
+            }
+        }],
+        ['hurl.runWorkspace', {
+            how: 'palette',
+            run: async () => {
+                const run = await newRun(() => exec('hurl.runWorkspace'));
+                assert.ok(run.files.length > 0);
+            }
+        }],
+        ['hurl.debugToHere', {
+            how: 'palette, cursor in the second request: stops there',
+            run: async () => {
+                await open('api.hurl', 7);
+                let onStop: () => void = () => undefined;
+                const stopped = new Promise<boolean>((r) => (onStop = () => r(true)));
+                const tracker = vscode.debug.registerDebugAdapterTrackerFactory('hurl', {
+                    createDebugAdapterTracker: () => ({
+                        onDidSendMessage: (m: { type?: string; event?: string }) => m.type === 'event' && m.event === 'stopped' && onStop()
+                    })
+                });
+                try {
+                    await exec('hurl.debugToHere');
+                    assert.ok(await within(stopped, 60000, false), 'the debugger stops before the second request');
+                } finally {
+                    tracker.dispose();
+                    await vscode.debug.stopDebugging();
+                }
+            }
+        }],
+
+        // Responses and copying
+        ['hurl.showResponse', {
+            how: 'palette, cursor in the first request',
+            run: async () => {
+                await open('api.hurl', 2);
+                await exec('hurl.showResponse');
+                await eventually('the response tab', () => webview('hurl.response'));
+            }
+        }],
+        ['hurl.response.copyJsonPath', {
+            how: 'response viewer context menu on "id"',
+            run: async () => {
+                await exec('hurl.response.copyJsonPath', { jsonPath: '$.id', value: '42' });
+                assert.strictEqual(await clip(), '$.id');
+            }
+        }],
+        ['hurl.response.copyValue', {
+            how: 'response viewer context menu on "name"',
+            run: async () => {
+                await exec('hurl.response.copyValue', { jsonPath: '$.name', value: '"Ada"' });
+                assert.strictEqual(await clip(), 'Ada');
+            }
+        }],
+        ['hurl.response.addAssert', {
+            how: 'response viewer context menu on "name"',
+            run: async () => {
+                await exec('hurl.response.addAssert', { jsonPath: '$.name', value: '"Ada"' });
+                assert.match(await docText('api.hurl'), /jsonpath "\$\.name" == "Ada"/);
+                await (await vscode.workspace.openTextDocument(uri('api.hurl'))).save();
+            }
+        }],
+        ['hurl.response.captureValue', {
+            how: 'response viewer context menu on "name", names it "person"',
+            run: async () => {
+                prompts.answer('person');
+                await exec('hurl.response.captureValue', { jsonPath: '$.name', value: '"Ada"' });
+                assert.match(await docText('api.hurl'), /person: jsonpath "\$\.name"/);
+                await (await vscode.workspace.openTextDocument(uri('api.hurl'))).save();
+            }
+        }],
+        ['hurl.copyAsCurl', {
+            how: 'palette, cursor in the first request',
+            run: async () => {
+                await vscode.env.clipboard.writeText('');
+                await open('api.hurl', 2);
+                await exec('hurl.copyAsCurl');
+                assert.match(await clip(), /^curl .*\/json/);
+            }
+        }],
+        ['hurl.testing.copyAsCurl', {
+            how: 'Test Explorer context menu on the first request',
+            run: async () => {
+                await vscode.env.clipboard.writeText('');
+                await exec('hurl.testing.copyAsCurl', { uri: uri('api.hurl'), range: new vscode.Range(1, 0, 1, 0) });
+                assert.match(await clip(), /^curl .*\/json/);
+            }
+        }],
+        ['hurl.testing.showResponse', {
+            how: 'Test Explorer context menu on the first request',
+            run: async () => {
+                await closeAll();
+                await exec('hurl.testing.showResponse', { uri: uri('api.hurl'), range: new vscode.Range(1, 0, 1, 0) });
+                await eventually('the response tab', () => webview('hurl.response'));
+            }
+        }],
+        ['hurl.responses.open', {
+            how: 'Responses view, click a response',
+            run: async () => {
+                const run = await newRun(() => exec('hurl.sendRequest', uri('api.hurl'), 2));
+                await closeAll();
+                await exec('hurl.responses.open', { type: 'entry', file: f('api.hurl'), entry: run.files[0].entries[0], run });
+                await eventually('the response tab', () => webview('hurl.response'));
+            }
+        }],
+        ['hurl.responses.compare', {
+            how: 'Responses view context menu, after sending a request twice',
+            run: async () => {
+                await exec('hurl.sendRequest', uri('api.hurl'), 2);
+                const run = await newRun(() => exec('hurl.sendRequest', uri('api.hurl'), 2));
+                await exec('hurl.responses.compare', { type: 'entry', file: f('api.hurl'), entry: run.files[0].entries[0], run });
+                await eventually('a diff tab', () => tabs().find((t) => t.input instanceof vscode.TabInputTextDiff));
+            }
+        }],
+        ['hurl.responses.clearSession', {
+            how: 'Responses view title menu',
+            run: async () => {
+                await exec('hurl.responses.clearSession');
+            }
+        }],
+        ['hurl.responses.clearCache', {
+            how: 'Responses view title menu, confirms',
+            run: async () => {
+                assert.ok(fs.existsSync(f('.hurl/cache')), 'runs wrote a cache');
+                prompts.answer('Delete');
+                await exec('hurl.responses.clearCache');
+                const left = fs.readdirSync(f('.hurl/cache'), { recursive: true }).map(String).filter((n) => n.endsWith('.hurl.json'));
+                assert.deepStrictEqual(left, []);
+            }
+        }],
+
+        // Views of a file
+        ['hurl.showPipeline', {
+            how: 'palette, api.hurl open',
+            run: async () => {
+                await open('api.hurl');
+                await exec('hurl.showPipeline');
+                await eventually('the pipeline tab', () => webview('hurl.pipeline'));
+            }
+        }],
+        ['hurl.copyPipelineMermaid', {
+            how: 'palette, api.hurl open',
+            run: async () => {
+                await open('api.hurl');
+                await exec('hurl.copyPipelineMermaid');
+                assert.match(await clip(), /^```mermaid\n/);
+            }
+        }],
+        ['hurl.openAsNotebook', {
+            how: 'palette, api.hurl open',
+            run: async () => {
+                await open('api.hurl');
+                await exec('hurl.openAsNotebook');
+                const nb = await eventually('the notebook', () => vscode.window.activeNotebookEditor?.notebook);
+                assert.strictEqual(nb.notebookType, 'hurl-notebook');
+                assert.strictEqual(nb.cellCount, 2);
+                await exec('workbench.action.closeActiveEditor');
+            }
+        }],
+        ['hurl.formatFile', {
+            how: 'palette, messy.hurl open',
+            run: async () => {
+                await open('messy.hurl');
+                await eventuallyAsync('the file to be formatted', async () => {
+                    await exec('hurl.formatFile');
+                    return (await docText('messy.hurl')) === 'GET {{host}}/hello\nHTTP 200\n' ? true : undefined;
+                });
+                await vscode.window.activeTextEditor!.document.save();
+            }
+        }],
+        ['hurl.restartLsp', {
+            how: 'palette: formatting works again afterwards',
+            run: async () => {
+                await exec('hurl.restartLsp');
+                const ed = await open('messy.hurl');
+                await ed.edit((e) => e.replace(new vscode.Range(0, 0, ed.document.lineCount, 0), 'GET   {{host}}/hello\nHTTP   200\n'));
+                await eventuallyAsync('the restarted server to format', async () => {
+                    await exec('hurl.formatFile');
+                    return ed.document.getText() === 'GET {{host}}/hello\nHTTP 200\n' ? true : undefined;
+                });
+                await ed.document.save();
+            }
+        }],
+
+        // Project and sidebar
+        ['hurl.refreshRequests', { how: 'Requests view title', run: async () => { await exec('hurl.refreshRequests'); } }],
+        ['hurl.showLog', { how: 'palette', run: async () => { await exec('hurl.showLog'); } }],
+        ['hurl.gettingStarted', { how: 'palette', run: async () => { await exec('hurl.gettingStarted'); } }],
+        ['hurl.newRequest', {
+            how: 'palette, names it "created"',
+            run: async () => {
+                prompts.answer('created');
+                await exec('hurl.newRequest');
+                assert.ok(fs.existsSync(f('created.hurl')));
+                assert.strictEqual(vscode.window.activeTextEditor?.document.uri.fsPath, f('created.hurl'));
+            }
+        }],
+        ['hurl.selectProfile', {
+            how: 'status bar or palette, picks "dev"',
+            run: async () => {
+                await open('api.hurl');
+                prompts.answer('dev');
+                await exec('hurl.selectProfile');
+                assert.strictEqual(api.profileFor(f('api.hurl')), 'dev');
+            }
+        }],
+        ['hurl.setSecret', {
+            how: 'palette, a new secret "token"',
+            run: async () => {
+                await open('api.hurl');
+                prompts.answer('token', 's3cret');
+                await exec('hurl.setSecret');
+                assert.deepStrictEqual(await api.secretNames(f('api.hurl')), ['token']);
+            }
+        }],
+        ['hurl.removeSecret', {
+            how: 'palette, picks "token"',
+            run: async () => {
+                await open('api.hurl');
+                prompts.answer(['token']);
+                await exec('hurl.removeSecret');
+                assert.deepStrictEqual(await api.secretNames(f('api.hurl')), []);
+            }
+        }],
+        ['hurl.addHook', {
+            how: 'palette, cursor in attach.hurl: a new after hook',
+            run: async () => {
+                await open('attach.hurl', 1);
+                prompts.answer('After the response', 'New script');
+                await exec('hurl.addHook');
+                assert.ok(fs.existsSync(f('.hurl/scripts/hello.after.js')));
+                const doc = await vscode.workspace.openTextDocument(uri('attach.hurl'));
+                assert.match(doc.getText(), /^# @after hello\.after\.js\n/);
+                await doc.save();
+            }
+        }],
+        ['hurl.var.add', {
+            how: 'palette: picks .env, adds added=one',
+            run: async () => {
+                prompts.answer('.env', 'added', 'one');
+                await exec('hurl.var.add');
+                assert.match(read('.hurl/.env'), /^added=one$/m);
+            }
+        }],
+        ['hurl.var.edit', {
+            how: 'Variables view, click "added"',
+            run: async () => {
+                prompts.answer('two');
+                await exec('hurl.var.edit', { type: 'var', layer: envLayer(), name: 'added', value: 'one' });
+                assert.match(read('.hurl/.env'), /^added=two$/m);
+            }
+        }],
+        ['hurl.var.rename', {
+            how: 'Variables view context menu',
+            run: async () => {
+                prompts.answer('renamed');
+                await exec('hurl.var.rename', { type: 'var', layer: envLayer(), name: 'added', value: 'two' });
+                assert.match(read('.hurl/.env'), /^renamed=two$/m);
+                assert.doesNotMatch(read('.hurl/.env'), /^added=/m);
+            }
+        }],
+        ['hurl.var.copyReference', {
+            how: 'Variables view context menu',
+            run: async () => {
+                await exec('hurl.var.copyReference', { type: 'var', layer: envLayer(), name: 'renamed', value: 'two' });
+                assert.strictEqual(await clip(), '{{renamed}}');
+            }
+        }],
+        ['hurl.var.openFile', {
+            how: 'Variables view context menu',
+            run: async () => {
+                await exec('hurl.var.openFile', { type: 'var', layer: envLayer(), name: 'renamed', value: 'two' });
+                assert.strictEqual(vscode.window.activeTextEditor?.document.uri.fsPath, f('.hurl/.env'));
+            }
+        }],
+        ['hurl.var.delete', {
+            how: 'Variables view context menu, confirms',
+            run: async () => {
+                prompts.answer('Delete');
+                await exec('hurl.var.delete', { type: 'var', layer: envLayer(), name: 'renamed', value: 'two' });
+                assert.doesNotMatch(read('.hurl/.env'), /^renamed=/m);
+                assert.match(read('.hurl/.env'), /^host=/m);
+            }
+        }],
+        ['hurl.var.clearCache', {
+            how: 'Variables view, captured values context menu',
+            run: async () => {
+                fs.writeFileSync(f('.hurl/.env.cache'), 'id=42\n');
+                await exec('hurl.var.clearCache', { type: 'layer', layer: { kind: 'cache', root: ws() } });
+                assert.ok(!fs.existsSync(f('.hurl/.env.cache')));
+            }
+        }],
+        ['hurl.vars.refresh', { how: 'Variables view title', run: async () => { await exec('hurl.vars.refresh'); } }],
+        ['hurl.profile.add', {
+            how: 'palette, names it "qa"',
+            run: async () => {
+                prompts.answer('qa');
+                await exec('hurl.profile.add');
+                assert.ok('qa' in JSON.parse(read('.hurl/settings.json')).profiles);
+            }
+        }],
+        ['hurl.profile.rename', {
+            how: 'Variables view context menu, "qa" to "staging"',
+            run: async () => {
+                prompts.answer('staging');
+                await exec('hurl.profile.rename', { type: 'profile', root: ws(), name: 'qa' });
+                const profiles = JSON.parse(read('.hurl/settings.json')).profiles;
+                assert.deepStrictEqual(Object.keys(profiles).sort(), ['dev', 'staging']);
+            }
+        }],
+        ['hurl.profile.use', {
+            how: 'Variables view context menu on "staging"',
+            run: async () => {
+                await exec('hurl.profile.use', { type: 'profile', root: ws(), name: 'staging' });
+                assert.strictEqual(api.profileFor(f('api.hurl')), 'staging');
+            }
+        }],
+        ['hurl.profile.delete', {
+            how: 'Variables view context menu on the active profile, confirms',
+            run: async () => {
+                prompts.answer('Delete');
+                await exec('hurl.profile.delete', { type: 'profile', root: ws(), name: 'staging' });
+                assert.deepStrictEqual(Object.keys(JSON.parse(read('.hurl/settings.json')).profiles), ['dev']);
+                assert.strictEqual(api.profileFor(f('api.hurl')), undefined);
+            }
+        }],
+        ['hurl.script.new', {
+            how: 'palette: an after hook "check.js"',
+            run: async () => {
+                prompts.answer('after', 'check.js');
+                await exec('hurl.script.new');
+                assert.match(read('.hurl/scripts/check.js'), /export function after/);
+            }
+        }],
+        ['hurl.script.attach', {
+            how: 'Scripts view context menu: attach check.js to messy.hurl',
+            run: async () => {
+                prompts.answer('messy.hurl:1');
+                await exec('hurl.script.attach', { type: 'script', root: ws(), file: f('.hurl/scripts/check.js') });
+                assert.match(read('messy.hurl'), /^# @after check\.js\nGET /);
+            }
+        }],
+        ['hurl.script.delete', {
+            how: 'Scripts view context menu, confirms',
+            run: async () => {
+                prompts.answer('Delete');
+                await exec('hurl.script.delete', { type: 'script', root: ws(), file: f('.hurl/scripts/check.js') });
+                assert.ok(!fs.existsSync(f('.hurl/scripts/check.js')));
+            }
+        }],
+        ['hurl.addCi', {
+            how: 'palette: GitHub Actions',
+            run: async () => {
+                prompts.answer('GitHub Actions');
+                await exec('hurl.addCi');
+                const workflow = read(`.github/workflows/api-tests-${path.basename(ws())}.yml`);
+                assert.match(workflow, /hurl-tools/);
+                assert.ok(JSON.parse(read('.hurl/settings.json')).files.patterns.length > 0);
+            }
+        }],
+        // Last: it adds a second project to the workspace.
+        ['hurl.initProject', {
+            how: 'Explorer context menu on an empty folder',
+            run: async () => {
+                fs.mkdirSync(f('newproj'));
+                prompts.answer('This folder', 'http://127.0.0.1:1');
+                await exec('hurl.initProject', uri('newproj'));
+                assert.ok(fs.existsSync(f('newproj/.hurl/settings.json')));
+                assert.match(read('newproj/.hurl/.env'), /127\.0\.0\.1:1/);
+            }
+        }]
+    ];
+
+    before(async () => {
+        server = http.createServer((req, res) => {
+            if (req.url === '/json') {
+                res.setHeader('content-type', 'application/json');
+                res.end(JSON.stringify({ id: 42, name: 'Ada' }));
+            } else {
+                res.end('hi');
+            }
+        });
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        fs.writeFileSync(f('.hurl/.env'), `host=http://127.0.0.1:${(server.address() as { port: number }).port}\n`);
+        api = (await vscode.extensions.getExtension('schroeder247.hurl')!.activate()) as HurlExtensionApi;
+        prompts.install();
+    });
+
+    after(() => {
+        prompts.uninstall();
+        server.close();
+    });
+
+    it('has a case for every command, and every hurl.* command it registers is in package.json', async () => {
+        const contributed = pkg.contributes.commands.map((c) => c.command).sort();
+        assert.deepStrictEqual(cases.map(([id]) => id).sort(), contributed);
+        // VS Code adds focus and visibility commands for each view; those are not ours.
+        const generated = /\.(focus|resetViewLocation|toggleVisibility|removeView)$/;
+        const registered = (await vscode.commands.getCommands(true))
+            .filter((id) => id.startsWith('hurl.') && !generated.test(id));
+        assert.deepStrictEqual(registered.filter((id) => !contributed.includes(id)), [], 'registered but not in package.json');
+        assert.deepStrictEqual(contributed.filter((id) => !registered.includes(id)), [], 'in package.json but not registered');
+    });
+
+    for (const [id, c] of cases) {
+        it(`${id} (${c.how})`, async () => {
+            let result: { shown: Shown[]; unused: number };
+            try {
+                await c.run();
+            } finally {
+                result = prompts.drain();
+            }
+            const { shown, unused } = result;
+            assert.strictEqual(unused, 0, `${id} never asked ${unused} expected question(s); it showed ${JSON.stringify(shown)}`);
+            const bad = shown.filter((s) => (s.kind === 'error' || (s.kind === 'warning' && !s.modal)) && !c.allowMessages?.test(s.text));
+            assert.deepStrictEqual(bad, [], `${id} showed unexpected messages`);
+        });
+    }
+});
