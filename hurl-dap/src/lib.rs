@@ -33,11 +33,13 @@
 //! - Fast path HTTP method detection via first-byte check
 
 use anyhow::{Context, Result};
+use hurl_runner::hooks::{self, EntryHooks, EntryRunner, ScriptedRun, ScriptsConfig};
 use jsonpath_rust::JsonPathQuery;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use smallvec::SmallVec;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -222,6 +224,17 @@ impl Event {
         )
     }
 
+    /// Creates an "output" event for the Debug Console.
+    fn output(category: &'static str, text: String) -> Self {
+        Self::new(
+            "output",
+            Some(serde_json::json!({
+                "category": category,
+                "output": text
+            })),
+        )
+    }
+
     /// Creates a "terminated" event.
     fn terminated() -> Self {
         Self::new("terminated", None)
@@ -264,6 +277,16 @@ struct HurlDebugSession {
     env_files: SmallVec<[PathBuf; 4]>,
     /// Inline variables from settings.json, profile, and launch config.
     inline_variables: HashMap<String, String>,
+    /// Project root (holds `.hurl/`).
+    root: PathBuf,
+    profile: Option<String>,
+    /// Hooks from settings.json `scripts`.
+    scripts: ScriptsConfig,
+    /// Requests and their hooks, when the file parses.
+    entry_hooks: Option<Vec<EntryHooks>>,
+    /// Runs requests one at a time, carrying captures, cookies and hook variables.
+    runner: Option<EntryRunner>,
+    report_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -291,6 +314,12 @@ impl HurlDebugSession {
             var_ref_paths: HashMap::new(),
             env_files: SmallVec::new(),
             inline_variables: HashMap::new(),
+            root: PathBuf::new(),
+            profile: None,
+            scripts: ScriptsConfig::default(),
+            entry_hooks: None,
+            runner: None,
+            report_dir: None,
         }
     }
 
@@ -363,6 +392,10 @@ impl HurlDebugSession {
         };
 
         eprintln!("Workspace root for variables: {}", root.display());
+        self.root = root.clone();
+        self.profile = profile.map(str::to_string);
+        self.scripts = ScriptsConfig::default();
+        self.runner = None;
 
         self.env_files.clear();
         self.inline_variables.clear();
@@ -391,6 +424,12 @@ impl HurlDebugSession {
             eprintln!("Loading settings from: {}", config_path.display());
             if let Ok(content) = fs::read_to_string(&config_path) {
                 if let Ok(settings) = serde_json::from_str::<Value>(&content) {
+                    if let Some(scripts) = settings.get("scripts") {
+                        match serde_json::from_value::<ScriptsConfig>(scripts.clone()) {
+                            Ok(cfg) => self.scripts = cfg,
+                            Err(e) => eprintln!("Warning: invalid scripts settings: {e}"),
+                        }
+                    }
                     // Extract variables.files
                     if let Some(files) = settings
                         .get("variables")
@@ -483,174 +522,158 @@ impl HurlDebugSession {
             self.env_files.len(),
             self.inline_variables.len()
         );
+
+        // Requests from Hurl's own parser, with their hooks. A file that does not parse
+        // keeps the line scan from parse_file, and Hurl reports the error when it runs.
+        self.entry_hooks = hooks::entry_hooks(&self.content, &self.scripts);
+        if let Some(ref entries) = self.entry_hooks {
+            self.entries = entries.iter().map(|e| e.line.saturating_sub(1)).collect();
+        }
     }
 
-    /// Executes the entry at the given index using hurl.
-    ///
-    /// Runs hurl once with `--report-json <tmpdir>`:
-    /// - Response body goes to stdout (captured)
-    /// - JSON report with metadata and captures goes to temp directory
-    ///
-    /// This ensures each HTTP request is executed exactly once, avoiding
-    /// issues with side effects from mutation requests (POST, PUT, DELETE).
-    fn execute_entry(&mut self, entry_index: usize) -> Result<()> {
-        if entry_index >= self.entries.len() {
-            return Ok(());
+    /// Builds the request runner on first use.
+    fn runner(&mut self) -> Result<&mut EntryRunner> {
+        if self.runner.is_none() {
+            let file = self.file_path.clone().context("No file loaded")?;
+            let entries = match self.entry_hooks.clone() {
+                Some(e) => e,
+                None => anyhow::bail!("{} does not parse; run it to see the error", file.display()),
+            };
+            let report_dir = std::env::temp_dir().join(format!(
+                "hurl-dap-{}-{}",
+                std::process::id(),
+                next_event_seq()
+            ));
+            fs::create_dir_all(&report_dir).context("Failed to create report directory")?;
+
+            let mut base_args = Vec::new();
+            for env_file in &self.env_files {
+                base_args.push("--variables-file".to_string());
+                base_args.push(env_file.display().to_string());
+            }
+            for (name, value) in &self.inline_variables {
+                base_args.push("--variable".to_string());
+                base_args.push(format!("{name}={value}"));
+            }
+
+            let mut vars = hooks::read_dotenv_files(&self.env_files);
+            vars.extend(
+                self.inline_variables
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Value::String(v.clone()))),
+            );
+            let secrets: BTreeMap<String, String> = std::env::vars()
+                .filter_map(|(k, v)| k.strip_prefix("HURL_SECRET_").map(|n| (n.to_string(), v)))
+                .collect();
+
+            let mut host = hurl_script::ScriptHost::new(self.root.join(".hurl/scripts"));
+            if let Some(ms) = self.scripts.timeout_ms {
+                host = host.with_timeout(std::time::Duration::from_millis(ms));
+            }
+            let run = ScriptedRun {
+                base_args,
+                report_dir: report_dir.clone(),
+                host,
+                vars,
+                secrets,
+                profile: self.profile.clone(),
+                from_entry: None,
+                to_entry: None,
+                quiet: true,
+                isolated: true,
+            };
+            self.report_dir = Some(report_dir);
+            self.runner = Some(EntryRunner::new(run, &file, entries));
         }
+        Ok(self.runner.as_mut().expect("runner was just built"))
+    }
 
-        let file_path = self
-            .file_path
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("No file loaded"))?;
-        let entry_num = entry_index + 1;
+    /// Removes the session's report directory.
+    fn cleanup(&mut self) {
+        self.runner = None;
+        if let Some(dir) = self.report_dir.take() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
 
-        eprintln!("Executing entry {} of {}", entry_num, self.entries.len());
-
-        // Reset variable references for new response
+    /// Runs the request at `entry_index` (0-based) with its hooks. Captures, cookies and
+    /// variables that hooks set carry over to later requests, as in a normal run. Returns
+    /// whether the file should stop (a runtime error), and pushes Debug Console output.
+    fn execute_entry(&mut self, entry_index: usize, events: &mut SmallVec<[Event; 4]>) -> bool {
+        if entry_index >= self.entries.len() {
+            return false;
+        }
+        eprintln!(
+            "Executing entry {} of {}",
+            entry_index + 1,
+            self.entries.len()
+        );
         self.reset_var_refs();
 
-        // Create temp directory for report
-        let report_dir = std::env::temp_dir().join(format!("hurl-dap-{}", std::process::id()));
-        fs::create_dir_all(&report_dir).context("Failed to create report directory")?;
+        let outcome = match self
+            .runner()
+            .and_then(|r| r.run_entry(entry_index as u32 + 1, false))
+        {
+            Ok(o) => o,
+            Err(e) => {
+                events.push(Event::output("stderr", format!("{e:#}\n")));
+                return true;
+            }
+        };
 
-        // Single run: body to stdout, JSON report to temp dir
-        // The embedded Hurl CLI runs in a child process of this same binary, because
-        // our stdout carries the debug protocol.
-        let mut cmd =
-            hurl_embedded::self_command().context("Failed to locate the hurl-dap executable")?;
-        cmd.arg("--from-entry")
-            .arg(entry_num.to_string())
-            .arg("--to-entry")
-            .arg(entry_num.to_string())
-            .arg("--report-json")
-            .arg(&report_dir);
-
-        // Add variable files (--variables-file for each .env file)
-        for env_file in &self.env_files {
-            cmd.arg("--variables-file").arg(env_file);
+        for (script, level, message) in &outcome.logs {
+            let category = if level == "error" || level == "warn" {
+                "stderr"
+            } else {
+                "console"
+            };
+            events.push(Event::output(category, format!("[{script}] {message}\n")));
         }
-
-        // Add inline variables (--variable name=value)
-        for (name, value) in &self.inline_variables {
-            cmd.arg("--variable").arg(format!("{}={}", name, value));
-        }
-
-        cmd.arg(&file_path);
-
-        let output = cmd.output().context("Failed to execute hurl")?;
-
-        // Body is in stdout
-        let body = String::from_utf8_lossy(&output.stdout).to_string();
-        eprintln!(
-            "Response body ({} bytes): {}",
-            body.len(),
-            &body[..body.len().min(200)]
-        );
-
-        // Try to parse body as JSON for tree expansion
-        let body_json = serde_json::from_str::<Value>(&body).ok();
-
-        // Read JSON report for metadata and captures
-        let mut status: u16 = 0;
-        let mut headers: Vec<(String, String)> = Vec::new();
-
-        // Find the report JSON file (named after the hurl file)
-        if let Ok(entries) = fs::read_dir(&report_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().map(|e| e == "json").unwrap_or(false)
-                    && !path.to_string_lossy().contains("_response")
-                {
-                    if let Ok(report_content) = fs::read_to_string(&path) {
-                        eprintln!(
-                            "Report: {}",
-                            &report_content[..report_content.len().min(500)]
-                        );
-
-                        // Report is an array of file results
-                        if let Ok(Value::Array(files)) =
-                            serde_json::from_str::<Value>(&report_content)
-                        {
-                            if let Some(file_result) = files.first() {
-                                if let Some(entries) =
-                                    file_result.get("entries").and_then(|e| e.as_array())
-                                {
-                                    if let Some(entry) = entries.first() {
-                                        // Extract response info from calls[0].response
-                                        if let Some(calls) =
-                                            entry.get("calls").and_then(|c| c.as_array())
-                                        {
-                                            if let Some(call) = calls.first() {
-                                                if let Some(response) = call.get("response") {
-                                                    status = response
-                                                        .get("status")
-                                                        .and_then(|s| s.as_u64())
-                                                        .unwrap_or(0)
-                                                        as u16;
-
-                                                    if let Some(hdrs) = response
-                                                        .get("headers")
-                                                        .and_then(|h| h.as_array())
-                                                    {
-                                                        for hdr in hdrs {
-                                                            if let (Some(name), Some(value)) = (
-                                                                hdr.get("name")
-                                                                    .and_then(|n| n.as_str()),
-                                                                hdr.get("value")
-                                                                    .and_then(|v| v.as_str()),
-                                                            ) {
-                                                                headers.push((
-                                                                    name.to_string(),
-                                                                    value.to_string(),
-                                                                ));
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // Extract captures
-                                        if let Some(captures) =
-                                            entry.get("captures").and_then(|c| c.as_array())
-                                        {
-                                            for capture in captures {
-                                                if let (Some(name), Some(value)) = (
-                                                    capture.get("name").and_then(|n| n.as_str()),
-                                                    capture.get("value"),
-                                                ) {
-                                                    let val_str = match value {
-                                                        Value::String(s) => s.clone(),
-                                                        other => other.to_string(),
-                                                    };
-                                                    self.variables
-                                                        .insert(name.to_string(), val_str);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    break;
+        if let Some(entry) = &outcome.report_entry {
+            for a in entry["asserts"].as_array().into_iter().flatten() {
+                if a["success"] == Value::Bool(false) {
+                    let line = a["line"].as_u64().unwrap_or(0);
+                    let message = a["message"].as_str().unwrap_or("assert failed");
+                    events.push(Event::output("stderr", format!("line {line}: {message}\n")));
                 }
             }
         }
-
-        // Cleanup temp directory
-        if let Err(e) = fs::remove_dir_all(&report_dir) {
-            eprintln!("Warning: failed to clean up report dir: {}", e);
+        if outcome.stops_file() {
+            events.push(Event::output(
+                "stderr",
+                format!(
+                    "Request {} failed (exit code {}); see the Hurl output above.\n",
+                    entry_index + 1,
+                    outcome.exit_code
+                ),
+            ));
         }
 
-        self.last_response = Some(ResponseInfo {
-            status,
-            headers,
-            body,
-            body_json,
-        });
+        if let Some(runner) = &self.runner {
+            self.variables = runner
+                .dynamic_variables()
+                .iter()
+                .map(|(k, v)| {
+                    let text = match v {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    (k.clone(), text)
+                })
+                .collect();
+        }
 
-        Ok(())
+        let stop = outcome.stops_file();
+        self.last_response = outcome.response.map(|r| {
+            let body = r.body.unwrap_or_default();
+            ResponseInfo {
+                status: r.status,
+                headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+                body_json: serde_json::from_str::<Value>(&body).ok(),
+                body,
+            }
+        });
+        stop
     }
 
     /// Checks if a breakpoint is set at the given entry index.
@@ -685,6 +708,12 @@ impl HurlDebugSession {
         } else {
             "End of file".to_string()
         }
+    }
+}
+
+impl Drop for HurlDebugSession {
+    fn drop(&mut self) {
+        self.cleanup();
     }
 }
 
@@ -739,6 +768,7 @@ impl HurlDebugAdapter {
             "stepOut" => self.handle_continue(&request, &mut events),
             "pause" => self.handle_pause(&request, &mut events),
             "disconnect" => self.handle_disconnect(&request, &mut events),
+            "terminate" => self.handle_terminate(&request, &mut events),
             _ => Response::error(request.seq, format!("Unknown command: {}", request.command)),
         };
 
@@ -981,7 +1011,7 @@ impl HurlDebugAdapter {
                     if !resp.body.is_empty() {
                         // Not JSON, show as raw string
                         let preview = if resp.body.len() > 200 {
-                            format!("{}... ({} bytes)", &resp.body[..200], resp.body.len())
+                            format!("{}... ({} bytes)", prefix(&resp.body, 200), resp.body.len())
                         } else {
                             resp.body.clone()
                         };
@@ -1192,10 +1222,11 @@ impl HurlDebugAdapter {
             }
 
             let entry_idx = self.session.current_entry;
-            if let Err(e) = self.session.execute_entry(entry_idx) {
-                eprintln!("Entry execution error: {}", e);
-            }
+            let stop = self.session.execute_entry(entry_idx, events);
             self.session.current_entry += 1;
+            if stop {
+                self.session.current_entry = self.session.entries.len();
+            }
 
             if self.session.current_entry < self.session.entries.len()
                 && self.session.has_breakpoint_at(self.session.current_entry)
@@ -1220,15 +1251,15 @@ impl HurlDebugAdapter {
             events.push(Event::terminated());
         } else {
             let entry_idx = self.session.current_entry;
-            if let Err(e) = self.session.execute_entry(entry_idx) {
-                eprintln!("Entry execution error: {}", e);
-            }
-            self.session.current_entry += 1;
-
-            if self.session.current_entry >= self.session.entries.len() {
+            if self.session.execute_entry(entry_idx, events) {
+                // A runtime error ends the file, as in a normal run.
+                self.session.current_entry = self.session.entries.len();
                 self.session.terminated = true;
                 events.push(Event::terminated());
             } else {
+                // After the last request, stop at the end of the file so its response
+                // can be inspected; the next step ends the session.
+                self.session.current_entry += 1;
                 events.push(Event::stopped("step", 1));
             }
         }
@@ -1242,6 +1273,19 @@ impl HurlDebugAdapter {
         Response::success(request.seq, None)
     }
 
+    /// Handles the terminate request: end the session (the adapter advertises
+    /// supportsTerminateRequest).
+    fn handle_terminate(
+        &mut self,
+        request: &Request,
+        events: &mut SmallVec<[Event; 4]>,
+    ) -> Response {
+        self.session.terminated = true;
+        self.session.cleanup();
+        events.push(Event::terminated());
+        Response::success(request.seq, None)
+    }
+
     /// Handles the disconnect request.
     fn handle_disconnect(
         &mut self,
@@ -1249,6 +1293,7 @@ impl HurlDebugAdapter {
         events: &mut SmallVec<[Event; 4]>,
     ) -> Response {
         self.session.terminated = true;
+        self.session.cleanup();
         events.push(Event::terminated());
         Response::success(request.seq, None)
     }
@@ -1258,6 +1303,18 @@ impl HurlDebugAdapter {
 // Helper Functions
 // ============================================================================
 
+/// The longest prefix of `s` of at most `max` bytes that ends on a character boundary.
+fn prefix(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Formats a JSON value for display in the debugger.
 fn format_json_value(value: &Value) -> String {
     match value {
@@ -1266,7 +1323,7 @@ fn format_json_value(value: &Value) -> String {
         Value::Number(n) => n.to_string(),
         Value::String(s) => {
             if s.len() > 200 {
-                format!("\"{}...\" ({} chars)", &s[..200], s.len())
+                format!("\"{}...\" ({} chars)", prefix(s, 200), s.len())
             } else {
                 format!("\"{}\"", s)
             }
@@ -1459,6 +1516,13 @@ mod tests {
     #[test]
     fn format_short_string() {
         assert_eq!(format_json_value(&json!("hello")), "\"hello\"");
+    }
+
+    #[test]
+    fn format_long_multibyte_string() {
+        let long = "é".repeat(150);
+        let out = format_json_value(&Value::String(long));
+        assert!(out.ends_with("(300 chars)"), "{out}");
     }
 
     #[test]

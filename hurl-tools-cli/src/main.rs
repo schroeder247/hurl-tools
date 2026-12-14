@@ -45,7 +45,15 @@ enum Command {
     /// List available profiles from settings.json
     Profiles,
     /// Start the Hurl language server on stdio
-    Lsp,
+    Lsp {
+        /// Accepted for editor clients (VS Code's language client passes it); stdio is the
+        /// only transport.
+        #[arg(long)]
+        stdio: bool,
+        /// Accepted for editor clients; not used.
+        #[arg(long = "clientProcessId", alias = "client-process-id")]
+        client_process_id: Option<String>,
+    },
     /// Start the Hurl debug adapter on stdio
     Dap,
     /// Run .hurl files with .hurl/settings.json, profiles and .env files (see `run --help`)
@@ -96,7 +104,7 @@ fn main() -> Result<()> {
             examples,
         } => init::init_project(&path, &base_url, examples),
         Command::Profiles => profiles::list_profiles(),
-        Command::Lsp => {
+        Command::Lsp { .. } => {
             hurl_lsp::main();
             Ok(())
         }
