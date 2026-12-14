@@ -152,7 +152,7 @@ impl ScriptHost {
     pub fn resolve_script(&self, name: &str) -> Result<PathBuf> {
         let root = self
             .scripts_dir
-            .canonicalize()
+            .canonical()
             .with_context(|| format!("scripts folder {} not found", self.scripts_dir.display()))?;
         let trimmed = name.trim().trim_start_matches("./");
         let candidates = [
@@ -162,7 +162,7 @@ impl ScriptHost {
                 .join(trimmed.strip_prefix("scripts/").unwrap_or(trimmed)),
         ];
         for c in candidates {
-            if let Ok(p) = c.canonicalize() {
+            if let Ok(p) = c.canonical() {
                 if p.starts_with(&root) && p.is_file() {
                     return Ok(p);
                 }
@@ -174,7 +174,7 @@ impl ScriptHost {
     /// Runs the `phase` function exported by `script` with `input`.
     pub fn run(&self, script: &Path, input: &HookInput) -> Result<HookOutput> {
         let script = self.resolve_script(&script.to_string_lossy())?;
-        let root = self.scripts_dir.canonicalize()?;
+        let root = self.scripts_dir.canonical()?;
         #[cfg(feature = "v8")]
         {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -283,6 +283,18 @@ fn display_name(root: &Path, script: &Path) -> String {
         .to_string()
 }
 
+/// `canonicalize` without Windows' `\\?\` verbatim prefix, which breaks `file:` URLs and
+/// prefix checks against paths that lack it.
+trait Canonical {
+    fn canonical(&self) -> std::io::Result<PathBuf>;
+}
+
+impl<P: AsRef<Path>> Canonical for P {
+    fn canonical(&self) -> std::io::Result<PathBuf> {
+        dunce::canonicalize(self)
+    }
+}
+
 /// Whether this build can run hooks (the `v8` feature). Builds for platforms without a
 /// prebuilt V8 leave it out; hooks then fail with a clear error.
 pub const ENGINE_AVAILABLE: bool = cfg!(feature = "v8");
@@ -367,5 +379,5 @@ fn normalize(path: &Path) -> PathBuf {
             other => out.push(other.as_os_str()),
         }
     }
-    out.canonicalize().unwrap_or(out)
+    out.canonical().unwrap_or(out)
 }
