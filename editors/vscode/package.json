@@ -190,6 +190,39 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Open the response viewer after **Run All Requests in File**, on the first failure or else the last response."
+        },
+        "hurl.testing.include": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/*.hurl"
+          ],
+          "markdownDescription": "Globs of the `.hurl` files that are requests and tests."
+        },
+        "hurl.testing.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Globs of `.hurl` files to leave out, for example `**/fixtures/**`. `files.exclude` and `search.exclude` also apply."
+        },
+        "hurl.testing.onlyInProjects": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "enumDescriptions": [
+            "Once the workspace has a Hurl project (a `.hurl/` folder), only files in projects; otherwise every `.hurl` file.",
+            "Only files in Hurl projects.",
+            "Every `.hurl` file the globs match."
+          ],
+          "default": "auto",
+          "markdownDescription": "Whether `.hurl` files outside Hurl projects (such as fixtures of the app's own tests) count as requests and tests."
         }
       }
     },
@@ -266,7 +299,7 @@
       },
       {
         "command": "hurl.runFolder",
-        "title": "Run All Hurl Files in Folder",
+        "title": "Run Folder...",
         "category": "Hurl",
         "icon": "$(run-all)"
       },
@@ -351,6 +384,130 @@
         "title": "Refresh Requests",
         "category": "Hurl",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "hurl.runWorkspace",
+        "title": "Run All Requests in Workspace",
+        "category": "Hurl",
+        "icon": "$(run-all)"
+      },
+      {
+        "command": "hurl.rerunLast",
+        "title": "Rerun Last Request",
+        "category": "Hurl",
+        "icon": "$(debug-rerun)"
+      },
+      {
+        "command": "hurl.var.add",
+        "title": "Add Variable...",
+        "category": "Hurl",
+        "icon": "$(add)"
+      },
+      {
+        "command": "hurl.var.edit",
+        "title": "Edit Value...",
+        "category": "Hurl",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "hurl.var.rename",
+        "title": "Rename Variable...",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.var.delete",
+        "title": "Delete Variable",
+        "category": "Hurl",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "hurl.var.copyReference",
+        "title": "Copy {{name}}",
+        "category": "Hurl",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "hurl.var.openFile",
+        "title": "Open File",
+        "category": "Hurl",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "hurl.var.clearCache",
+        "title": "Clear Captured Values",
+        "category": "Hurl",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "hurl.vars.refresh",
+        "title": "Refresh Variables",
+        "category": "Hurl",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "hurl.profile.add",
+        "title": "Add Profile...",
+        "category": "Hurl",
+        "icon": "$(add)"
+      },
+      {
+        "command": "hurl.profile.rename",
+        "title": "Rename Profile...",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.profile.delete",
+        "title": "Delete Profile",
+        "category": "Hurl",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "hurl.profile.use",
+        "title": "Use Profile",
+        "category": "Hurl",
+        "icon": "$(check)"
+      },
+      {
+        "command": "hurl.script.new",
+        "title": "New Script Hook...",
+        "category": "Hurl",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "hurl.script.attach",
+        "title": "Attach to Request...",
+        "category": "Hurl",
+        "icon": "$(link)"
+      },
+      {
+        "command": "hurl.script.delete",
+        "title": "Delete Script",
+        "category": "Hurl",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "hurl.responses.open",
+        "title": "Open Response",
+        "category": "Hurl",
+        "icon": "$(preview)"
+      },
+      {
+        "command": "hurl.responses.compare",
+        "title": "Compare with Previous Response",
+        "category": "Hurl",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "hurl.responses.clearSession",
+        "title": "Clear Session History",
+        "category": "Hurl",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "hurl.responses.clearCache",
+        "title": "Clear Response Cache",
+        "category": "Hurl",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -452,11 +609,95 @@
           "when": "hurl.workspaceHasHurl"
         },
         {
-          "command": "hurl.refreshRequests",
+          "command": "hurl.restartLsp",
           "when": "hurl.workspaceHasHurl"
         },
         {
-          "command": "hurl.restartLsp",
+          "command": "hurl.var.edit",
+          "when": "false"
+        },
+        {
+          "command": "hurl.var.rename",
+          "when": "false"
+        },
+        {
+          "command": "hurl.var.delete",
+          "when": "false"
+        },
+        {
+          "command": "hurl.var.copyReference",
+          "when": "false"
+        },
+        {
+          "command": "hurl.var.openFile",
+          "when": "false"
+        },
+        {
+          "command": "hurl.var.clearCache",
+          "when": "false"
+        },
+        {
+          "command": "hurl.vars.refresh",
+          "when": "false"
+        },
+        {
+          "command": "hurl.profile.rename",
+          "when": "false"
+        },
+        {
+          "command": "hurl.profile.delete",
+          "when": "false"
+        },
+        {
+          "command": "hurl.profile.use",
+          "when": "false"
+        },
+        {
+          "command": "hurl.script.attach",
+          "when": "false"
+        },
+        {
+          "command": "hurl.script.delete",
+          "when": "false"
+        },
+        {
+          "command": "hurl.responses.open",
+          "when": "false"
+        },
+        {
+          "command": "hurl.responses.compare",
+          "when": "false"
+        },
+        {
+          "command": "hurl.responses.clearSession",
+          "when": "false"
+        },
+        {
+          "command": "hurl.refreshRequests",
+          "when": "false"
+        },
+        {
+          "command": "hurl.runWorkspace",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.rerunLast",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.var.add",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.profile.add",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.script.new",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.responses.clearCache",
           "when": "hurl.workspaceHasHurl"
         }
       ],
@@ -546,16 +787,6 @@
       ],
       "explorer/context": [
         {
-          "command": "hurl.runFolder",
-          "when": "explorerResourceIsFolder && hurl.workspaceHasHurl",
-          "group": "hurl@1"
-        },
-        {
-          "command": "hurl.newRequest",
-          "when": "explorerResourceIsFolder && hurl.workspaceHasHurl",
-          "group": "hurl@2"
-        },
-        {
           "command": "hurl.openAsNotebook",
           "when": "resourceLangId == hurl",
           "group": "hurl@1"
@@ -566,9 +797,9 @@
           "group": "hurl@2"
         },
         {
-          "command": "hurl.initProject",
+          "submenu": "hurl.explorer",
           "when": "explorerResourceIsFolder",
-          "group": "hurl@3"
+          "group": "hurl@1"
         }
       ],
       "testing/item/context": [
@@ -635,6 +866,46 @@
           "command": "hurl.showLog",
           "when": "view == hurl.requests",
           "group": "2_log@1"
+        },
+        {
+          "command": "hurl.var.add",
+          "when": "view == hurl.variables",
+          "group": "navigation@1"
+        },
+        {
+          "command": "hurl.profile.add",
+          "when": "view == hurl.variables",
+          "group": "navigation@2"
+        },
+        {
+          "command": "hurl.vars.refresh",
+          "when": "view == hurl.variables",
+          "group": "navigation@3"
+        },
+        {
+          "command": "hurl.script.new",
+          "when": "view == hurl.scripts",
+          "group": "navigation@1"
+        },
+        {
+          "command": "hurl.responses.clearSession",
+          "when": "view == hurl.responses",
+          "group": "navigation@1"
+        },
+        {
+          "command": "hurl.responses.clearCache",
+          "when": "view == hurl.responses",
+          "group": "1_cache@1"
+        },
+        {
+          "command": "hurl.showLog",
+          "when": "view == hurl.responses",
+          "group": "navigation@2"
+        },
+        {
+          "command": "hurl.runWorkspace",
+          "when": "view == hurl.requests",
+          "group": "navigation@0"
         }
       ],
       "view/item/context": [
@@ -697,6 +968,127 @@
           "command": "hurl.runFolder",
           "when": "view == hurl.requests && viewItem == hurlProject",
           "group": "inline@1"
+        },
+        {
+          "command": "hurl.var.add",
+          "when": "view == hurl.variables && viewItem =~ /^hurlLayer\\.(settings|env|secrets)/",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.var.add",
+          "when": "view == hurl.variables && viewItem =~ /^hurlLayer\\.(settings|env|secrets)/",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "hurl.var.openFile",
+          "when": "view == hurl.variables && viewItem =~ /^hurlLayer\\.(settings|env|cache)/",
+          "group": "2_file@1"
+        },
+        {
+          "command": "hurl.var.clearCache",
+          "when": "view == hurl.variables && viewItem == hurlLayer.cache",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.var.edit",
+          "when": "view == hurl.variables && viewItem =~ /^hurlVar\\.(settings|env|secrets)/",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.var.edit",
+          "when": "view == hurl.variables && viewItem =~ /^hurlVar\\.(settings|env|secrets)/",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "hurl.var.rename",
+          "when": "view == hurl.variables && viewItem =~ /^hurlVar\\.(settings|env)/",
+          "group": "1_edit@2"
+        },
+        {
+          "command": "hurl.var.delete",
+          "when": "view == hurl.variables && viewItem =~ /^hurlVar\\./",
+          "group": "1_edit@3"
+        },
+        {
+          "command": "hurl.var.copyReference",
+          "when": "view == hurl.variables && viewItem =~ /^hurlVar\\./",
+          "group": "2_copy@1"
+        },
+        {
+          "command": "hurl.var.openFile",
+          "when": "view == hurl.variables && viewItem =~ /^hurlVar\\.(settings|env|cache)/",
+          "group": "3_file@1"
+        },
+        {
+          "command": "hurl.profile.add",
+          "when": "view == hurl.variables && viewItem == hurlProfiles",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.profile.use",
+          "when": "view == hurl.variables && viewItem == hurlProfile",
+          "group": "1_use@1"
+        },
+        {
+          "command": "hurl.profile.rename",
+          "when": "view == hurl.variables && viewItem == hurlProfile",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "hurl.profile.delete",
+          "when": "view == hurl.variables && viewItem == hurlProfile",
+          "group": "2_edit@2"
+        },
+        {
+          "command": "hurl.script.attach",
+          "when": "view == hurl.scripts && viewItem == hurlScript",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.script.attach",
+          "when": "view == hurl.scripts && viewItem == hurlScript",
+          "group": "1_use@1"
+        },
+        {
+          "command": "hurl.script.delete",
+          "when": "view == hurl.scripts && viewItem == hurlScript",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "hurl.script.new",
+          "when": "view == hurl.scripts && viewItem == hurlProject",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.responses.compare",
+          "when": "view == hurl.responses && viewItem =~ /^hurlResponse/",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.responses.compare",
+          "when": "view == hurl.responses && viewItem =~ /^hurlResponse/",
+          "group": "1_view@2"
+        },
+        {
+          "command": "hurl.responses.open",
+          "when": "view == hurl.responses && viewItem =~ /^hurlResponse/",
+          "group": "1_view@1"
+        }
+      ],
+      "hurl.explorer": [
+        {
+          "command": "hurl.runFolder",
+          "when": "hurl.workspaceHasHurl && resourcePath in hurl.foldersWithHurl",
+          "group": "1_run@1"
+        },
+        {
+          "command": "hurl.newRequest",
+          "when": "hurl.workspaceHasHurl",
+          "group": "2_new@1"
+        },
+        {
+          "command": "hurl.initProject",
+          "group": "2_new@2"
         }
       ]
     },
@@ -849,6 +1241,10 @@
       {
         "id": "hurl.editor",
         "label": "Hurl"
+      },
+      {
+        "id": "hurl.explorer",
+        "label": "Hurl"
       }
     ],
     "notebooks": [
@@ -959,6 +1355,14 @@
         "view": "workbench.view.testing",
         "contents": "Hurl requests and tests do not run in Restricted Mode, because a .hurl file can send local files to any server.\n[Trust this Folder](command:workbench.trust.manage)",
         "when": "!isWorkspaceTrusted"
+      },
+      {
+        "view": "hurl.variables",
+        "contents": "No Hurl project yet. A project keeps variables, profiles and secrets in a .hurl folder.\n[Create Hurl Project](command:hurl.initProject)"
+      },
+      {
+        "view": "hurl.scripts",
+        "contents": "Script hooks run JavaScript before a request or after its response, to sign requests, set variables or check responses.\n[New Script Hook](command:hurl.script.new)"
       }
     ],
     "viewsContainers": {
@@ -978,6 +1382,27 @@
           "icon": "icons/activitybar.svg",
           "contextualTitle": "Hurl",
           "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "id": "hurl.variables",
+          "name": "Variables & Profiles",
+          "icon": "icons/activitybar.svg",
+          "contextualTitle": "Hurl",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "id": "hurl.scripts",
+          "name": "Scripts",
+          "icon": "icons/activitybar.svg",
+          "contextualTitle": "Hurl",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "id": "hurl.responses",
+          "name": "Responses",
+          "icon": "icons/activitybar.svg",
+          "contextualTitle": "Hurl",
+          "when": "hurl.workspaceHasHurl"
         }
       ]
     }
@@ -993,6 +1418,7 @@
     "package": "npx @vscode/vsce package"
   },
   "dependencies": {
+    "jsonc-parser": "^3.3.1",
     "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {

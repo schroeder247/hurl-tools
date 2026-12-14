@@ -1,9 +1,9 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { findHurlFiles } from './discovery';
 import { HurlEntry, parseEntries } from './model';
 import { HurlEntryResult, projectRoot, ResultStore } from './run';
 
-const EXCLUDE = '**/{node_modules,.git,target,out,dist}/**';
 
 type RequestNode =
     | { kind: 'project'; root: string; files: string[] }
@@ -49,8 +49,7 @@ export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscod
 
     private async allFiles(): Promise<string[]> {
         if (!this.files) {
-            const found = await vscode.workspace.findFiles('**/*.hurl', EXCLUDE, 2000);
-            this.files = found.map((u) => u.fsPath).filter((f) => !path.basename(f).startsWith('.')).sort();
+            this.files = (await findHurlFiles()).map((u) => u.fsPath).sort();
         }
         return this.files;
     }
