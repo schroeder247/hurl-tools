@@ -1,5 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import * as fs from 'fs';
+import { assertRows } from './assertText';
 import { HurlEntryResult } from './run';
 
 /** What a response panel shows: one entry's result in one file. */
@@ -218,8 +220,14 @@ function assertsHtml(s: ResponseSource): string {
     if (s.result.asserts.length === 0) {
         return '<p class="muted">No asserts.</p>';
     }
-    return `<table>${s.result.asserts
-        .map((a) => `<tr class="${a.success ? 'ok' : 'ko'}"><th>${a.success ? '✓' : '✗'}</th><td><a href="#" data-line="${a.line}">line ${a.line}</a></td><td><pre>${esc(a.message ?? '')}</pre></td></tr>`)
+    let source = '';
+    try {
+        source = fs.readFileSync(s.file, 'utf8');
+    } catch {
+        // The file moved or is gone: show line numbers only.
+    }
+    return `<table>${assertRows(s.result.asserts, source)
+        .map((a) => `<tr class="${a.success ? 'ok' : 'ko'}"><th>${a.success ? '✓' : '✗'}</th><td><code>${esc(a.text)}</code>${a.message ? `<pre>${esc(a.message)}</pre>` : ''}</td><td class="r"><a href="#" data-line="${a.line}">line ${a.line}</a></td></tr>`)
         .join('')}</table>`;
 }
 

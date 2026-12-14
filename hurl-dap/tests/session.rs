@@ -379,6 +379,14 @@ fn runs_to_a_breakpoint_on_a_hooked_request_without_stopping_on_entry() {
         &mut events,
     );
     assert_eq!(r["body"]["breakpoints"][0]["verified"], true);
+    // VS Code also sends the hook script's breakpoints to this adapter. Line 1 of
+    // sign.js must not count as line 1 of flow.hurl, nor replace its breakpoints.
+    let r = c.request(
+        "setBreakpoints",
+        json!({"source": {"path": root.join(".hurl/scripts/sign.js")}, "breakpoints": [{"line": 1}]}),
+        &mut events,
+    );
+    assert_eq!(r["body"]["breakpoints"][0]["verified"], false);
     events.clear();
     c.request("configurationDone", json!({}), &mut events);
     // Request 1 ran without pausing on entry; the session pauses before request 2.

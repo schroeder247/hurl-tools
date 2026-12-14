@@ -93,10 +93,17 @@ describe('Every Hurl command', function () {
             }
         }],
         ['hurl.rerunLast', {
-            how: 'palette',
+            how: 'palette, after a line was added above the request',
             run: async () => {
-                const run = await newRun(() => exec('hurl.rerunLast'));
-                assert.deepStrictEqual(run.files[0].entries.map((e) => e.line), [2, 7]);
+                const ed = await open('api.hurl');
+                await ed.edit((e) => e.insert(new vscode.Position(0, 0), '# moved down\n'));
+                try {
+                    const run = await newRun(() => exec('hurl.rerunLast'));
+                    assert.deepStrictEqual(run.files[0].entries.map((e) => e.line), [3, 8]);
+                } finally {
+                    await ed.edit((e) => e.delete(new vscode.Range(0, 0, 1, 0)));
+                    await ed.document.save();
+                }
             }
         }],
         ['hurl.runFileWithProfile', {
@@ -205,6 +212,7 @@ describe('Every Hurl command', function () {
                 await open('api.hurl', 2);
                 await exec('hurl.copyAsCurl');
                 assert.match(await clip(), /^curl .*\/json/);
+                assert.doesNotMatch(await clip(), /--(max-redirs|connect-timeout|max-time) 0\b/, 'no zero-value flags');
             }
         }],
         ['hurl.testing.copyAsCurl', {
@@ -298,8 +306,15 @@ describe('Every Hurl command', function () {
             }
         }],
         ['hurl.restartLsp', {
-            how: 'palette: formatting works again afterwards',
+            how: 'palette, after a failed start: formatting works again afterwards',
+            allowMessages: /failed to start/,
             run: async () => {
+                // A wrong server path makes the start fail; fixing it and restarting must recover.
+                const cfg = vscode.workspace.getConfiguration('hurl.server');
+                await cfg.update('path', path.join(ws(), 'no-such-hurl-tools'), vscode.ConfigurationTarget.Workspace);
+                await exec('hurl.restartLsp');
+                assert.ok(prompts.shown.some((m) => m.kind === 'error' && /failed to start/.test(m.text)), 'the failed start is reported');
+                await cfg.update('path', undefined, vscode.ConfigurationTarget.Workspace);
                 await exec('hurl.restartLsp');
                 const ed = await open('messy.hurl');
                 await ed.edit((e) => e.replace(new vscode.Range(0, 0, ed.document.lineCount, 0), 'GET   {{host}}/hello\nHTTP   200\n'));
@@ -357,9 +372,9 @@ describe('Every Hurl command', function () {
                 await open('attach.hurl', 1);
                 prompts.answer('After the response', 'New script');
                 await exec('hurl.addHook');
-                assert.ok(fs.existsSync(f('.hurl/scripts/hello.after.js')));
+                assert.ok(fs.existsSync(f('.hurl/scripts/attach-1.after.js')));
                 const doc = await vscode.workspace.openTextDocument(uri('attach.hurl'));
-                assert.match(doc.getText(), /^# @after hello\.after\.js\n/);
+                assert.match(doc.getText(), /^# @after attach-1\.after\.js\n/);
                 await doc.save();
             }
         }],
@@ -454,9 +469,9 @@ describe('Every Hurl command', function () {
             }
         }],
         ['hurl.script.new', {
-            how: 'palette: an after hook "check.js"',
+            how: 'palette: an after hook named "check" (.js added)',
             run: async () => {
-                prompts.answer('after', 'check.js');
+                prompts.answer('after', 'check');
                 await exec('hurl.script.new');
                 assert.match(read('.hurl/scripts/check.js'), /export (async )?function after/);
             }
@@ -546,4 +561,33 @@ describe('Every Hurl command', function () {
             assert.deepStrictEqual(bad, [], `${id} showed unexpected messages`);
         });
     }
+
+    // Quick fixes, which are code actions rather than commands.
+    const actionsFor = async (rel: string, text: string, want: RegExp) => {
+        fs.writeFileSync(f(rel), text);
+        const doc = await vscode.workspace.openTextDocument(uri(rel));
+        await vscode.window.showTextDocument(doc);
+        const diags = await eventually(`diagnostics in ${rel}`, () => {
+            const d = vscode.languages.getDiagnostics(doc.uri).filter((x) => want.test(x.message));
+            return d.length ? d : undefined;
+        });
+        const actions = await vscode.commands.executeCommand<vscode.CodeAction[]>('vscode.executeCodeActionProvider', doc.uri, diags[0].range);
+        return actions.map((a) => a.title);
+    };
+
+    it('offers quick fixes for a misspelled variable', async () => {
+        const titles = await actionsFor('typo-var.hurl', 'GET {{hots}}/hello\nHTTP 200\n', /hots/);
+        assert.ok(titles.includes('Change to {{host}}'), JSON.stringify(titles));
+        assert.ok(titles.includes('Add hots to .hurl/.env'), JSON.stringify(titles));
+    });
+
+    it('offers a quick fix for a misspelled predicate', async () => {
+        const titles = await actionsFor('typo-pred.hurl', 'GET {{host}}/json\nHTTP 200\n[Asserts]\njsonpath "$.id" exist\n', /Invalid predicate/);
+        assert.ok(titles.includes('Change to exists'), JSON.stringify(titles));
+    });
+
+    it('offers "Add Hurl types" on a hand-written hook', async () => {
+        const titles = await actionsFor('.hurl/scripts/plain.js', 'export function before({ vars }) {\n    vars.set("a", "b");\n}\n', /Add Hurl types/);
+        assert.ok(titles.includes('Add Hurl types'), JSON.stringify(titles));
+    });
 });

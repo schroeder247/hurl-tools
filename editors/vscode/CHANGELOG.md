@@ -80,6 +80,24 @@ across minor versions. Release tags are `vscode-v<version>`.
 - Requests view nests by folder with file icons and per-file results; empty variable
   layers say how to add one; result decorations stay out of notebook cells.
 - Pipeline view: clearer counts and a diagram that fits the panel.
+- Debugging a file with a script hook no longer pauses at the first request or skips the
+  hooked request's breakpoint: a hook script's breakpoints stay with the JavaScript debugger.
+- **Restart Language Server** works after the server failed to start (for example a wrong
+  `hurl.server.path`).
+- Secret values a server echoes back are masked as `***` in the response viewer, the log,
+  the cache and `--json` output, not only in what Hurl prints.
+- The Asserts tab shows each assert as written (`jsonpath "$.id" == 42`, status and HTTP
+  version told apart) and, on failure, what Hurl found.
+- Quick fixes: a misspelled `{{variable}}` offers the likely name or to define it in `.env`,
+  settings.json or the keychain; a misspelled predicate offers the right one. A hook script
+  without Hurl types shows in Problems with an **Add Hurl types** fix.
+- New script names get `.js` added; Add Script Hook names the script after the request's
+  `# @name` or the file (`orders-2.after.js`), never a URL segment, and saves the file.
+- **Rerun Last Request** follows the request when lines are added above it.
+- Deleting a secret that settings.json requires offers to stop requiring it.
+- Copy as cURL and runs no longer pass `--connect-timeout 0 --max-redirs 0 --max-time 0`
+  when those limits are unset, so Hurl's defaults apply (a redirect-following request
+  could stop at the first redirect).
 - The Responses view's "Open Response" command no longer shares its id with the command
   VS Code adds to open that view.
 

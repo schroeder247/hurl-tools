@@ -38,15 +38,6 @@ use std::path::{Path, PathBuf};
 // Constants and Pre-computed Data
 // ============================================================================
 
-/// Default connect timeout in seconds.
-const DEFAULT_CONNECT_TIMEOUT: u64 = 300;
-
-/// Default maximum redirects.
-const DEFAULT_MAX_REDIRS: i32 = 50;
-
-/// Default maximum time in seconds.
-const DEFAULT_MAX_TIME: u64 = 300;
-
 /// Default retry interval in milliseconds.
 const DEFAULT_RETRY_INTERVAL: u64 = 1000;
 
@@ -194,8 +185,9 @@ struct HttpConfig {
     cert: Option<String>,
     #[serde(default)]
     compressed: bool,
-    #[serde(default = "default_connect_timeout", alias = "connect_timeout")]
-    connect_timeout: u64,
+    /// Unset: Hurl's default. Only set options reach Hurl (and its copied cURL command).
+    #[serde(alias = "connect_timeout")]
+    connect_timeout: Option<u64>,
     #[serde(alias = "connect_to")]
     connect_to: Option<String>,
     #[serde(default)]
@@ -217,10 +209,10 @@ struct HttpConfig {
     location_trusted: bool,
     #[serde(alias = "max_filesize")]
     max_filesize: Option<u64>,
-    #[serde(default = "default_max_redirs", alias = "max_redirs")]
-    max_redirs: i32,
-    #[serde(default = "default_max_time", alias = "max_time")]
-    max_time: u64,
+    #[serde(alias = "max_redirs")]
+    max_redirs: Option<i32>,
+    #[serde(alias = "max_time")]
+    max_time: Option<u64>,
     #[serde(default)]
     negotiate: bool,
     noproxy: Option<String>,
@@ -395,21 +387,6 @@ struct ProfileConfig {
 // ============================================================================
 // Default Value Functions
 // ============================================================================
-
-#[inline]
-fn default_connect_timeout() -> u64 {
-    DEFAULT_CONNECT_TIMEOUT
-}
-
-#[inline]
-fn default_max_redirs() -> i32 {
-    DEFAULT_MAX_REDIRS
-}
-
-#[inline]
-fn default_max_time() -> u64 {
-    DEFAULT_MAX_TIME
-}
 
 #[inline]
 fn default_error_format() -> String {
@@ -637,7 +614,9 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     if config.http.compressed {
         builder.flag("--compressed");
     }
-    builder.option_num("--connect-timeout", config.http.connect_timeout);
+    if let Some(v) = config.http.connect_timeout {
+        builder.option_num("--connect-timeout", v);
+    }
     if let Some(ref v) = config.http.connect_to {
         builder.option_str("--connect-to", v);
     }
@@ -677,8 +656,12 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     if let Some(v) = config.http.max_filesize {
         builder.option_num("--max-filesize", v);
     }
-    builder.option_num("--max-redirs", config.http.max_redirs);
-    builder.option_num("--max-time", config.http.max_time);
+    if let Some(v) = config.http.max_redirs {
+        builder.option_num("--max-redirs", v);
+    }
+    if let Some(v) = config.http.max_time {
+        builder.option_num("--max-time", v);
+    }
     if config.http.negotiate {
         builder.flag("--negotiate");
     }
@@ -1152,6 +1135,10 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
         run_with_hooks(&args, &config, &report_dir, &scripted)?
     };
 
+    // A server can echo a secret back (in a body or header). Hurl only redacts what it
+    // prints itself, so mask secret values in the report before the cache and `--json`.
+    redact_report(&report_dir, &secret_values(&config));
+
     // Parse and cache results
     let workspace_root = std::env::current_dir().unwrap_or_default();
     let cache_dir = workspace_root.join(".hurl/cache");
@@ -1251,6 +1238,82 @@ fn scripted_files(
         .collect()
 }
 
+/// Secret values by name: settings and `--secret`, then `HURL_SECRET_<name>`.
+fn secret_values(config: &HurlConfig) -> BTreeMap<String, String> {
+    let mut secrets: BTreeMap<String, String> = config
+        .variables
+        .secrets
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (k, v) in std::env::vars() {
+        if let Some(name) = k.strip_prefix("HURL_SECRET_") {
+            secrets.insert(name.to_string(), v);
+        }
+    }
+    secrets
+}
+
+/// Replaces secret values with `***` in Hurl's JSON report and the text response bodies
+/// it stored, except in captures (`.hurl/.env.cache` must keep values that work).
+fn redact_report(report_dir: &Path, secrets: &BTreeMap<String, String>) {
+    if secrets.values().all(|v| v.is_empty()) {
+        return;
+    }
+    let report = report_dir.join("report.json");
+    if let Ok(text) = fs::read_to_string(&report) {
+        if let Ok(mut doc) = serde_json::from_str::<Value>(&text) {
+            redact_except_captures(&mut doc, secrets);
+            let _ = fs::write(&report, doc.to_string());
+        }
+    }
+    for entry in walkdir_files(report_dir) {
+        if entry == report {
+            continue;
+        }
+        if let Ok(text) = fs::read_to_string(&entry) {
+            let redacted = hooks::redact_secrets(&text, secrets);
+            if redacted != text {
+                let _ = fs::write(&entry, redacted);
+            }
+        }
+    }
+}
+
+fn redact_except_captures(value: &mut Value, secrets: &BTreeMap<String, String>) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if k != "captures" {
+                    redact_except_captures(v, secrets);
+                }
+            }
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|v| redact_except_captures(v, secrets)),
+        Value::String(s) => *s = hooks::redact_secrets(s, secrets),
+        _ => {}
+    }
+}
+
+/// Every file under `dir`, recursively.
+fn walkdir_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 /// Runs every file, scripted ones request by request, plain ones through Hurl directly.
 /// Returns the first non-zero exit code.
 fn run_with_hooks(
@@ -1275,17 +1338,7 @@ fn run_with_hooks(
             .iter()
             .map(|(k, v)| (k.clone(), v.clone())),
     );
-    let mut secrets: std::collections::BTreeMap<String, String> = config
-        .variables
-        .secrets
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    for (k, v) in std::env::vars() {
-        if let Some(name) = k.strip_prefix("HURL_SECRET_") {
-            secrets.insert(name.to_string(), v);
-        }
-    }
+    let secrets = secret_values(config);
 
     let mut code = 0;
     for file in &args.files {
@@ -2310,10 +2363,10 @@ mod tests {
         assert!(args.contains(&"--color".to_string()));
         // Should contain the file at the end
         assert!(args.contains(&"test.hurl".to_string()));
-        // connect-timeout is always emitted (Rust Default gives 0)
-        assert!(args.contains(&"--connect-timeout".to_string()));
-        // max-redirs is always emitted
-        assert!(args.contains(&"--max-redirs".to_string()));
+        // Unset limits keep Hurl's defaults: no `--max-redirs 0` and friends.
+        for opt in ["--connect-timeout", "--max-redirs", "--max-time"] {
+            assert!(!args.contains(&opt.to_string()), "{opt} in {args:?}");
+        }
     }
 
     #[test]
@@ -2605,5 +2658,43 @@ mod json_results_tests {
         let doc = json_results(dir.path(), 2).unwrap();
         assert_eq!(doc["files"], serde_json::json!([]));
         assert_eq!(doc["exitCode"], 2);
+    }
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::*;
+
+    #[test]
+    fn masks_echoed_secrets_but_keeps_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = serde_json::json!([{ "entries": [{
+            "captures": [{ "name": "token", "value": "s3cret" }],
+            "calls": [{ "response": {
+                "headers": [{ "name": "X-Echo", "value": "key s3cret" }],
+                "body": "store/1.txt"
+            }}]
+        }]}]);
+        fs::write(dir.path().join("report.json"), report.to_string()).unwrap();
+        fs::create_dir_all(dir.path().join("store")).unwrap();
+        fs::write(dir.path().join("store/1.txt"), "{\"key\":\"s3cret\"}").unwrap();
+        let mut secrets = BTreeMap::new();
+        secrets.insert("API_KEY".to_string(), "s3cret".to_string());
+
+        redact_report(dir.path(), &secrets);
+
+        let doc: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("report.json")).unwrap())
+                .unwrap();
+        let entry = &doc[0]["entries"][0];
+        assert_eq!(
+            entry["calls"][0]["response"]["headers"][0]["value"],
+            "key ***"
+        );
+        assert_eq!(entry["captures"][0]["value"], "s3cret");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("store/1.txt")).unwrap(),
+            "{\"key\":\"***\"}"
+        );
     }
 }

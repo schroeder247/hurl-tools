@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { registerSnippets } from './snippets';
+import { registerQuickFixes } from './quickFixes';
 import { HurlCodeLensProvider, ResultDecorations } from './codelens';
 import { buildPipeline, entryAtLine, hurlLiteral, parseEntries, pipelineToMermaid, sectionInsertion } from './model';
 import { NOTEBOOK_TYPE, registerNotebook } from './notebook';
@@ -19,7 +20,7 @@ import { readProfiles } from './profiles';
 import { addCi } from './ci';
 import { findHurlFiles } from './discovery';
 import { RunDiagnostics } from './problems';
-import { ResponsesView, ScriptsView, VariablesView } from './sidebar';
+import { readText, ResponsesView, ScriptsView, VariablesView } from './sidebar';
 import { nodeFile, RequestsView, requestArgs } from './views';
 
 /** Context passed by `webview/context` menu items on a JSON value in the response viewer. */
@@ -71,6 +72,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         new ResultDecorations(store),
         vscode.languages.registerCodeLensProvider({ language: 'hurl', scheme: 'file' }, lenses),
         registerSnippets(context.extensionPath),
+        registerQuickFixes(),
         ...registerNotebook(tool, store, profile),
         scriptTypes,
         store.onDidChange((file) => scriptTypes.refreshFor(file)),
@@ -139,9 +141,16 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         return { file: ed.document.uri.fsPath, line1: entry.line + 1 };
     };
 
-    let last: { file: string; line1: number; opts: RunOptions; title: string } | undefined;
+    /** The text of `file`: the open editor's, else the file on disk. */
+    const textOf = (file: string) =>
+        vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file)?.getText() ?? readText(file);
+    /** The last request run from the editor, by its number in the file so edits don't move it. */
+    let last: { file: string; index: number; opts: RunOptions; title: string } | undefined;
     const execute = async (file: string, line1: number, opts: RunOptions, title: string) => {
-        last = { file, line1, opts, title };
+        const index = entryAtLine(parseEntries(textOf(file)), line1 - 1)?.index;
+        if (index !== undefined) {
+            last = { file, index, opts, title };
+        }
         const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file);
         await doc?.save();
         return vscode.window.withProgress(
@@ -284,8 +293,13 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     reg('hurl.showLog', () => log.show());
     reg('hurl.addCi', () => addCi());
     reg('hurl.rerunLast', async () => {
-        if (last) {
-            await execute(last.file, last.line1, last.opts, last.title);
+        const entry = last && parseEntries(textOf(last.file)).find((e) => e.index === last!.index);
+        if (last && entry) {
+            const line1 = entry.line + 1;
+            const opts = { ...last.opts, ...(last.opts.atLine !== undefined ? { atLine: line1 } : {}), ...(last.opts.toLine !== undefined ? { toLine: line1 } : {}) };
+            await execute(last.file, line1, opts, last.title.replace(/:\d+$|line \d+$/, (m) => m.replace(/\d+/, String(line1))));
+        } else if (last) {
+            void vscode.window.showWarningMessage(`Request ${last.index} of ${path.basename(last.file)} is gone; send a request first.`);
         } else {
             void vscode.window.showInformationMessage('Send a request first; this runs it again.');
         }
