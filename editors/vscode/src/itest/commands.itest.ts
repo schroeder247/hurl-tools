@@ -307,7 +307,7 @@ describe('Every Hurl command', function () {
         }],
         ['hurl.restartLsp', {
             how: 'palette, after a failed start: formatting works again afterwards',
-            allowMessages: /failed to start/,
+            allowMessages: /failed to start|couldn't create connection to server/,
             run: async () => {
                 // A wrong server path makes the start fail; fixing it and restarting must recover.
                 const cfg = vscode.workspace.getConfiguration('hurl.server');
