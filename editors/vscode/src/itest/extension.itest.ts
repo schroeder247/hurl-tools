@@ -221,7 +221,7 @@ describe('Hurl extension', () => {
             }
         });
         try {
-            assert.ok(await vscode.debug.startDebugging(undefined, { type: 'hurl', request: 'launch', name: 'hook test', program: file }));
+            assert.ok(await vscode.debug.startDebugging(undefined, { type: 'hurl', request: 'launch', name: 'hook test', program: file, stopOnEntry: true }));
             const hurl = await stage('the Hurl session to stop on entry', hurlStopped);
             const stepped = hurl.customRequest('next', { threadId: 1 });
 

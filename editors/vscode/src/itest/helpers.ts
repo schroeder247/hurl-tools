@@ -38,3 +38,18 @@ export async function eventually<T>(what: string, check: () => T | undefined, ms
 export function within<T>(p: PromiseLike<T>, ms: number, fallback: T): Promise<T> {
     return Promise.race([Promise.resolve(p), new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
 }
+
+/** Like `eventually`, for a check that awaits. */
+export async function eventuallyAsync<T>(what: string, check: () => Promise<T | undefined>, ms = 30000): Promise<T> {
+    const deadline = Date.now() + ms;
+    for (;;) {
+        const value = await check();
+        if (value !== undefined) {
+            return value;
+        }
+        if (Date.now() > deadline) {
+            throw new Error(`timed out waiting for ${what}`);
+        }
+        await new Promise((r) => setTimeout(r, 500));
+    }
+}

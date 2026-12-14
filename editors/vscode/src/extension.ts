@@ -25,6 +25,10 @@ export interface HurlExtensionApi {
     lastRun(): import('./run').RunResult | undefined;
     /** Stores a secret for the project that owns `file`, as "Hurl: Set Secret" does. */
     setSecret(file: string, name: string, value: string): Promise<void>;
+    /** Names of the secrets stored for the project that owns `file`. */
+    secretNames(file: string): Promise<string[]>;
+    /** The Hurl profile active for the project that owns `file`. */
+    profileFor(file: string): string | undefined;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<HurlExtensionApi> {
@@ -91,7 +95,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     outputChannel.appendLine('Hurl extension activated');
     return {
         lastRun: () => store.last,
-        setSecret: (file, name, value) => workflows.secrets.store(projectRoot(file), name, value)
+        setSecret: (file, name, value) => workflows.secrets.store(projectRoot(file), name, value),
+        secretNames: async (file) => Object.keys(await workflows.secrets.all(projectRoot(file))),
+        profileFor: (file) => workflows.profileFor(file)
     };
 }
 

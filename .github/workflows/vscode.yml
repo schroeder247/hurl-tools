@@ -64,7 +64,7 @@ jobs:
           HURL_TOOLS_PATH: ${{ github.workspace }}/target/debug/hurl-tools
         run: |
           npm ci
-          timeout 10m xvfb-run -a npm run test:integration
+          timeout 20m xvfb-run -a npm run test:integration
 
   package:
     name: VSIX ${{ matrix.vsce }}

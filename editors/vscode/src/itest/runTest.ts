@@ -12,12 +12,15 @@ interface Scenario {
     suite: string;
     /** False opens the workspace in Restricted Mode. */
     trusted: boolean;
+    /** Opens a fresh copy of the workspace, for suites that change its files. */
+    copy?: boolean;
 }
 
 const SCENARIOS: Scenario[] = [
     { name: 'single folder', workspace: 'fixture', suite: 'extension.itest.js', trusted: true },
     { name: 'multi-root: embedded and standalone projects', workspace: 'multiroot/multi.code-workspace', suite: 'multiroot.itest.js', trusted: true },
-    { name: 'a project without Hurl', workspace: 'plain', suite: 'plain.itest.js', trusted: true }
+    { name: 'a project without Hurl', workspace: 'plain', suite: 'plain.itest.js', trusted: true },
+    { name: 'every command', workspace: 'commands', suite: 'commands.itest.js', trusted: true, copy: true }
     // Restricted Mode cannot be tested here: VS Code trusts every workspace while it
     // runs extension tests.
 ];
@@ -34,7 +37,12 @@ async function main(): Promise<void> {
             continue;
         }
         console.log(`\n=== Scenario: ${scenario.name} ===`);
-        const workspace = path.resolve(extensionDevelopmentPath, 'src/itest', scenario.workspace);
+        let workspace = path.resolve(extensionDevelopmentPath, 'src/itest', scenario.workspace);
+        if (scenario.copy) {
+            const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hurl-ws-')), path.basename(workspace));
+            fs.cpSync(workspace, copy, { recursive: true });
+            workspace = copy;
+        }
 
         // A fresh profile whose settings point at the hurl-tools under test, so the
         // extension uses it from the moment it activates.
