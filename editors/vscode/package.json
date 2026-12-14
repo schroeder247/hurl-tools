@@ -480,7 +480,7 @@
         "icon": "$(trash)"
       },
       {
-        "command": "hurl.responses.open",
+        "command": "hurl.responses.openResponse",
         "title": "Open Response",
         "category": "Hurl",
         "icon": "$(preview)"
@@ -661,7 +661,7 @@
           "when": "false"
         },
         {
-          "command": "hurl.responses.open",
+          "command": "hurl.responses.openResponse",
           "when": "false"
         },
         {
@@ -1083,7 +1083,7 @@
           "group": "1_view@2"
         },
         {
-          "command": "hurl.responses.open",
+          "command": "hurl.responses.openResponse",
           "when": "view == hurl.responses && viewItem =~ /^hurlResponse/",
           "group": "1_view@1"
         }

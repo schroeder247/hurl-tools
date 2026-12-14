@@ -59,6 +59,16 @@ describe('package.json commands', () => {
         }
     });
 
+    it('uses no command id that VS Code generates for a view', () => {
+        const views: string[] = Object.values(pkg.contributes.views as Record<string, { id: string }[]>).flat().map((v) => v.id);
+        for (const c of commands) {
+            for (const v of views) {
+                assert.ok(!/^\.(focus|open|resetViewLocation|toggleVisibility|removeView)$/.test(c.command.slice(v.length)) || !c.command.startsWith(`${v}.`),
+                    `${c.command} clashes with the command VS Code adds for the ${v} view`);
+            }
+        }
+    });
+
     it('refers only to commands it contributes', () => {
         const ids = new Set(commands.map((c) => c.command));
         for (const [where, items] of Object.entries(menus)) {

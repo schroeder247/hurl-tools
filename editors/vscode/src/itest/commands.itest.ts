@@ -223,12 +223,12 @@ describe('Every Hurl command', function () {
                 await eventually('the response tab', () => webview('hurl.response'));
             }
         }],
-        ['hurl.responses.open', {
+        ['hurl.responses.openResponse', {
             how: 'Responses view, click a response',
             run: async () => {
                 const run = await newRun(() => exec('hurl.sendRequest', uri('api.hurl'), 2));
                 await closeAll();
-                await exec('hurl.responses.open', { type: 'entry', file: f('api.hurl'), entry: run.files[0].entries[0], run });
+                await exec('hurl.responses.openResponse', { type: 'entry', file: f('api.hurl'), entry: run.files[0].entries[0], run });
                 await eventually('the response tab', () => webview('hurl.response'));
             }
         }],

@@ -734,7 +734,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         item.iconPath = new vscode.ThemeIcon(failed(node.entry) ? 'error' : 'pass', new vscode.ThemeColor(failed(node.entry) ? 'testing.iconFailed' : 'testing.iconPassed'));
         item.tooltip = `${path.basename(node.file)}, line ${node.entry.line}`;
         item.contextValue = node.run ? 'hurlResponse.session' : 'hurlResponse.cache';
-        item.command = { command: 'hurl.responses.open', title: 'Open Response', arguments: [node] };
+        item.command = { command: 'hurl.responses.openResponse', title: 'Open Response', arguments: [node] };
         return item;
     }
 
