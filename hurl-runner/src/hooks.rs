@@ -129,11 +129,12 @@ pub fn has_hooks(entries: &[EntryHooks]) -> bool {
 }
 
 /// What a scripted run needs from the runner.
-pub struct ScriptedRun<'a> {
+#[derive(Debug, Clone)]
+pub struct ScriptedRun {
     /// Hurl arguments for the file without input files, `--from-entry`, `--to-entry` or report options.
     pub base_args: Vec<String>,
-    pub report_dir: &'a Path,
-    pub host: &'a ScriptHost,
+    pub report_dir: PathBuf,
+    pub host: ScriptHost,
     /// Variables a hook sees at the start (env files and settings).
     pub vars: BTreeMap<String, Value>,
     pub secrets: BTreeMap<String, String>,
@@ -142,6 +143,9 @@ pub struct ScriptedRun<'a> {
     pub to_entry: Option<u32>,
     /// Suppress response output (the caller wants structured results only).
     pub quiet: bool,
+    /// Run Hurl in a child process with stdout discarded, for callers whose stdout carries
+    /// a protocol (the debug adapter).
+    pub isolated: bool,
 }
 
 /// The outcome of one request run by an [`EntryRunner`].
@@ -157,6 +161,8 @@ pub struct EntryOutcome {
     pub captures: Vec<(String, Value)>,
     /// Hook failures: (line of the binding, message).
     pub failures: Vec<(u32, String)>,
+    /// Console output of the hooks: (script, level, message), secrets redacted.
+    pub logs: Vec<(String, String, String)>,
 }
 
 impl EntryOutcome {
@@ -169,8 +175,8 @@ impl EntryOutcome {
 /// Runs the requests of one file one at a time, with hooks, carrying captures, hook
 /// variables and cookies from one request to the next. hurl-runner uses it for files with
 /// hooks, and the debug adapter uses it to step through any file.
-pub struct EntryRunner<'a> {
-    run: &'a ScriptedRun<'a>,
+pub struct EntryRunner {
+    run: ScriptedRun,
     file: PathBuf,
     entries: Vec<EntryHooks>,
     report: PathBuf,
@@ -180,12 +186,11 @@ pub struct EntryRunner<'a> {
     dynamic: BTreeMap<String, Value>,
 }
 
-impl<'a> EntryRunner<'a> {
-    pub fn new(run: &'a ScriptedRun<'a>, file: &Path, entries: Vec<EntryHooks>) -> Self {
+impl EntryRunner {
+    pub fn new(run: ScriptedRun, file: &Path, entries: Vec<EntryHooks>) -> Self {
         let report = run.report_dir.join("report.json");
         let start = read_report(&report).len();
         Self {
-            run,
             file: file.to_path_buf(),
             entries,
             jar: run.report_dir.join(format!("cookies-{start}.txt")),
@@ -193,11 +198,17 @@ impl<'a> EntryRunner<'a> {
             start,
             vars: run.vars.clone(),
             dynamic: BTreeMap::new(),
+            run,
         }
     }
 
     pub fn entries(&self) -> &[EntryHooks] {
         &self.entries
+    }
+
+    /// Variables set while running this file: captures and values hooks set.
+    pub fn dynamic_variables(&self) -> &BTreeMap<String, Value> {
+        &self.dynamic
     }
 
     /// Variables a hook or the next request would see now.
@@ -221,10 +232,11 @@ impl<'a> EntryRunner<'a> {
             url: entry.url.clone(),
         };
         let mut failures: Vec<(u32, String)> = Vec::new();
+        let mut logs: Vec<(String, String, String)> = Vec::new();
         let mut before_threw = false;
 
         for b in &entry.before {
-            match call(self.run, b, Phase::Before, &request, None, &self.vars) {
+            match call(&self.run, b, Phase::Before, &request, None, &self.vars, &mut logs) {
                 Ok(out) => {
                     absorb(&mut self.vars, &mut self.dynamic, out.vars);
                     failures.extend(out.tests.iter().filter(|t| !t.passed).map(|t| (b.line, test_message(&b.script, t))));
@@ -238,7 +250,7 @@ impl<'a> EntryRunner<'a> {
         if before_threw {
             // The request would run with missing variables: record the failure instead.
             let entry_json = record_hook_only_failure(&self.report, &self.file, &entry, &failures)?;
-            return Ok(EntryOutcome { exit_code: 3, report_entry: Some(entry_json), response: None, captures: vec![], failures });
+            return Ok(EntryOutcome { exit_code: 3, report_entry: Some(entry_json), response: None, captures: vec![], failures, logs });
         }
 
         let mut args = self.run.base_args.clone();
@@ -255,9 +267,21 @@ impl<'a> EntryRunner<'a> {
             args.push("--no-output".into());
         }
         args.push(self.file.display().to_string());
-        let entry_code = hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
-            std::iter::once(std::ffi::OsString::from("hurl")).chain(args.iter().map(std::ffi::OsString::from)),
-        ));
+        let entry_code = if self.run.isolated {
+            hurl_embedded::self_command()
+                .context("locating the hurl-tools executable")?
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .status()
+                .context("running Hurl")?
+                .code()
+                .unwrap_or(3)
+        } else {
+            hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
+                std::iter::once(std::ffi::OsString::from("hurl")).chain(args.iter().map(std::ffi::OsString::from)),
+            ))
+        };
 
         let results = read_report(&self.report);
         let result_entry = results.last().and_then(|f| f["entries"].as_array()).and_then(|e| e.first()).cloned();
@@ -272,10 +296,10 @@ impl<'a> EntryRunner<'a> {
             }
         }
 
-        let response = result_entry.as_ref().and_then(|r| response_info(r, self.run.report_dir));
+        let response = result_entry.as_ref().and_then(|r| response_info(r, &self.run.report_dir));
         if entry_code == 0 || entry_code == 4 {
             for b in &entry.after {
-                match call(self.run, b, Phase::After, &request, response.clone(), &self.vars) {
+                match call(&self.run, b, Phase::After, &request, response.clone(), &self.vars, &mut logs) {
                     Ok(out) => {
                         absorb(&mut self.vars, &mut self.dynamic, out.vars);
                         failures.extend(out.tests.iter().filter(|t| !t.passed).map(|t| (b.line, test_message(&b.script, t))));
@@ -294,7 +318,7 @@ impl<'a> EntryRunner<'a> {
             .cloned();
 
         let hook_code = if failures.is_empty() { 0 } else { 4 };
-        Ok(EntryOutcome { exit_code: worst(entry_code, hook_code), report_entry, response, captures, failures })
+        Ok(EntryOutcome { exit_code: worst(entry_code, hook_code), report_entry, response, captures, failures, logs })
     }
 
     /// Merges the per-request results into one result for the file in the report.
@@ -305,13 +329,16 @@ impl<'a> EntryRunner<'a> {
 
 /// Runs `file` request by request with its hooks. Returns Hurl's exit code for the file
 /// (4 when a hook test fails, 3 when a hook throws).
-pub fn run_file(run: &ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result<i32> {
+pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result<i32> {
     let from = run.from_entry.unwrap_or(1).max(1);
     let to = run.to_entry.unwrap_or(entries.len() as u32).min(entries.len() as u32);
     let mut runner = EntryRunner::new(run, file, entries.to_vec());
     let mut code = 0;
     for index in from..=to {
         let outcome = runner.run_entry(index, index == to)?;
+        for (script, level, message) in &outcome.logs {
+            eprintln!("[{script} {level}] {message}");
+        }
         code = worst(code, outcome.exit_code);
         if outcome.stops_file() {
             break;
@@ -328,6 +355,7 @@ fn call(
     request: &RequestInfo,
     response: Option<ResponseInfo>,
     vars: &BTreeMap<String, Value>,
+    logs: &mut Vec<(String, String, String)>,
 ) -> Result<hurl_script::HookOutput> {
     let input = HookInput {
         phase,
@@ -338,9 +366,11 @@ fn call(
         profile: run.profile.clone(),
     };
     let out = run.host.run(Path::new(&binding.script), &input)?;
-    for log in &out.logs {
-        eprintln!("[{} {}] {}", binding.script, log.level, log.message);
-    }
+    logs.extend(
+        out.logs
+            .iter()
+            .map(|l| (binding.script.clone(), l.level.clone(), l.message.clone())),
+    );
     Ok(out)
 }
 

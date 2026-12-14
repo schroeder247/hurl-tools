@@ -15,6 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 hurl-embedded = { path = "../hurl-embedded" }
+hurl-runner = { path = "../hurl-runner" }
+hurl-script = { path = "../hurl-script" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
@@ -24,3 +26,6 @@ jsonpath-rust = "0.5"
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
