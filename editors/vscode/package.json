@@ -46,10 +46,9 @@
     "rest"
   ],
   "activationEvents": [
-    "onLanguage:dotenv",
     "onLanguage:hurl",
     "workspaceContains:**/*.hurl",
-    "workspaceContains:**/.hurl/settings.json"
+    "workspaceContains:**/.hurl/*"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -72,19 +71,12 @@
       {
         "id": "dotenv",
         "aliases": [
-          "Dotenv",
+          "Hurl Environment",
           "dotenv"
         ],
-        "filenames": [
-          ".env",
-          ".env.local",
-          ".env.development",
-          ".env.production",
-          ".env.test"
-        ],
         "filenamePatterns": [
-          ".env.*",
-          "*.env"
+          "**/.hurl/.env",
+          "**/.hurl/.env.*"
         ],
         "configuration": "./dotenv-language-configuration.json"
       },
@@ -430,6 +422,42 @@
         {
           "command": "hurl.formatFile",
           "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.runFolder",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.newRequest",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.selectProfile",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.setSecret",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.removeSecret",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.addHook",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.showLog",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.refreshRequests",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.restartLsp",
+          "when": "hurl.workspaceHasHurl"
         }
       ],
       "editor/title/run": [
@@ -519,18 +547,13 @@
       "explorer/context": [
         {
           "command": "hurl.runFolder",
-          "when": "explorerResourceIsFolder",
+          "when": "explorerResourceIsFolder && hurl.workspaceHasHurl",
           "group": "hurl@1"
         },
         {
           "command": "hurl.newRequest",
-          "when": "explorerResourceIsFolder",
+          "when": "explorerResourceIsFolder && hurl.workspaceHasHurl",
           "group": "hurl@2"
-        },
-        {
-          "command": "hurl.initProject",
-          "when": "explorerResourceIsFolder",
-          "group": "hurl@3"
         },
         {
           "command": "hurl.openAsNotebook",
@@ -541,6 +564,11 @@
           "command": "hurl.showPipeline",
           "when": "resourceLangId == hurl",
           "group": "hurl@2"
+        },
+        {
+          "command": "hurl.initProject",
+          "when": "explorerResourceIsFolder",
+          "group": "hurl@3"
         }
       ],
       "testing/item/context": [
@@ -948,7 +976,8 @@
           "id": "hurl.requests",
           "name": "Requests",
           "icon": "icons/activitybar.svg",
-          "contextualTitle": "Hurl"
+          "contextualTitle": "Hurl",
+          "when": "hurl.workspaceHasHurl"
         }
       ]
     }

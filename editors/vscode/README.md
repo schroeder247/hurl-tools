@@ -34,13 +34,34 @@ To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary.
 
 ## Usage
 
-### Running Files
+### Two ways to use it
 
-- **Ctrl+Enter** (Cmd+Enter on Mac) - Send the request under the cursor (captures from earlier requests are reused)
-- **Ctrl+Alt+Enter** - Run the whole file
-- **Ctrl+Shift+Enter** - Run with verbose output
-- The Testing view runs files, folders or single requests
-- Right-click context menu for more options
+- **An API-testing project of its own.** Run **Hurl: Create Hurl Project...** in an empty
+  folder: `.hurl/` holds settings, profiles, environments, scripts and schemas, and the
+  **Hurl** view in the Activity Bar lists every request.
+- **Inside another project** (a Node, .NET, Rust... repo). Create the project in a
+  subfolder such as `api-tests/`; everything Hurl needs stays in `api-tests/.hurl/`.
+  The app's own `.env`, tests and tooling are left alone: Hurl only treats `.env` files
+  inside `.hurl/` as its environments, its tests sit under **Hurl** in the Testing view
+  next to the language's own, its problems are labelled `hurl`, and the extension does
+  not start in workspaces without `.hurl` files.
+
+### Running requests
+
+- **Ctrl+Enter** (Cmd+Enter on Mac), or **Send** above a request: run it and open the
+  response (captures from earlier requests are reused).
+- **Ctrl+Alt+Enter**, or ▷ in the editor title: run every request in the file.
+- **Ctrl+Shift+Enter**: run the file in a terminal with Hurl's verbose output.
+- The **Testing** view runs files, folders or single requests.
+
+### Where results show
+
+- **Response viewer**: body, headers, cookies, timings, asserts, captures and cURL.
+- **Output → Hurl**: each request and response, with headers, bodies, asserts and
+  captures (`hurl.log.level`, `hurl.log.showOnRun`).
+- **Problems**: failed asserts and errors on their line.
+- **Test Results**: the same log for runs from the Testing view.
+- CodeLens above each request shows its last status and time.
 
 ### Debugging
 

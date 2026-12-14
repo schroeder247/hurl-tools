@@ -42,7 +42,8 @@ export class RunDiagnostics implements vscode.Disposable {
             const lineText = doc && p.line < doc.lineCount ? doc.lineAt(p.line).text : '';
             const end = lineText.length > p.column ? lineText.length : p.column + 1;
             const d = new vscode.Diagnostic(new vscode.Range(p.line, p.column, p.line, end), p.message, vscode.DiagnosticSeverity.Error);
-            d.source = 'Hurl run';
+            d.source = 'hurl';
+            d.code = 'run';
             return d;
         });
         this.collection.set(uri, [...kept, ...fresh]);

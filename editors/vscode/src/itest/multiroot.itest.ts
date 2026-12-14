@@ -33,7 +33,7 @@ describe('Hurl in a multi-root workspace', () => {
         assert.deepStrictEqual(vscode.workspace.workspaceFolders?.map((f) => f.name), ['monorepo', 'standalone']);
     });
 
-    it('runs a file nested in an app repo with its project .env', async () => {
+    it('runs a file nested in an app repo with its project .env, not the app\'s', async () => {
         await vscode.window.showTextDocument(vscode.Uri.file(embedded));
         await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(embedded), 1);
         const run = api.lastRun()!;
@@ -44,6 +44,13 @@ describe('Hurl in a multi-root workspace', () => {
         assert.ok(fs.existsSync(cache), 'monorepo/api-tests/.hurl/.env.cache exists');
         assert.match(fs.readFileSync(cache, 'utf8'), /who="?embedded/);
         assert.ok(!fs.existsSync(path.join(root, 'monorepo/.hurl')), 'nothing written at the repo root');
+    });
+
+    it('leaves the app\'s own .env alone and treats the project\'s as a Hurl environment', async () => {
+        const app = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root, 'monorepo/.env')));
+        const project = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root, 'monorepo/api-tests/.hurl/.env')));
+        assert.strictEqual(project.languageId, 'dotenv');
+        assert.ok(!['hurl'].includes(app.languageId));
     });
 
     it('runs a file in a standalone project with its settings.json variables', async () => {

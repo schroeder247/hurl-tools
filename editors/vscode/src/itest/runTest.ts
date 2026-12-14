@@ -16,7 +16,8 @@ interface Scenario {
 
 const SCENARIOS: Scenario[] = [
     { name: 'single folder', workspace: 'fixture', suite: 'extension.itest.js', trusted: true },
-    { name: 'multi-root: embedded and standalone projects', workspace: 'multiroot/multi.code-workspace', suite: 'multiroot.itest.js', trusted: true }
+    { name: 'multi-root: embedded and standalone projects', workspace: 'multiroot/multi.code-workspace', suite: 'multiroot.itest.js', trusted: true },
+    { name: 'a project without Hurl', workspace: 'plain', suite: 'plain.itest.js', trusted: true }
     // Restricted Mode cannot be tested here: VS Code trusts every workspace while it
     // runs extension tests.
 ];

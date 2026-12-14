@@ -100,7 +100,7 @@ describe('Hurl extension', () => {
         const failing = vscode.Uri.file(path.resolve(__dirname, '../../src/itest/fixture/failing.hurl'));
         await vscode.commands.executeCommand('hurl.runFile', failing);
         const problems = await eventually('run problems', () => {
-            const d = vscode.languages.getDiagnostics(failing).filter((x) => x.source === 'Hurl run');
+            const d = vscode.languages.getDiagnostics(failing).filter((x) => x.source === 'hurl' && x.code === 'run');
             return d.length ? d : undefined;
         });
         assert.strictEqual(problems[0].range.start.line, 3, JSON.stringify(problems.map((p) => [p.range.start.line, p.message])));

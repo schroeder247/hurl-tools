@@ -46,6 +46,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     const lenses = new HurlCodeLensProvider(store);
     const scriptTypes = new ScriptTypes(context.extensionPath);
     const log = new RequestLog();
+    trackHurlPresence(context);
     const requestsView = new RequestsView(store);
 
     /** Opens the log after a run, as `hurl.log.showOnRun` asks. */
@@ -389,4 +390,18 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     });
 
     return { store, secrets, profileFor: profile };
+}
+
+/**
+ * Sets the `hurl.workspaceHasHurl` context key, which shows the Hurl view and project
+ * commands only where there is something for them to work on.
+ */
+function trackHurlPresence(context: vscode.ExtensionContext): void {
+    const update = async () => {
+        const found = await vscode.workspace.findFiles('{**/*.hurl,**/.hurl/settings.json}', '**/node_modules/**', 1);
+        await vscode.commands.executeCommand('setContext', 'hurl.workspaceHasHurl', found.length > 0);
+    };
+    const watcher = vscode.workspace.createFileSystemWatcher('**/{*.hurl,.hurl/settings.json}', false, true, false);
+    context.subscriptions.push(watcher, watcher.onDidCreate(update), watcher.onDidDelete(update), vscode.workspace.onDidChangeWorkspaceFolders(update));
+    void update();
 }
