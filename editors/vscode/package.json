@@ -617,6 +617,10 @@
           "**/.hurl/settings.json"
         ],
         "url": "./schemas/hurl.settings.schema.json"
+      },
+      {
+        "fileMatch": "**/.hurl/cache/**/*.hurl.json",
+        "url": "./schemas/hurl.cache.schema.json"
       }
     ],
     "submenus": [

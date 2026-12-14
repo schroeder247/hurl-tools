@@ -653,6 +653,16 @@ struct EntryCacheResult {
     /// Captured variables
     #[allow(dead_code)]
     captures: Vec<CaptureCacheResult>,
+    /// Last response (cache format 2+)
+    #[serde(default)]
+    response: Option<CachedResponse>,
+}
+
+/// The last response of an entry, as hurl-runner caches it.
+#[derive(Debug, Clone, Deserialize)]
+struct CachedResponse {
+    #[serde(default)]
+    body: Option<serde_json::Value>,
 }
 
 /// Result of a single assertion from cache.
@@ -689,8 +699,17 @@ fn load_valid_cache(uri: &Url, workspace_root: &Path) -> Option<HurlFileCache> {
         p.file_name().map(|n| n.to_string_lossy().to_string())
     })?;
 
-    let cache_path = workspace_root.join(".hurl/cache").join(format!("{}.json", file_name));
-    let cache_content = fs::read_to_string(&cache_path).ok()?;
+    // Format 2 mirrors the source path under .hurl/cache/; format 1 used the file name only.
+    let mirrored = uri.to_file_path().ok().and_then(|p| {
+        let rel = p.strip_prefix(workspace_root).ok()?.to_path_buf();
+        let mut name = rel.into_os_string();
+        name.push(".json");
+        Some(workspace_root.join(".hurl/cache").join(name))
+    });
+    let legacy = workspace_root.join(".hurl/cache").join(format!("{}.json", file_name));
+    let cache_content = mirrored
+        .and_then(|p| fs::read_to_string(p).ok())
+        .or_else(|| fs::read_to_string(&legacy).ok())?;
     let mut cache: HurlFileCache = serde_json::from_str(&cache_content).ok()?;
 
     let file_path = uri.to_file_path().ok()?;
@@ -1960,6 +1979,119 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
 // Language Server
 // ============================================================================
 
+/// If the text before the cursor ends inside `jsonpath "$...`, returns the path typed so far.
+fn jsonpath_prefix(text_before_cursor: &str) -> Option<&str> {
+    let start = text_before_cursor.rfind("jsonpath \"")? + "jsonpath \"".len();
+    let path = &text_before_cursor[start..];
+    (path.starts_with('$') && !path.contains('"')).then_some(path)
+}
+
+/// One step of a JSONPath as typed in an assert or capture.
+#[derive(Debug, PartialEq)]
+enum PathStep {
+    Key(String),
+    Index(usize),
+    Wildcard,
+}
+
+/// Splits a typed JSONPath into its complete steps and the partial key after the last `.`.
+/// Returns `None` for paths this simple walker does not follow (filters, recursive descent).
+fn parse_typed_jsonpath(path: &str) -> Option<(Vec<PathStep>, String)> {
+    let mut rest = path.strip_prefix('$')?;
+    let mut steps = Vec::new();
+    loop {
+        if rest.is_empty() {
+            return Some((steps, String::new()));
+        }
+        if let Some(after) = rest.strip_prefix('.') {
+            if after.starts_with('.') {
+                return None;
+            }
+            let end = after.find(['.', '[']).unwrap_or(after.len());
+            if end == after.len() {
+                return Some((steps, after.to_string()));
+            }
+            steps.push(PathStep::Key(after[..end].to_string()));
+            rest = &after[end..];
+        } else if let Some(after) = rest.strip_prefix('[') {
+            let close = after.find(']')?;
+            let inner = after[..close].trim();
+            let step = if inner == "*" {
+                PathStep::Wildcard
+            } else if let Ok(i) = inner.parse::<usize>() {
+                PathStep::Index(i)
+            } else {
+                let quoted = inner.strip_prefix('\'').and_then(|k| k.strip_suffix('\''))?;
+                PathStep::Key(quoted.to_string())
+            };
+            steps.push(step);
+            rest = &after[close + 1..];
+        } else {
+            return None;
+        }
+    }
+}
+
+/// Follows `steps` into `value`; a wildcard or index on an array takes that (or the first) element.
+fn walk_json<'a>(value: &'a serde_json::Value, steps: &[PathStep]) -> Option<&'a serde_json::Value> {
+    steps.iter().try_fold(value, |v, step| match (step, v) {
+        (PathStep::Key(k), serde_json::Value::Object(m)) => m.get(k),
+        (PathStep::Index(i), serde_json::Value::Array(a)) => a.get(*i),
+        (PathStep::Wildcard, serde_json::Value::Array(a)) => a.first(),
+        _ => None,
+    })
+}
+
+/// A short description of a JSON value for completion details.
+fn json_preview(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(m) => format!("object ({} keys)", m.len()),
+        serde_json::Value::Array(a) => format!("array ({} items)", a.len()),
+        serde_json::Value::String(s) if s.chars().count() > 40 => {
+            format!("\"{}…\"", s.chars().take(40).collect::<String>())
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Completion items for the keys under the typed path, from the entry's last response body.
+fn jsonpath_completions(body: &serde_json::Value, typed: &str) -> Vec<CompletionItem> {
+    let Some((steps, _partial)) = parse_typed_jsonpath(typed) else {
+        return Vec::new();
+    };
+    match walk_json(body, &steps) {
+        Some(serde_json::Value::Object(map)) => map
+            .iter()
+            .map(|(k, v)| {
+                let simple = !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                CompletionItem {
+                    label: k.clone(),
+                    kind: Some(CompletionItemKind::FIELD),
+                    detail: Some(json_preview(v)),
+                    documentation: Some(Documentation::String("From the last response of this request".to_string())),
+                    insert_text: Some(if simple { k.clone() } else { format!("['{}']", k.replace('\'', "\\'")) }),
+                    ..Default::default()
+                }
+            })
+            .collect(),
+        Some(serde_json::Value::Array(items)) => vec![
+            CompletionItem {
+                label: "[0]".to_string(),
+                kind: Some(CompletionItemKind::FIELD),
+                detail: Some(format!("first of {} items", items.len())),
+                ..Default::default()
+            },
+            CompletionItem {
+                label: "[*]".to_string(),
+                kind: Some(CompletionItemKind::FIELD),
+                detail: Some("every item".to_string()),
+                ..Default::default()
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
 /// Maps a process environment variable to the Hurl variable it defines, as Hurl does:
 /// `HURL_VARIABLE_x` and `HURL_SECRET_x` define `x` (a secret's value is masked); other
 /// `HURL_x` names define `x`, except Hurl's own option variables.
@@ -3057,6 +3189,23 @@ impl HurlLanguageServer {
             vars.keys().take(10).cloned().collect::<Vec<_>>().join(", ")
         ));
         self.variables.insert(root_str, vars);
+    }
+
+    /// JSONPath key completion from the cached last response of the entry at `position`.
+    fn cached_jsonpath_completions(&self, uri: &Url, content: &str, position: Position) -> Option<Vec<CompletionItem>> {
+        let line = content.lines().nth(position.line as usize)?;
+        let before: String = line.chars().take(position.character as usize).collect();
+        let typed = jsonpath_prefix(&before)?;
+        let root = self.get_workspace_root(uri)?;
+        let cache = load_valid_cache(uri, &root)?;
+        let line1 = position.line + 1;
+        let entry = cache
+            .entries
+            .iter()
+            .find(|e| e.line <= line1 && (e.end_line == 0 || line1 < e.end_line))?;
+        let body = entry.response.as_ref()?.body.as_ref()?;
+        let items = jsonpath_completions(body, typed);
+        (!items.is_empty()).then_some(items)
     }
 
     async fn get_variables(&self, uri: &Url) -> HashMap<String, VariableInfo> {
@@ -4924,6 +5073,11 @@ impl LanguageServer for HurlLanguageServer {
             None => return Ok(None),
         };
 
+        // Inside `jsonpath "$...`: complete keys from this request's last cached response.
+        if let Some(items) = self.cached_jsonpath_completions(uri, &content, position) {
+            return Ok(Some(CompletionResponse::Array(items)));
+        }
+
         let context = self.get_completion_context(&content, position);
         log(&format!("completion at line {} char {}: {:?}", position.line, position.character, context));
         let mut items = Vec::new();
@@ -6618,6 +6772,61 @@ mod tests {
             schema_json: json,
             path: PathBuf::from("test.schema.json"),
         }
+    }
+
+    // ========================================================================
+    // JSONPath completion from the response cache
+    // ========================================================================
+
+    #[test]
+    fn jsonpath_prefix_detects_open_paths() {
+        assert_eq!(jsonpath_prefix("jsonpath \"$.data."), Some("$.data."));
+        assert_eq!(jsonpath_prefix("user: jsonpath \"$.us"), Some("$.us"));
+        assert_eq!(jsonpath_prefix("jsonpath \"$.a\" == 1"), None);
+        assert_eq!(jsonpath_prefix("header \"x\""), None);
+    }
+
+    #[test]
+    fn parses_typed_paths() {
+        assert_eq!(parse_typed_jsonpath("$."), Some((vec![], String::new())));
+        assert_eq!(
+            parse_typed_jsonpath("$.data.users[0].na"),
+            Some((vec![PathStep::Key("data".into()), PathStep::Key("users".into()), PathStep::Index(0)], "na".into()))
+        );
+        assert_eq!(parse_typed_jsonpath("$['a b'][*]."), Some((vec![PathStep::Key("a b".into()), PathStep::Wildcard], String::new())));
+        assert_eq!(parse_typed_jsonpath("$..x"), None);
+    }
+
+    #[test]
+    fn completes_keys_under_the_path() {
+        let body = json!({"data": {"users": [{"id": 1, "full name": "Ada"}]}});
+        let labels = |t: &str| jsonpath_completions(&body, t).into_iter().map(|i| i.label).collect::<Vec<_>>();
+        assert_eq!(labels("$."), vec!["data"]);
+        assert_eq!(labels("$.data.users"), vec!["users"]);
+        assert_eq!(labels("$.data.users."), Vec::<String>::new().into_iter().chain(["[0]".to_string(), "[*]".to_string()]).collect::<Vec<_>>());
+        let items = jsonpath_completions(&body, "$.data.users[0].");
+        let full = items.iter().find(|i| i.label == "full name").unwrap();
+        assert_eq!(full.insert_text.as_deref(), Some("['full name']"));
+    }
+
+    #[test]
+    fn reads_mirrored_cache_with_responses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("api")).unwrap();
+        std::fs::create_dir_all(root.join(".hurl/cache/api")).unwrap();
+        let src = "GET http://x/users\nHTTP 200\n[Asserts]\njsonpath \"$.\n";
+        std::fs::write(root.join("api/u.hurl"), src).unwrap();
+        let cache = json!({"version": 2, "file": "api/u.hurl", "timestamp": "t", "success": true, "time_ms": 1,
+            "entries": [{"index": 1, "line": 1, "end_line": 0, "request": "GET http://x/users", "success": true,
+                "status": 200, "time_ms": 1, "asserts": [], "captures": [],
+                "response": {"headers": [], "body": {"total": 3}}}]});
+        std::fs::write(root.join(".hurl/cache/api/u.hurl.json"), cache.to_string()).unwrap();
+        let uri = Url::from_file_path(root.join("api/u.hurl")).unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        std::fs::create_dir_all(root.join(".hurl")).unwrap();
+        let items = service.inner().cached_jsonpath_completions(&uri, src, Position::new(3, 11)).unwrap();
+        assert_eq!(items[0].label, "total");
     }
 
     // ========================================================================
@@ -10097,6 +10306,7 @@ mod tests {
             time_ms: 217,
             asserts,
             captures: vec![],
+            response: None,
         }
     }
 
