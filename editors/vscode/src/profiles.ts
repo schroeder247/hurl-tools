@@ -51,7 +51,8 @@ export class ProfilePicker implements vscode.Disposable {
     private update(): void {
         const doc = vscode.window.activeTextEditor?.document;
         const relevant = doc?.languageId === 'hurl' || vscode.window.activeNotebookEditor?.notebook.notebookType === 'hurl-notebook';
-        if (!relevant && !this.active) {
+        // Only beside Hurl files, so it stays out of the way in other projects' code.
+        if (!relevant) {
             this.item.hide();
             return;
         }
