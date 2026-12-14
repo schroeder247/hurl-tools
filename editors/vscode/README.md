@@ -78,4 +78,9 @@ Create `hurl.settings.json` in your project root:
 
 ## License
 
-MIT
+[Apache-2.0](https://github.com/schroeder247/hurl-tools/blob/main/LICENSE). Bundles the
+[Hurl](https://hurl.dev) engine (Apache-2.0, Copyright Orange); see
+[NOTICE](https://github.com/schroeder247/hurl-tools/blob/main/NOTICE).
+
+This extension is an independent, community project and is not affiliated with,
+endorsed by, or sponsored by Orange or the Hurl project.

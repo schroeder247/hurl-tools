@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Hurl is upgraded together with the vendored CLI (scripts/vendor-hurl-cli.sh).
+      - dependency-name: "hurl*"
+      # hurl 8.1 needs serde_json < 1.0.157.
+      - dependency-name: serde_json
+    open-pull-requests-limit: 5
+  - package-ecosystem: npm
+    directory: /editors/vscode
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

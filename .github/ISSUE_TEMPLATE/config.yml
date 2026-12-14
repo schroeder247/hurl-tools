@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/schroeder247/hurl-tools/security/advisories/new
+    about: Please report security issues privately.
+  - name: Problem with Hurl itself
+    url: https://github.com/Orange-OpenSource/hurl/issues
+    about: Bugs in the Hurl file format or the hurl CLI belong upstream.
