@@ -36,8 +36,13 @@
     "languages": [
       {
         "id": "hurl",
-        "aliases": ["Hurl", "hurl"],
-        "extensions": [".hurl"],
+        "aliases": [
+          "Hurl",
+          "hurl"
+        ],
+        "extensions": [
+          ".hurl"
+        ],
         "configuration": "./language-configuration.json",
         "icon": {
           "light": "./icons/hurl-light.svg",
@@ -46,9 +51,21 @@
       },
       {
         "id": "dotenv",
-        "aliases": ["Dotenv", "dotenv"],
-        "filenames": [".env", ".env.local", ".env.development", ".env.production", ".env.test"],
-        "filenamePatterns": [".env.*", "*.env"],
+        "aliases": [
+          "Dotenv",
+          "dotenv"
+        ],
+        "filenames": [
+          ".env",
+          ".env.local",
+          ".env.development",
+          ".env.production",
+          ".env.test"
+        ],
+        "filenamePatterns": [
+          ".env.*",
+          "*.env"
+        ],
         "configuration": "./dotenv-language-configuration.json"
       }
     ],
@@ -73,24 +90,41 @@
     "configuration": {
       "title": "Hurl",
       "properties": {
+        "hurl.server.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "order": 0,
+          "markdownDescription": "Path to a `hurl-tools` binary to use instead of the one bundled with the extension. Leave empty to use the bundled binary."
+        },
         "hurl.lsp.path": {
           "type": "string",
           "default": "",
-          "description": "Path to hurl-lsp executable. If empty, searches PATH."
+          "scope": "machine-overridable",
+          "description": "Deprecated: path to a standalone hurl-lsp executable.",
+          "markdownDeprecationMessage": "Use `#hurl.server.path#` instead. The extension bundles one `hurl-tools` binary that provides the language server."
         },
         "hurl.dap.path": {
           "type": "string",
           "default": "",
-          "description": "Path to hurl-dap executable. If empty, searches PATH."
+          "scope": "machine-overridable",
+          "description": "Deprecated: path to a standalone hurl-dap executable.",
+          "markdownDeprecationMessage": "Use `#hurl.server.path#` instead. The extension bundles one `hurl-tools` binary that provides the debug adapter."
         },
         "hurl.runner.path": {
           "type": "string",
           "default": "",
-          "description": "Path to hurl-runner executable. If empty, searches PATH."
+          "scope": "machine-overridable",
+          "description": "Deprecated: path to a standalone hurl-runner executable.",
+          "markdownDeprecationMessage": "Use `#hurl.server.path#` instead. The extension bundles one `hurl-tools` binary that provides the runner."
         },
         "hurl.trace.server": {
           "type": "string",
-          "enum": ["off", "messages", "verbose"],
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
           "default": "off",
           "description": "Trace communication between VS Code and the Hurl language server."
         }
@@ -163,10 +197,14 @@
       {
         "type": "hurl",
         "label": "Hurl Debug",
-        "languages": ["hurl"],
+        "languages": [
+          "hurl"
+        ],
         "configurationAttributes": {
           "launch": {
-            "required": ["program"],
+            "required": [
+              "program"
+            ],
             "properties": {
               "program": {
                 "type": "string",
@@ -224,7 +262,9 @@
     "taskDefinitions": [
       {
         "type": "hurl",
-        "required": ["file"],
+        "required": [
+          "file"
+        ],
         "properties": {
           "file": {
             "type": "string",
@@ -245,7 +285,10 @@
       {
         "name": "hurl",
         "owner": "hurl",
-        "fileLocation": ["relative", "${workspaceFolder}"],
+        "fileLocation": [
+          "relative",
+          "${workspaceFolder}"
+        ],
         "pattern": {
           "regexp": "^error: (.+)$",
           "message": 1
@@ -260,22 +303,27 @@
     ]
   },
   "scripts": {
-    "vscode:prepublish": "npm run compile",
+    "vscode:prepublish": "npm run bundle",
+    "bundle": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --target=node18 --minify --sourcemap",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "lint": "eslint src --ext ts",
+    "test": "npm run compile && mocha out/test/**/*.test.js",
     "package": "npx @vscode/vsce package"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {
+    "@types/mocha": "^10.0.10",
     "@types/node": "^20.10.0",
     "@types/vscode": "^1.85.0",
     "@typescript-eslint/eslint-plugin": "^6.13.0",
     "@typescript-eslint/parser": "^6.13.0",
+    "@vscode/vsce": "^2.22.0",
+    "esbuild": "^0.25.12",
     "eslint": "^8.54.0",
-    "typescript": "^5.3.0",
-    "@vscode/vsce": "^2.22.0"
+    "mocha": "^10.8.2",
+    "typescript": "^5.3.0"
   }
 }

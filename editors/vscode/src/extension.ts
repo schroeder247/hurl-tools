@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import { describeSource, resolveTool, ToolCommand } from './server';
 import {
     LanguageClient,
     LanguageClientOptions,
@@ -9,8 +10,14 @@ import {
 
 let client: LanguageClient | undefined;
 let outputChannel: vscode.OutputChannel;
+let extensionPath = '';
+
+function tool(mode: 'lsp' | 'dap' | 'run'): ToolCommand {
+    return resolveTool(mode, extensionPath, vscode.workspace.getConfiguration('hurl'));
+}
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
+    extensionPath = context.extensionPath;
     outputChannel = vscode.window.createOutputChannel('Hurl');
     context.subscriptions.push(outputChannel);
 
@@ -47,12 +54,12 @@ export function deactivate(): Thenable<void> | undefined {
 }
 
 async function startLanguageServer(context: vscode.ExtensionContext): Promise<void> {
-    const config = vscode.workspace.getConfiguration('hurl');
-    const lspPath = config.get<string>('lsp.path') || 'hurl-lsp';
+    const lsp = tool('lsp');
+    outputChannel.appendLine(`Starting language server from ${describeSource(lsp)}`);
 
     const serverOptions: ServerOptions = {
-        run: { command: lspPath, transport: TransportKind.stdio },
-        debug: { command: lspPath, transport: TransportKind.stdio }
+        run: { command: lsp.command, args: lsp.args, transport: TransportKind.stdio },
+        debug: { command: lsp.command, args: lsp.args, transport: TransportKind.stdio }
     };
 
     const clientOptions: LanguageClientOptions = {
@@ -84,9 +91,16 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<vo
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         outputChannel.appendLine(`Failed to start language server: ${message}`);
-        vscode.window.showErrorMessage(
-            `Failed to start hurl-lsp. Install from: https://github.com/schroeder247/hurl-tools\n${message}`
+        const choice = await vscode.window.showErrorMessage(
+            `Hurl language server failed to start from ${describeSource(lsp)}: ${message}`,
+            'Open Settings',
+            'Show Log'
         );
+        if (choice === 'Open Settings') {
+            void vscode.commands.executeCommand('workbench.action.openSettings', 'hurl.server.path');
+        } else if (choice === 'Show Log') {
+            outputChannel.show();
+        }
     }
 }
 
@@ -108,17 +122,7 @@ async function runHurlFile(verbose: boolean): Promise<void> {
 
     await editor.document.save();
     const file = editor.document.fileName;
-    const config = vscode.workspace.getConfiguration('hurl');
-    const runnerPath = config.get<string>('runner.path') || 'hurl-runner';
-
-    const args = verbose ? ['--verbose', file] : [file];
-
-    const terminal = vscode.window.createTerminal({
-        name: 'Hurl',
-        cwd: path.dirname(file)
-    });
-    terminal.show();
-    terminal.sendText(`${runnerPath} ${args.join(' ')}`);
+    await vscode.tasks.executeTask(createRunTask({ type: 'hurl', file, verbose }, path.basename(file)));
 }
 
 async function runHurlFileWithProfile(): Promise<void> {
@@ -139,15 +143,42 @@ async function runHurlFileWithProfile(): Promise<void> {
 
     await editor.document.save();
     const file = editor.document.fileName;
-    const config = vscode.workspace.getConfiguration('hurl');
-    const runnerPath = config.get<string>('runner.path') || 'hurl-runner';
+    await vscode.tasks.executeTask(
+        createRunTask({ type: 'hurl', file, profile }, `${path.basename(file)} (${profile})`)
+    );
+}
 
-    const terminal = vscode.window.createTerminal({
-        name: 'Hurl',
-        cwd: path.dirname(file)
-    });
-    terminal.show();
-    terminal.sendText(`${runnerPath} --profile ${profile} "${file}"`);
+interface HurlTaskDefinition extends vscode.TaskDefinition {
+    file: string;
+    profile?: string;
+    verbose?: boolean;
+}
+
+/** Builds a task that runs a file through `hurl-tools run`, without shell quoting. */
+function createRunTask(definition: HurlTaskDefinition, name: string): vscode.Task {
+    const runner = tool('run');
+    const args = [...runner.args];
+    if (definition.verbose) {
+        args.push('--verbose');
+    }
+    if (definition.profile) {
+        args.push('--profile', definition.profile);
+    }
+    args.push(definition.file);
+
+    // The runner finds .hurl/ by walking up from its working directory, so start next to
+    // the file: this works for a project at the workspace root or nested in a monorepo.
+    const cwd = path.dirname(definition.file);
+    const task = new vscode.Task(
+        definition,
+        vscode.TaskScope.Workspace,
+        name,
+        'hurl',
+        new vscode.ProcessExecution(runner.command, args, { cwd }),
+        '$hurl'
+    );
+    task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, clear: true };
+    return task;
 }
 
 async function formatHurlFile(): Promise<void> {
@@ -165,9 +196,9 @@ class HurlDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
         _session: vscode.DebugSession,
         _executable: vscode.DebugAdapterExecutable | undefined
     ): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
-        const config = vscode.workspace.getConfiguration('hurl');
-        const dapPath = config.get<string>('dap.path') || 'hurl-dap';
-        return new vscode.DebugAdapterExecutable(dapPath, []);
+        const dap = tool('dap');
+        outputChannel.appendLine(`Starting debug adapter from ${describeSource(dap)}`);
+        return new vscode.DebugAdapterExecutable(dap.command, dap.args);
     }
 }
 
@@ -179,28 +210,9 @@ class HurlTaskProvider implements vscode.TaskProvider {
     }
 
     resolveTask(task: vscode.Task): vscode.Task | undefined {
-        const definition = task.definition;
+        const definition = task.definition as HurlTaskDefinition;
         if (definition.type === HurlTaskProvider.TaskType && definition.file) {
-            const config = vscode.workspace.getConfiguration('hurl');
-            const runnerPath = config.get<string>('runner.path') || 'hurl-runner';
-
-            const args: string[] = [];
-            if (definition.verbose) {
-                args.push('--verbose');
-            }
-            if (definition.profile) {
-                args.push('--profile', definition.profile);
-            }
-            args.push(definition.file);
-
-            return new vscode.Task(
-                definition,
-                vscode.TaskScope.Workspace,
-                task.name,
-                'hurl',
-                new vscode.ShellExecution(runnerPath, args),
-                '$hurl'
-            );
+            return createRunTask(definition, task.name);
         }
         return undefined;
     }
