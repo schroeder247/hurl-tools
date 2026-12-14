@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { ToolCommand } from './server';
+import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 
 /** Shapes of `hurl-tools run --json` (version 1). Fields follow Hurl's JSON report. */
 export interface HurlHeader { name: string; value: string }
@@ -62,7 +63,7 @@ export function setRunEnvironment(provider: (root: string) => Promise<Record<str
 
 /** Process environment for running Hurl in the project at `root`. */
 export async function runEnvironment(root: string): Promise<NodeJS.ProcessEnv> {
-    return { ...process.env, ...(await envProvider(root)) };
+    return { ...process.env, ...proxyEnv(), ...(await envProvider(root)) };
 }
 
 /** Runs `hurl-tools run --json` on `file` and parses its result document. */
@@ -72,6 +73,9 @@ export async function runHurl(
     options: RunOptions,
     token?: vscode.CancellationToken
 ): Promise<RunResult> {
+    if (!(await ensureTrusted())) {
+        return { file, exitCode: 1, files: [], stderr: RESTRICTED_MESSAGE, finishedAt: new Date() };
+    }
     const args = [...tool.args, '--json', '--cache-captures', '--no-color'];
     if (options.profile) {
         args.push('--profile', options.profile);

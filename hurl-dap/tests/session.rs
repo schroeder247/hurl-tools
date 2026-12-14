@@ -177,3 +177,155 @@ fn steps_carry_captures_cookies_and_hooks() {
     drop(c);
     let _ = child.wait();
 }
+
+/// Plays VS Code's JavaScript debugger: attaches over the inspector protocol, breaks on
+/// line 2 (0-based) of the hook, reads `sig` there and resumes.
+fn js_debugger(url: String) -> std::thread::JoinHandle<(u64, String)> {
+    thread::spawn(move || {
+        let (mut ws, _) = tungstenite::connect(url.as_str()).unwrap();
+        let mut id = 0;
+        let mut send = |ws: &mut tungstenite::WebSocket<_>, method: &str, params: Value| {
+            id += 1;
+            let msg = json!({"id": id, "method": method, "params": params}).to_string();
+            ws.send(tungstenite::Message::text(msg)).unwrap();
+        };
+        send(&mut ws, "Debugger.enable", json!({}));
+        send(
+            &mut ws,
+            "Debugger.setBreakpointByUrl",
+            json!({"lineNumber": 2, "urlRegex": "sign\\.js$"}),
+        );
+        send(&mut ws, "Runtime.runIfWaitingForDebugger", json!({}));
+        let (mut line, mut value) = (0, String::new());
+        while let Ok(msg) = ws.read() {
+            let tungstenite::Message::Text(t) = msg else {
+                continue;
+            };
+            let msg: Value = serde_json::from_str(&t).unwrap();
+            if msg["method"] == "Debugger.paused" {
+                let frame = &msg["params"]["callFrames"][0];
+                line = frame["location"]["lineNumber"].as_u64().unwrap();
+                let frame_id = frame["callFrameId"].clone();
+                send(
+                    &mut ws,
+                    "Debugger.evaluateOnCallFrame",
+                    json!({"callFrameId": frame_id, "expression": "sig"}),
+                );
+            } else if let Some(v) = msg["result"]["result"]["value"].as_str() {
+                value = v.to_string();
+                send(&mut ws, "Debugger.resume", json!({}));
+            }
+        }
+        (line, value)
+    })
+}
+
+#[test]
+fn hooks_can_be_debugged_as_child_sessions() {
+    debug_hook(false);
+}
+
+#[test]
+fn hooks_can_be_announced_with_an_event() {
+    debug_hook(true);
+}
+
+fn debug_hook(as_event: bool) {
+    let port = serve();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".hurl/scripts")).unwrap();
+    std::fs::write(
+        root.join(".hurl/scripts/sign.js"),
+        "export function before({ vars }) {\n  const sig = 'signed-' + vars.get('token');\n  vars.set('sig', sig);\n}\n",
+    )
+    .unwrap();
+    let file = root.join("flow.hurl");
+    std::fs::write(
+        &file,
+        format!(
+            "# @before sign.js\nGET http://127.0.0.1:{port}/data\nx-sig: {{{{sig}}}}\nHTTP 200\n"
+        ),
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hurl-dap"))
+        .env("HURL_VARIABLE_token", "abc")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = Client {
+        stdin: child.stdin.take().unwrap(),
+        stdout: BufReader::new(child.stdout.take().unwrap()),
+        seq: 0,
+    };
+    let mut events = Vec::new();
+    c.request(
+        "initialize",
+        json!({"adapterID": "hurl", "supportsStartDebuggingRequest": true}),
+        &mut events,
+    );
+    let mode = if as_event { "event" } else { "request" };
+    c.request(
+        "launch",
+        json!({"program": file, "cwd": root, "scriptDebugging": mode}),
+        &mut events,
+    );
+    c.request("configurationDone", json!({}), &mut events);
+
+    // Stepping over the request first asks the client to debug its hook.
+    let seq = c.send("next", json!({"threadId": 1}));
+    let mut debugger = None;
+    loop {
+        let msg = c.read();
+        if as_event && msg["type"] == "event" && msg["event"] == "hurlScriptDebug" {
+            assert_eq!(msg["body"]["name"], "sign.js before()");
+            debugger = Some(js_debugger(
+                msg["body"]["websocketAddress"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            ));
+        } else if !as_event && msg["type"] == "request" && msg["command"] == "startDebugging" {
+            let config = &msg["arguments"]["configuration"];
+            assert_eq!(msg["arguments"]["request"], "attach");
+            assert_eq!(config["type"], "pwa-node");
+            assert_eq!(config["name"], "sign.js before()");
+            debugger = Some(js_debugger(
+                config["websocketAddress"].as_str().unwrap().to_string(),
+            ));
+            // The client answers; the adapter ignores the answer.
+            let answer = json!({"seq": 99, "type": "response", "request_seq": msg["seq"], "success": true, "command": "startDebugging"}).to_string();
+            write!(
+                c.stdin,
+                "Content-Length: {}\r\n\r\n{}",
+                answer.len(),
+                answer
+            )
+            .unwrap();
+            c.stdin.flush().unwrap();
+        } else if msg["type"] == "response" && msg["request_seq"] == seq {
+            break;
+        }
+    }
+    let (line, value) = debugger
+        .expect("startDebugging was requested")
+        .join()
+        .unwrap();
+    assert_eq!(line, 2);
+    assert_eq!(value, "signed-abc");
+
+    // The hook's variable reached the request.
+    let body = c.variables(4, &mut events);
+    let request = body
+        .iter()
+        .find(|v| v["name"] == "request")
+        .and_then(|v| v["value"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(request.contains("x-sig: signed-abc"), "{request}");
+    drop(c);
+    let _ = child.wait();
+}

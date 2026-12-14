@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes to the Hurl extension for VS Code. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/): a minor version adds features, a patch
+version only fixes bugs, and settings, commands and the `.hurl/` layout keep working
+across minor versions. Release tags are `vscode-v<version>`.
+
+## [Unreleased]
+
+### Added
+- One self-contained `hurl-tools` binary per platform (Windows, macOS, Linux, Alpine)
+  with the language server, debug adapter, runner and Hurl 8.1 built in.
+- CodeLens (Send, Run to Here, Debug, Copy as cURL) with inline status and timing.
+- Test Explorer for files, folders and single requests.
+- Response viewer with Body, Headers, Cookies, Timings, Asserts, Captures and cURL tabs.
+- Right-click actions: add an assert or capture from a response value, copy its JSONPath.
+- Pipeline view of requests and how captures flow between them (exports Mermaid).
+- Notebooks: open a `.hurl` file with one runnable cell per request.
+- Projects: **Hurl: New Project**, at a repo's root or in a subfolder; multi-root workspaces.
+- Profiles per project from `.hurl/settings.json`, picked in the status bar.
+- Secrets in the OS keychain (**Hurl: Set Secret**), passed as Hurl secrets and redacted.
+- **Hurl: Get Started** walkthrough.
+- Run cache in `.hurl/cache/` with each request's last response, and JSONPath
+  completion from it; published schemas for settings and cache files.
+- JavaScript hooks (`# @before` / `# @after`) run sandboxed on V8, with typed
+  IntelliSense for project variables and secrets, and **Hurl: Add Script Hook**.
+- Hook comments: completion, missing-script diagnostics, go to definition.
+- Debugger steps with hooks, captures and cookies, shows hook output in the Debug
+  Console, and stops after the last request so its response can be inspected.
+- Breakpoints in JavaScript hooks: VS Code's JavaScript debugger attaches to each hook
+  as a child debug session.
+- Restricted Mode support: requests, tests, notebooks, scripts and debugging need a
+  trusted folder.
+- Runs use VS Code's `http.proxy` and `http.noProxy`.
+- Remote development (SSH, WSL, Dev Containers, Codespaces).
+- Releases include CycloneDX SBOMs, SHA-256 checksums and signed build provenance.
+
+### Changed
+- Settings live in `.hurl/settings.json`; `hurl.server.path` replaces the separate
+  `hurl.lsp.path`, `hurl.dap.path` and `hurl.runner.path` settings, which are deprecated.

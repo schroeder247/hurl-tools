@@ -15,6 +15,9 @@ describe('Hurl extension', () => {
             if (req.url === '/secret') {
                 res.statusCode = req.headers['x-token'] === 's3cret' ? 200 : 401;
             }
+            if (req.url === '/signed') {
+                res.statusCode = req.headers['x-sig'] === 'signed' ? 200 : 401;
+            }
             res.end('hi');
         });
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -66,6 +69,14 @@ describe('Hurl extension', () => {
         assert.strictEqual(header?.value, '***');
     });
 
+    it('runs a JavaScript before hook on V8 and uses the variable it sets', async () => {
+        const file = path.resolve(__dirname, '../../src/itest/fixture/hooked/hooks.hurl');
+        await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(file), 2);
+        const run = api.lastRun()!;
+        const call = run.files[0]?.entries[0]?.calls[0];
+        assert.strictEqual(call?.response.status, 200, run.stderr);
+    });
+
     it('sends a request and records the response', async () => {
         await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(fixture), 1);
         const run = api.lastRun();
@@ -88,5 +99,72 @@ describe('Hurl extension', () => {
         const nb = vscode.window.activeNotebookEditor?.notebook;
         assert.strictEqual(nb?.notebookType, 'hurl-notebook');
         assert.strictEqual(nb?.cellCount, 2);
+    });
+    it('stops at a breakpoint in a JavaScript hook while debugging', async function () {
+        this.timeout(120000);
+        const file = path.resolve(__dirname, '../../src/itest/fixture/hooked/hooks.hurl');
+        const script = path.resolve(__dirname, '../../src/itest/fixture/hooked/.hurl/scripts/sign.js');
+        vscode.debug.addBreakpoints([
+            new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(script), new vscode.Position(1, 0)))
+        ]);
+
+        // A log of every debug adapter message, printed if a stage times out.
+        const log: string[] = [];
+        const note = (s: string) => log.push(`${new Date().toISOString()} ${s}`.slice(0, 600));
+        const stage = <T>(name: string, p: PromiseLike<T>, ms = 30000) =>
+            Promise.race([
+                Promise.resolve(p),
+                new Promise<T>((_, reject) =>
+                    setTimeout(() => reject(new Error(`timed out waiting for: ${name}\n${log.join('\n')}`)), ms)
+                )
+            ]);
+
+        // The Hurl session stops on entry; the JavaScript debugger's session stops at the
+        // breakpoint in the hook.
+        let onHurlStop: (s: vscode.DebugSession) => void = () => undefined;
+        let onScriptStop: (s: vscode.DebugSession, threadId: number) => void = () => undefined;
+        const hurlStopped = new Promise<vscode.DebugSession>((r) => (onHurlStop = r));
+        const scriptStopped = new Promise<[vscode.DebugSession, number]>((r) => (onScriptStop = (s, t) => r([s, t])));
+        const tracker = vscode.debug.registerDebugAdapterTrackerFactory('*', {
+            createDebugAdapterTracker: (session) => {
+                note(`session ${session.type} "${session.name}" started`);
+                return {
+                    onWillReceiveMessage: (m: unknown) => note(`${session.type} <- ${JSON.stringify(m)}`),
+                    onDidSendMessage: (m: { type?: string; event?: string; body?: { threadId?: number } }) => {
+                        note(`${session.type} -> ${JSON.stringify(m)}`);
+                        if (m.type === 'event' && m.event === 'stopped') {
+                            if (session.type === 'hurl') {
+                                onHurlStop(session);
+                            } else {
+                                onScriptStop(session, m.body?.threadId ?? 0);
+                            }
+                        }
+                    },
+                    onError: (e: Error) => note(`${session.type} error ${e.message}`),
+                    onExit: (code: number | undefined) => note(`${session.type} exited ${code}`)
+                };
+            }
+        });
+        try {
+            assert.ok(await vscode.debug.startDebugging(undefined, { type: 'hurl', request: 'launch', name: 'hook test', program: file }));
+            const hurl = await stage('the Hurl session to stop on entry', hurlStopped);
+            const stepped = hurl.customRequest('next', { threadId: 1 });
+
+            const [js, threadId] = await stage('the JavaScript debugger to stop in the hook', scriptStopped, 60000);
+            const trace = await js.customRequest('stackTrace', { threadId });
+            const top = trace.stackFrames[0];
+            assert.ok(String(top.source?.path).endsWith('sign.js'), JSON.stringify(top.source));
+            assert.strictEqual(top.line, 2);
+            try {
+                await js.customRequest('continue', { threadId });
+            } catch (e) {
+                throw new Error(`continue failed: ${e}\n${log.join('\n')}`);
+            }
+            await stage('the step over the request to finish', stepped);
+        } finally {
+            tracker.dispose();
+            vscode.debug.removeBreakpoints(vscode.debug.breakpoints);
+            await Promise.resolve(vscode.debug.stopDebugging()).catch((e) => note(`stopDebugging: ${e}`));
+        }
     });
 });

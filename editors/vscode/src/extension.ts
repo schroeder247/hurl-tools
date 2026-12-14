@@ -4,6 +4,7 @@ import { describeSource, resolveTool, ToolCommand } from './server';
 import { readProfiles } from './profiles';
 import { projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
+import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 import {
     LanguageClient,
     LanguageClientOptions,
@@ -51,7 +52,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
 
     // Register debug adapter
     context.subscriptions.push(
-        vscode.debug.registerDebugAdapterDescriptorFactory('hurl', new HurlDebugAdapterFactory())
+        vscode.debug.registerDebugAdapterDescriptorFactory('hurl', new HurlDebugAdapterFactory()),
+        // Hook breakpoints: the adapter announces each hook with the inspector's address,
+        // and VS Code's JavaScript debugger attaches to it as a child session.
+        vscode.debug.registerDebugConfigurationProvider('hurl', {
+            resolveDebugConfiguration: (_folder, config) => ({ ...config, scriptDebugging: 'event' })
+        }),
+        vscode.debug.onDidReceiveDebugSessionCustomEvent((e) => {
+            if (e.session.type === 'hurl' && e.event === 'hurlScriptDebug') {
+                void attachScriptDebugger(e.session, e.body as { name?: string; websocketAddress?: string });
+            }
+        })
     );
 
     // Register task provider
@@ -216,7 +227,28 @@ async function formatHurlFile(): Promise<void> {
 
 /** Only the extension's additions (secrets), so a task does not copy the whole environment. */
 async function secretEnvFor(root: string): Promise<Record<string, string>> {
-    return workflows ? workflows.secrets.env(root) : {};
+    return { ...proxyEnv(), ...(workflows ? await workflows.secrets.env(root) : {}) };
+}
+
+/** Attaches VS Code's JavaScript debugger to a hook that waits for it. */
+async function attachScriptDebugger(parent: vscode.DebugSession, body: { name?: string; websocketAddress?: string }): Promise<void> {
+    if (!body.websocketAddress) {
+        return;
+    }
+    const ok = await vscode.debug.startDebugging(
+        parent.workspaceFolder,
+        {
+            type: 'pwa-node',
+            request: 'attach',
+            name: body.name ?? 'Hurl script',
+            websocketAddress: body.websocketAddress,
+            continueOnAttach: true
+        },
+        { parentSession: parent, compact: true, lifecycleManagedByParent: true }
+    );
+    if (!ok) {
+        outputChannel.appendLine(`Could not attach the JavaScript debugger to ${body.name}`);
+    }
 }
 
 class HurlDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
@@ -224,6 +256,9 @@ class HurlDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
         session: vscode.DebugSession,
         _executable: vscode.DebugAdapterExecutable | undefined
     ): Promise<vscode.DebugAdapterDescriptor> {
+        if (!(await ensureTrusted())) {
+            throw new Error(RESTRICTED_MESSAGE);
+        }
         const dap = tool('dap');
         outputChannel.appendLine(`Starting debug adapter from ${describeSource(dap)}`);
         const program = typeof session.configuration.program === 'string' ? session.configuration.program : undefined;
