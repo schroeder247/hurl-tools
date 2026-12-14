@@ -290,7 +290,13 @@ jobs:
           # image  required(1)/report-only(0)
           while read -r image required; do
             [ -z "$image" ] && continue
-            libc=$(docker run --rm "$image" sh -c 'ldd --version 2>&1 | head -1' 2>/dev/null | tr -d '|' | cut -c1-60)
+            # Some images (e.g. devcontainers focal) are published for x64 only.
+            if ! docker pull -q "$image" >/dev/null 2>&1; then
+              echo "$image: no image for this architecture"
+              echo "| \`$image\` | | not published for this architecture |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            libc=$(docker run --rm "$image" sh -c 'ldd --version 2>&1 | head -1' 2>/dev/null | tr -d '|' | cut -c1-60 || true)
             if docker run --rm -v "$PWD:/w" -w /w "$image" sh /w/check.sh /w/editors/vscode/bin/hurl-tools > out.txt 2>&1; then
               result=pass
             else
