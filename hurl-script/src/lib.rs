@@ -29,6 +29,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[cfg(feature = "v8")]
+mod inspector;
+
+#[cfg(feature = "v8")]
 const PRELUDE: &str = include_str!("js/prelude.js");
 
 /// Default limit for one hook call.
@@ -122,11 +125,39 @@ impl HookOutput {
     }
 }
 
+/// A hook waiting for a JavaScript debugger.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DebugTarget {
+    /// The inspector's WebSocket URL (Chrome DevTools Protocol).
+    pub ws_url: String,
+    /// The script, relative to the scripts folder.
+    pub script: String,
+    pub phase: Phase,
+}
+
+/// Lets a debugger attach to each hook call: `on_wait` is told where to connect, and the
+/// hook waits up to `attach_timeout` for it, then runs without one. While a debugger is
+/// attached the hook has no time limit, so it can stop at breakpoints.
+#[derive(Clone)]
+pub struct Debugging {
+    pub on_wait: std::sync::Arc<dyn Fn(&DebugTarget) + Send + Sync>,
+    pub attach_timeout: Duration,
+}
+
+impl std::fmt::Debug for Debugging {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Debugging")
+            .field("attach_timeout", &self.attach_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Runs hooks from one scripts folder.
 #[derive(Debug, Clone)]
 pub struct ScriptHost {
     scripts_dir: PathBuf,
     timeout: Duration,
+    debugging: Option<Debugging>,
 }
 
 impl ScriptHost {
@@ -135,7 +166,14 @@ impl ScriptHost {
         Self {
             scripts_dir: scripts_dir.into(),
             timeout: DEFAULT_TIMEOUT,
+            debugging: None,
         }
+    }
+
+    /// Offers each hook call to a JavaScript debugger (see [`Debugging`]).
+    pub fn with_debugging(mut self, debugging: Debugging) -> Self {
+        self.debugging = Some(debugging);
+        self
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -201,16 +239,45 @@ impl ScriptHost {
             module_loader: Some(Rc::new(SandboxLoader {
                 root: root.to_path_buf(),
             })),
+            inspector: self.debugging.is_some(),
+            is_main: true,
             ..Default::default()
         });
         runtime
             .execute_script("hurl:prelude", PRELUDE)
             .map_err(|e| anyhow!("{e}"))?;
 
-        // Stop runaway hooks: terminate the isolate after the time limit.
+        // Offer the call to a debugger; once one attaches, wait for it to set its
+        // breakpoints (Runtime.runIfWaitingForDebugger) before running the hook.
+        let mut attached = false;
+        if let Some(debugging) = &self.debugging {
+            let endpoint = inspector::listen(runtime.inspector().get_session_sender())
+                .context("opening the script debugger endpoint")?;
+            (debugging.on_wait)(&DebugTarget {
+                ws_url: endpoint.url.clone(),
+                script: display_name(root, script),
+                phase: input.phase,
+            });
+            attached = endpoint
+                .connected
+                .recv_timeout(debugging.attach_timeout)
+                .is_ok();
+            if attached {
+                runtime
+                    .inspector()
+                    .wait_for_runtime_run_if_waiting_for_debugger();
+            }
+        }
+
+        // Stop runaway hooks: terminate the isolate after the time limit. A hook paused
+        // in a debugger has none.
         let handle = runtime.v8_isolate().thread_safe_handle();
         let (done_tx, done_rx) = mpsc::channel::<()>();
-        let timeout = self.timeout;
+        let timeout = if attached {
+            Duration::from_secs(60 * 60 * 24)
+        } else {
+            self.timeout
+        };
         let watchdog = std::thread::spawn(move || {
             if done_rx.recv_timeout(timeout).is_err() {
                 handle.terminate_execution();
