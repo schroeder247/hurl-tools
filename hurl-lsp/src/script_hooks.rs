@@ -4,6 +4,7 @@
 
 use once_cell::sync::Lazy;
 use regex::Regex;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tower_lsp::lsp_types::*;
@@ -13,6 +14,11 @@ pub const SCRIPTS_DIR: &str = ".hurl/scripts";
 
 static DIRECTIVE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^(\s*#\s*)@(before|after)(\s+)(\S*)").unwrap());
+
+/// `vars.set("name", ...)` in a hook script.
+static VARS_SET: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"vars\s*\.\s*set\s*\(\s*["'`]([A-Za-z_][A-Za-z0-9_-]*)["'`]"#).unwrap()
+});
 
 static EXPORT: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
@@ -49,6 +55,26 @@ pub fn parse_directive(line: &str) -> Option<Directive> {
         start,
         end: start + name.as_str().chars().count() as u32,
     })
+}
+
+/// Variables that the hooks bound in `content` set with `vars.set("name", ...)`, so
+/// `{{name}}` in the file is not reported as undefined.
+pub fn set_variables(content: &str, scripts_dir: &Path) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut seen = HashSet::new();
+    for line in content.lines() {
+        let Some(d) = parse_directive(line) else {
+            continue;
+        };
+        if !seen.insert(d.name.clone()) {
+            continue;
+        }
+        if let Some(source) = resolve(scripts_dir, &d.name).and_then(|p| fs::read_to_string(p).ok())
+        {
+            names.extend(VARS_SET.captures_iter(&source).map(|c| c[1].to_string()));
+        }
+    }
+    names
 }
 
 /// Resolves a script name the way the runner does: relative to the scripts folder,
@@ -237,6 +263,22 @@ mod tests {
             fs::write(p, body).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn collects_variables_set_by_bound_hooks() {
+        let dir = scripts(&[
+            ("stamp.js", "export function before({ vars }) {\n  vars.set(\"stamp\", Date.now());\n  vars.set('other_name', 1);\n}\n"),
+            ("unused.js", "export function before({ vars }) { vars.set(\"never\", 1); }\n"),
+        ]);
+        let names = set_variables(
+            "# @before stamp.js\nGET http://x/{{stamp}}\n# @before missing.js\n",
+            dir.path(),
+        );
+        assert_eq!(
+            names,
+            HashSet::from(["stamp".to_string(), "other_name".to_string()])
+        );
     }
 
     #[test]

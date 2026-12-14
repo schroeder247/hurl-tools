@@ -15,6 +15,7 @@ import { HurlTestController } from './testing';
 import { RequestLog } from './log';
 import { summarize } from './logFormat';
 import { readProfiles } from './profiles';
+import { addCi } from './ci';
 import { findHurlFiles } from './discovery';
 import { RunDiagnostics } from './problems';
 import { ResponsesView, ScriptsView, VariablesView } from './sidebar';
@@ -279,6 +280,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     });
 
     reg('hurl.showLog', () => log.show());
+    reg('hurl.addCi', () => addCi());
     reg('hurl.rerunLast', async () => {
         if (last) {
             await execute(last.file, last.line1, last.opts, last.title);
@@ -454,8 +456,10 @@ function trackHurlPresence(context: vscode.ExtensionContext): void {
     let timer: NodeJS.Timeout | undefined;
     const update = async () => {
         const files = await findHurlFiles();
-        const settings = await vscode.workspace.findFiles('**/.hurl/settings.json', '**/node_modules/**', 1);
-        await vscode.commands.executeCommand('setContext', 'hurl.workspaceHasHurl', files.length > 0 || settings.length > 0);
+        const project = await vscode.workspace.findFiles('**/.hurl/**', '**/node_modules/**', 1);
+        await vscode.commands.executeCommand('setContext', 'hurl.workspaceHasHurl', files.length > 0 || project.length > 0);
+        // The walkthrough's "Create a project" step is done once one exists.
+        await vscode.commands.executeCommand('setContext', 'hurl.hasProject', project.length > 0);
         // Folders that hold requests, at any depth, for "Run Folder" in the Explorer.
         const folders = new Set<string>();
         for (const f of files) {
@@ -476,7 +480,7 @@ function trackHurlPresence(context: vscode.ExtensionContext): void {
         clearTimeout(timer);
         timer = setTimeout(() => void update(), 500);
     };
-    const watcher = vscode.workspace.createFileSystemWatcher('**/{*.hurl,.hurl/settings.json}', false, true, false);
+    const watcher = vscode.workspace.createFileSystemWatcher('**/{*.hurl,.hurl/**}', false, true, false);
     context.subscriptions.push(watcher, watcher.onDidCreate(soon), watcher.onDidDelete(soon), vscode.workspace.onDidChangeWorkspaceFolders(soon), { dispose: () => clearTimeout(timer) });
     void update();
 }

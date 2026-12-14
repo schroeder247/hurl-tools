@@ -1,5 +1,14 @@
 {
     "variables": {
-        "inline": { "segment": "standalone" }
+        "inline": {
+            "segment": "standalone"
+        }
+    },
+    "profiles": {
+        "dev": {
+            "variables": {
+                "segment": "standalone-dev"
+            }
+        }
     }
 }

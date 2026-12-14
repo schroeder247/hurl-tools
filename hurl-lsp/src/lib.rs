@@ -3917,8 +3917,15 @@ impl HurlLanguageServer {
         // Get variables for this workspace
         let workspace_vars = self.get_variables(uri).await;
 
+        // Variables that the file's hook scripts set.
+        let mut hook_variables = std::collections::HashSet::new();
+
         // Load assertion results from cache
         if let Some(workspace_root) = self.get_workspace_root(uri) {
+            hook_variables = script_hooks::set_variables(
+                content,
+                &workspace_root.join(script_hooks::SCRIPTS_DIR),
+            );
             diagnostics.extend(self.get_assertion_diagnostics(uri, &workspace_root));
             diagnostics.extend(script_hooks::diagnostics(
                 content,
@@ -3933,8 +3940,8 @@ impl HurlLanguageServer {
                 diagnostics.extend(self.lint_hurl_file(
                     &hurl_file,
                     &lines,
-                    content,
                     &workspace_vars,
+                    &hook_variables,
                 ));
 
                 // Validate JSON bodies against schemas
@@ -4386,8 +4393,8 @@ impl HurlLanguageServer {
         &self,
         hurl_file: &hurl_core::ast::HurlFile,
         lines: &[&str],
-        _content: &str,
         workspace_vars: &HashMap<String, VariableInfo>,
+        hook_variables: &std::collections::HashSet<String>,
     ) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
         let mut defined_variables: std::collections::HashSet<String> =
@@ -4406,6 +4413,9 @@ impl HurlLanguageServer {
         for var_name in workspace_vars.keys() {
             defined_variables.insert(var_name.clone());
         }
+
+        // 3. Variables set by the file's script hooks (`vars.set("name", ...)`).
+        defined_variables.extend(hook_variables.iter().cloned());
 
         for (entry_idx, entry) in hurl_file.entries.iter().enumerate() {
             let request = &entry.request;
@@ -5841,7 +5851,11 @@ impl LanguageServer for HurlLanguageServer {
                         },
                     },
                     command: Some(Command {
-                        title: format!("▶ Run All ({} entries)", entry_index),
+                        title: format!(
+                            "▶ Run All ({} {})",
+                            entry_index,
+                            if entry_index == 1 { "entry" } else { "entries" }
+                        ),
                         command: "hurl.runFile".to_string(),
                         arguments: Some(vec![serde_json::json!(file_path)]),
                     }),
