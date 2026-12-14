@@ -14,6 +14,7 @@ name = "hurl-runner"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 hurl-embedded = { path = "../hurl-embedded" }
 hurl.workspace = true
 hurl_core.workspace = true
