@@ -15,6 +15,8 @@
 //! Optimized with jemalloc, lazy statics, and memchr SIMD search.
 
 
+mod script_hooks;
+
 use dashmap::DashMap;
 use globwalk::GlobWalkerBuilder;
 use hurl_core::parser;
@@ -3266,6 +3268,10 @@ impl HurlLanguageServer {
         // Load assertion results from cache
         if let Some(workspace_root) = self.get_workspace_root(uri) {
             diagnostics.extend(self.get_assertion_diagnostics(uri, &workspace_root));
+            diagnostics.extend(script_hooks::diagnostics(
+                content,
+                &workspace_root.join(script_hooks::SCRIPTS_DIR),
+            ));
         }
 
         // Use hurl_core parser for syntax errors
@@ -4332,6 +4338,7 @@ impl LanguageServer for HurlLanguageServer {
                         "\"".to_string(),
                         "/".to_string(),
                         ".".to_string(),
+                        "@".to_string(),
                         // Letters - trigger on any letter for responsive completion
                         "a".to_string(), "b".to_string(), "c".to_string(), "d".to_string(),
                         "e".to_string(), "f".to_string(), "g".to_string(), "h".to_string(),
@@ -4685,6 +4692,13 @@ impl LanguageServer for HurlLanguageServer {
         let lines: Vec<&str> = content.lines().collect();
         let line = lines.get(position.line as usize).unwrap_or(&"");
         let col = position.character as usize;
+
+        // A hook comment's script: go to its exported hook function.
+        if let Some(root) = self.get_workspace_root(uri) {
+            if let Some(location) = script_hooks::definition(line, col as u32, &root.join(script_hooks::SCRIPTS_DIR)) {
+                return Ok(Some(GotoDefinitionResponse::Scalar(location)));
+            }
+        }
 
         // Check for file path (file,path; syntax)
         if let Some((file_path, _, _)) = Self::get_file_path_at_position(line, col) {
@@ -5072,6 +5086,16 @@ impl LanguageServer for HurlLanguageServer {
             Some(c) => c.clone(),
             None => return Ok(None),
         };
+
+        // `# @before ` / `# @after `: hook phases and script names.
+        if let Some(root) = self.get_workspace_root(uri) {
+            if let Some(line) = content.lines().nth(position.line as usize) {
+                let before: String = line.chars().take(position.character as usize).collect();
+                if let Some(items) = script_hooks::completions(&before, &root.join(script_hooks::SCRIPTS_DIR)) {
+                    return Ok(Some(CompletionResponse::Array(items)));
+                }
+            }
+        }
 
         // Inside `jsonpath "$...`: complete keys from this request's last cached response.
         if let Some(items) = self.cached_jsonpath_completions(uri, &content, position) {
