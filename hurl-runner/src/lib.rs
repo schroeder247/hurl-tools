@@ -21,6 +21,8 @@
 //! - Minimal string allocations using static strings where possible
 
 
+pub mod hooks;
+
 use anyhow::{Context, Result};
 use clap::Parser;
 use once_cell::sync::Lazy;
@@ -174,6 +176,9 @@ struct HurlConfig {
     netrc: NetrcConfig,
     #[serde(default)]
     profiles: HashMap<String, ProfileConfig>,
+    /// JavaScript hooks run around every request (`.hurl/scripts/`).
+    #[serde(default)]
+    scripts: hooks::ScriptsConfig,
 }
 
 /// HTTP-related configuration options.
@@ -1086,12 +1091,18 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
         eprintln!("hurl args: {:?}", hurl_args);
     }
 
-    // Execute hurl - output goes to stdout, report goes to temp dir
-    // Run the embedded Hurl CLI in-process: no separate `hurl` install is needed.
-    let exit_code = hurl_embedded::run_cli(
-        std::iter::once(std::ffi::OsString::from("hurl"))
-            .chain(hurl_args.iter().map(std::ffi::OsString::from)),
-    );
+    // Files with JavaScript hooks run request by request; the rest run in one Hurl call.
+    let scripted = scripted_files(&args.files, &config.scripts);
+    let exit_code = if scripted.is_empty() {
+        // Execute hurl - output goes to stdout, report goes to temp dir
+        // Run the embedded Hurl CLI in-process: no separate `hurl` install is needed.
+        hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
+            std::iter::once(std::ffi::OsString::from("hurl"))
+                .chain(hurl_args.iter().map(std::ffi::OsString::from)),
+        ))
+    } else {
+        run_with_hooks(&args, &config, &report_dir, &scripted)?
+    };
 
     // Parse and cache results
     let workspace_root = std::env::current_dir().unwrap_or_default();
@@ -1101,12 +1112,13 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     // Process each hurl file's report
     let mut all_captures = Vec::new();
     for hurl_file in &args.files {
-        if let Some(file_results) = parse_file_report(&report_dir, hurl_file)? {
-            // Save assertion cache for this file
-            let cache_filename = hurl_file.file_name()
-                .map(|n| format!("{}.json", n.to_string_lossy()))
-                .unwrap_or_else(|| "unknown.json".to_string());
-            let cache_path = cache_dir.join(&cache_filename);
+        if let Some(mut file_results) = parse_file_report(&report_dir, hurl_file)? {
+            file_results.profile = args.profile.clone();
+            // Save assertion and response cache for this file
+            let cache_path = cache_path_for(&workspace_root, hurl_file);
+            if let Some(parent) = cache_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
 
             let cache_content = serde_json::to_string_pretty(&file_results)?;
             fs::write(&cache_path, cache_content)?;
@@ -1142,7 +1154,7 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
         }
     }
 
-    let code = hurl_embedded::exit_code_to_i32(exit_code);
+    let code = exit_code;
     if args.json {
         let doc = json_results(&report_dir, code)?;
         println!("{}", serde_json::to_string(&doc)?);
@@ -1154,6 +1166,76 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     std::process::exit(code);
 }
 
+/// Files among `files` whose requests have hooks, with their parsed hook bindings.
+fn scripted_files(files: &[PathBuf], scripts: &hooks::ScriptsConfig) -> Vec<(PathBuf, Vec<hooks::EntryHooks>)> {
+    files
+        .iter()
+        .filter_map(|f| {
+            let content = fs::read_to_string(f).ok()?;
+            let entries = hooks::entry_hooks(&content, scripts)?;
+            hooks::has_hooks(&entries).then(|| (f.clone(), entries))
+        })
+        .collect()
+}
+
+/// Runs every file, scripted ones request by request, plain ones through Hurl directly.
+/// Returns the first non-zero exit code.
+fn run_with_hooks(
+    args: &RunArgs,
+    config: &HurlConfig,
+    report_dir: &Path,
+    scripted: &[(PathBuf, Vec<hooks::EntryHooks>)],
+) -> Result<i32> {
+    let root = std::env::current_dir().unwrap_or_default();
+    let mut host = hurl_script::ScriptHost::new(root.join(".hurl/scripts"));
+    if let Some(ms) = config.scripts.timeout_ms {
+        host = host.with_timeout(std::time::Duration::from_millis(ms));
+    }
+
+    let mut vars = hooks::read_dotenv_files(&config.variables.files);
+    vars.extend(config.variables.inline.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let mut secrets: std::collections::BTreeMap<String, String> =
+        config.variables.secrets.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (k, v) in std::env::vars() {
+        if let Some(name) = k.strip_prefix("HURL_SECRET_") {
+            secrets.insert(name.to_string(), v);
+        }
+    }
+
+    let mut code = 0;
+    for file in &args.files {
+        let mut file_args = build_hurl_args(config, &[]);
+        let file_code = if let Some((_, entries)) = scripted.iter().find(|(f, _)| f == file) {
+            let run = hooks::ScriptedRun {
+                base_args: hooks::without_entry_range(file_args),
+                report_dir: report_dir.to_path_buf(),
+                host: host.clone(),
+                vars: vars.clone(),
+                secrets: secrets.clone(),
+                profile: args.profile.clone(),
+                from_entry: config.run.from_entry,
+                to_entry: config.run.to_entry,
+                quiet: args.json,
+                isolated: false,
+            };
+            hooks::run_file(run, file, entries)?
+        } else {
+            file_args.extend(["--report-json".into(), report_dir.display().to_string()]);
+            if args.json {
+                file_args.push("--no-output".into());
+            }
+            file_args.push(file.display().to_string());
+            hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
+                std::iter::once(std::ffi::OsString::from("hurl")).chain(file_args.iter().map(std::ffi::OsString::from)),
+            ))
+        };
+        if code == 0 {
+            code = file_code;
+        }
+    }
+    Ok(code)
+}
+
 // ============================================================================
 // Cache Data Structures
 // ============================================================================
@@ -1161,6 +1243,15 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
 /// Cached results for a single hurl file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct HurlFileCache {
+    /// Cache format version (see `CACHE_VERSION`)
+    #[serde(default)]
+    version: u32,
+    /// Hurl version that produced the results
+    #[serde(default)]
+    hurl_version: String,
+    /// Profile the run used, if any
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
     /// Original file path
     file: String,
     /// When the cache was created
@@ -1198,6 +1289,88 @@ struct EntryCacheResult {
     asserts: Vec<AssertResult>,
     /// Captured variables
     captures: Vec<CaptureResult>,
+    /// Last response of the entry (secrets already redacted by Hurl)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    response: Option<CachedResponse>,
+}
+
+/// Version of the `.hurl/cache/*.json` format. 2 adds `version`, `hurl_version`,
+/// `profile` and per-entry `response`, and mirrors the source path under `cache/`.
+const CACHE_VERSION: u32 = 2;
+
+/// Bodies above this size are not cached (completion only needs their shape).
+const CACHE_BODY_LIMIT: usize = 1024 * 1024;
+
+/// The response of an entry's last call, kept for editor completion and viewers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_type: Option<String>,
+    #[serde(default)]
+    headers: Vec<CachedHeader>,
+    /// JSON bodies as JSON, other UTF-8 bodies as a string; binary or oversized bodies are left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedHeader {
+    name: String,
+    value: String,
+}
+
+/// Reads the body file Hurl's JSON report points at and keeps it if small and textual.
+fn cached_body(report_dir: &Path, rel: &str) -> Option<Value> {
+    let bytes = fs::read(report_dir.join(rel)).ok()?;
+    if bytes.len() > CACHE_BODY_LIMIT {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    Some(serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)))
+}
+
+/// Builds the cached response from a call of Hurl's JSON report.
+fn cached_response(call: &Value, report_dir: &Path) -> Option<CachedResponse> {
+    let resp = call.get("response")?;
+    let headers: Vec<CachedHeader> = resp
+        .get("headers")
+        .and_then(Value::as_array)
+        .map(|hs| {
+            hs.iter()
+                .filter_map(|h| {
+                    Some(CachedHeader {
+                        name: h.get("name")?.as_str()?.to_string(),
+                        value: h.get("value")?.as_str()?.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let content_type = headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+        .map(|h| h.value.clone());
+    let body = resp.get("body").and_then(Value::as_str).and_then(|rel| cached_body(report_dir, rel));
+    Some(CachedResponse { content_type, headers, body })
+}
+
+/// Where the cache for `hurl_file` lives: its path relative to the project root,
+/// mirrored under `.hurl/cache/`, so files with the same name in different folders differ.
+fn cache_path_for(root: &Path, hurl_file: &Path) -> PathBuf {
+    // Relative paths are relative to the project root. Canonicalize both sides so a
+    // symlinked folder (macOS /var -> /private/var) still strips.
+    let abs = |p: &Path| {
+        let joined = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+        joined.canonicalize().unwrap_or(joined)
+    };
+    let file = abs(hurl_file);
+    let rel = file
+        .strip_prefix(abs(root))
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|_| PathBuf::from(file.file_name().unwrap_or_default()));
+    let mut name = rel.into_os_string();
+    name.push(".json");
+    root.join(".hurl/cache").join(name)
 }
 
 /// Compute a simple hash of a string (FNV-1a style)
@@ -1266,7 +1439,7 @@ fn parse_file_report(report_dir: &Path, hurl_file: &Path) -> Result<Option<HurlF
                             }
                         }
 
-                        return Ok(Some(parse_file_result(&file_result, hurl_file)?));
+                        return Ok(Some(parse_file_result(&file_result, hurl_file, report_dir)?));
                     }
                 }
             }
@@ -1277,7 +1450,7 @@ fn parse_file_report(report_dir: &Path, hurl_file: &Path) -> Result<Option<HurlF
 }
 
 /// Parses a single file result from the hurl report.
-fn parse_file_result(file_result: &Value, hurl_file: &Path) -> Result<HurlFileCache> {
+fn parse_file_result(file_result: &Value, hurl_file: &Path, report_dir: &Path) -> Result<HurlFileCache> {
     let success = file_result.get("success")
         .and_then(|s| s.as_bool())
         .unwrap_or(false);
@@ -1317,6 +1490,11 @@ fn parse_file_result(file_result: &Value, hurl_file: &Path) -> Result<HurlFileCa
             // Get request info from calls[0].request
             let mut request = String::new();
             let mut status = None;
+            let response = entry
+                .get("calls")
+                .and_then(Value::as_array)
+                .and_then(|calls| calls.last())
+                .and_then(|call| cached_response(call, report_dir));
             if let Some(calls) = entry.get("calls").and_then(|c| c.as_array()) {
                 if let Some(call) = calls.first() {
                     if let Some(req) = call.get("request") {
@@ -1415,11 +1593,15 @@ fn parse_file_result(file_result: &Value, hurl_file: &Path) -> Result<HurlFileCa
                 time_ms: entry_time,
                 asserts,
                 captures,
+                response,
             });
         }
     }
 
     Ok(HurlFileCache {
+        version: CACHE_VERSION,
+        hurl_version: hurl_embedded::HURL_VERSION.trim().to_string(),
+        profile: None,
         file: hurl_file.to_string_lossy().to_string(),
         timestamp: chrono_lite_now(),
         success,
@@ -1857,6 +2039,36 @@ fn inline_bodies(file: &mut Value, report_dir: &Path) {
                 response.insert("bodyBase64".into(), Value::String(b64));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cache_v2_tests {
+    use super::*;
+
+    #[test]
+    fn cache_path_mirrors_the_source_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("users")).unwrap();
+        std::fs::write(root.join("users/login.hurl"), "GET http://x\n").unwrap();
+        let p = cache_path_for(root, &root.join("users/login.hurl"));
+        assert_eq!(p, root.join(".hurl/cache/users/login.hurl.json"));
+        let rel = cache_path_for(root, Path::new("users/login.hurl"));
+        assert!(rel.ends_with(".hurl/cache/users/login.hurl.json"), "{}", rel.display());
+    }
+
+    #[test]
+    fn caches_json_bodies_as_json_and_headers() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("store")).unwrap();
+        std::fs::write(tmp.path().join("store/b.json"), r#"{"id":7,"tags":["a"]}"#).unwrap();
+        let call = serde_json::json!({"response": {"status": 200,
+            "headers": [{"name": "Content-Type", "value": "application/json"}],
+            "body": "store/b.json"}});
+        let r = cached_response(&call, tmp.path()).unwrap();
+        assert_eq!(r.content_type.as_deref(), Some("application/json"));
+        assert_eq!(r.body, Some(serde_json::json!({"id": 7, "tags": ["a"]})));
     }
 }
 

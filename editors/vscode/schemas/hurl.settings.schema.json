@@ -401,6 +401,29 @@
       },
       "additionalProperties": false
     },
+    "scripts": {
+      "type": "object",
+      "description": "JavaScript hooks in .hurl/scripts that run for every request. Bind a hook to one request with a `# @before name.js` or `# @after name.js` comment above it.",
+      "additionalProperties": false,
+      "properties": {
+        "before": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Scripts whose exported before() runs before every request, in order."
+        },
+        "after": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Scripts whose exported after() runs after every request, in order."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 5000,
+          "description": "Time limit for one hook call, in milliseconds."
+        }
+      }
+    },
     "profiles": {
       "type": "object",
       "description": "Named profiles for different environments",

@@ -1,0 +1,23 @@
+[package]
+name = "hurl-script"
+description = "JavaScript hooks for Hurl files, run in an embedded V8 sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dunce = "1"
+deno_core = { version = "0.414", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt"], optional = true }
+
+[features]
+# The V8 engine (prebuilt by rusty_v8 for Linux glibc, macOS and Windows).
+default = ["v8"]
+v8 = ["dep:deno_core", "dep:tokio"]
+
+[dev-dependencies]
+tempfile.workspace = true

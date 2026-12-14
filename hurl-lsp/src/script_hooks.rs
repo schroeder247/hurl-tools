@@ -1,0 +1,315 @@
+//! Language support for `# @before <script>` and `# @after <script>` hook comments:
+//! completion of script names, go to definition and diagnostics for missing scripts or
+//! missing exported hook functions.
+
+use once_cell::sync::Lazy;
+use regex::Regex;
+use std::fs;
+use std::path::{Path, PathBuf};
+use tower_lsp::lsp_types::*;
+
+/// Where hook scripts live, relative to the project root.
+pub const SCRIPTS_DIR: &str = ".hurl/scripts";
+
+static DIRECTIVE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^(\s*#\s*)@(before|after)(\s+)(\S*)").unwrap());
+
+static EXPORT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?m)^\s*export\s+(?:(?:async\s+)?function\s*\*?\s*(before|after)\b|(?:const|let|var)\s+(before|after)\b)",
+    )
+    .unwrap()
+});
+
+static EXPORT_LIST: Lazy<Regex> = Lazy::new(|| Regex::new(r"export\s*\{([^}]*)\}").unwrap());
+
+/// A hook comment on one line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Directive {
+    pub phase: &'static str,
+    pub name: String,
+    /// Character columns of the script name.
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Parses a `# @before name.js` / `# @after name.js` comment.
+pub fn parse_directive(line: &str) -> Option<Directive> {
+    let caps = DIRECTIVE.captures(line)?;
+    let phase = if &caps[2] == "before" {
+        "before"
+    } else {
+        "after"
+    };
+    let name = caps.get(4)?;
+    let start = line[..name.start()].chars().count() as u32;
+    Some(Directive {
+        phase,
+        name: name.as_str().to_string(),
+        start,
+        end: start + name.as_str().chars().count() as u32,
+    })
+}
+
+/// Resolves a script name the way the runner does: relative to the scripts folder,
+/// optionally written with a leading `./` or `scripts/`, and never outside it.
+pub fn resolve(scripts_dir: &Path, name: &str) -> Option<PathBuf> {
+    let root = scripts_dir.canonicalize().ok()?;
+    let trimmed = name.trim().trim_start_matches("./");
+    let trimmed = trimmed.strip_prefix("scripts/").unwrap_or(trimmed);
+    let p = scripts_dir.join(trimmed).canonicalize().ok()?;
+    (p.starts_with(&root) && p.is_file()).then_some(p)
+}
+
+/// The scripts in the folder, as names relative to it (`/`-separated), sorted.
+pub fn list_scripts(scripts_dir: &Path) -> Vec<String> {
+    fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let path = e.path();
+            if path.is_dir() {
+                if depth < 4 && name != "types" && name != "node_modules" && !name.starts_with('.')
+                {
+                    walk(&path, &format!("{prefix}{name}/"), depth + 1, out);
+                }
+            } else if name.ends_with(".js") || name.ends_with(".mjs") {
+                out.push(format!("{prefix}{name}"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(scripts_dir, "", 0, &mut out);
+    out.sort();
+    out
+}
+
+/// The 0-based line where `source` exports `phase`, if it does.
+pub fn export_line(source: &str, phase: &str) -> Option<u32> {
+    for caps in EXPORT.captures_iter(source) {
+        let name = caps.get(1).or_else(|| caps.get(2))?;
+        if name.as_str() == phase {
+            return Some(source[..name.start()].matches('\n').count() as u32);
+        }
+    }
+    for caps in EXPORT_LIST.captures_iter(source) {
+        let list = &caps[1];
+        let exported = list.split(',').any(|item| {
+            let item = item.trim();
+            let alias = item.rsplit(" as ").next().unwrap_or(item).trim();
+            alias == phase
+        });
+        if exported {
+            let at = caps.get(0).unwrap().start();
+            return Some(source[..at].matches('\n').count() as u32);
+        }
+    }
+    None
+}
+
+/// Completion of the phase after `# @` and of the script name after `# @before `.
+pub fn completions(before_cursor: &str, scripts_dir: &Path) -> Option<Vec<CompletionItem>> {
+    let trimmed = before_cursor.trim_start();
+    if !trimmed.starts_with('#') {
+        return None;
+    }
+    let comment = trimmed.trim_start_matches('#').trim_start();
+
+    if let Some(partial) = comment.strip_prefix('@') {
+        if !partial.contains(char::is_whitespace) {
+            return Some(
+                [
+                    ("before", "Run a script before this request"),
+                    ("after", "Run a script after this request"),
+                ]
+                .into_iter()
+                .filter(|(p, _)| p.starts_with(partial))
+                .map(|(p, doc)| CompletionItem {
+                    label: format!("@{p}"),
+                    kind: Some(CompletionItemKind::KEYWORD),
+                    detail: Some(doc.to_string()),
+                    filter_text: Some(p.to_string()),
+                    insert_text: Some(format!("{p} ")),
+                    command: Some(Command {
+                        title: "Suggest scripts".into(),
+                        command: "editor.action.triggerSuggest".into(),
+                        arguments: None,
+                    }),
+                    ..Default::default()
+                })
+                .collect(),
+            );
+        }
+    }
+
+    let d = parse_directive(before_cursor)?;
+    if before_cursor.chars().count() as u32 != d.end {
+        return None;
+    }
+    let items = list_scripts(scripts_dir)
+        .into_iter()
+        .map(|name| {
+            let source = fs::read_to_string(scripts_dir.join(&name)).unwrap_or_default();
+            let exports = export_line(&source, d.phase).is_some();
+            CompletionItem {
+                label: name.clone(),
+                kind: Some(CompletionItemKind::FILE),
+                detail: Some(if exports {
+                    format!("exports {}()", d.phase)
+                } else {
+                    format!("no {}() export", d.phase)
+                }),
+                // Scripts that export the hook come first.
+                sort_text: Some(format!("{}{name}", if exports { 0 } else { 1 })),
+                ..Default::default()
+            }
+        })
+        .collect();
+    Some(items)
+}
+
+/// Go to the exported hook function of the script named at `col`.
+pub fn definition(line: &str, col: u32, scripts_dir: &Path) -> Option<Location> {
+    let d = parse_directive(line)?;
+    if col < d.start || col > d.end || d.name.is_empty() {
+        return None;
+    }
+    let path = resolve(scripts_dir, &d.name)?;
+    let source = fs::read_to_string(&path).unwrap_or_default();
+    let line = export_line(&source, d.phase).unwrap_or(0);
+    Some(Location {
+        uri: Url::from_file_path(&path).ok()?,
+        range: Range::new(Position::new(line, 0), Position::new(line, 0)),
+    })
+}
+
+/// Errors for hook comments naming a missing script, warnings for scripts that do not
+/// export the hook's function.
+pub fn diagnostics(content: &str, scripts_dir: &Path) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for (i, line) in content.lines().enumerate() {
+        let Some(d) = parse_directive(line) else {
+            continue;
+        };
+        if d.name.is_empty() {
+            continue;
+        }
+        let range = Range::new(
+            Position::new(i as u32, d.start),
+            Position::new(i as u32, d.end),
+        );
+        match resolve(scripts_dir, &d.name) {
+            None => out.push(Diagnostic {
+                range,
+                severity: Some(DiagnosticSeverity::ERROR),
+                source: Some("hurl".into()),
+                message: format!("Script {} not found in {SCRIPTS_DIR}", d.name),
+                ..Default::default()
+            }),
+            Some(path) => {
+                let source = fs::read_to_string(&path).unwrap_or_default();
+                if export_line(&source, d.phase).is_none() {
+                    out.push(Diagnostic {
+                        range,
+                        severity: Some(DiagnosticSeverity::WARNING),
+                        source: Some("hurl".into()),
+                        message: format!("{} does not export a {}() function", d.name, d.phase),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scripts(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in files {
+            let p = dir.path().join(name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn parses_directives() {
+        let d = parse_directive("# @before auth/sign.js").unwrap();
+        assert_eq!(d.phase, "before");
+        assert_eq!(d.name, "auth/sign.js");
+        assert_eq!((d.start, d.end), (10, 22));
+        assert!(parse_directive("# @beforesign.js").is_none());
+        assert!(parse_directive("GET http://x # @before a.js").is_none());
+        assert_eq!(parse_directive("  #@after ").unwrap().name, "");
+    }
+
+    #[test]
+    fn finds_exports() {
+        assert_eq!(
+            export_line("// x\nexport async function after() {}", "after"),
+            Some(1)
+        );
+        assert_eq!(
+            export_line("export const before = () => {}", "before"),
+            Some(0)
+        );
+        assert_eq!(
+            export_line("function b() {}\nexport { b as before }", "before"),
+            Some(1)
+        );
+        assert_eq!(export_line("export function before() {}", "after"), None);
+    }
+
+    #[test]
+    fn completes_phase_and_scripts() {
+        let dir = scripts(&[
+            ("sign.js", "export function before() {}"),
+            ("check.js", "export function after() {}"),
+            ("types/hurl.d.ts", ""),
+            ("lib/util.mjs", "export const x = 1"),
+        ]);
+        let phases = completions("# @b", dir.path()).unwrap();
+        assert_eq!(phases.len(), 1);
+        assert_eq!(phases[0].insert_text.as_deref(), Some("before "));
+
+        let items = completions("# @before ", dir.path()).unwrap();
+        let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["check.js", "lib/util.mjs", "sign.js"]);
+        let sign = items.iter().find(|i| i.label == "sign.js").unwrap();
+        assert!(sign.sort_text.as_deref().unwrap().starts_with('0'));
+        assert!(completions("GET http://x", dir.path()).is_none());
+    }
+
+    #[test]
+    fn reports_missing_scripts_and_exports() {
+        let dir = scripts(&[("check.js", "export function after() {}")]);
+        let diags = diagnostics(
+            "# @before missing.js\n# @before check.js\n# @after check.js\nGET http://x\n",
+            dir.path(),
+        );
+        assert_eq!(diags.len(), 2);
+        assert_eq!(diags[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(diags[0].range.start, Position::new(0, 10));
+        assert_eq!(diags[1].severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(diags[1].range.start.line, 1);
+    }
+
+    #[test]
+    fn goes_to_the_hook_function() {
+        let dir = scripts(&[(
+            "check.js",
+            "import x from './x.js';\n\nexport function after() {}",
+        )]);
+        let loc = definition("# @after ./check.js", 12, dir.path()).unwrap();
+        assert_eq!(loc.range.start.line, 2);
+        assert!(definition("# @after ../escape.js", 12, dir.path()).is_none());
+        assert!(definition("# @after check.js", 3, dir.path()).is_none());
+    }
+}

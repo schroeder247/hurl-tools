@@ -8,6 +8,7 @@ import { ProfilePicker } from './profiles';
 import { ResponsePanel } from './response';
 import { ResultStore, RunOptions, runHurl, setRunEnvironment } from './run';
 import { ProjectSecrets } from './secrets';
+import { ScriptTypes } from './scripts';
 import { newProject } from './newProject';
 import { ToolCommand } from './server';
 import { HurlTestController } from './testing';
@@ -38,6 +39,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     const profile = (file: string) => profiles.forFile(file);
     const tests = new HurlTestController(tool, store, profile);
     const lenses = new HurlCodeLensProvider(store);
+    const scriptTypes = new ScriptTypes(context.extensionPath);
 
     context.subscriptions.push(
         store,
@@ -47,6 +49,8 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         new ResultDecorations(store),
         vscode.languages.registerCodeLensProvider({ language: 'hurl', scheme: 'file' }, lenses),
         ...registerNotebook(tool, store, profile),
+        scriptTypes,
+        store.onDidChange((file) => scriptTypes.refreshFor(file)),
         store.onDidChange((file) => ResponsePanel.refresh(file, (line) => store.get(file, line)))
     );
 

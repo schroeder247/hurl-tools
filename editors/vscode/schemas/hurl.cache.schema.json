@@ -1,0 +1,69 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/schroeder247/hurl-tools/cache.schema.json",
+  "title": "Hurl run cache",
+  "description": "Last results of a .hurl file, written by hurl-tools to .hurl/cache/<path>.hurl.json. Generated, per user, not committed. Secrets are redacted by Hurl before they are written.",
+  "type": "object",
+  "required": ["file", "timestamp", "success", "time_ms", "entries"],
+  "properties": {
+    "version": { "type": "integer", "minimum": 1, "description": "Cache format version. 2 adds hurl_version, profile and per-entry response." },
+    "hurl_version": { "type": "string", "description": "Hurl version that produced the results." },
+    "profile": { "type": "string", "description": "Profile from .hurl/settings.json used for the run." },
+    "file": { "type": "string", "description": "Path of the .hurl file as it was run." },
+    "timestamp": { "type": "string", "description": "When the run finished." },
+    "success": { "type": "boolean" },
+    "time_ms": { "type": "integer", "minimum": 0 },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "line", "request", "success", "time_ms", "asserts", "captures"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 1 },
+          "line": { "type": "integer", "minimum": 1, "description": "1-based line of the request." },
+          "end_line": { "type": "integer", "minimum": 0, "description": "Line where the next entry starts (exclusive)." },
+          "content_hash": { "type": "string", "description": "Hash of the entry's text; results for edited entries are ignored." },
+          "request": { "type": "string", "description": "Method and URL." },
+          "success": { "type": "boolean" },
+          "status": { "type": ["integer", "null"] },
+          "time_ms": { "type": "integer", "minimum": 0 },
+          "asserts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["line", "success"],
+              "properties": {
+                "line": { "type": "integer" },
+                "success": { "type": "boolean" },
+                "message": { "type": "string" }
+              }
+            }
+          },
+          "captures": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "value"],
+              "properties": { "name": { "type": "string" }, "value": { "type": "string" } }
+            }
+          },
+          "response": {
+            "type": "object",
+            "properties": {
+              "content_type": { "type": "string" },
+              "headers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "value"],
+                  "properties": { "name": { "type": "string" }, "value": { "type": "string" } }
+                }
+              },
+              "body": { "description": "JSON bodies as JSON, other text as a string. Binary bodies and bodies over 1 MB are left out." }
+            }
+          }
+        }
+      }
+    }
+  }
+}

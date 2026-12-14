@@ -9,3 +9,4 @@ node_modules/**
 out/test/**
 src/itest/**
 out/itest/**
+!types/*.d.ts
