@@ -45,8 +45,6 @@ serde_yaml = "0.9"
 # Allocator
 tikv-jemallocator = "0.6"
 
-# For static musl builds
-openssl = { version = "0.10", features = ["vendored"] }
 
 # Testing
 tempfile = "3"
