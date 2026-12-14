@@ -39,28 +39,6 @@ jobs:
   lint:
     name: Rust lint (clippy, rustfmt)
     runs-on: ubuntu-latest
-    env:
-      # Crates that are rustfmt- and clippy-clean; lint failures here block the PR.
-      # hurl-lsp and hurl-runner join once their cleanup lands (see lint-pending).
-      CLEAN: -p hurl-dap -p hurl-tools-cli -p hurl-embedded
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y pkg-config libxml2-dev libcurl4-openssl-dev
-      - name: rustfmt
-        run: cargo fmt $CLEAN -- --check
-      - name: clippy
-        if: always()
-        run: cargo clippy $CLEAN --no-deps --all-targets --locked -- -D warnings
-
-  lint-pending:
-    name: Rust lint, whole workspace (advisory)
-    runs-on: ubuntu-latest
-    # Advisory until hurl-lsp and hurl-runner are cleaned up; then fold into lint.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -73,6 +51,9 @@ jobs:
       - name: clippy
         if: always()
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: clippy without the JavaScript engine
+        if: always()
+        run: cargo clippy -p hurl-tools-cli --no-default-features --all-targets --locked -- -D warnings
 
   secrets:
     name: Secret scan
