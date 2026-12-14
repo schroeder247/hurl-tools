@@ -6,11 +6,15 @@ authors.workspace = true
 license.workspace = true
 description = "Debug Adapter Protocol server for Hurl files"
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "hurl-dap"
 path = "src/main.rs"
 
 [dependencies]
+hurl-embedded = { path = "../hurl-embedded" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

@@ -11,6 +11,10 @@ name = "hurl-tools"
 path = "src/main.rs"
 
 [dependencies]
+hurl-embedded = { path = "../hurl-embedded" }
+hurl-lsp = { path = "../hurl-lsp" }
+hurl-dap = { path = "../hurl-dap" }
+hurl-runner = { path = "../hurl-runner" }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
@@ -18,6 +22,17 @@ clap.workspace = true
 anyhow.workspace = true
 openapiv3.workspace = true
 serde_yaml.workspace = true
+
+# Optional: link libcurl (built from source, with HTTP/2) and OpenSSL statically, so the
+# binary bundled in the VS Code extension runs without system libcurl. Feature
+# unification applies it to the curl crate that hurl uses.
+curl = { version = "0.4", optional = true, default-features = false }
+
+[features]
+static-curl = ["curl/static-curl", "curl/http2", "curl/ssl"]
+# Linux only: also build OpenSSL from source and link it statically. Windows uses
+# Schannel and macOS uses the system libcurl, so neither needs it.
+static-openssl = ["static-curl", "curl/static-ssl"]
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator.workspace = true
