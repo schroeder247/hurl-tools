@@ -1,0 +1,343 @@
+//! JavaScript hooks for Hurl files.
+//!
+//! A hook is an ES module in the project's `.hurl/scripts/` folder that exports `before()`
+//! and/or `after()`. Each call runs in a fresh V8 isolate with no file system, network or
+//! process access; it can only import other modules from the scripts folder. A hook reads
+//! the request, the last response, variables and secrets, sets variables for later
+//! requests, and records `test()` results. Hooks are stopped after a time limit.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
+use deno_core::error::ModuleLoaderError;
+use deno_core::{
+    resolve_import, FsModuleLoader, JsRuntime, ModuleLoadOptions, ModuleLoadReferrer,
+    ModuleLoadResponse, ModuleLoader, ModuleResolveResponse, ModuleSpecifier, PollEventLoopOptions,
+    ResolutionKind, RuntimeOptions,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const PRELUDE: &str = include_str!("js/prelude.js");
+
+/// Default limit for one hook call.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// When a hook runs relative to its request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    Before,
+    After,
+}
+
+impl Phase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Phase::Before => "before",
+            Phase::After => "after",
+        }
+    }
+}
+
+/// The request a hook belongs to, as written in the `.hurl` file.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RequestInfo {
+    pub file: String,
+    /// 1-based entry index.
+    pub index: u32,
+    /// 1-based line of the request.
+    pub line: u32,
+    pub method: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Header {
+    pub name: String,
+    pub value: String,
+}
+
+/// The response an `after` hook sees.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResponseInfo {
+    pub status: u16,
+    pub headers: Vec<Header>,
+    /// The body as text; `None` for binary bodies.
+    pub body: Option<String>,
+}
+
+/// Everything a hook call receives.
+#[derive(Debug, Clone, Serialize)]
+pub struct HookInput {
+    pub phase: Phase,
+    pub request: RequestInfo,
+    pub response: Option<ResponseInfo>,
+    pub vars: BTreeMap<String, Value>,
+    pub secrets: BTreeMap<String, String>,
+    pub profile: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TestOutcome {
+    pub name: String,
+    pub passed: bool,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct LogLine {
+    pub level: String,
+    pub message: String,
+}
+
+/// What a hook call produced.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct HookOutput {
+    /// Variables the hook set, for this and later requests.
+    #[serde(default)]
+    pub vars: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub tests: Vec<TestOutcome>,
+    /// Console output, with secret values replaced by `***`.
+    #[serde(default)]
+    pub logs: Vec<LogLine>,
+}
+
+impl HookOutput {
+    pub fn failed_tests(&self) -> impl Iterator<Item = &TestOutcome> {
+        self.tests.iter().filter(|t| !t.passed)
+    }
+}
+
+/// Runs hooks from one scripts folder.
+#[derive(Debug, Clone)]
+pub struct ScriptHost {
+    scripts_dir: PathBuf,
+    timeout: Duration,
+}
+
+impl ScriptHost {
+    /// `scripts_dir` is usually `<project>/.hurl/scripts`; hooks and their imports must live in it.
+    pub fn new(scripts_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            scripts_dir: scripts_dir.into(),
+            timeout: DEFAULT_TIMEOUT,
+        }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn scripts_dir(&self) -> &Path {
+        &self.scripts_dir
+    }
+
+    /// Resolves a script named in a `.hurl` file or settings (`auth.js`, `scripts/auth.js`
+    /// or an absolute path) to a file inside the scripts folder.
+    pub fn resolve_script(&self, name: &str) -> Result<PathBuf> {
+        let root = self
+            .scripts_dir
+            .canonicalize()
+            .with_context(|| format!("scripts folder {} not found", self.scripts_dir.display()))?;
+        let trimmed = name.trim().trim_start_matches("./");
+        let candidates = [
+            PathBuf::from(trimmed),
+            self.scripts_dir.join(trimmed),
+            self.scripts_dir
+                .join(trimmed.strip_prefix("scripts/").unwrap_or(trimmed)),
+        ];
+        for c in candidates {
+            if let Ok(p) = c.canonicalize() {
+                if p.starts_with(&root) && p.is_file() {
+                    return Ok(p);
+                }
+            }
+        }
+        bail!("script {name} not found in {}", self.scripts_dir.display())
+    }
+
+    /// Runs the `phase` function exported by `script` with `input`.
+    pub fn run(&self, script: &Path, input: &HookInput) -> Result<HookOutput> {
+        let script = self.resolve_script(&script.to_string_lossy())?;
+        let root = self.scripts_dir.canonicalize()?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("starting the script runtime")?;
+        let mut output = rt.block_on(self.run_async(&root, &script, input))?;
+        redact(&mut output, &input.secrets);
+        Ok(output)
+    }
+
+    async fn run_async(&self, root: &Path, script: &Path, input: &HookInput) -> Result<HookOutput> {
+        let mut runtime = JsRuntime::new(RuntimeOptions {
+            module_loader: Some(Rc::new(SandboxLoader {
+                root: root.to_path_buf(),
+            })),
+            ..Default::default()
+        });
+        runtime
+            .execute_script("hurl:prelude", PRELUDE)
+            .map_err(|e| anyhow!("{e}"))?;
+
+        // Stop runaway hooks: terminate the isolate after the time limit.
+        let handle = runtime.v8_isolate().thread_safe_handle();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let timeout = self.timeout;
+        let watchdog = std::thread::spawn(move || {
+            if done_rx.recv_timeout(timeout).is_err() {
+                handle.terminate_execution();
+                return true;
+            }
+            false
+        });
+
+        let result = self.evaluate(&mut runtime, root, script, input).await;
+        let _ = done_tx.send(());
+        let timed_out = watchdog.join().unwrap_or(false);
+        if timed_out {
+            bail!(
+                "{} timed out after {} ms",
+                display_name(root, script),
+                self.timeout.as_millis()
+            );
+        }
+        result
+    }
+
+    async fn evaluate(
+        &self,
+        runtime: &mut JsRuntime,
+        root: &Path,
+        script: &Path,
+        input: &HookInput,
+    ) -> Result<HookOutput> {
+        let script_url =
+            ModuleSpecifier::from_file_path(script).map_err(|_| anyhow!("bad script path"))?;
+        let main_url = ModuleSpecifier::from_file_path(root.join("__hurl_hook__.js"))
+            .map_err(|_| anyhow!("bad scripts folder"))?;
+        let mut payload = serde_json::to_value(input)?;
+        payload["script"] = Value::String(display_name(root, script));
+        let code = format!(
+            "import * as hook from {url};\nglobalThis.__hurlResult = await globalThis.__hurlInvoke(hook, {raw});\n",
+            url = serde_json::to_string(script_url.as_str())?,
+            raw = serde_json::to_string(&payload.to_string())?,
+        );
+        let id = runtime
+            .load_main_es_module_from_code(&main_url, code)
+            .await
+            .map_err(|e| anyhow!("{e}"))?;
+        let eval = runtime.mod_evaluate(id);
+        runtime
+            .run_event_loop(PollEventLoopOptions::default())
+            .await
+            .map_err(|e| anyhow!("{e}"))?;
+        eval.await.map_err(|e| anyhow!("{e}"))?;
+
+        let value = runtime
+            .execute_script("hurl:result", "globalThis.__hurlResult ?? null")
+            .map_err(|e| anyhow!("{e}"))?;
+        deno_core::scope!(scope, runtime);
+        let local = deno_core::v8::Local::new(scope, value);
+        if local.is_null_or_undefined() {
+            bail!("{} did not finish", display_name(root, script));
+        }
+        let text = local.to_rust_string_lossy(scope);
+        serde_json::from_str(&text).context("reading the hook result")
+    }
+}
+
+fn display_name(root: &Path, script: &Path) -> String {
+    script
+        .strip_prefix(root)
+        .unwrap_or(script)
+        .display()
+        .to_string()
+}
+
+/// Replaces secret values in console output and test messages with `***`.
+fn redact(output: &mut HookOutput, secrets: &BTreeMap<String, String>) {
+    let values: Vec<&str> = secrets
+        .values()
+        .map(String::as_str)
+        .filter(|v| !v.is_empty())
+        .collect();
+    if values.is_empty() {
+        return;
+    }
+    let mask = |s: &mut String| {
+        for v in &values {
+            if s.contains(v) {
+                *s = s.replace(v, "***");
+            }
+        }
+    };
+    output.logs.iter_mut().for_each(|l| mask(&mut l.message));
+    output
+        .tests
+        .iter_mut()
+        .filter_map(|t| t.message.as_mut())
+        .for_each(mask);
+}
+
+/// Loads modules only from the scripts folder.
+struct SandboxLoader {
+    root: PathBuf,
+}
+
+impl ModuleLoader for SandboxLoader {
+    fn resolve(
+        &self,
+        specifier: &str,
+        referrer: &str,
+        kind: ResolutionKind,
+    ) -> ModuleResolveResponse {
+        let url = resolve_import(specifier, referrer)
+            .map_err(|e| ModuleLoaderError::generic(e.to_string()))?;
+        let allowed = url.scheme() == "file"
+            && url
+                .to_file_path()
+                .ok()
+                .map(|p| normalize(&p).starts_with(&self.root))
+                .unwrap_or(false);
+        if !allowed {
+            return Err(ModuleLoaderError::generic(format!(
+                "{specifier} is outside .hurl/scripts; hooks can only import other scripts there"
+            )));
+        }
+        let _ = kind;
+        Ok(url)
+    }
+
+    fn load(
+        &self,
+        specifier: &ModuleSpecifier,
+        referrer: Option<&ModuleLoadReferrer>,
+        options: ModuleLoadOptions,
+    ) -> ModuleLoadResponse {
+        FsModuleLoader.load(specifier, referrer, options)
+    }
+}
+
+/// Resolves `.` and `..` without touching the file system (the file may not exist yet).
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out.canonicalize().unwrap_or(out)
+}

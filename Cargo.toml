@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["hurl-lsp", "hurl-runner", "hurl-dap", "hurl-tools-cli", "hurl-embedded"]
+members = ["hurl-lsp", "hurl-runner", "hurl-dap", "hurl-tools-cli", "hurl-embedded", "hurl-script"]
 
 [workspace.package]
 authors = ["Thomas <thomas@example.com>"]
