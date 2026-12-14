@@ -5,7 +5,7 @@ class HurlTools < Formula
   desc "Language server, debug adapter, and runner for Hurl HTTP testing files"
   homepage "https://github.com/schroeder247/hurl-tools"
   version "0.1.0"
-  license "MIT"
+  license "Apache-2.0"
 
   # NOTE: Update SHA256 checksums from release .sha256 files before publishing
   on_macos do

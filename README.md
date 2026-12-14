@@ -1,5 +1,10 @@
 # hurl-tools
 
+[![CI](https://github.com/schroeder247/hurl-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/schroeder247/hurl-tools/actions/workflows/ci.yml)
+[![VS Code extension](https://github.com/schroeder247/hurl-tools/actions/workflows/vscode.yml/badge.svg)](https://github.com/schroeder247/hurl-tools/actions/workflows/vscode.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+
 Language tooling for [Hurl](https://hurl.dev) HTTP testing files: LSP server, debug adapter, runner, and project CLI.
 
 ## Components
@@ -341,8 +346,19 @@ hurl-tools/
     └── install.sh     Install script
 ```
 
+## Contributing
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately as described
+in [SECURITY.md](SECURITY.md).
+
 ## License
 
-[MIT](LICENSE)
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for
+attribution of the vendored Hurl sources.
 
-Copyright (C) 2024 Thomas
+## Disclaimer
+
+hurl-tools is an independent, community project. It is not affiliated with, endorsed
+by, or sponsored by Orange or the [Hurl](https://hurl.dev) project. "Hurl" refers to
+the Hurl file format and tool, which hurl-tools builds on under the Apache-2.0 license.

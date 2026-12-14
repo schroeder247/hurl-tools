@@ -5,7 +5,7 @@ members = ["hurl-lsp", "hurl-runner", "hurl-dap", "hurl-tools-cli", "hurl-embedd
 [workspace.package]
 authors = ["Thomas <thomas@example.com>"]
 edition = "2021"
-license = "MIT"
+license = "Apache-2.0"
 version = "0.1.0"
 
 [workspace.dependencies]
