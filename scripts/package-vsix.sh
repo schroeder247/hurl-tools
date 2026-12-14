@@ -6,6 +6,10 @@
 #                darwin-x64 | darwin-arm64
 #   rust-target: defaults to the host target; pass one to cross-compile.
 #
+# Environment:
+#   HURL_TOOLS_FEATURES  cargo features for hurl-tools, e.g. "static-openssl" on Linux.
+#                        See .github/workflows/vscode.yml for what each platform uses.
+#
 # Output: editors/vscode/hurl-<vsce-target>-<version>.vsix
 set -euo pipefail
 
@@ -17,11 +21,13 @@ exe=""
 case "$vsce_target" in win32-*) exe=".exe" ;; esac
 
 cd "$root"
+features=()
+[ -n "${HURL_TOOLS_FEATURES:-}" ] && features=(--features "$HURL_TOOLS_FEATURES")
 if [ -n "$rust_target" ]; then
-  cargo build --release --locked -p hurl-tools-cli --target "$rust_target"
+  cargo build --release --locked -p hurl-tools-cli ${features[@]+"${features[@]}"} --target "$rust_target"
   bin="target/$rust_target/release/hurl-tools$exe"
 else
-  cargo build --release --locked -p hurl-tools-cli
+  cargo build --release --locked -p hurl-tools-cli ${features[@]+"${features[@]}"}
   bin="target/release/hurl-tools$exe"
 fi
 

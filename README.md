@@ -9,7 +9,11 @@ Language tooling for [Hurl](https://hurl.dev) HTTP testing files: LSP server, de
 | `hurl-lsp` | Language Server with completions, hover, diagnostics, go-to-definition, formatting |
 | `hurl-dap` | Debug Adapter for step-through debugging of Hurl files |
 | `hurl-runner` | Config-aware Hurl executor with profiles, caching, and reports |
-| `hurl-tools` | Project CLI for scaffolding, profiles, and schema management |
+| `hurl-tools` | All of the above in one binary (`hurl-tools lsp`, `dap`, `run`, `hurl`), plus scaffolding, profiles, and schema management |
+
+Hurl 8.1 is built in: `hurl-tools hurl` is the full Hurl CLI, and formatting uses the
+hurlfmt crate, so no separate `hurl` or `hurlfmt` install is needed. The Hurl CLI
+sources are vendored in `hurl-embedded/` by `scripts/vendor-hurl-cli.sh`.
 
 ## Installation
 
@@ -60,22 +64,16 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 ### VS Code
 
-Install the extension from `editors/vscode/`. Features:
+The extension bundles `hurl-tools` in platform-specific VSIXs, so it works with no
+other install. Build one locally with `scripts/package-vsix.sh linux-x64` (see
+`.github/workflows/vscode.yml` for each platform's build). Features:
 
 - Syntax highlighting and snippets
 - Ctrl+Enter to run the current file
 - F5 to debug with breakpoints
 - LSP-powered completions, hover, diagnostics, and go-to-definition
 
-Settings:
-
-```json
-{
-  "hurl.lsp.path": "hurl-lsp",
-  "hurl.dap.path": "hurl-dap",
-  "hurl.runner.path": "hurl-runner"
-}
-```
+To use your own build, set `"hurl.server.path": "/path/to/hurl-tools"`.
 
 ### Neovim
 

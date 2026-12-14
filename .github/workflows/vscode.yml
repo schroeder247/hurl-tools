@@ -1,0 +1,157 @@
+name: VS Code extension
+
+on:
+  push:
+    branches: [main]
+    tags: ['vscode-v*']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  extension-tests:
+    name: Extension unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run bundle
+
+  package:
+    name: VSIX ${{ matrix.vsce }}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    # Alpine (musl) is best effort until its static toolchain is proven in CI.
+    continue-on-error: ${{ matrix.vsce == 'alpine-x64' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux: libcurl, OpenSSL and libxml2 linked statically; only glibc and
+          # libstdc++ stay dynamic. Built on 22.04 so glibc 2.35+ hosts can run it.
+          - { vsce: linux-x64, os: ubuntu-22.04, features: static-openssl }
+          - { vsce: linux-arm64, os: ubuntu-22.04-arm, features: static-openssl }
+          - { vsce: alpine-x64, os: ubuntu-latest, container: 'rust:alpine', features: static-openssl }
+          # macOS: links the system libcurl and libxml2, which every Mac has.
+          - { vsce: darwin-arm64, os: macos-15, features: '' }
+          - { vsce: darwin-x64, os: macos-15-intel, features: '' }
+          # Windows: libcurl built from source with Schannel; libxml2 from vcpkg (static).
+          - { vsce: win32-x64, os: windows-latest, features: static-curl }
+    steps:
+      - name: Alpine build dependencies
+        if: matrix.container
+        run: >
+          apk add --no-cache bash git nodejs npm musl-dev pkgconf perl make clang-dev
+          libxml2-dev libxml2-static icu-dev icu-static zlib-static xz-static
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !matrix.container }}
+
+      - uses: actions/setup-node@v4
+        if: ${{ !matrix.container }}
+        with:
+          node-version: 22
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.vsce }}
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux' && !matrix.container
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libxml2-dev libicu-dev zlib1g-dev liblzma-dev
+
+      - name: Link libxml2 statically (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: scripts/static-libxml2.sh "$RUNNER_TEMP/static-libxml2" | sed 's/^export //' >> "$GITHUB_ENV"
+
+      - name: Link the system libxml2 (macOS)
+        if: runner.os == 'macOS'
+        # Homebrew's libxml2 is keg-only and absent on users' Macs; link the SDK's stub
+        # so the binary loads /usr/lib/libxml2.2.dylib.
+        run: echo "LIBXML2=$(xcrun --show-sdk-path)/usr/lib/libxml2.tbd" >> "$GITHUB_ENV"
+
+      - name: Link libxml2 statically (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install libxml2:x64-windows-static-md
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
+          "VCPKGRS_TRIPLET=x64-windows-static-md" >> $env:GITHUB_ENV
+
+      - name: Build and package
+        shell: bash
+        env:
+          HURL_TOOLS_FEATURES: ${{ matrix.features }}
+        run: scripts/package-vsix.sh ${{ matrix.vsce }}
+
+      - name: Check the binary is self-contained
+        shell: bash
+        run: |
+          bin=editors/vscode/bin/hurl-tools
+          case "$RUNNER_OS" in
+            Linux)
+              ldd "$bin" || true
+              if ldd "$bin" 2>/dev/null | grep -E 'libcurl|libxml2|libssl|libicu'; then
+                echo "::error::hurl-tools links a library users may not have"; exit 1
+              fi ;;
+            macOS)
+              otool -L "$bin"
+              if otool -L "$bin" | grep -E '/opt/homebrew|/usr/local/(opt|Cellar)'; then
+                echo "::error::hurl-tools links Homebrew libraries"; exit 1
+              fi ;;
+          esac
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          bin=editors/vscode/bin/hurl-tools
+          [ "$RUNNER_OS" = Windows ] && bin="$bin.exe"
+          "$bin" --version
+          "$bin" hurl --version
+          printf 'GET http://localhost:1/\n' > smoke.hurl
+          "$bin" hurl smoke.hurl && exit 1 || code=$?
+          # 3 = runtime error (connection refused): Hurl parsed and ran the file.
+          test "$code" -eq 3
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix-${{ matrix.vsce }}
+          path: editors/vscode/*.vsix
+
+  publish:
+    name: Publish to Marketplace and Open VSX
+    if: startsWith(github.ref, 'refs/tags/vscode-v')
+    needs: [extension-tests, package]
+    runs-on: ubuntu-latest
+    env:
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vsix-*
+          merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Visual Studio Marketplace
+        if: env.VSCE_PAT != ''
+        run: npx --yes @vscode/vsce publish --packagePath *.vsix
+      - name: Open VSX
+        if: env.OVSX_PAT != ''
+        run: |
+          for f in *.vsix; do npx --yes ovsx publish "$f"; done
