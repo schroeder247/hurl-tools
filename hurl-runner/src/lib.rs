@@ -21,7 +21,7 @@
 //! - Minimal string allocations using static strings where possible
 
 
-mod hooks;
+pub mod hooks;
 
 use anyhow::{Context, Result};
 use clap::Parser;
