@@ -23,6 +23,9 @@ across minor versions. Release tags are `vscode-v<version>`.
 - Hooks get `steps`: the file's other requests by position or `# @name`, with their latest
   response and captures from this run or the cache. Generated types make
   `steps.<name>.response.json()` complete from the cached body.
+- Linux: the bundled binary now runs on glibc 2.28 and later (RHEL/Rocky 8 and 9, Debian
+  10+, Ubuntu 20.04+), including Remote-SSH, WSL and Dev Containers on those systems. It
+  no longer needs libstdc++ or ICU.
 - `xpath "/...` and `header "...` in asserts and captures complete from the cached response,
   like `jsonpath`.
 - Test Explorer: "Hurl API tests", nested by project and folder, tagged `@hurl`; only

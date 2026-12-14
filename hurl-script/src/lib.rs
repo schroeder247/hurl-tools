@@ -28,6 +28,8 @@ use deno_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(all(feature = "v8", target_os = "linux", target_env = "gnu"))]
+mod glibc_compat;
 #[cfg(feature = "v8")]
 mod inspector;
 
