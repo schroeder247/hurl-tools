@@ -11,7 +11,12 @@ describe('Hurl extension', () => {
     const fixture = path.resolve(__dirname, '../../src/itest/fixture/api.hurl');
 
     before(async () => {
-        server = http.createServer((_req, res) => res.end('hi'));
+        server = http.createServer((req, res) => {
+            if (req.url === '/secret') {
+                res.statusCode = req.headers['x-token'] === 's3cret' ? 200 : 401;
+            }
+            res.end('hi');
+        });
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
         const port = (server.address() as { port: number }).port;
 
@@ -28,7 +33,7 @@ describe('Hurl extension', () => {
 
     it('registers its commands', async () => {
         const all = await vscode.commands.getCommands(true);
-        for (const id of ['hurl.sendRequest', 'hurl.runToHere', 'hurl.showPipeline', 'hurl.openAsNotebook', 'hurl.response.addAssert']) {
+        for (const id of ['hurl.sendRequest', 'hurl.runToHere', 'hurl.showPipeline', 'hurl.openAsNotebook', 'hurl.response.addAssert', 'hurl.setSecret', 'hurl.initProject', 'hurl.gettingStarted']) {
             assert.ok(all.includes(id), `${id} is registered`);
         }
     });
@@ -37,6 +42,16 @@ describe('Hurl extension', () => {
         const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', vscode.Uri.file(fixture));
         const sends = lenses.filter((l) => l.command?.command === 'hurl.sendRequest');
         assert.strictEqual(sends.length, 2);
+    });
+
+    it('passes keychain secrets to Hurl and redacts them', async () => {
+        const file = path.resolve(__dirname, '../../src/itest/fixture/secret.hurl');
+        await api.setSecret(file, 'token', 's3cret');
+        await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(file), 1);
+        const call = api.lastRun()!.files[0]?.entries[0]?.calls[0];
+        assert.strictEqual(call?.response.status, 200, api.lastRun()!.stderr);
+        const header = call!.request.headers.find((h) => h.name === 'X-Token');
+        assert.strictEqual(header?.value, '***');
     });
 
     it('sends a request and records the response', async () => {

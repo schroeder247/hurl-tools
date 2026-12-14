@@ -25,7 +25,7 @@ class HurlNotebookSerializer implements vscode.NotebookSerializer {
 class HurlNotebookController implements vscode.Disposable {
     private readonly controller: vscode.NotebookController;
 
-    constructor(private readonly tool: () => ToolCommand, private readonly store: ResultStore, private readonly profile: () => string | undefined) {
+    constructor(private readonly tool: () => ToolCommand, private readonly store: ResultStore, private readonly profile: (file: string) => string | undefined) {
         this.controller = vscode.notebooks.createNotebookController('hurl-notebook-runner', NOTEBOOK_TYPE, 'Hurl');
         this.controller.supportedLanguages = ['hurl'];
         this.controller.supportsExecutionOrder = true;
@@ -70,7 +70,7 @@ class HurlNotebookController implements vscode.Disposable {
             fs.writeFileSync(target, joinCells(all.map((c) => c.document.getText()), true));
         }
         try {
-            const result = await runHurl(this.tool(), target, { toLine: line1, profile: this.profile() }, exec.token);
+            const result = await runHurl(this.tool(), target, { toLine: line1, profile: this.profile(file) }, exec.token);
             if (target === file) {
                 this.store.record(result);
             }
@@ -117,7 +117,7 @@ class HurlNotebookController implements vscode.Disposable {
     }
 }
 
-export function registerNotebook(tool: () => ToolCommand, store: ResultStore, profile: () => string | undefined): vscode.Disposable[] {
+export function registerNotebook(tool: () => ToolCommand, store: ResultStore, profile: (file: string) => string | undefined): vscode.Disposable[] {
     return [
         vscode.workspace.registerNotebookSerializer(NOTEBOOK_TYPE, new HurlNotebookSerializer(), { transientOutputs: true }),
         new HurlNotebookController(tool, store, profile)

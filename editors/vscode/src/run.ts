@@ -53,8 +53,20 @@ export interface RunOptions {
     profile?: string;
 }
 
+/** Extra environment for a project's runs (its secrets); set once by the extension. */
+let envProvider: (root: string) => Promise<Record<string, string>> = async () => ({});
+
+export function setRunEnvironment(provider: (root: string) => Promise<Record<string, string>>): void {
+    envProvider = provider;
+}
+
+/** Process environment for running Hurl in the project at `root`. */
+export async function runEnvironment(root: string): Promise<NodeJS.ProcessEnv> {
+    return { ...process.env, ...(await envProvider(root)) };
+}
+
 /** Runs `hurl-tools run --json` on `file` and parses its result document. */
-export function runHurl(
+export async function runHurl(
     tool: ToolCommand,
     file: string,
     options: RunOptions,
@@ -71,8 +83,10 @@ export function runHurl(
     }
     args.push(file);
 
+    const cwd = projectRoot(file);
+    const env = await runEnvironment(cwd);
     return new Promise((resolve, reject) => {
-        const child = spawn(tool.command, args, { cwd: projectRoot(file), env: process.env });
+        const child = spawn(tool.command, args, { cwd, env });
         const out: Buffer[] = [];
         const err: Buffer[] = [];
         child.stdout.on('data', (d: Buffer) => out.push(d));

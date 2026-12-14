@@ -6,7 +6,9 @@ import { NOTEBOOK_TYPE, registerNotebook } from './notebook';
 import { PipelinePanel } from './pipeline';
 import { ProfilePicker } from './profiles';
 import { ResponsePanel } from './response';
-import { ResultStore, RunOptions, runHurl } from './run';
+import { ResultStore, RunOptions, runHurl, setRunEnvironment } from './run';
+import { ProjectSecrets } from './secrets';
+import { newProject } from './newProject';
 import { ToolCommand } from './server';
 import { HurlTestController } from './testing';
 
@@ -21,15 +23,25 @@ interface JsonValueContext {
  * Registers the editor workflows: Test Explorer, CodeLens, response viewer, pipeline view,
  * notebooks, profiles and their commands.
  */
-export function registerWorkflows(context: vscode.ExtensionContext, tool: () => ToolCommand, output: vscode.OutputChannel): ResultStore {
+export interface Workflows {
+    store: ResultStore;
+    secrets: ProjectSecrets;
+    /** Active profile for the project that owns `file`. */
+    profileFor(file: string): string | undefined;
+}
+
+export function registerWorkflows(context: vscode.ExtensionContext, tool: () => ToolCommand, output: vscode.OutputChannel): Workflows {
     const store = new ResultStore();
+    const secrets = new ProjectSecrets(context.secrets);
+    setRunEnvironment((root) => secrets.env(root));
     const profiles = new ProfilePicker(context.workspaceState);
-    const profile = () => profiles.active;
+    const profile = (file: string) => profiles.forFile(file);
     const tests = new HurlTestController(tool, store, profile);
     const lenses = new HurlCodeLensProvider(store);
 
     context.subscriptions.push(
         store,
+        secrets,
         profiles,
         tests,
         new ResultDecorations(store),
@@ -62,7 +74,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         return vscode.window.withProgress(
             { location: vscode.ProgressLocation.Window, title, cancellable: true },
             async (_p, token) => {
-                const result = await runHurl(tool(), file, { ...opts, profile: profile() }, token);
+                const result = await runHurl(tool(), file, { ...opts, profile: profile(file) }, token);
                 store.record(result);
                 if (result.stderr.trim()) {
                     output.appendLine(`--- ${path.basename(file)}:${line1} (${new Date().toLocaleTimeString()})`);
@@ -137,7 +149,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         const t = target(uri, line1);
         if (t) {
             await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(vscode.Uri.file(t.file)), {
-                type: 'hurl', request: 'launch', name: `Debug ${path.basename(t.file)}`, program: t.file, profile: profile()
+                type: 'hurl', request: 'launch', name: `Debug ${path.basename(t.file)}`, program: t.file, profile: profile(t.file)
             });
         }
     });
@@ -228,21 +240,11 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     });
 
     reg('hurl.initProject', async (uri?: vscode.Uri) => {
-        const dir = uri?.fsPath ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-        if (!dir) {
-            void vscode.window.showWarningMessage('Open a folder first.');
-            return;
-        }
-        const url = await vscode.window.showInputBox({ title: 'Initialize Hurl project', prompt: 'API base URL', value: 'https://api.example.com' });
-        if (url === undefined) {
-            return;
-        }
-        const t = tool();
-        const command = t.source === 'legacy-setting' ? 'hurl-tools' : t.command;
-        const task = new vscode.Task({ type: 'hurl-init' }, vscode.TaskScope.Workspace, 'Initialize project', 'hurl',
-            new vscode.ProcessExecution(command, ['init', dir, '-u', url, '--examples']));
-        await vscode.tasks.executeTask(task);
+        await newProject(tool, output, uri);
     });
+
+    reg('hurl.gettingStarted', () =>
+        vscode.commands.executeCommand('workbench.action.openWalkthrough', `${context.extension.id}#gettingStarted`, false));
 
     reg('hurl.response.addAssert', (c?: JsonValueContext) =>
         insertIntoEntry('Asserts', () => `jsonpath "${c?.jsonPath ?? '$'}" == ${hurlLiteral(valueOf(c))}`));
@@ -279,5 +281,5 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         }
     });
 
-    return store;
+    return { store, secrets, profileFor: profile };
 }
