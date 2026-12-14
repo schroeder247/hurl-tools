@@ -300,10 +300,14 @@ export function sectionInsertion(
  * above an entry kept in its cell. Joining the cells with newlines gives the file back
  * byte for byte, so a .hurl file opened as a notebook stays a plain .hurl file.
  */
-export function splitCells(text: string): { cells: string[]; trailingNewline: boolean } {
-    const trailingNewline = text.endsWith('\n');
-    const lines = (trailingNewline ? text.slice(0, -1) : text).split('\n');
-    const starts = parseEntries(text).map((e) => {
+export function splitCells(text: string): { cells: string[]; trailingNewline: boolean; eol: '\n' | '\r\n' } {
+    // Cells hold LF lines; the file's own line ending comes back on join (Windows checkouts
+    // are often CRLF, and a stray \r would shift every line number after the first cell).
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
+    const lf = text.replace(/\r\n/g, '\n');
+    const trailingNewline = lf.endsWith('\n');
+    const lines = (trailingNewline ? lf.slice(0, -1) : lf).split('\n');
+    const starts = parseEntries(lf).map((e) => {
         let s = e.line;
         while (s > 0 && lines[s - 1].trim().startsWith('#')) {
             s--;
@@ -317,9 +321,10 @@ export function splitCells(text: string): { cells: string[]; trailingNewline: bo
             cells.push(lines.slice(bounds[i], bounds[i + 1]).join('\n'));
         }
     }
-    return { cells: cells.length ? cells : [''], trailingNewline };
+    return { cells: cells.length ? cells : [''], trailingNewline, eol };
 }
 
-export function joinCells(cells: string[], trailingNewline: boolean): string {
-    return cells.join('\n') + (trailingNewline ? '\n' : '');
+export function joinCells(cells: string[], trailingNewline: boolean, eol: '\n' | '\r\n' = '\n'): string {
+    const text = cells.map((c) => c.replace(/\r\n/g, '\n')).join('\n') + (trailingNewline ? '\n' : '');
+    return eol === '\n' ? text : text.replace(/\n/g, eol);
 }
