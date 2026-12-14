@@ -42,7 +42,9 @@ jobs:
           # libstdc++ stay dynamic. Built on 22.04 so glibc 2.35+ hosts can run it.
           - { vsce: linux-x64, os: ubuntu-22.04, features: static-openssl }
           - { vsce: linux-arm64, os: ubuntu-22.04-arm, features: static-openssl }
-          - { vsce: alpine-x64, os: ubuntu-latest, container: 'rust:alpine', features: static-openssl }
+          # Alpine: musl's default static CRT cannot dlopen libclang, which bindgen needs at
+          # build time, so link the musl libc dynamically (always present on Alpine).
+          - { vsce: alpine-x64, os: ubuntu-latest, container: 'rust:alpine', features: static-openssl, rustflags: '-C target-feature=-crt-static' }
           # macOS: links the system libcurl and libxml2, which every Mac has.
           - { vsce: darwin-arm64, os: macos-15, features: '' }
           - { vsce: darwin-x64, os: macos-15-intel, features: '' }
@@ -96,6 +98,7 @@ jobs:
         shell: bash
         env:
           HURL_TOOLS_FEATURES: ${{ matrix.features }}
+          RUSTFLAGS: ${{ matrix.rustflags }}
         run: scripts/package-vsix.sh ${{ matrix.vsce }}
 
       - name: Check the binary is self-contained
