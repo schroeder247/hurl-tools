@@ -87,6 +87,15 @@
           "*.env"
         ],
         "configuration": "./dotenv-language-configuration.json"
+      },
+      {
+        "id": "hurl-log",
+        "aliases": [
+          "Hurl Log"
+        ],
+        "mimetypes": [
+          "text/x-code-output"
+        ]
       }
     ],
     "grammars": [
@@ -99,6 +108,11 @@
         "language": "dotenv",
         "scopeName": "source.dotenv",
         "path": "./syntaxes/dotenv.tmLanguage.json"
+      },
+      {
+        "language": "hurl-log",
+        "scopeName": "source.hurl-log",
+        "path": "./syntaxes/hurl-log.tmLanguage.json"
       }
     ],
     "snippets": [
@@ -152,29 +166,61 @@
           "type": "boolean",
           "default": true,
           "description": "Show Send, Run to Here, Debug and Copy as cURL above each request."
+        },
+        "hurl.log.level": {
+          "type": "string",
+          "enum": [
+            "off",
+            "summary",
+            "headers",
+            "full"
+          ],
+          "enumDescriptions": [
+            "Do not log runs.",
+            "One line per run.",
+            "Requests and responses with headers, without bodies.",
+            "Requests and responses with headers and bodies."
+          ],
+          "default": "full",
+          "markdownDescription": "How much of each run the **Hurl** output channel logs. Secrets are redacted."
+        },
+        "hurl.log.showOnRun": {
+          "type": "string",
+          "enum": [
+            "never",
+            "onFailure",
+            "always"
+          ],
+          "default": "onFailure",
+          "markdownDescription": "When to bring the **Hurl** output channel to the front after a run."
+        },
+        "hurl.response.showAfterRun": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Open the response viewer after **Run All Requests in File**, on the first failure or else the last response."
         }
       }
     },
     "commands": [
       {
         "command": "hurl.runFile",
-        "title": "Run Current File",
-        "icon": "$(play)",
+        "title": "Run All Requests in File",
+        "icon": "$(run-all)",
         "category": "Hurl"
       },
       {
         "command": "hurl.runFileVerbose",
-        "title": "Run Current File (Verbose)",
+        "title": "Run File in Terminal (Verbose)",
         "category": "Hurl"
       },
       {
         "command": "hurl.runFileWithProfile",
-        "title": "Run Current File with Profile...",
+        "title": "Run All Requests in File with Profile...",
         "category": "Hurl"
       },
       {
         "command": "hurl.formatFile",
-        "title": "Format Current File",
+        "title": "Format File",
         "category": "Hurl"
       },
       {
@@ -190,13 +236,14 @@
       },
       {
         "command": "hurl.runToHere",
-        "title": "Run to Here",
+        "title": "Run Requests up to Here",
         "category": "Hurl"
       },
       {
         "command": "hurl.debugToHere",
         "title": "Debug File",
-        "category": "Hurl"
+        "category": "Hurl",
+        "icon": "$(debug-alt)"
       },
       {
         "command": "hurl.copyAsCurl",
@@ -210,41 +257,44 @@
       },
       {
         "command": "hurl.showPipeline",
-        "title": "Show Pipeline",
+        "title": "Show Request Pipeline",
         "category": "Hurl",
         "icon": "$(type-hierarchy)"
       },
       {
         "command": "hurl.copyPipelineMermaid",
-        "title": "Copy Pipeline as Mermaid",
+        "title": "Copy Request Pipeline as Mermaid",
         "category": "Hurl"
       },
       {
         "command": "hurl.openAsNotebook",
-        "title": "Open as Notebook",
+        "title": "Open File as Notebook",
         "category": "Hurl",
         "icon": "$(notebook)"
       },
       {
         "command": "hurl.runFolder",
-        "title": "Run Hurl Files in Folder",
+        "title": "Run All Hurl Files in Folder",
         "category": "Hurl",
         "icon": "$(run-all)"
       },
       {
         "command": "hurl.newRequest",
-        "title": "New Hurl Request...",
-        "category": "Hurl"
+        "title": "New Request File...",
+        "category": "Hurl",
+        "icon": "$(new-file)"
       },
       {
         "command": "hurl.initProject",
-        "title": "New Project...",
-        "category": "Hurl"
+        "title": "Create Hurl Project...",
+        "category": "Hurl",
+        "icon": "$(new-folder)"
       },
       {
         "command": "hurl.selectProfile",
         "title": "Select Profile...",
-        "category": "Hurl"
+        "category": "Hurl",
+        "icon": "$(settings-gear)"
       },
       {
         "command": "hurl.response.addAssert",
@@ -289,7 +339,7 @@
       },
       {
         "command": "hurl.gettingStarted",
-        "title": "Get Started",
+        "title": "Get Started with Hurl",
         "category": "Hurl"
       },
       {
@@ -297,6 +347,18 @@
         "title": "Add Script Hook...",
         "category": "Hurl",
         "icon": "$(symbol-event)"
+      },
+      {
+        "command": "hurl.showLog",
+        "title": "Show Request Log",
+        "category": "Hurl",
+        "icon": "$(output)"
+      },
+      {
+        "command": "hurl.refreshRequests",
+        "title": "Refresh Requests",
+        "category": "Hurl",
+        "icon": "$(refresh)"
       }
     ],
     "menus": {
@@ -355,7 +417,7 @@
         },
         {
           "command": "hurl.runFile",
-          "when": "editorLangId == hurl"
+          "when": "editorLangId == hurl || resourceLangId == hurl"
         },
         {
           "command": "hurl.runFileVerbose",
@@ -363,7 +425,7 @@
         },
         {
           "command": "hurl.runFileWithProfile",
-          "when": "editorLangId == hurl"
+          "when": "editorLangId == hurl || resourceLangId == hurl"
         },
         {
           "command": "hurl.formatFile",
@@ -441,6 +503,10 @@
         {
           "command": "hurl.addHook",
           "group": "5_scripts@1"
+        },
+        {
+          "command": "hurl.showLog",
+          "group": "4_view@4"
         }
       ],
       "editor/lineNumber/context": [
@@ -509,6 +575,100 @@
           "command": "hurl.response.copyValue",
           "when": "webviewId == 'hurl.response' && webviewSection == 'jsonValue'",
           "group": "2_copy@2"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "hurl.newRequest",
+          "when": "view == hurl.requests",
+          "group": "navigation@1"
+        },
+        {
+          "command": "hurl.selectProfile",
+          "when": "view == hurl.requests",
+          "group": "navigation@2"
+        },
+        {
+          "command": "hurl.refreshRequests",
+          "when": "view == hurl.requests",
+          "group": "navigation@3"
+        },
+        {
+          "command": "hurl.initProject",
+          "when": "view == hurl.requests",
+          "group": "1_project@1"
+        },
+        {
+          "command": "hurl.setSecret",
+          "when": "view == hurl.requests",
+          "group": "1_project@2"
+        },
+        {
+          "command": "hurl.showLog",
+          "when": "view == hurl.requests",
+          "group": "2_log@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "hurl.sendRequest",
+          "when": "view == hurl.requests && viewItem =~ /^hurlRequest/",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.sendRequest",
+          "when": "view == hurl.requests && viewItem =~ /^hurlRequest/",
+          "group": "1_run@1"
+        },
+        {
+          "command": "hurl.runToHere",
+          "when": "view == hurl.requests && viewItem =~ /^hurlRequest/",
+          "group": "1_run@2"
+        },
+        {
+          "command": "hurl.showResponse",
+          "when": "view == hurl.requests && viewItem == hurlRequestWithResult",
+          "group": "2_view@1"
+        },
+        {
+          "command": "hurl.copyAsCurl",
+          "when": "view == hurl.requests && viewItem =~ /^hurlRequest/",
+          "group": "3_copy@1"
+        },
+        {
+          "command": "hurl.runFile",
+          "when": "view == hurl.requests && viewItem == hurlFile",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.runFile",
+          "when": "view == hurl.requests && viewItem == hurlFile",
+          "group": "1_run@1"
+        },
+        {
+          "command": "hurl.runFileWithProfile",
+          "when": "view == hurl.requests && viewItem == hurlFile",
+          "group": "1_run@2"
+        },
+        {
+          "command": "hurl.debugToHere",
+          "when": "view == hurl.requests && viewItem == hurlFile",
+          "group": "1_run@3"
+        },
+        {
+          "command": "hurl.showPipeline",
+          "when": "view == hurl.requests && viewItem == hurlFile",
+          "group": "2_view@1"
+        },
+        {
+          "command": "hurl.openAsNotebook",
+          "when": "view == hurl.requests && viewItem == hurlFile",
+          "group": "2_view@2"
+        },
+        {
+          "command": "hurl.runFolder",
+          "when": "view == hurl.requests && viewItem == hurlProject",
+          "group": "inline@1"
         }
       ]
     },
@@ -764,11 +924,34 @@
     ],
     "viewsWelcome": [
       {
+        "view": "hurl.requests",
+        "contents": "No .hurl files in this workspace yet.\n[Create Hurl Project](command:hurl.initProject)\n[New Request File](command:hurl.newRequest)\nA project keeps its settings, environments and scripts in a .hurl folder, at the root of a repo or in any subfolder. [Learn more](command:hurl.gettingStarted)"
+      },
+      {
         "view": "workbench.view.testing",
         "contents": "Hurl requests and tests do not run in Restricted Mode, because a .hurl file can send local files to any server.\n[Trust this Folder](command:workbench.trust.manage)",
         "when": "!isWorkspaceTrusted"
       }
-    ]
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "hurl",
+          "title": "Hurl",
+          "icon": "icons/activitybar.svg"
+        }
+      ]
+    },
+    "views": {
+      "hurl": [
+        {
+          "id": "hurl.requests",
+          "name": "Requests",
+          "icon": "icons/activitybar.svg",
+          "contextualTitle": "Hurl"
+        }
+      ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run bundle",
