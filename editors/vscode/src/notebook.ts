@@ -9,14 +9,14 @@ export const NOTEBOOK_TYPE = 'hurl-notebook';
 
 class HurlNotebookSerializer implements vscode.NotebookSerializer {
     deserializeNotebook(content: Uint8Array): vscode.NotebookData {
-        const { cells, trailingNewline } = splitCells(Buffer.from(content).toString('utf8'));
+        const { cells, trailingNewline, eol } = splitCells(Buffer.from(content).toString('utf8'));
         const data = new vscode.NotebookData(cells.map((c) => new vscode.NotebookCellData(vscode.NotebookCellKind.Code, c, 'hurl')));
-        data.metadata = { trailingNewline };
+        data.metadata = { trailingNewline, eol };
         return data;
     }
 
     serializeNotebook(data: vscode.NotebookData): Uint8Array {
-        const text = joinCells(data.cells.map((c) => c.value), data.metadata?.trailingNewline !== false);
+        const text = joinCells(data.cells.map((c) => c.value), data.metadata?.trailingNewline !== false, data.metadata?.eol === '\r\n' ? '\r\n' : '\n');
         return Buffer.from(text, 'utf8');
     }
 }

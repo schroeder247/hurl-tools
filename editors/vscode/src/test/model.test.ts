@@ -116,6 +116,14 @@ describe('sectionInsertion', () => {
 });
 
 describe('splitCells and joinCells', () => {
+    it('keeps CRLF files byte for byte, with LF cells whose lines match the file', () => {
+        const text = 'GET http://a\r\nHTTP 200\r\n\r\n# second\r\nGET http://b\r\nHTTP 200\r\n';
+        const { cells, trailingNewline, eol } = splitCells(text);
+        assert.ok(cells.every((c) => !c.includes('\r')));
+        assert.deepStrictEqual(cells.map((c) => c.split('\n').length), [3, 3]);
+        assert.strictEqual(joinCells(cells, trailingNewline, eol), text);
+    });
+
     it('round-trips a file byte for byte', () => {
         for (const text of [FILE, FILE.trimEnd(), '', '# only a comment\n', 'GET https://a\n\n\n# next\nGET https://b']) {
             const { cells, trailingNewline } = splitCells(text);
