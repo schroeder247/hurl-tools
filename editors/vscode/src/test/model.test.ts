@@ -1,0 +1,132 @@
+import * as assert from 'assert';
+import {
+    buildPipeline, entryAtLine, entryLabel, hurlLiteral, jsonPathOf, parseEntries,
+    joinCells, pipelineToMermaid, sectionInsertion, splitCells
+} from '../model';
+
+const FILE = [
+    '# Log in',                                   // 0
+    'POST {{host}}/login',                        // 1
+    'Content-Type: application/json',             // 2
+    '```json',                                    // 3
+    '{"user": "{{user}}", "GET": "x"}',           // 4
+    'GET inside a body is not a request',         // 5
+    '```',                                        // 6
+    'HTTP 200',                                   // 7
+    '[Captures]',                                 // 8
+    'token: jsonpath "$.token"',                  // 9
+    '',                                           // 10
+    'GET {{host}}/users/me',                      // 11
+    'Authorization: Bearer {{token}}',            // 12
+    'HTTP 200',                                   // 13
+    '[Asserts]',                                  // 14
+    'jsonpath "$.id" exists',                     // 15
+    '',                                           // 16
+    'DELETE https://example.org/sessions/{{token}}', // 17
+    ''
+].join('\n');
+
+describe('parseEntries', () => {
+    const entries = parseEntries(FILE);
+
+    it('finds request lines and skips multiline bodies', () => {
+        assert.deepStrictEqual(entries.map((e) => [e.index, e.line, e.method]), [
+            [1, 1, 'POST'], [2, 11, 'GET'], [3, 17, 'DELETE']
+        ]);
+    });
+
+    it('records end lines without trailing blanks', () => {
+        assert.deepStrictEqual(entries.map((e) => e.endLine), [9, 15, 17]);
+    });
+
+    it('collects captures, uses, status and asserts lines', () => {
+        assert.deepStrictEqual(entries[0].captures, ['token']);
+        assert.deepStrictEqual(entries[0].uses, ['host', 'user']);
+        assert.deepStrictEqual(entries[1].uses, ['host', 'token']);
+        assert.strictEqual(entries[1].statusLine, 13);
+        assert.strictEqual(entries[1].assertsLine, 14);
+        assert.strictEqual(entries[2].statusLine, undefined);
+    });
+
+    it('maps a line to its entry', () => {
+        assert.strictEqual(entryAtLine(entries, 0), undefined);
+        assert.strictEqual(entryAtLine(entries, 12)?.index, 2);
+        assert.strictEqual(entryAtLine(entries, 40)?.index, 3);
+    });
+
+    it('labels entries without the host', () => {
+        assert.strictEqual(entryLabel(entries[1]), 'GET /users/me');
+        assert.strictEqual(entryLabel(entries[2]), 'DELETE /sessions/{{token}}');
+    });
+});
+
+describe('buildPipeline', () => {
+    const p = buildPipeline(parseEntries(FILE));
+
+    it('links captures to later uses', () => {
+        assert.deepStrictEqual(p.edges, [
+            { from: 1, to: 2, variable: 'token' },
+            { from: 1, to: 3, variable: 'token' }
+        ]);
+    });
+
+    it('lists external inputs', () => {
+        assert.deepStrictEqual(p.inputs, [{ name: 'host', usedBy: [1, 2] }, { name: 'user', usedBy: [1] }]);
+    });
+
+    it('exports Mermaid', () => {
+        const m = pipelineToMermaid(p);
+        assert.ok(m.startsWith('flowchart TD\n'));
+        assert.ok(m.includes('e1 -- token --> e2'));
+        assert.ok(m.includes('in_host --> e1'));
+    });
+});
+
+describe('jsonPathOf and hurlLiteral', () => {
+    it('builds JSONPath with bracket notation where needed', () => {
+        assert.strictEqual(jsonPathOf(['users', 0, 'first-name']), "$.users[0]['first-name']");
+        assert.strictEqual(jsonPathOf([]), '$');
+    });
+
+    it('formats predicate values', () => {
+        assert.strictEqual(hurlLiteral('a"b'), '"a\\"b"');
+        assert.strictEqual(hurlLiteral(3), '3');
+        assert.strictEqual(hurlLiteral(null), 'null');
+        assert.strictEqual(hurlLiteral(true), 'true');
+    });
+});
+
+describe('sectionInsertion', () => {
+    const entries = parseEntries(FILE);
+
+    it('appends to an existing [Asserts] section', () => {
+        const e = sectionInsertion(FILE, entries[1], 'Asserts', 'status == 200', 200);
+        assert.deepStrictEqual(e, { atLine: 16, text: 'status == 200\n' });
+    });
+
+    it('adds a section after the status line', () => {
+        const e = sectionInsertion(FILE, entries[0], 'Asserts', 'jsonpath "$.ok" == true', 200);
+        assert.deepStrictEqual(e, { atLine: 10, text: '[Asserts]\njsonpath "$.ok" == true\n' });
+    });
+
+    it('adds the status line when the entry has none', () => {
+        const e = sectionInsertion(FILE, entries[2], 'Captures', 'x: header "X"', 204);
+        assert.deepStrictEqual(e, { atLine: 18, text: 'HTTP 204\n[Captures]\nx: header "X"\n' });
+    });
+});
+
+describe('splitCells and joinCells', () => {
+    it('round-trips a file byte for byte', () => {
+        for (const text of [FILE, FILE.trimEnd(), '', '# only a comment\n', 'GET https://a\n\n\n# next\nGET https://b']) {
+            const { cells, trailingNewline } = splitCells(text);
+            assert.strictEqual(joinCells(cells, trailingNewline), text);
+        }
+    });
+
+    it('keeps the comment above an entry in its cell', () => {
+        const { cells } = splitCells(FILE);
+        assert.strictEqual(cells.length, 3);
+        assert.ok(cells[0].startsWith('# Log in\nPOST'));
+        assert.ok(cells[1].startsWith('GET {{host}}/users/me'));
+    });
+});

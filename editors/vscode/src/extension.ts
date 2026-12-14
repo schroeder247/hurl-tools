@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { describeSource, resolveTool, ToolCommand } from './server';
+import { projectRoot } from './run';
+import { registerWorkflows } from './workflows';
 import {
     LanguageClient,
     LanguageClientOptions,
@@ -16,13 +18,23 @@ function tool(mode: 'lsp' | 'dap' | 'run'): ToolCommand {
     return resolveTool(mode, extensionPath, vscode.workspace.getConfiguration('hurl'));
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+/** Returned from `activate` for integration tests and other extensions. */
+export interface HurlExtensionApi {
+    /** The most recent run started from the editor (Send, Run to Here, tests, notebooks). */
+    lastRun(): import('./run').RunResult | undefined;
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<HurlExtensionApi> {
     extensionPath = context.extensionPath;
     outputChannel = vscode.window.createOutputChannel('Hurl');
     context.subscriptions.push(outputChannel);
 
-    // Start LSP
-    await startLanguageServer(context);
+    // Editor workflows first, so they work even if the language server fails to start.
+    const store = registerWorkflows(context, () => tool('run'), outputChannel);
+
+    // Start the language server without blocking activation: commands, tests and
+    // CodeLens work without it, and a failure only shows a notification.
+    void startLanguageServer(context);
 
     // Register commands
     context.subscriptions.push(
@@ -44,6 +56,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     );
 
     outputChannel.appendLine('Hurl extension activated');
+    return { lastRun: () => store.last };
 }
 
 export function deactivate(): Thenable<void> | undefined {
@@ -166,9 +179,9 @@ function createRunTask(definition: HurlTaskDefinition, name: string): vscode.Tas
     }
     args.push(definition.file);
 
-    // The runner finds .hurl/ by walking up from its working directory, so start next to
-    // the file: this works for a project at the workspace root or nested in a monorepo.
-    const cwd = path.dirname(definition.file);
+    // Run from the project that owns the file (nearest .hurl/), so a project at the
+    // workspace root or nested in a monorepo both work.
+    const cwd = projectRoot(definition.file);
     const task = new vscode.Task(
         definition,
         vscode.TaskScope.Workspace,

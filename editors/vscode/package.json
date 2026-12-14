@@ -127,65 +127,363 @@
           ],
           "default": "off",
           "description": "Trace communication between VS Code and the Hurl language server."
+        },
+        "hurl.codeLens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Send, Run to Here, Debug and Copy as cURL above each request."
         }
       }
     },
     "commands": [
       {
         "command": "hurl.runFile",
-        "title": "Hurl: Run Current File",
-        "icon": "$(play)"
+        "title": "Run Current File",
+        "icon": "$(play)",
+        "category": "Hurl"
       },
       {
         "command": "hurl.runFileVerbose",
-        "title": "Hurl: Run Current File (Verbose)"
+        "title": "Run Current File (Verbose)",
+        "category": "Hurl"
       },
       {
         "command": "hurl.runFileWithProfile",
-        "title": "Hurl: Run Current File with Profile..."
+        "title": "Run Current File with Profile...",
+        "category": "Hurl"
       },
       {
         "command": "hurl.formatFile",
-        "title": "Hurl: Format Current File"
+        "title": "Format Current File",
+        "category": "Hurl"
       },
       {
         "command": "hurl.restartLsp",
-        "title": "Hurl: Restart Language Server"
+        "title": "Restart Language Server",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.sendRequest",
+        "title": "Send Request",
+        "category": "Hurl",
+        "icon": "$(play)"
+      },
+      {
+        "command": "hurl.runToHere",
+        "title": "Run to Here",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.debugToHere",
+        "title": "Debug File",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.copyAsCurl",
+        "title": "Copy Request as cURL",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.showResponse",
+        "title": "Show Last Response",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.showPipeline",
+        "title": "Show Pipeline",
+        "category": "Hurl",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "hurl.copyPipelineMermaid",
+        "title": "Copy Pipeline as Mermaid",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.openAsNotebook",
+        "title": "Open as Notebook",
+        "category": "Hurl",
+        "icon": "$(notebook)"
+      },
+      {
+        "command": "hurl.runFolder",
+        "title": "Run Hurl Files in Folder",
+        "category": "Hurl",
+        "icon": "$(run-all)"
+      },
+      {
+        "command": "hurl.newRequest",
+        "title": "New Hurl Request...",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.initProject",
+        "title": "Initialize Hurl Project...",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.selectProfile",
+        "title": "Select Profile...",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.response.addAssert",
+        "title": "Add Assert for This Value",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.response.captureValue",
+        "title": "Capture as Variable...",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.response.copyJsonPath",
+        "title": "Copy JSONPath",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.response.copyValue",
+        "title": "Copy Value",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.testing.copyAsCurl",
+        "title": "Copy as cURL",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.testing.showResponse",
+        "title": "Show Response",
+        "category": "Hurl"
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "hurl.response.addAssert",
+          "when": "false"
+        },
+        {
+          "command": "hurl.response.captureValue",
+          "when": "false"
+        },
+        {
+          "command": "hurl.response.copyJsonPath",
+          "when": "false"
+        },
+        {
+          "command": "hurl.response.copyValue",
+          "when": "false"
+        },
+        {
+          "command": "hurl.testing.copyAsCurl",
+          "when": "false"
+        },
+        {
+          "command": "hurl.testing.showResponse",
+          "when": "false"
+        },
+        {
+          "command": "hurl.sendRequest",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.runToHere",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.debugToHere",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.copyAsCurl",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.showResponse",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.copyPipelineMermaid",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.openAsNotebook",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.runFile",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.runFileVerbose",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.runFileWithProfile",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.formatFile",
+          "when": "editorLangId == hurl"
+        }
+      ],
       "editor/title/run": [
         {
           "command": "hurl.runFile",
           "when": "resourceLangId == hurl",
-          "group": "navigation"
+          "group": "navigation@1"
+        },
+        {
+          "command": "hurl.debugToHere",
+          "when": "resourceLangId == hurl",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "hurl.showPipeline",
+          "when": "resourceLangId == hurl",
+          "group": "navigation@1"
+        },
+        {
+          "command": "hurl.openAsNotebook",
+          "when": "resourceLangId == hurl",
+          "group": "navigation@2"
         }
       ],
       "editor/context": [
         {
-          "command": "hurl.runFile",
+          "submenu": "hurl.editor",
           "when": "resourceLangId == hurl",
-          "group": "1_run"
+          "group": "1_run@1"
+        }
+      ],
+      "hurl.editor": [
+        {
+          "command": "hurl.sendRequest",
+          "group": "1_run@1"
         },
         {
-          "command": "hurl.runFileVerbose",
+          "command": "hurl.runToHere",
+          "group": "1_run@2"
+        },
+        {
+          "command": "hurl.runFile",
+          "group": "1_run@3"
+        },
+        {
+          "command": "hurl.runFileWithProfile",
+          "group": "1_run@4"
+        },
+        {
+          "command": "hurl.debugToHere",
+          "group": "2_debug@1"
+        },
+        {
+          "command": "hurl.copyAsCurl",
+          "group": "3_copy@1"
+        },
+        {
+          "command": "hurl.showResponse",
+          "group": "4_view@1"
+        },
+        {
+          "command": "hurl.showPipeline",
+          "group": "4_view@2"
+        },
+        {
+          "command": "hurl.openAsNotebook",
+          "group": "4_view@3"
+        }
+      ],
+      "editor/lineNumber/context": [
+        {
+          "command": "hurl.runToHere",
+          "when": "editorLangId == hurl",
+          "group": "hurl@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "hurl.runFolder",
+          "when": "explorerResourceIsFolder",
+          "group": "hurl@1"
+        },
+        {
+          "command": "hurl.newRequest",
+          "when": "explorerResourceIsFolder",
+          "group": "hurl@2"
+        },
+        {
+          "command": "hurl.initProject",
+          "when": "explorerResourceIsFolder",
+          "group": "hurl@3"
+        },
+        {
+          "command": "hurl.openAsNotebook",
           "when": "resourceLangId == hurl",
-          "group": "1_run"
+          "group": "hurl@1"
+        },
+        {
+          "command": "hurl.showPipeline",
+          "when": "resourceLangId == hurl",
+          "group": "hurl@2"
+        }
+      ],
+      "testing/item/context": [
+        {
+          "command": "hurl.testing.showResponse",
+          "when": "controllerId == hurl",
+          "group": "hurl@1"
+        },
+        {
+          "command": "hurl.testing.copyAsCurl",
+          "when": "controllerId == hurl",
+          "group": "hurl@2"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "hurl.response.addAssert",
+          "when": "webviewId == 'hurl.response' && webviewSection == 'jsonValue'",
+          "group": "1_hurl@1"
+        },
+        {
+          "command": "hurl.response.captureValue",
+          "when": "webviewId == 'hurl.response' && webviewSection == 'jsonValue'",
+          "group": "1_hurl@2"
+        },
+        {
+          "command": "hurl.response.copyJsonPath",
+          "when": "webviewId == 'hurl.response' && webviewSection == 'jsonValue'",
+          "group": "2_copy@1"
+        },
+        {
+          "command": "hurl.response.copyValue",
+          "when": "webviewId == 'hurl.response' && webviewSection == 'jsonValue'",
+          "group": "2_copy@2"
         }
       ]
     },
     "keybindings": [
       {
-        "command": "hurl.runFile",
+        "command": "hurl.sendRequest",
         "key": "ctrl+enter",
         "mac": "cmd+enter",
-        "when": "editorTextFocus && resourceLangId == hurl"
+        "when": "editorTextFocus && editorLangId == hurl"
+      },
+      {
+        "command": "hurl.runFile",
+        "key": "ctrl+alt+enter",
+        "mac": "cmd+alt+enter",
+        "when": "editorTextFocus && editorLangId == hurl"
       },
       {
         "command": "hurl.runFileVerbose",
         "key": "ctrl+shift+enter",
         "mac": "cmd+shift+enter",
-        "when": "editorTextFocus && resourceLangId == hurl"
+        "when": "editorTextFocus && editorLangId == hurl"
       }
     ],
     "breakpoints": [
@@ -300,6 +598,24 @@
         "fileMatch": "hurl.settings.json",
         "url": "./schemas/hurl.settings.schema.json"
       }
+    ],
+    "submenus": [
+      {
+        "id": "hurl.editor",
+        "label": "Hurl"
+      }
+    ],
+    "notebooks": [
+      {
+        "type": "hurl-notebook",
+        "displayName": "Hurl Notebook",
+        "selector": [
+          {
+            "filenamePattern": "*.hurl"
+          }
+        ],
+        "priority": "option"
+      }
     ]
   },
   "scripts": {
@@ -309,6 +625,7 @@
     "watch": "tsc -watch -p ./",
     "lint": "eslint src --ext ts",
     "test": "npm run compile && mocha out/test/**/*.test.js",
+    "test:integration": "npm run compile && node out/itest/runTest.js",
     "package": "npx @vscode/vsce package"
   },
   "dependencies": {
@@ -320,6 +637,7 @@
     "@types/vscode": "^1.85.0",
     "@typescript-eslint/eslint-plugin": "^6.13.0",
     "@typescript-eslint/parser": "^6.13.0",
+    "@vscode/test-electron": "^2.5.2",
     "@vscode/vsce": "^2.22.0",
     "esbuild": "^0.25.12",
     "eslint": "^8.54.0",
