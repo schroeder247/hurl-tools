@@ -15,6 +15,9 @@ describe('Hurl extension', () => {
             if (req.url === '/secret') {
                 res.statusCode = req.headers['x-token'] === 's3cret' ? 200 : 401;
             }
+            if (req.url === '/signed') {
+                res.statusCode = req.headers['x-sig'] === 'signed' ? 200 : 401;
+            }
             res.end('hi');
         });
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -52,6 +55,14 @@ describe('Hurl extension', () => {
         assert.strictEqual(call?.response.status, 200, api.lastRun()!.stderr);
         const header = call!.request.headers.find((h) => h.name === 'X-Token');
         assert.strictEqual(header?.value, '***');
+    });
+
+    it('runs a JavaScript before hook on V8 and uses the variable it sets', async () => {
+        const file = path.resolve(__dirname, '../../src/itest/fixture/hooked/hooks.hurl');
+        await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(file), 2);
+        const run = api.lastRun()!;
+        const call = run.files[0]?.entries[0]?.calls[0];
+        assert.strictEqual(call?.response.status, 200, run.stderr);
     });
 
     it('sends a request and records the response', async () => {

@@ -64,16 +64,16 @@ jobs:
         include:
           # Linux: libcurl, OpenSSL and libxml2 linked statically; only glibc and
           # libstdc++ stay dynamic. Built on 22.04 so glibc 2.35+ hosts can run it.
-          - { vsce: linux-x64, os: ubuntu-22.04, features: static-openssl }
+          - { vsce: linux-x64, os: ubuntu-22.04, features: static-openssl, itest: true }
           - { vsce: linux-arm64, os: ubuntu-22.04-arm, features: static-openssl }
           # Alpine: musl's default static CRT cannot dlopen libclang, which bindgen needs at
           # build time, so link the musl libc dynamically (always present on Alpine).
           - { vsce: alpine-x64, os: ubuntu-latest, container: 'rust:alpine', features: static-openssl, rustflags: '-C target-feature=-crt-static' }
           # macOS: links the system libcurl and libxml2, which every Mac has.
-          - { vsce: darwin-arm64, os: macos-15, features: '' }
+          - { vsce: darwin-arm64, os: macos-15, features: '', itest: true }
           - { vsce: darwin-x64, os: macos-15-intel, features: '' }
           # Windows: libcurl built from source with Schannel; libxml2 from vcpkg (static).
-          - { vsce: win32-x64, os: windows-latest, features: static-curl }
+          - { vsce: win32-x64, os: windows-latest, features: static-curl, itest: true }
     steps:
       - name: Alpine build dependencies
         if: matrix.container
@@ -153,6 +153,21 @@ jobs:
           "$bin" hurl smoke.hurl && exit 1 || code=$?
           # 3 = runtime error (connection refused): Hurl parsed and ran the file.
           test "$code" -eq 3
+
+      # The shipped binary, inside real VS Code, on each OS family.
+      - name: Integration tests with the packaged binary
+        if: matrix.itest
+        shell: bash
+        working-directory: editors/vscode
+        timeout-minutes: 15
+        run: |
+          npm ci
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get install -y xvfb
+            xvfb-run -a npm run test:integration
+          else
+            npm run test:integration
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
