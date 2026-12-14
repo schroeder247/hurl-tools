@@ -37,6 +37,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     workflows = registerWorkflows(context, () => tool('run'), outputChannel);
     const store = workflows.store;
 
+    // VS Code's built-in dotenv language claims every file named .env by exact name,
+    // which outranks our pattern. Take back only the ones inside a .hurl folder.
+    claimHurlEnvFiles(context);
+
     // Start the language server without blocking activation: commands, tests and
     // CodeLens work without it, and a failure only shows a notification.
     void startLanguageServer(context);
@@ -80,6 +84,18 @@ export function deactivate(): Thenable<void> | undefined {
         return undefined;
     }
     return client.stop();
+}
+
+const HURL_ENV_FILE = /[\\/]\.hurl[\\/]\.env(\.[^\\/]*)?$/;
+
+function claimHurlEnvFiles(context: vscode.ExtensionContext): void {
+    const claim = (doc: vscode.TextDocument) => {
+        if (doc.uri.scheme === 'file' && doc.languageId !== 'hurl-env' && HURL_ENV_FILE.test(doc.uri.fsPath)) {
+            void vscode.languages.setTextDocumentLanguage(doc, 'hurl-env');
+        }
+    };
+    vscode.workspace.textDocuments.forEach(claim);
+    context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(claim));
 }
 
 async function startLanguageServer(context: vscode.ExtensionContext): Promise<void> {
