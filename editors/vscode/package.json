@@ -272,6 +272,12 @@
         "command": "hurl.gettingStarted",
         "title": "Get Started",
         "category": "Hurl"
+      },
+      {
+        "command": "hurl.addHook",
+        "title": "Add Script Hook...",
+        "category": "Hurl",
+        "icon": "$(symbol-event)"
       }
     ],
     "menus": {
@@ -412,6 +418,10 @@
         {
           "command": "hurl.openAsNotebook",
           "group": "4_view@3"
+        },
+        {
+          "command": "hurl.addHook",
+          "group": "5_scripts@1"
         }
       ],
       "editor/lineNumber/context": [
