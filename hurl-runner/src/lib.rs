@@ -1208,16 +1208,17 @@ fn run_with_hooks(
         let file_code = if let Some((_, entries)) = scripted.iter().find(|(f, _)| f == file) {
             let run = hooks::ScriptedRun {
                 base_args: hooks::without_entry_range(file_args),
-                report_dir,
-                host: &host,
+                report_dir: report_dir.to_path_buf(),
+                host: host.clone(),
                 vars: vars.clone(),
                 secrets: secrets.clone(),
                 profile: args.profile.clone(),
                 from_entry: config.run.from_entry,
                 to_entry: config.run.to_entry,
                 quiet: args.json,
+                isolated: false,
             };
-            hooks::run_file(&run, file, entries)?
+            hooks::run_file(run, file, entries)?
         } else {
             file_args.extend(["--report-json".into(), report_dir.display().to_string()]);
             if args.json {
