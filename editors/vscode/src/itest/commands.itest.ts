@@ -18,7 +18,7 @@ import { Prompts, Shown } from './prompts';
  */
 
 const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8')) as {
-    contributes: { commands: { command: string }[] };
+    contributes: { commands: { command: string }[]; views: Record<string, { id: string }[]> };
 };
 
 interface Case {
@@ -458,7 +458,7 @@ describe('Every Hurl command', function () {
             run: async () => {
                 prompts.answer('after', 'check.js');
                 await exec('hurl.script.new');
-                assert.match(read('.hurl/scripts/check.js'), /export function after/);
+                assert.match(read('.hurl/scripts/check.js'), /export (async )?function after/);
             }
         }],
         ['hurl.script.attach', {
@@ -523,10 +523,11 @@ describe('Every Hurl command', function () {
     it('has a case for every command, and every hurl.* command it registers is in package.json', async () => {
         const contributed = pkg.contributes.commands.map((c) => c.command).sort();
         assert.deepStrictEqual(cases.map(([id]) => id).sort(), contributed);
-        // VS Code adds focus and visibility commands for each view; those are not ours.
-        const generated = /\.(focus|resetViewLocation|toggleVisibility|removeView)$/;
+        // VS Code adds focus, open and visibility commands for each view; those are not ours.
+        const views = Object.values(pkg.contributes.views).flat().map((v) => v.id);
+        const generated = (id: string) => views.some((v) => id.startsWith(`${v}.`) && /\.(focus|open|resetViewLocation|toggleVisibility|removeView)$/.test(id));
         const registered = (await vscode.commands.getCommands(true))
-            .filter((id) => id.startsWith('hurl.') && !generated.test(id));
+            .filter((id) => id.startsWith('hurl.') && !generated(id));
         assert.deepStrictEqual(registered.filter((id) => !contributed.includes(id)), [], 'registered but not in package.json');
         assert.deepStrictEqual(contributed.filter((id) => !registered.includes(id)), [], 'in package.json but not registered');
     });
