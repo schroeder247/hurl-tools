@@ -662,7 +662,7 @@ fn hook_record(
     record
 }
 
-fn redact_secrets(text: &str, secrets: &BTreeMap<String, String>) -> String {
+pub(crate) fn redact_secrets(text: &str, secrets: &BTreeMap<String, String>) -> String {
     secrets
         .values()
         .filter(|v| !v.is_empty())
@@ -671,7 +671,7 @@ fn redact_secrets(text: &str, secrets: &BTreeMap<String, String>) -> String {
         })
 }
 
-fn redact_value(value: &Value, secrets: &BTreeMap<String, String>) -> Value {
+pub(crate) fn redact_value(value: &Value, secrets: &BTreeMap<String, String>) -> Value {
     match value {
         Value::String(s) => Value::String(redact_secrets(s, secrets)),
         Value::Array(items) => {

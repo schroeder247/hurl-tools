@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 
 // ============================================================================
@@ -258,6 +258,12 @@ impl Event {
 /// 1-3 are reserved for static scopes, 4 is response body root.
 const JSON_VAR_REF_START: i64 = 100;
 
+/// The key a source file's breakpoints are kept under: its canonical path, so the
+/// program and a breakpoint's source match however each was spelled.
+fn source_key(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Debug session state.
 ///
 /// Note: DAP is single-threaded so we use direct ownership instead of Arc<Mutex>.
@@ -267,8 +273,10 @@ struct HurlDebugSession {
     /// Entry line numbers stored in SmallVec to avoid heap allocation for typical files.
     entries: SmallVec<[u32; 16]>,
     current_entry: usize,
-    /// Breakpoint line numbers stored in SmallVec.
-    breakpoints: SmallVec<[u32; 16]>,
+    /// Breakpoint lines (0-based) by source file. VS Code sends every source's
+    /// breakpoints to every debug adapter, a hook script's included, so only the
+    /// program's own count.
+    breakpoints: HashMap<PathBuf, SmallVec<[u32; 16]>>,
     /// Launch option `stopOnEntry` (default false): pause before the first request.
     stop_on_entry: bool,
     /// Launch option `stopAtLine` (1-based): pause once before the request containing it.
@@ -321,7 +329,7 @@ impl HurlDebugSession {
             content: String::new(),
             entries: SmallVec::new(),
             current_entry: 0,
-            breakpoints: SmallVec::new(),
+            breakpoints: HashMap::new(),
             stop_on_entry: false,
             stop_at_line: None,
             variables: HashMap::new(),
@@ -750,7 +758,11 @@ impl HurlDebugSession {
             return false;
         }
         let span = self.entry_span(entry_index);
-        self.breakpoints.iter().any(|l| span.contains(l))
+        let own = self
+            .file_path
+            .as_deref()
+            .and_then(|p| self.breakpoints.get(&source_key(p)));
+        own.is_some_and(|lines| lines.iter().any(|l| span.contains(l)))
             || self
                 .stop_at_line
                 .is_some_and(|l| span.contains(&l.saturating_sub(1)))
@@ -923,23 +935,41 @@ impl HurlDebugAdapter {
 
     /// Handles the setBreakpoints request.
     fn handle_set_breakpoints(&mut self, request: &Request) -> Response {
-        let mut breakpoints = Vec::new();
-        self.session.breakpoints.clear();
-
-        if let Some(args) = &request.arguments {
-            if let Some(bps) = args.get("breakpoints").and_then(|b| b.as_array()) {
-                for bp in bps {
-                    if let Some(line) = bp.get("line").and_then(|l| l.as_u64()) {
-                        let line_0 = (line - 1) as u32;
-                        self.session.breakpoints.push(line_0);
-
-                        breakpoints.push(serde_json::json!({
-                            "id": line,
-                            "verified": true,
-                            "line": line
-                        }));
-                    }
+        let args = request.arguments.as_ref();
+        let source = args
+            .and_then(|a| a.pointer("/source/path"))
+            .and_then(Value::as_str)
+            .map(|p| source_key(Path::new(p)));
+        let is_hurl = source
+            .as_deref()
+            .is_some_and(|p| p.extension().is_some_and(|e| e == "hurl"));
+        let lines: SmallVec<[u32; 16]> = args
+            .and_then(|a| a.get("breakpoints"))
+            .and_then(Value::as_array)
+            .map(|bps| {
+                bps.iter()
+                    .filter_map(|bp| bp.get("line").and_then(Value::as_u64))
+                    .map(|line| line.saturating_sub(1) as u32)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let breakpoints: Vec<Value> = lines
+            .iter()
+            .map(|&l| {
+                let line = l + 1;
+                if is_hurl {
+                    serde_json::json!({ "id": line, "verified": true, "line": line })
+                } else {
+                    // A hook script's breakpoint: the JavaScript debugger handles it.
+                    serde_json::json!({ "verified": false, "line": line })
                 }
+            })
+            .collect();
+        if let Some(source) = source {
+            if lines.is_empty() {
+                self.session.breakpoints.remove(&source);
+            } else {
+                self.session.breakpoints.insert(source, lines);
             }
         }
 

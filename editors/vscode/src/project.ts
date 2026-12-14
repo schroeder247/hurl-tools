@@ -297,3 +297,18 @@ export function proxyEnvFrom(settings: ProxySettings, env: NodeJS.ProcessEnv): R
     }
     return out;
 }
+
+/**
+ * Default base name for a new hook script: the request's `# @name`, else the file name and
+ * the request's number (`orders-2`). Never a URL segment, which may hold an id or a secret.
+ */
+export function hookScriptBase(text: string, entry: { index: number; line: number }, fileBase: string): string {
+    const lines = text.split(/\r?\n/);
+    for (let i = entry.line - 1; i >= 0 && lines[i].trim().startsWith('#'); i--) {
+        const m = /^\s*#\s*@name\s+(\S+)/.exec(lines[i]);
+        if (m) {
+            return m[1].replace(/[^A-Za-z0-9_-]/g, '-');
+        }
+    }
+    return `${fileBase.replace(/[^A-Za-z0-9_-]/g, '-') || 'request'}-${entry.index}`;
+}

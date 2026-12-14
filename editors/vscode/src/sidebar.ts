@@ -6,7 +6,7 @@ import { parseEntries } from './model';
 import { hookTemplate, isValidSecretName, parseDotenv, readSettings } from './project';
 import {
     addProfile, attachHook, removeDotenv, removeProfile, removeSettingsVariable, renameDotenv, renameProfile,
-    renameSettingsVariable, requireSecret, setDotenv, setSettingsVariable, settingsVariables, typedValue
+    renameSettingsVariable, requireSecret, setDotenv, unrequireSecret, setSettingsVariable, settingsVariables, typedValue
 } from './projectEdit';
 import { ProfilePicker } from './profiles';
 import { ResponsePanel } from './response';
@@ -232,12 +232,13 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
 
     // Commands. Each reads the file, changes one thing and writes it back.
 
-    async add(node?: VarNode): Promise<void> {
+    /** Adds a variable; `node.name` (from a quick fix) skips asking for the name. */
+    async add(node?: VarNode & { name?: string }): Promise<void> {
         const layer = node?.type === 'layer' ? node.layer : node?.type === 'var' ? node.layer : await this.pickLayer();
         if (!layer || layer.kind === 'cache') {
             return;
         }
-        const name = await askName('New variable');
+        const name = node?.type === 'layer' && node.name ? node.name : await askName('New variable');
         if (!name) {
             return;
         }
@@ -292,6 +293,21 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
             return;
         }
         const l = node.layer;
+        if (l.kind === 'secrets') {
+            const required = readSettings(l.root).requiredSecrets.includes(node.name);
+            const ok = await vscode.window.showWarningMessage(
+                `Delete secret ${node.name} from your keychain?`,
+                { modal: true, detail: required ? `settings.json still lists ${node.name} as required, so runs will ask for it and teammates are prompted to set it. Choose "Delete and Stop Requiring" if the project no longer uses it.` : undefined },
+                'Delete', ...(required ? ['Delete and Stop Requiring'] : []));
+            if (ok === 'Delete' || ok === 'Delete and Stop Requiring') {
+                await this.secrets.removeName(l.root, node.name);
+                if (ok === 'Delete and Stop Requiring') {
+                    await writeText(settingsFile(l.root), unrequireSecret(readText(settingsFile(l.root)), node.name));
+                }
+                this.refresh();
+            }
+            return;
+        }
         const ok = await vscode.window.showWarningMessage(`Delete ${node.name}?`, { modal: true }, 'Delete');
         if (ok !== 'Delete') {
             return;
@@ -301,8 +317,6 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         } else if (l.kind === 'env' || l.kind === 'cache') {
             const file = path.join(l.root, '.hurl', l.kind === 'env' ? l.file : '.env.cache');
             await writeText(file, removeDotenv(readText(file), node.name));
-        } else {
-            await this.secrets.removeName(l.root, node.name);
         }
         this.refresh();
     }
@@ -517,10 +531,11 @@ export class ScriptsView implements vscode.TreeDataProvider<ScriptNode>, vscode.
         if (!phase) {
             return;
         }
-        const name = await vscode.window.showInputBox({ title: 'Script name', value: phase === 'before' ? 'sign.js' : 'check.js', validateInput: (v) => (/^[\w.-]+\.m?js$/.test(v) ? undefined : 'A file name ending in .js') });
-        if (!name) {
+        const typed = await vscode.window.showInputBox({ title: 'Script name', value: phase === 'before' ? 'sign.js' : 'check.js', validateInput: (v) => (/^[\w.-]+$/.test(v.trim()) ? undefined : 'Letters, digits, ., - and _') });
+        if (!typed) {
             return;
         }
+        const name = /\.m?js$/.test(typed.trim()) ? typed.trim() : `${typed.trim()}.js`;
         const file = path.join(root, '.hurl', 'scripts', name);
         if (!fs.existsSync(file)) {
             await writeText(file, hookTemplate(phase));

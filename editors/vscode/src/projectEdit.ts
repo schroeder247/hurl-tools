@@ -118,6 +118,13 @@ export function requireSecret(text: string, name: string): string {
     return names.includes(name) ? text : edit(text, ['variables', 'requiredSecrets'], [...names, name]);
 }
 
+/** Removes `name` from variables.requiredSecrets. */
+export function unrequireSecret(text: string, name: string): string {
+    const list: unknown = readSettingsJson(text).variables?.requiredSecrets;
+    const names = Array.isArray(list) ? list.filter((n): n is string => typeof n === 'string') : [];
+    return names.includes(name) ? edit(text, ['variables', 'requiredSecrets'], names.filter((n) => n !== name)) : text;
+}
+
 /** Inserts a `# @before` / `# @after` hook comment above the request at `requestLine` (0-based). */
 export function attachHook(text: string, requestLine: number, phase: 'before' | 'after', script: string): string {
     const lines = text.split('\n');

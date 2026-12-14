@@ -120,7 +120,8 @@ function claimHurlEnvFiles(context: vscode.ExtensionContext): void {
     context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(claim));
 }
 
-async function startLanguageServer(context: vscode.ExtensionContext): Promise<void> {
+/** Starts the language server; false (after telling the user) if it could not start. */
+async function startLanguageServer(context: vscode.ExtensionContext): Promise<boolean> {
     const lsp = tool('lsp');
     outputChannel.appendLine(`Starting language server from ${describeSource(lsp)}`);
 
@@ -163,29 +164,46 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<vo
     try {
         await client.start();
         outputChannel.appendLine('Hurl language server started');
+        return true;
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         outputChannel.appendLine(`Failed to start language server: ${message}`);
-        const choice = await vscode.window.showErrorMessage(
+        // Not awaited: Restart must not wait for the user to dismiss this.
+        void vscode.window.showErrorMessage(
             `Hurl language server failed to start from ${describeSource(lsp)}: ${message}`,
             'Open Settings',
             'Show Log'
-        );
-        if (choice === 'Open Settings') {
-            void vscode.commands.executeCommand('workbench.action.openSettings', 'hurl.server.path');
-        } else if (choice === 'Show Log') {
-            outputChannel.show();
-        }
+        ).then((choice) => {
+            if (choice === 'Open Settings') {
+                void vscode.commands.executeCommand('workbench.action.openSettings', 'hurl.server.path');
+            } else if (choice === 'Show Log') {
+                outputChannel.show();
+            }
+        });
+        return false;
     }
 }
 
 async function restartLanguageServer(context: vscode.ExtensionContext): Promise<void> {
-    if (client) {
-        await client.stop();
-        client = undefined;
+    const old = client;
+    client = undefined;
+    if (old) {
+        // A client whose start failed (wrong server path, crash) throws on stop();
+        // it holds nothing to stop, so drop it and start a fresh one.
+        try {
+            await old.stop();
+        } catch (error) {
+            outputChannel.appendLine(`Stopping the language server: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        try {
+            await old.dispose();
+        } catch {
+            // Already stopped.
+        }
     }
-    await startLanguageServer(context);
-    vscode.window.showInformationMessage('Hurl language server restarted');
+    if (await startLanguageServer(context)) {
+        vscode.window.setStatusBarMessage('$(check) Hurl language server restarted', 3000);
+    }
 }
 
 /** Runs the active file in a terminal task, printing Hurl's own (verbose) output. */
