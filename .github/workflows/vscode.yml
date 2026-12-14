@@ -33,6 +33,14 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run bundle
+      - name: The bundle loads only Node built-ins and vscode
+        run: |
+          node -e '
+            const builtins = require("module").builtinModules;
+            const src = require("fs").readFileSync("out/extension.js", "utf8");
+            const bad = [...src.matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1])
+              .filter((m) => m !== "vscode" && !builtins.includes(m.replace(/^node:/, "")));
+            if (bad.length) { console.error("out/extension.js requires", bad); process.exit(1); }'
 
   integration-tests:
     name: Extension integration tests (VS Code)

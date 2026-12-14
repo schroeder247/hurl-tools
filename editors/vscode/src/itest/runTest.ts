@@ -8,7 +8,7 @@ interface Scenario {
     name: string;
     /** A folder or a .code-workspace file, relative to src/itest. */
     workspace: string;
-    /** Compiled suite file in out/itest. */
+    /** Compiled suite file in out-test/itest. The extension under test is the esbuild bundle in out/, as shipped. */
     suite: string;
     /** False opens the workspace in Restricted Mode. */
     trusted: boolean;
