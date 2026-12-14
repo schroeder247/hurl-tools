@@ -10,7 +10,8 @@ pub fn list_profiles() -> Result<()> {
     if config.profiles.is_empty() {
         println!("No profiles defined.");
         println!("\nTo add profiles, create .hurl/settings.json with:");
-        println!(r#"{{
+        println!(
+            r#"{{
   "profiles": {{
     "dev": {{
       "variables": {{ "host": "http://localhost:3000" }}
@@ -19,7 +20,8 @@ pub fn list_profiles() -> Result<()> {
       "variables": {{ "host": "https://api.example.com" }}
     }}
   }}
-}}"#);
+}}"#
+        );
         return Ok(());
     }
 
