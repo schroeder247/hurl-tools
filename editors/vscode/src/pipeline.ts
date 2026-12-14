@@ -68,7 +68,7 @@ export class PipelinePanel {
     }
 }
 
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const esc = (s: string | undefined) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 export function renderPipeline(p: Pipeline, state: Map<number, 'ok' | 'ko'>): string {
     const nodeW = 300, nodeH = 40, gapY = 28, top = 56, left = 200, inputW = 150;
