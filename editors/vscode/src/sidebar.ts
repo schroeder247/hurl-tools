@@ -14,7 +14,7 @@ import { HurlEntryResult, projectRoot, ResultStore, RunResult } from './run';
 import { ProjectSecrets } from './secrets';
 
 /** Every Hurl project (folder with a `.hurl/` directory) in the workspace. */
-async function findProjects(): Promise<string[]> {
+export async function findProjects(): Promise<string[]> {
     const roots = new Set<string>();
     for (const u of await vscode.workspace.findFiles('**/.hurl/**', '**/node_modules/**', 2000)) {
         const parts = u.fsPath.split(path.sep);
@@ -40,7 +40,7 @@ function projectItem(root: string): vscode.TreeItem {
     return item;
 }
 
-function readText(file: string): string {
+export function readText(file: string): string {
     try {
         return fs.readFileSync(file, 'utf8');
     } catch {
@@ -49,7 +49,7 @@ function readText(file: string): string {
 }
 
 /** Writes through VS Code, so open editors update and the change can be undone there. */
-async function writeText(file: string, text: string): Promise<void> {
+export async function writeText(file: string, text: string): Promise<void> {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     const uri = vscode.Uri.file(file);
     const open = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === uri.fsPath);

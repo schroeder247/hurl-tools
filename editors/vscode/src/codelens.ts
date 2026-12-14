@@ -16,7 +16,16 @@ export class HurlCodeLensProvider implements vscode.CodeLensProvider {
             return [];
         }
         const lenses: vscode.CodeLens[] = [];
-        for (const e of parseEntries(document.getText())) {
+        const entries = parseEntries(document.getText());
+        if (entries.length > 1) {
+            // File-level actions on the first line.
+            const top = new vscode.Range(0, 0, 0, 0);
+            lenses.push(
+                new vscode.CodeLens(top, { title: `$(run-all) Run file (${entries.length} requests)`, command: 'hurl.runFile', arguments: [document.uri], tooltip: 'Run every request in this file' }),
+                new vscode.CodeLens(top, { title: 'Run with profile…', command: 'hurl.runFileWithProfile', arguments: [document.uri] })
+            );
+        }
+        for (const e of entries) {
             const range = new vscode.Range(e.line, 0, e.line, 0);
             const args = [document.uri, e.line + 1];
             lenses.push(

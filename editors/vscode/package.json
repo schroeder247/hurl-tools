@@ -508,6 +508,12 @@
         "title": "Clear Response Cache",
         "category": "Hurl",
         "icon": "$(trash)"
+      },
+      {
+        "command": "hurl.addCi",
+        "title": "Add CI Workflow...",
+        "category": "Hurl",
+        "icon": "$(github-action)"
       }
     ],
     "menus": {
@@ -699,6 +705,10 @@
         {
           "command": "hurl.responses.clearCache",
           "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.addCi",
+          "when": "hurl.hasProject"
         }
       ],
       "editor/title/run": [
@@ -906,6 +916,11 @@
           "command": "hurl.runWorkspace",
           "when": "view == hurl.requests",
           "group": "navigation@0"
+        },
+        {
+          "command": "hurl.addCi",
+          "when": "view == hurl.requests",
+          "group": "1_project@3"
         }
       ],
       "view/item/context": [
@@ -1274,7 +1289,8 @@
               "markdown": "walkthrough/project.md"
             },
             "completionEvents": [
-              "onCommand:hurl.initProject"
+              "onCommand:hurl.initProject",
+              "onContext:hurl.hasProject"
             ]
           },
           {
@@ -1296,7 +1312,8 @@
               "markdown": "walkthrough/response.md"
             },
             "completionEvents": [
-              "onCommand:hurl.showResponse"
+              "onCommand:hurl.showResponse",
+              "onCommand:hurl.sendRequest"
             ]
           },
           {
@@ -1318,7 +1335,9 @@
               "markdown": "walkthrough/profiles.md"
             },
             "completionEvents": [
-              "onCommand:hurl.selectProfile"
+              "onCommand:hurl.selectProfile",
+              "onCommand:hurl.profile.use",
+              "onView:hurl.variables"
             ]
           },
           {

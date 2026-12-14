@@ -48,11 +48,26 @@ To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary.
 
 ### Running requests
 
-- **Ctrl+Enter** (Cmd+Enter on Mac), or **Send** above a request: run it and open the
-  response (captures from earlier requests are reused).
-- **Ctrl+Alt+Enter**, or ▷ in the editor title: run every request in the file.
-- **Ctrl+Shift+Enter**: run the file in a terminal with Hurl's verbose output.
+| Action | Windows / Linux | macOS |
+|---|---|---|
+| Send the request under the cursor and open the response | Ctrl+Enter | Cmd+Enter |
+| Run every request in the file (also ▷ in the editor title) | Ctrl+Alt+Enter | Cmd+Option+Enter |
+| Run the file in a terminal with Hurl's verbose output | Ctrl+Shift+Enter | Cmd+Shift+Enter |
+
+**Send** and **Run to here** also sit above every request, and **Rerun Last Request**
+is in the Command Palette. Captures from earlier requests are reused.
 - The **Testing** view runs files, folders or single requests.
+
+### The Hurl sidebar
+
+The **Hurl** icon in the Activity Bar opens:
+- **Requests**: each project's files and requests with their last status; send or run inline.
+- **Variables & Profiles**: shared and per-profile variables (`settings.json`), `.env`
+  files, keychain secrets and captured values. Add, edit, rename or delete from the
+  context menu; the files are updated in place and stay the source of truth.
+- **Scripts**: hook scripts and the requests that use them; create one or attach it.
+- **Responses**: this session's runs and the cached last results; open one, or compare
+  it with the previous response of the same request.
 
 ### Where results show
 

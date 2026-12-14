@@ -9,6 +9,18 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Hurl** sidebar: Requests; Variables & Profiles (add, edit, rename and delete
+  variables in settings.json, `.env` files and the keychain; add, switch, rename and
+  delete profiles); Scripts (create, attach to a request); Responses (this session and
+  the cached last results, compare with the previous response).
+- **Hurl: Add CI Workflow...** writes a GitHub Actions workflow, a GitLab CI job or an
+  npm `test:api` script that runs a project's requests as tests.
+- **Run Folder...**, **Run All Requests in Workspace** and **Rerun Last Request**.
+- Test Explorer: "Hurl API tests", nested by project and folder, tagged `@hurl`; only
+  files in Hurl projects once one exists; `hurl.testing.include`, `.exclude` and
+  `.onlyInProjects`.
+- Variables set by hook scripts (`vars.set("name", ...)`) count as defined.
+- The response viewer opens on the failed asserts, with the first failure on top.
 - **Hurl** view in the Activity Bar: every request in the workspace, grouped by project,
   with its last status and time; send a request or run a file from it.
 - **Hurl** output channel logs each request and response (headers, bodies, asserts,

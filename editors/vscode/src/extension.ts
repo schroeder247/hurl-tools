@@ -100,12 +100,16 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<vo
         synchronize: {
             fileEvents: [
                 vscode.workspace.createFileSystemWatcher('**/*.hurl'),
-                vscode.workspace.createFileSystemWatcher('**/.env*'),
                 vscode.workspace.createFileSystemWatcher('**/.hurl/settings.json'),
                 vscode.workspace.createFileSystemWatcher('**/.hurl/.env*')
             ]
         },
-        outputChannel
+        outputChannel,
+        middleware: {
+            // The extension draws its own CodeLens (Send, Run to here, Debug, last result);
+            // the server's lenses are for editors without one, so drop them here.
+            provideCodeLenses: () => []
+        }
     };
 
     client = new LanguageClient(
