@@ -236,10 +236,23 @@ impl EntryRunner {
         let mut before_threw = false;
 
         for b in &entry.before {
-            match call(&self.run, b, Phase::Before, &request, None, &self.vars, &mut logs) {
+            match call(
+                &self.run,
+                b,
+                Phase::Before,
+                &request,
+                None,
+                &self.vars,
+                &mut logs,
+            ) {
                 Ok(out) => {
                     absorb(&mut self.vars, &mut self.dynamic, out.vars);
-                    failures.extend(out.tests.iter().filter(|t| !t.passed).map(|t| (b.line, test_message(&b.script, t))));
+                    failures.extend(
+                        out.tests
+                            .iter()
+                            .filter(|t| !t.passed)
+                            .map(|t| (b.line, test_message(&b.script, t))),
+                    );
                 }
                 Err(e) => {
                     before_threw = true;
@@ -250,18 +263,36 @@ impl EntryRunner {
         if before_threw {
             // The request would run with missing variables: record the failure instead.
             let entry_json = record_hook_only_failure(&self.report, &self.file, &entry, &failures)?;
-            return Ok(EntryOutcome { exit_code: 3, report_entry: Some(entry_json), response: None, captures: vec![], failures, logs });
+            return Ok(EntryOutcome {
+                exit_code: 3,
+                report_entry: Some(entry_json),
+                response: None,
+                captures: vec![],
+                failures,
+                logs,
+            });
         }
 
         let mut args = self.run.base_args.clone();
-        args.extend(["--report-json".into(), self.run.report_dir.display().to_string()]);
+        args.extend([
+            "--report-json".into(),
+            self.run.report_dir.display().to_string(),
+        ]);
         if self.jar.exists() {
             args.extend(["--cookie".into(), self.jar.display().to_string()]);
         }
         args.extend(["--cookie-jar".into(), self.jar.display().to_string()]);
-        args.extend(["--from-entry".into(), index.to_string(), "--to-entry".into(), index.to_string()]);
+        args.extend([
+            "--from-entry".into(),
+            index.to_string(),
+            "--to-entry".into(),
+            index.to_string(),
+        ]);
         for (name, value) in &self.dynamic {
-            args.extend(["--variable".into(), format!("{name}={}", variable_text(value))]);
+            args.extend([
+                "--variable".into(),
+                format!("{name}={}", variable_text(value)),
+            ]);
         }
         if self.run.quiet || !last {
             args.push("--no-output".into());
@@ -279,12 +310,17 @@ impl EntryRunner {
                 .unwrap_or(3)
         } else {
             hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
-                std::iter::once(std::ffi::OsString::from("hurl")).chain(args.iter().map(std::ffi::OsString::from)),
+                std::iter::once(std::ffi::OsString::from("hurl"))
+                    .chain(args.iter().map(std::ffi::OsString::from)),
             ))
         };
 
         let results = read_report(&self.report);
-        let result_entry = results.last().and_then(|f| f["entries"].as_array()).and_then(|e| e.first()).cloned();
+        let result_entry = results
+            .last()
+            .and_then(|f| f["entries"].as_array())
+            .and_then(|e| e.first())
+            .cloned();
         let mut captures = Vec::new();
         if let Some(ref r) = result_entry {
             for c in r["captures"].as_array().into_iter().flatten() {
@@ -296,13 +332,28 @@ impl EntryRunner {
             }
         }
 
-        let response = result_entry.as_ref().and_then(|r| response_info(r, &self.run.report_dir));
+        let response = result_entry
+            .as_ref()
+            .and_then(|r| response_info(r, &self.run.report_dir));
         if entry_code == 0 || entry_code == 4 {
             for b in &entry.after {
-                match call(&self.run, b, Phase::After, &request, response.clone(), &self.vars, &mut logs) {
+                match call(
+                    &self.run,
+                    b,
+                    Phase::After,
+                    &request,
+                    response.clone(),
+                    &self.vars,
+                    &mut logs,
+                ) {
                     Ok(out) => {
                         absorb(&mut self.vars, &mut self.dynamic, out.vars);
-                        failures.extend(out.tests.iter().filter(|t| !t.passed).map(|t| (b.line, test_message(&b.script, t))));
+                        failures.extend(
+                            out.tests
+                                .iter()
+                                .filter(|t| !t.passed)
+                                .map(|t| (b.line, test_message(&b.script, t))),
+                        );
                     }
                     Err(e) => failures.push((b.line, format!("{}: {e:#}", b.script))),
                 }
@@ -318,7 +369,14 @@ impl EntryRunner {
             .cloned();
 
         let hook_code = if failures.is_empty() { 0 } else { 4 };
-        Ok(EntryOutcome { exit_code: worst(entry_code, hook_code), report_entry, response, captures, failures, logs })
+        Ok(EntryOutcome {
+            exit_code: worst(entry_code, hook_code),
+            report_entry,
+            response,
+            captures,
+            failures,
+            logs,
+        })
     }
 
     /// Merges the per-request results into one result for the file in the report.
@@ -331,7 +389,10 @@ impl EntryRunner {
 /// (4 when a hook test fails, 3 when a hook throws).
 pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result<i32> {
     let from = run.from_entry.unwrap_or(1).max(1);
-    let to = run.to_entry.unwrap_or(entries.len() as u32).min(entries.len() as u32);
+    let to = run
+        .to_entry
+        .unwrap_or(entries.len() as u32)
+        .min(entries.len() as u32);
     let mut runner = EntryRunner::new(run, file, entries.to_vec());
     let mut code = 0;
     for index in from..=to {
@@ -469,7 +530,12 @@ fn add_failures_to_last(report: &Path, failures: &[(u32, String)]) -> Result<()>
 }
 
 /// Records a request that did not run because its `before` hook failed.
-fn record_hook_only_failure(report: &Path, file: &Path, entry: &EntryHooks, failures: &[(u32, String)]) -> Result<Value> {
+fn record_hook_only_failure(
+    report: &Path,
+    file: &Path,
+    entry: &EntryHooks,
+    failures: &[(u32, String)],
+) -> Result<Value> {
     let mut files = read_report(report);
     let asserts: Vec<Value> = failures
         .iter()
