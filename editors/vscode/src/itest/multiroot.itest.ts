@@ -49,8 +49,8 @@ describe('Hurl in a multi-root workspace', () => {
     it('leaves the app\'s own .env alone and treats the project\'s as a Hurl environment', async () => {
         const app = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root, 'monorepo/.env')));
         const project = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root, 'monorepo/api-tests/.hurl/.env')));
-        assert.strictEqual(project.languageId, 'dotenv');
-        assert.ok(!['hurl'].includes(app.languageId));
+        assert.strictEqual(project.languageId, 'hurl-env');
+        assert.ok(!['hurl', 'hurl-env'].includes(app.languageId), app.languageId);
     });
 
     it('runs a file in a standalone project with its settings.json variables', async () => {

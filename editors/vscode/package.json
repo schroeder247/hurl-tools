@@ -69,10 +69,9 @@
         }
       },
       {
-        "id": "dotenv",
+        "id": "hurl-env",
         "aliases": [
-          "Hurl Environment",
-          "dotenv"
+          "Hurl Environment"
         ],
         "filenamePatterns": [
           "**/.hurl/.env",
@@ -97,8 +96,8 @@
         "path": "./syntaxes/hurl.tmLanguage.json"
       },
       {
-        "language": "dotenv",
-        "scopeName": "source.dotenv",
+        "language": "hurl-env",
+        "scopeName": "source.hurl-env",
         "path": "./syntaxes/dotenv.tmLanguage.json"
       },
       {
