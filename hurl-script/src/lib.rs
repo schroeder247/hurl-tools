@@ -296,6 +296,9 @@ impl ScriptHost {
                 self.timeout.as_millis()
             );
         }
+        if attached {
+            linger_for_debugger(&runtime);
+        }
         result
     }
 
@@ -447,4 +450,20 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     out.canonical().unwrap_or(out)
+}
+
+/// Tells an attached debugger that the hook has finished and keeps its session served
+/// until it disconnects (or briefly, if it does not), so replies already queued, such
+/// as the answer to its last resume, reach it before the socket closes.
+#[cfg(feature = "v8")]
+fn linger_for_debugger(runtime: &JsRuntime) {
+    const LINGER: Duration = Duration::from_secs(2);
+    let inspector = runtime.inspector();
+    inspector.broadcast_context_destroyed();
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let deadline = std::time::Instant::now() + LINGER;
+    while inspector.sessions_state().has_active && std::time::Instant::now() < deadline {
+        inspector.poll_sessions_from_event_loop(&mut cx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
