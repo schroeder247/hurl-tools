@@ -7,3 +7,5 @@ tsconfig.json
 **/*.ts
 node_modules/**
 out/test/**
+src/itest/**
+out/itest/**

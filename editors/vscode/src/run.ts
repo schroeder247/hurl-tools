@@ -1,0 +1,173 @@
+import { spawn } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { ToolCommand } from './server';
+
+/** Shapes of `hurl-tools run --json` (version 1). Fields follow Hurl's JSON report. */
+export interface HurlHeader { name: string; value: string }
+export interface HurlCall {
+    request: { method: string; url: string; headers: HurlHeader[]; query_string?: HurlHeader[] };
+    response: {
+        http_version: string;
+        status: number;
+        headers: HurlHeader[];
+        cookies?: Record<string, unknown>[];
+        bodyText?: string;
+        bodyBase64?: string;
+    };
+    timings: Record<string, number | string>;
+}
+export interface HurlAssert { line: number; success: boolean; message?: string }
+export interface HurlEntryResult {
+    index: number;
+    /** 1-based line of the entry's request line. */
+    line: number;
+    calls: HurlCall[];
+    captures: { name: string; value: unknown }[];
+    asserts: HurlAssert[];
+    time: number;
+    curl_cmd: string;
+}
+export interface HurlFileResult {
+    filename: string;
+    entries: HurlEntryResult[];
+    success: boolean;
+    time: number;
+    cookies: Record<string, unknown>[];
+}
+export interface RunResult {
+    file: string;
+    exitCode: number;
+    files: HurlFileResult[];
+    /** Hurl's error report (parse errors, connection errors, failed asserts). */
+    stderr: string;
+    finishedAt: Date;
+}
+
+export interface RunOptions {
+    /** 1-based line: run only the entry there. */
+    atLine?: number;
+    /** 1-based line: run every entry up to the one there. */
+    toLine?: number;
+    profile?: string;
+}
+
+/** Runs `hurl-tools run --json` on `file` and parses its result document. */
+export function runHurl(
+    tool: ToolCommand,
+    file: string,
+    options: RunOptions,
+    token?: vscode.CancellationToken
+): Promise<RunResult> {
+    const args = [...tool.args, '--json', '--cache-captures', '--no-color'];
+    if (options.profile) {
+        args.push('--profile', options.profile);
+    }
+    if (options.atLine !== undefined) {
+        args.push('--at-line', String(options.atLine));
+    } else if (options.toLine !== undefined) {
+        args.push('--to-line', String(options.toLine));
+    }
+    args.push(file);
+
+    return new Promise((resolve, reject) => {
+        const child = spawn(tool.command, args, { cwd: projectRoot(file), env: process.env });
+        const out: Buffer[] = [];
+        const err: Buffer[] = [];
+        child.stdout.on('data', (d: Buffer) => out.push(d));
+        child.stderr.on('data', (d: Buffer) => err.push(d));
+        const sub = token?.onCancellationRequested(() => child.kill());
+        child.on('error', (e) => {
+            sub?.dispose();
+            reject(e);
+        });
+        child.on('close', (code) => {
+            sub?.dispose();
+            const stdout = Buffer.concat(out).toString('utf8').trim();
+            const stderr = Buffer.concat(err).toString('utf8');
+            let doc: { exitCode?: number; files?: HurlFileResult[] } = {};
+            const lastLine = stdout.split('\n').pop() ?? '';
+            try {
+                doc = lastLine ? JSON.parse(lastLine) : {};
+            } catch {
+                // Not JSON: an old binary, or a crash. Report what Hurl printed.
+            }
+            resolve({
+                file,
+                exitCode: doc.exitCode ?? code ?? 1,
+                files: doc.files ?? [],
+                stderr,
+                finishedAt: new Date()
+            });
+        });
+    });
+}
+
+/** Latest result per entry, keyed by file path and 1-based request line. */
+export class ResultStore {
+    private readonly byFile = new Map<string, Map<number, HurlEntryResult>>();
+    private readonly emitter = new vscode.EventEmitter<string>();
+    /** Fires with the file path whose results changed. */
+    readonly onDidChange = this.emitter.event;
+    private lastRun: RunResult | undefined;
+
+    record(result: RunResult): void {
+        this.lastRun = result;
+        for (const f of result.files) {
+            const key = path.resolve(path.dirname(result.file), f.filename);
+            const entries = this.byFile.get(key) ?? new Map<number, HurlEntryResult>();
+            for (const e of f.entries) {
+                entries.set(e.line, e);
+            }
+            this.byFile.set(key, entries);
+            this.emitter.fire(key);
+        }
+        if (result.files.length === 0) {
+            this.emitter.fire(result.file);
+        }
+    }
+
+    get(file: string, line1: number): HurlEntryResult | undefined {
+        return this.byFile.get(path.resolve(file))?.get(line1);
+    }
+
+    forFile(file: string): Map<number, HurlEntryResult> | undefined {
+        return this.byFile.get(path.resolve(file));
+    }
+
+    get last(): RunResult | undefined {
+        return this.lastRun;
+    }
+
+    dispose(): void {
+        this.emitter.dispose();
+    }
+}
+
+/** First line of Hurl's error output for an entry, for short failure messages. */
+export function firstError(stderr: string): string | undefined {
+    const line = stderr.split('\n').map((l) => l.trim()).find((l) => l.startsWith('error:'));
+    return line?.replace(/^error:\s*/, '');
+}
+
+/**
+ * The directory to run Hurl from: the nearest ancestor of `file` that holds a `.hurl/`
+ * project folder, else the workspace folder, else the file's own directory. The runner
+ * reads settings and writes its caches relative to it.
+ */
+export function projectRoot(file: string, exists: (p: string) => boolean = fs.existsSync): string {
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file))?.uri.fsPath;
+    let dir = path.dirname(file);
+    for (;;) {
+        if (exists(path.join(dir, '.hurl'))) {
+            return dir;
+        }
+        const parent = path.dirname(dir);
+        if (parent === dir || (folder && !parent.startsWith(folder))) {
+            break;
+        }
+        dir = parent;
+    }
+    return folder ?? path.dirname(file);
+}
