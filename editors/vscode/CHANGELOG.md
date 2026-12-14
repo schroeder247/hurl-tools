@@ -67,6 +67,20 @@ across minor versions. Release tags are `vscode-v<version>`.
 - Remote development (SSH, WSL, Dev Containers, Codespaces).
 - Releases include CycloneDX SBOMs, SHA-256 checksums and signed build provenance.
 
+### Fixed
+- Debugging no longer stops at the first request unless `stopOnEntry` is set; it runs to
+  the first breakpoint, and a breakpoint anywhere in a request (its comments and hooks
+  included) stops there. F5 with no launch.json debugs the open `.hurl` file.
+- A file that does not parse shows where and why when debugging starts.
+- Results from the cache no longer show as Problems; the Test Results view shows them.
+- Snippets no longer pop up inside JSON bodies, asserts or URLs.
+- `jsonpath`, `xpath` and `header` completion keep working after the file is edited, and
+  show nothing rather than keywords when there is no cached response yet.
+- Script files without Hurl types get a hint and an **Add Hurl types** quick fix.
+- Requests view nests by folder with file icons and per-file results; empty variable
+  layers say how to add one; result decorations stay out of notebook cells.
+- Pipeline view: clearer counts and a diagram that fits the panel.
+
 ### Changed
 - The language for `.hurl/.env*` files is now `hurl-env`, so it never claims (or starts
   the extension for) an app's own `.env` files.

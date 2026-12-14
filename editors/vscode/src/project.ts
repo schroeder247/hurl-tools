@@ -234,6 +234,43 @@ export function hookTemplate(phase: 'before' | 'after'): string {
         ].join('\n');
 }
 
+/** A hook export with no JSDoc type, so its context (`steps`, `vars`, ...) is `any`. */
+export interface UntypedHook {
+    /** 0-based line of the `export function` declaration. */
+    line: number;
+    phase: 'before' | 'after';
+    /** Leading whitespace of the declaration, for the inserted comment. */
+    indent: string;
+}
+
+/** Finds `export function before/after` declarations without a `@param {Hurl...Context}`. */
+export function untypedHooks(text: string): UntypedHook[] {
+    const lines = text.split(/\r?\n/);
+    const out: UntypedHook[] = [];
+    lines.forEach((l, i) => {
+        const m = /^(\s*)export\s+(?:async\s+)?function\s*\*?\s*(before|after)\s*\(/.exec(l);
+        if (!m) {
+            return;
+        }
+        // The JSDoc block (if any) right above the declaration.
+        let j = i - 1;
+        let doc = '';
+        while (j >= 0 && /^\s*(\/\*\*|\*|\*\/)/.test(lines[j]) ) {
+            doc = lines[j] + '\n' + doc;
+            j--;
+        }
+        if (!/@param\s*\{\s*Hurl(Before|After)?Context\s*\}/.test(doc) && !/@type\s*\{/.test(doc)) {
+            out.push({ line: i, phase: m[2] as 'before' | 'after', indent: m[1] });
+        }
+    });
+    return out;
+}
+
+/** The JSDoc line that types a hook's context. */
+export function hookTypeComment(phase: 'before' | 'after'): string {
+    return `/** @param {${phase === 'before' ? 'HurlBeforeContext' : 'HurlAfterContext'}} ctx */`;
+}
+
 /** Proxy settings that VS Code users configure once (`http.proxy`, `http.noProxy`). */
 export interface ProxySettings {
     proxy?: string;

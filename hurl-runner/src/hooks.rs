@@ -55,6 +55,21 @@ pub struct EntryHooks {
     pub after: Vec<Binding>,
 }
 
+/// Hurl's parse error for `content`, as Hurl prints it (`line:column`, the source line and
+/// what was expected), or `None` if the file parses.
+pub fn parse_error(content: &str) -> Option<String> {
+    use hurl_core::error::DisplaySourceError;
+    let e = hurl_core::parser::parse_hurl_file(content).err()?;
+    let lines: Vec<&str> = content.lines().collect();
+    Some(format!(
+        "{} at line {}, column {}\n{}",
+        e.description(),
+        e.pos.line,
+        e.pos.column,
+        e.message(&lines).to_string(hurl_core::text::Format::Plain)
+    ))
+}
+
 /// Finds each request in `content` and the `# @before` / `# @after` comments right above it,
 /// then adds the hooks from settings. Returns `None` if the file does not parse.
 pub fn entry_hooks(content: &str, settings: &ScriptsConfig) -> Option<Vec<EntryHooks>> {
@@ -865,6 +880,14 @@ mod tests {
         assert!(!has_hooks(
             &entry_hooks("GET http://x\n", &ScriptsConfig::default()).unwrap()
         ));
+    }
+
+    #[test]
+    fn reports_where_a_file_does_not_parse() {
+        assert_eq!(parse_error("GET http://x\nHTTP 200\n"), None);
+        let e = parse_error("GET http://x\nHTTP 200\n[Asserts]\njsonpath \"$.a\" ==\n").unwrap();
+        assert!(e.contains("line 4"), "{e}");
+        assert!(e.contains("jsonpath"), "{e}");
     }
 
     #[test]

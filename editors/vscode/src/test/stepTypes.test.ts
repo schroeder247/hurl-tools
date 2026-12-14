@@ -3,9 +3,26 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as ts from 'typescript';
-import { collectSteps, JSCONFIG, jsonType, projectTypes } from '../project';
+import { collectSteps, JSCONFIG, jsonType, projectTypes, untypedHooks } from '../project';
 
 describe('typed steps for hooks', () => {
+    it('finds hook exports without Hurl types', () => {
+        const src = [
+            'export function before({ steps }) {}',
+            '/** @param {HurlAfterContext} ctx */',
+            'export async function after({ response }) {}',
+            '/**',
+            ' * Docs only.',
+            ' */',
+            '  export async function after(ctx) {}',
+            'function before() {}'
+        ].join('\n');
+        assert.deepStrictEqual(untypedHooks(src), [
+            { line: 0, phase: 'before', indent: '' },
+            { line: 6, phase: 'after', indent: '  ' }
+        ]);
+    });
+
     it('infers JSON body types', () => {
         assert.strictEqual(jsonType({ id: 7, tags: ['a'], 'x-y': null, nested: { ok: true } }),
             '{ id: number; tags: string[]; "x-y": null; nested: { ok: boolean } }');

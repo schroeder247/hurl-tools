@@ -131,7 +131,11 @@ fn steps_carry_captures_cookies_and_hooks() {
     };
     let mut events = Vec::new();
     c.request("initialize", json!({"adapterID": "hurl"}), &mut events);
-    let r = c.request("launch", json!({"program": file, "cwd": root}), &mut events);
+    let r = c.request(
+        "launch",
+        json!({"program": file, "cwd": root, "stopOnEntry": true}),
+        &mut events,
+    );
     assert_eq!(r["success"], true, "{r}");
     c.request("configurationDone", json!({}), &mut events);
 
@@ -270,7 +274,7 @@ fn debug_hook(as_event: bool) {
     let mode = if as_event { "event" } else { "request" };
     c.request(
         "launch",
-        json!({"program": file, "cwd": root, "scriptDebugging": mode}),
+        json!({"program": file, "cwd": root, "scriptDebugging": mode, "stopOnEntry": true}),
         &mut events,
     );
     c.request("configurationDone", json!({}), &mut events);
@@ -327,5 +331,85 @@ fn debug_hook(as_event: bool) {
         .to_string();
     assert!(request.contains("x-sig: signed-abc"), "{request}");
     drop(c);
+    let _ = child.wait();
+}
+
+#[test]
+fn runs_to_a_breakpoint_on_a_hooked_request_without_stopping_on_entry() {
+    let port = serve();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".hurl/scripts")).unwrap();
+    std::fs::write(
+        root.join(".hurl/scripts/sign.js"),
+        "export function before({ vars }) { vars.set('sig', 's'); }\n",
+    )
+    .unwrap();
+    let file = root.join("flow.hurl");
+    // Request 2 starts at its hook comment (line 4).
+    std::fs::write(
+        &file,
+        format!(
+            "GET http://127.0.0.1:{port}/one\nHTTP 200\n\n# @before sign.js\nGET http://127.0.0.1:{port}/two\nHTTP 200\n\nGET http://127.0.0.1:{port}/three\nHTTP 200\n"
+        ),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hurl-dap"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = Client {
+        stdin: child.stdin.take().unwrap(),
+        stdout: BufReader::new(child.stdout.take().unwrap()),
+        seq: 0,
+    };
+    let mut events = Vec::new();
+    c.request("initialize", json!({"adapterID": "hurl"}), &mut events);
+    c.request(
+        "launch",
+        json!({"program": file, "cwd": root, "debugScripts": false}),
+        &mut events,
+    );
+    // A breakpoint on the hook comment of request 2.
+    let r = c.request(
+        "setBreakpoints",
+        json!({"source": {"path": file}, "breakpoints": [{"line": 4}]}),
+        &mut events,
+    );
+    assert_eq!(r["body"]["breakpoints"][0]["verified"], true);
+    events.clear();
+    c.request("configurationDone", json!({}), &mut events);
+    // Request 1 ran without pausing on entry; the session pauses before request 2.
+    let stopped = loop {
+        let e = events
+            .iter()
+            .find(|e| e["event"] == "stopped" || e["event"] == "terminated")
+            .cloned();
+        if let Some(e) = e {
+            break e;
+        }
+        events.push(c.read());
+    };
+    assert_eq!(stopped["event"], "stopped", "{events:?}");
+    assert_eq!(stopped["body"]["reason"], "breakpoint");
+    let frames = c.request("stackTrace", json!({"threadId": 1}), &mut events);
+    assert_eq!(frames["body"]["stackFrames"][0]["line"], 5, "{frames}");
+
+    // Continue runs requests 2 and 3 to the end.
+    events.clear();
+    c.request("continue", json!({"threadId": 1}), &mut events);
+    let end = loop {
+        if let Some(e) = events
+            .iter()
+            .find(|e| e["event"] == "terminated" || e["event"] == "stopped")
+        {
+            break e.clone();
+        }
+        events.push(c.read());
+    };
+    assert_eq!(end["event"], "terminated", "{events:?}");
+    let _ = child.kill();
     let _ = child.wait();
 }

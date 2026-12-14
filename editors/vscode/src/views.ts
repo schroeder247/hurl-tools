@@ -7,6 +7,7 @@ import { HurlEntryResult, projectRoot, ResultStore } from './run';
 
 type RequestNode =
     | { kind: 'project'; root: string; files: string[] }
+    | { kind: 'folder'; root: string; dir: string; files: string[] }
     | { kind: 'file'; file: string; root: string }
     | { kind: 'request'; file: string; entry: HurlEntry };
 
@@ -63,12 +64,15 @@ export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscod
             }
             if (byRoot.size === 1) {
                 const [[root, files]] = [...byRoot];
-                return files.map((file) => ({ kind: 'file', file, root }));
+                return level(root, root, files);
             }
             return [...byRoot].sort(([a], [b]) => a.localeCompare(b)).map(([root, files]) => ({ kind: 'project', root, files }));
         }
         if (node.kind === 'project') {
-            return node.files.map((file) => ({ kind: 'file', file, root: node.root }));
+            return level(node.root, node.root, node.files);
+        }
+        if (node.kind === 'folder') {
+            return level(node.root, node.dir, node.files);
         }
         if (node.kind === 'file') {
             const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === node.file);
@@ -88,15 +92,22 @@ export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscod
             item.resourceUri = vscode.Uri.file(node.root);
             return item;
         }
+        if (node.kind === 'folder') {
+            const item = new vscode.TreeItem(vscode.Uri.file(node.dir), vscode.TreeItemCollapsibleState.Expanded);
+            item.iconPath = vscode.ThemeIcon.Folder;
+            item.contextValue = 'hurlFolder';
+            return item;
+        }
         if (node.kind === 'file') {
             const item = new vscode.TreeItem(vscode.Uri.file(node.file), vscode.TreeItemCollapsibleState.Collapsed);
-            const dir = path.relative(node.root, path.dirname(node.file));
-            item.description = dir && dir !== '.' ? dir : undefined;
+            // Expandable items with a resourceUri get a folder icon unless told otherwise.
+            item.iconPath = vscode.ThemeIcon.File;
             item.contextValue = 'hurlFile';
             const results = this.store.forFile(node.file);
             if (results?.size) {
-                const failed = [...results.values()].filter(failedEntry).length;
-                item.iconPath = new vscode.ThemeIcon(failed ? 'error' : 'pass', new vscode.ThemeColor(failed ? 'testing.iconFailed' : 'testing.iconPassed'));
+                const all = [...results.values()];
+                const failed = all.filter(failedEntry).length;
+                item.description = failed ? `✗ ${failed} failed` : `✓ ${all.length} passed`;
             }
             item.command = { command: 'vscode.open', title: 'Open', arguments: [vscode.Uri.file(node.file)] };
             return item;
@@ -125,6 +136,24 @@ export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscod
     }
 }
 
+/** The folders and files directly in `dir`, from `files` (all under it), folders first. */
+function level(root: string, dir: string, files: string[]): RequestNode[] {
+    const folders = new Map<string, string[]>();
+    const here: RequestNode[] = [];
+    for (const file of files) {
+        const rel = path.relative(dir, file);
+        const first = rel.split(path.sep)[0];
+        if (first === rel) {
+            here.push({ kind: 'file', file, root });
+        } else {
+            const sub = path.join(dir, first);
+            folders.set(sub, [...(folders.get(sub) ?? []), file]);
+        }
+    }
+    const subfolders: RequestNode[] = [...folders].sort(([a], [b]) => a.localeCompare(b)).map(([d, fs]) => ({ kind: 'folder', root, dir: d, files: fs }));
+    return [...subfolders, ...here];
+}
+
 /** Arguments that Requests view items pass to commands such as hurl.sendRequest. */
 export function requestArgs(node: unknown): [vscode.Uri, number] | undefined {
     const n = node as RequestNode | undefined;
@@ -139,6 +168,9 @@ export function nodeFile(node: unknown): vscode.Uri | undefined {
     }
     if (n?.kind === 'project') {
         return vscode.Uri.file(n.root);
+    }
+    if (n?.kind === 'folder') {
+        return vscode.Uri.file(n.dir);
     }
     return undefined;
 }

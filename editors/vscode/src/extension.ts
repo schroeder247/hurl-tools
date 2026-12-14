@@ -58,8 +58,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
         // Hook breakpoints: the adapter announces each hook with the inspector's address,
         // and VS Code's JavaScript debugger attaches to it as a child session.
         vscode.debug.registerDebugConfigurationProvider('hurl', {
-            resolveDebugConfiguration: (_folder, config) => ({ ...config, scriptDebugging: 'event' })
+            // F5 with no launch.json: debug the .hurl file in the editor.
+            resolveDebugConfiguration: (_folder, config) => {
+                if (!config.type && !config.request && !config.name) {
+                    const doc = vscode.window.activeTextEditor?.document;
+                    if (doc?.languageId !== 'hurl') {
+                        return undefined;
+                    }
+                    config = { type: 'hurl', request: 'launch', name: 'Debug current .hurl file', program: doc.uri.fsPath };
+                }
+                return { ...config, scriptDebugging: 'event' };
+            }
         }),
+        // Listed under Run and Debug without a launch.json.
+        vscode.debug.registerDebugConfigurationProvider('hurl', {
+            provideDebugConfigurations: () => [
+                { type: 'hurl', request: 'launch', name: 'Debug current .hurl file', program: '${file}' }
+            ]
+        }, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
         vscode.debug.onDidReceiveDebugSessionCustomEvent((e) => {
             if (e.session.type === 'hurl' && e.event === 'hurlScriptDebug') {
                 void attachScriptDebugger(e.session, e.body as { name?: string; websocketAddress?: string });
@@ -109,6 +125,9 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<vo
     };
 
     const clientOptions: LanguageClientOptions = {
+        // Run results go to Problems from the extension (source "hurl", code "run");
+        // the server's copy from the cache would list each failure twice.
+        initializationOptions: { runDiagnostics: false },
         documentSelector: [
             { scheme: 'file', language: 'hurl' },
             { scheme: 'file', language: 'hurl-env' }
