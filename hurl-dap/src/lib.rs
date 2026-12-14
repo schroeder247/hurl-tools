@@ -150,6 +150,10 @@ fn next_event_seq() -> i64 {
 #[derive(Debug, Deserialize)]
 struct Request {
     seq: i64,
+    /// "request", or "response" for answers to our own requests (startDebugging).
+    #[serde(rename = "type", default)]
+    msg_type: String,
+    #[serde(default)]
     command: String,
     arguments: Option<Value>,
 }
@@ -285,6 +289,10 @@ struct HurlDebugSession {
     /// Runs requests one at a time, carrying captures, cookies and hook variables.
     runner: Option<EntryRunner>,
     report_dir: Option<PathBuf>,
+    /// The client can start child debug sessions (startDebugging), for hook breakpoints.
+    client_starts_debugging: bool,
+    /// Launch option `debugScripts` (default true): let a JavaScript debugger attach to hooks.
+    debug_scripts: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -318,6 +326,8 @@ impl HurlDebugSession {
             entry_hooks: None,
             runner: None,
             report_dir: None,
+            client_starts_debugging: false,
+            debug_scripts: true,
         }
     }
 
@@ -378,7 +388,13 @@ impl HurlDebugSession {
         let root = if let Some(ws) = workspace_root {
             PathBuf::from(ws)
         } else if let Some(ref fp) = self.file_path {
-            fp.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf()
+            // The nearest folder with a .hurl/ project, else the file's folder.
+            let parent = fp.parent().unwrap_or_else(|| std::path::Path::new("."));
+            parent
+                .ancestors()
+                .find(|d| d.join(".hurl").is_dir())
+                .unwrap_or(parent)
+                .to_path_buf()
         } else {
             std::env::current_dir().unwrap_or_default()
         };
@@ -544,7 +560,8 @@ impl HurlDebugSession {
                 base_args.push(format!("{name}={value}"));
             }
 
-            let mut vars = hooks::read_dotenv_files(&self.env_files);
+            let mut vars = hooks::env_variables();
+            vars.extend(hooks::read_dotenv_files(&self.env_files));
             vars.extend(
                 self.inline_variables
                     .iter()
@@ -557,6 +574,12 @@ impl HurlDebugSession {
             let mut host = hurl_script::ScriptHost::new(self.root.join(".hurl/scripts"));
             if let Some(ms) = self.scripts.timeout_ms {
                 host = host.with_timeout(std::time::Duration::from_millis(ms));
+            }
+            if self.client_starts_debugging && self.debug_scripts {
+                host = host.with_debugging(hurl_script::Debugging {
+                    on_wait: std::sync::Arc::new(request_script_debugging),
+                    attach_timeout: std::time::Duration::from_secs(15),
+                });
             }
             let run = ScriptedRun {
                 base_args,
@@ -748,7 +771,13 @@ impl HurlDebugAdapter {
     /// # Performance
     ///
     /// Returns pre-computed capabilities JSON.
-    fn handle_initialize(&self, request: &Request) -> Response {
+    fn handle_initialize(&mut self, request: &Request) -> Response {
+        self.session.client_starts_debugging = request
+            .arguments
+            .as_ref()
+            .and_then(|a| a.get("supportsStartDebuggingRequest"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         // Clone required: Response::success takes ownership of Value
         Response::success(request.seq, Some(CAPABILITIES_JSON.clone()))
     }
@@ -789,6 +818,11 @@ impl HurlDebugAdapter {
                 let launch_variables = args
                     .and_then(|a| a.get("variables"))
                     .and_then(|v| v.as_object());
+
+                self.session.debug_scripts = args
+                    .and_then(|a| a.get("debugScripts"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
 
                 // Load workspace variables (.env files, settings.json, profile, launch vars)
                 self.session.load_workspace_variables(
@@ -1239,6 +1273,33 @@ fn prefix(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
+/// Asks the client to attach its JavaScript debugger to a hook that is about to run, as a
+/// child session (DAP `startDebugging`). VS Code's js-debug speaks the inspector protocol
+/// that V8 serves at `ws_url`. Runs on the adapter's thread, between its own messages.
+fn request_script_debugging(target: &hurl_script::DebugTarget) {
+    let request = serde_json::json!({
+        "seq": next_event_seq(),
+        "type": "request",
+        "command": "startDebugging",
+        "arguments": {
+            "request": "attach",
+            "configuration": {
+                "type": "pwa-node",
+                "request": "attach",
+                "name": format!("{} {}()", target.script, target.phase.as_str()),
+                "websocketAddress": target.ws_url,
+                "continueOnAttach": true,
+            }
+        }
+    });
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut buf = Vec::new();
+    if let Err(e) = send_message(&mut out, &mut buf, &request) {
+        eprintln!("Could not ask the client to debug {}: {e}", target.script);
+    }
+}
+
 /// Formats a JSON value for display in the debugger.
 fn format_json_value(value: &Value) -> String {
     match value {
@@ -1365,6 +1426,10 @@ pub fn main() -> Result<()> {
         // Parse and handle request
         let request: Request = serde_json::from_str(&body_str)
             .context("Failed to parse request")?;
+        if request.msg_type == "response" {
+            // The client's answer to a startDebugging request: nothing to do.
+            continue;
+        }
 
         let (response, events) = adapter.handle_request(request);
 

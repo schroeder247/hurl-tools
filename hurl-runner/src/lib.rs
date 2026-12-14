@@ -20,13 +20,12 @@
 //! - Lazy static initialization for default values
 //! - Minimal string allocations using static strings where possible
 
-
 pub mod hooks;
 
 use anyhow::{Context, Result};
+use chrono::Utc;
 use clap::Parser;
 use once_cell::sync::Lazy;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use smallvec::SmallVec;
@@ -55,17 +54,21 @@ const DEFAULT_RETRY_INTERVAL: u64 = 1000;
 const ESTIMATED_ARG_COUNT: usize = 64;
 
 /// Environment file patterns to discover.
-static ENV_PATTERNS: &[&str] = &[
-    ".hurl/.env",
-    ".hurl/.env.local",
-];
+static ENV_PATTERNS: &[&str] = &[".hurl/.env", ".hurl/.env.local"];
 
 /// Config file name.
 static CONFIG_FILE: &str = ".hurl/settings.json";
 
 /// Special variable keys that should not be passed as --variable.
 static SPECIAL_VAR_KEYS: Lazy<[&str; 6]> = Lazy::new(|| {
-    ["files", "secrets", "secrets_file", "secretsFile", "required_secrets", "requiredSecrets"]
+    [
+        "files",
+        "secrets",
+        "secrets_file",
+        "secretsFile",
+        "required_secrets",
+        "requiredSecrets",
+    ]
 });
 
 // ============================================================================
@@ -332,7 +335,10 @@ struct VariablesConfig {
 }
 
 /// Required secrets with no value from `--secret`, settings or `HURL_SECRET_<name>`.
-fn missing_required_secrets(variables: &VariablesConfig, env_has: impl Fn(&str) -> bool) -> Vec<String> {
+fn missing_required_secrets(
+    variables: &VariablesConfig,
+    env_has: impl Fn(&str) -> bool,
+) -> Vec<String> {
     variables
         .required_secrets
         .iter()
@@ -391,28 +397,44 @@ struct ProfileConfig {
 // ============================================================================
 
 #[inline]
-fn default_connect_timeout() -> u64 { DEFAULT_CONNECT_TIMEOUT }
+fn default_connect_timeout() -> u64 {
+    DEFAULT_CONNECT_TIMEOUT
+}
 
 #[inline]
-fn default_max_redirs() -> i32 { DEFAULT_MAX_REDIRS }
+fn default_max_redirs() -> i32 {
+    DEFAULT_MAX_REDIRS
+}
 
 #[inline]
-fn default_max_time() -> u64 { DEFAULT_MAX_TIME }
+fn default_max_time() -> u64 {
+    DEFAULT_MAX_TIME
+}
 
 #[inline]
-fn default_error_format() -> String { "short".to_string() }
+fn default_error_format() -> String {
+    "short".to_string()
+}
 
 #[inline]
-fn default_jobs() -> u32 { 1 }
+fn default_jobs() -> u32 {
+    1
+}
 
 #[inline]
-fn default_repeat() -> i32 { 1 }
+fn default_repeat() -> i32 {
+    1
+}
 
 #[inline]
-fn default_retry_interval() -> u64 { DEFAULT_RETRY_INTERVAL }
+fn default_retry_interval() -> u64 {
+    DEFAULT_RETRY_INTERVAL
+}
 
 #[inline]
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 // ============================================================================
 // TOML to JSON Conversion
@@ -488,12 +510,14 @@ impl HurlConfig {
                     serde_json::from_str(&content)
                         .with_context(|| format!("Failed to parse JSON config: {}", path.display()))
                 } else {
-                    let toml_value: toml::Value = toml::from_str(&content)
-                        .with_context(|| format!("Failed to parse TOML config: {}", path.display()))?;
+                    let toml_value: toml::Value = toml::from_str(&content).with_context(|| {
+                        format!("Failed to parse TOML config: {}", path.display())
+                    })?;
 
                     let json_value = toml_to_json(toml_value);
-                    serde_json::from_value(json_value)
-                        .with_context(|| format!("Failed to convert TOML config: {}", path.display()))
+                    serde_json::from_value(json_value).with_context(|| {
+                        format!("Failed to convert TOML config: {}", path.display())
+                    })
                 }
             }
             None => Ok(Self::default()),
@@ -835,9 +859,8 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
 
 /// HTTP methods that start an entry.
 static HTTP_METHODS: &[&str] = &[
-    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
-    "TRACE", "CONNECT", "LINK", "UNLINK", "PURGE", "LOCK", "UNLOCK",
-    "PROPFIND", "VIEW",
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT", "LINK",
+    "UNLINK", "PURGE", "LOCK", "UNLOCK", "PROPFIND", "VIEW",
 ];
 
 /// Finds the entry number (1-indexed) that contains the given line number.
@@ -852,7 +875,10 @@ fn find_entry_at_line(content: &str, line_number: u32) -> Option<u32> {
 
         // Check if this line starts an entry (HTTP method)
         if let Some(first_byte) = trimmed.as_bytes().first() {
-            if matches!(first_byte, b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T' | b'L' | b'U' | b'V') {
+            if matches!(
+                first_byte,
+                b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T' | b'L' | b'U' | b'V'
+            ) {
                 if HTTP_METHODS.iter().any(|m| trimmed.starts_with(m)) {
                     entry_count += 1;
                 }
@@ -861,12 +887,20 @@ fn find_entry_at_line(content: &str, line_number: u32) -> Option<u32> {
 
         // If we've reached the target line, return the current entry
         if current_line == line_number {
-            return if entry_count > 0 { Some(entry_count) } else { None };
+            return if entry_count > 0 {
+                Some(entry_count)
+            } else {
+                None
+            };
         }
     }
 
     // Line is past end of file, return last entry if any
-    if entry_count > 0 { Some(entry_count) } else { None }
+    if entry_count > 0 {
+        Some(entry_count)
+    } else {
+        None
+    }
 }
 
 // ============================================================================
@@ -957,15 +991,24 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
     }
 
     // Also load .hurl/.env.cache if it exists (for cached captures from previous runs)
-    let cache_file = args.cache_file.clone()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join(".hurl/.env.cache"));
+    let cache_file = args.cache_file.clone().unwrap_or_else(|| {
+        std::env::current_dir()
+            .unwrap_or_default()
+            .join(".hurl/.env.cache")
+    });
     if cache_file.exists() && !config.variables.files.contains(&cache_file) {
         // Insert cache file right after discovered env files, before inline vars
-        let insert_pos = config.variables.files.iter()
+        let insert_pos = config
+            .variables
+            .files
+            .iter()
             .rposition(|f| discovered_env_files.contains(f))
             .map(|i| i + 1)
             .unwrap_or(config.variables.files.len());
-        config.variables.files.insert(insert_pos, cache_file.clone());
+        config
+            .variables
+            .files
+            .insert(insert_pos, cache_file.clone());
     }
 
     // Apply profile if specified
@@ -999,7 +1042,8 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
 
     // A secrets file can supply anything, so only warn without one.
     if config.variables.secrets_file.is_none() {
-        let missing = missing_required_secrets(&config.variables, |k| std::env::var_os(k).is_some());
+        let missing =
+            missing_required_secrets(&config.variables, |k| std::env::var_os(k).is_some());
         if !missing.is_empty() {
             eprintln!(
                 "warning: required secrets not set: {}. Set them in the editor (Hurl: Set Secret) or as HURL_SECRET_<name>.",
@@ -1010,7 +1054,10 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
 
     // Resolve glob patterns from config when no explicit files given on CLI
     if args.files.is_empty() && !config.files.patterns.is_empty() {
-        let root = config.files.root.as_deref()
+        let root = config
+            .files
+            .root
+            .as_deref()
             .unwrap_or_else(|| Path::new("."));
 
         let patterns: Vec<&str> = config.files.patterns.iter().map(|s| s.as_str()).collect();
@@ -1042,8 +1089,9 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
     // Handle --at-line: find the entry at the given line and run only that entry
     if let Some(line_number) = args.at_line {
         if let Some(file) = args.files.first() {
-            let content = fs::read_to_string(file)
-                .with_context(|| format!("Failed to read file for line detection: {}", file.display()))?;
+            let content = fs::read_to_string(file).with_context(|| {
+                format!("Failed to read file for line detection: {}", file.display())
+            })?;
             if let Some(entry_num) = find_entry_at_line(&content, line_number) {
                 config.run.from_entry = Some(entry_num);
                 config.run.to_entry = Some(entry_num);
@@ -1054,8 +1102,9 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
     // Handle --to-line: run from the start through the entry at the given line
     if let Some(line_number) = args.to_line {
         if let Some(file) = args.files.first() {
-            let content = fs::read_to_string(file)
-                .with_context(|| format!("Failed to read file for line detection: {}", file.display()))?;
+            let content = fs::read_to_string(file).with_context(|| {
+                format!("Failed to read file for line detection: {}", file.display())
+            })?;
             if let Some(entry_num) = find_entry_at_line(&content, line_number) {
                 config.run.from_entry = None;
                 config.run.to_entry = Some(entry_num);
@@ -1124,16 +1173,24 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
             fs::write(&cache_path, cache_content)?;
 
             if args.verbose || std::env::var("HURL_RUNNER_DEBUG").is_ok() {
-                let passed = file_results.entries.iter()
+                let passed = file_results
+                    .entries
+                    .iter()
                     .flat_map(|e| &e.asserts)
                     .filter(|a| a.success)
                     .count();
-                let failed = file_results.entries.iter()
+                let failed = file_results
+                    .entries
+                    .iter()
                     .flat_map(|e| &e.asserts)
                     .filter(|a| !a.success)
                     .count();
-                eprintln!("Cached results for {}: {} passed, {} failed",
-                    hurl_file.display(), passed, failed);
+                eprintln!(
+                    "Cached results for {}: {} passed, {} failed",
+                    hurl_file.display(),
+                    passed,
+                    failed
+                );
             }
 
             // Collect captures
@@ -1150,7 +1207,11 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
         update_env_cache(env_cache_file, &all_captures)?;
 
         if args.verbose || std::env::var("HURL_RUNNER_DEBUG").is_ok() {
-            eprintln!("Cached {} captures to {}", all_captures.len(), env_cache_file.display());
+            eprintln!(
+                "Cached {} captures to {}",
+                all_captures.len(),
+                env_cache_file.display()
+            );
         }
     }
 
@@ -1167,7 +1228,10 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
 }
 
 /// Files among `files` whose requests have hooks, with their parsed hook bindings.
-fn scripted_files(files: &[PathBuf], scripts: &hooks::ScriptsConfig) -> Vec<(PathBuf, Vec<hooks::EntryHooks>)> {
+fn scripted_files(
+    files: &[PathBuf],
+    scripts: &hooks::ScriptsConfig,
+) -> Vec<(PathBuf, Vec<hooks::EntryHooks>)> {
     files
         .iter()
         .filter_map(|f| {
@@ -1192,10 +1256,22 @@ fn run_with_hooks(
         host = host.with_timeout(std::time::Duration::from_millis(ms));
     }
 
-    let mut vars = hooks::read_dotenv_files(&config.variables.files);
-    vars.extend(config.variables.inline.iter().map(|(k, v)| (k.clone(), v.clone())));
-    let mut secrets: std::collections::BTreeMap<String, String> =
-        config.variables.secrets.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    // Lowest precedence first: environment, files, then settings.
+    let mut vars = hooks::env_variables();
+    vars.extend(hooks::read_dotenv_files(&config.variables.files));
+    vars.extend(
+        config
+            .variables
+            .inline
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    let mut secrets: std::collections::BTreeMap<String, String> = config
+        .variables
+        .secrets
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     for (k, v) in std::env::vars() {
         if let Some(name) = k.strip_prefix("HURL_SECRET_") {
             secrets.insert(name.to_string(), v);
@@ -1226,7 +1302,8 @@ fn run_with_hooks(
             }
             file_args.push(file.display().to_string());
             hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
-                std::iter::once(std::ffi::OsString::from("hurl")).chain(file_args.iter().map(std::ffi::OsString::from)),
+                std::iter::once(std::ffi::OsString::from("hurl"))
+                    .chain(file_args.iter().map(std::ffi::OsString::from)),
             ))
         };
         if code == 0 {
@@ -1350,8 +1427,15 @@ fn cached_response(call: &Value, report_dir: &Path) -> Option<CachedResponse> {
         .iter()
         .find(|h| h.name.eq_ignore_ascii_case("content-type"))
         .map(|h| h.value.clone());
-    let body = resp.get("body").and_then(Value::as_str).and_then(|rel| cached_body(report_dir, rel));
-    Some(CachedResponse { content_type, headers, body })
+    let body = resp
+        .get("body")
+        .and_then(Value::as_str)
+        .and_then(|rel| cached_body(report_dir, rel));
+    Some(CachedResponse {
+        content_type,
+        headers,
+        body,
+    })
 }
 
 /// Where the cache for `hurl_file` lives: its path relative to the project root,
@@ -1370,8 +1454,8 @@ fn cache_path_for(root: &Path, hurl_file: &Path) -> PathBuf {
 
 /// Compute a simple hash of a string (FNV-1a style)
 fn compute_content_hash(content: &str) -> String {
-    use std::hash::{Hash, Hasher};
     use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     content.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
@@ -1414,19 +1498,23 @@ fn parse_file_report(report_dir: &Path, hurl_file: &Path) -> Result<Option<HurlF
                 if let Ok(Value::Array(files)) = serde_json::from_str::<Value>(&content) {
                     for file_result in files {
                         // Check if this is the file we're looking for
-                        let report_filename = file_result.get("filename")
+                        let report_filename = file_result
+                            .get("filename")
                             .and_then(|f| f.as_str())
                             .unwrap_or("");
 
                         // Match by filename (report uses absolute path)
                         let hurl_file_str = hurl_file.to_string_lossy();
                         if !report_filename.ends_with(&*hurl_file_str)
-                            && !hurl_file_str.ends_with(report_filename) {
+                            && !hurl_file_str.ends_with(report_filename)
+                        {
                             // Try matching just the filename
-                            let report_name = Path::new(report_filename).file_name()
+                            let report_name = Path::new(report_filename)
+                                .file_name()
                                 .map(|n| n.to_string_lossy().to_string())
                                 .unwrap_or_default();
-                            let hurl_name = hurl_file.file_name()
+                            let hurl_name = hurl_file
+                                .file_name()
                                 .map(|n| n.to_string_lossy().to_string())
                                 .unwrap_or_default();
                             if report_name != hurl_name {
@@ -1434,7 +1522,11 @@ fn parse_file_report(report_dir: &Path, hurl_file: &Path) -> Result<Option<HurlF
                             }
                         }
 
-                        return Ok(Some(parse_file_result(&file_result, hurl_file, report_dir)?));
+                        return Ok(Some(parse_file_result(
+                            &file_result,
+                            hurl_file,
+                            report_dir,
+                        )?));
                     }
                 }
             }
@@ -1445,12 +1537,18 @@ fn parse_file_report(report_dir: &Path, hurl_file: &Path) -> Result<Option<HurlF
 }
 
 /// Parses a single file result from the hurl report.
-fn parse_file_result(file_result: &Value, hurl_file: &Path, report_dir: &Path) -> Result<HurlFileCache> {
-    let success = file_result.get("success")
+fn parse_file_result(
+    file_result: &Value,
+    hurl_file: &Path,
+    report_dir: &Path,
+) -> Result<HurlFileCache> {
+    let success = file_result
+        .get("success")
         .and_then(|s| s.as_bool())
         .unwrap_or(false);
 
-    let time_ms = file_result.get("time")
+    let time_ms = file_result
+        .get("time")
         .and_then(|t| t.as_u64())
         .unwrap_or(0);
 
@@ -1463,24 +1561,29 @@ fn parse_file_result(file_result: &Value, hurl_file: &Path, report_dir: &Path) -
 
     if let Some(entry_array) = file_result.get("entries").and_then(|e| e.as_array()) {
         // First pass: collect all entry start lines
-        let entry_lines: Vec<u32> = entry_array.iter()
-            .filter_map(|e| e.get("line").and_then(|l| l.as_u64()).and_then(|l| u32::try_from(l).ok()))
+        let entry_lines: Vec<u32> = entry_array
+            .iter()
+            .filter_map(|e| {
+                e.get("line")
+                    .and_then(|l| l.as_u64())
+                    .and_then(|l| u32::try_from(l).ok())
+            })
             .collect();
 
         for (entry_idx, entry) in entry_array.iter().enumerate() {
-            let index = entry.get("index")
+            let index = entry
+                .get("index")
                 .and_then(|i| i.as_u64())
                 .and_then(|i| u32::try_from(i).ok())
                 .unwrap_or(0);
 
-            let line = entry.get("line")
+            let line = entry
+                .get("line")
                 .and_then(|l| l.as_u64())
                 .and_then(|l| u32::try_from(l).ok())
                 .unwrap_or(0);
 
-            let entry_time = entry.get("time")
-                .and_then(|t| t.as_u64())
-                .unwrap_or(0);
+            let entry_time = entry.get("time").and_then(|t| t.as_u64()).unwrap_or(0);
 
             // Get request info from calls[0].request
             let mut request = String::new();
@@ -1493,16 +1596,13 @@ fn parse_file_result(file_result: &Value, hurl_file: &Path, report_dir: &Path) -
             if let Some(calls) = entry.get("calls").and_then(|c| c.as_array()) {
                 if let Some(call) = calls.first() {
                     if let Some(req) = call.get("request") {
-                        let method = req.get("method")
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("???");
-                        let url = req.get("url")
-                            .and_then(|u| u.as_str())
-                            .unwrap_or("");
+                        let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("???");
+                        let url = req.get("url").and_then(|u| u.as_str()).unwrap_or("");
                         request = format!("{} {}", method, url);
                     }
                     if let Some(resp) = call.get("response") {
-                        status = resp.get("status")
+                        status = resp
+                            .get("status")
                             .and_then(|s| s.as_u64())
                             .map(|s| s as u16);
                     }
@@ -1513,16 +1613,17 @@ fn parse_file_result(file_result: &Value, hurl_file: &Path, report_dir: &Path) -
             let mut asserts = Vec::new();
             if let Some(assert_array) = entry.get("asserts").and_then(|a| a.as_array()) {
                 for assert in assert_array {
-                    let assert_line = assert.get("line")
-                        .and_then(|l| l.as_u64())
-                        .unwrap_or(0) as u32;
+                    let assert_line =
+                        assert.get("line").and_then(|l| l.as_u64()).unwrap_or(0) as u32;
 
-                    let assert_success = assert.get("success")
+                    let assert_success = assert
+                        .get("success")
                         .and_then(|s| s.as_bool())
                         .unwrap_or(false);
 
                     let message = if !assert_success {
-                        assert.get("message")
+                        assert
+                            .get("message")
                             .and_then(|m| m.as_str())
                             .map(|s| s.to_string())
                     } else {
@@ -1563,7 +1664,8 @@ fn parse_file_result(file_result: &Value, hurl_file: &Path, report_dir: &Path) -
             let entry_success = asserts.iter().all(|a| a.success);
 
             // Calculate end_line (start of next entry, or end of file)
-            let end_line = entry_lines.get(entry_idx + 1)
+            let end_line = entry_lines
+                .get(entry_idx + 1)
                 .copied()
                 .unwrap_or(total_lines + 1);
 
@@ -1719,11 +1821,14 @@ mod tests {
     fn toml_simple_table() {
         // A table without special keys (files/secrets) should produce
         // all keys at the top level with no "inline" wrapper.
-        let toml_val: toml::Value = toml::from_str(r#"
+        let toml_val: toml::Value = toml::from_str(
+            r#"
             host = "https://example.com"
             port = 8080
             debug = true
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
 
         let result = toml_to_json(toml_val);
         assert_eq!(result["host"], json!("https://example.com"));
@@ -1737,11 +1842,14 @@ mod tests {
     fn toml_with_files_key() {
         // When a table contains the special "files" key, the remaining
         // non-special keys should be wrapped under "inline".
-        let toml_val: toml::Value = toml::from_str(r#"
+        let toml_val: toml::Value = toml::from_str(
+            r#"
             files = ["vars.env"]
             host = "https://example.com"
             port = 8080
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
 
         let result = toml_to_json(toml_val);
         // "files" stays at top level
@@ -1755,13 +1863,16 @@ mod tests {
     fn toml_with_secrets_key() {
         // When a table contains the special "secrets" key, the remaining
         // non-special keys should be wrapped under "inline".
-        let toml_val: toml::Value = toml::from_str(r#"
+        let toml_val: toml::Value = toml::from_str(
+            r#"
             [secrets]
             api_key = "secret123"
 
             [other_section]
             value = "hello"
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
 
         // This is a top-level table with "secrets" and "other_section" keys
         let result = toml_to_json(toml_val);
@@ -1776,10 +1887,13 @@ mod tests {
     fn toml_no_special_keys() {
         // A table with no files/secrets/secrets_file keys should pass
         // all keys through directly without wrapping in "inline".
-        let toml_val: toml::Value = toml::from_str(r#"
+        let toml_val: toml::Value = toml::from_str(
+            r#"
             name = "test"
             count = 42
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
 
         let result = toml_to_json(toml_val);
         assert_eq!(result["name"], json!("test"));
@@ -1801,7 +1915,8 @@ mod tests {
 
     #[test]
     fn entry_second_entry() {
-        let content = "GET https://example.com\nHTTP 200\n\nPOST https://example.com/api\nHTTP 201\n";
+        let content =
+            "GET https://example.com\nHTTP 200\n\nPOST https://example.com/api\nHTTP 201\n";
         // Line 4 is the POST line — second entry
         assert_eq!(find_entry_at_line(content, 4), Some(2));
         // Line 5 is the HTTP 201 response assertion — still in second entry
@@ -1974,7 +2089,6 @@ mod tests {
     }
 }
 
-
 // ============================================================================
 // Structured JSON results (`--json`)
 // ============================================================================
@@ -2050,7 +2164,11 @@ mod cache_v2_tests {
         let p = cache_path_for(root, &root.join("users/login.hurl"));
         assert_eq!(p, root.join(".hurl/cache/users/login.hurl.json"));
         let rel = cache_path_for(root, Path::new("users/login.hurl"));
-        assert!(rel.ends_with(".hurl/cache/users/login.hurl.json"), "{}", rel.display());
+        assert!(
+            rel.ends_with(".hurl/cache/users/login.hurl.json"),
+            "{}",
+            rel.display()
+        );
     }
 
     #[test]

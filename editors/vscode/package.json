@@ -555,6 +555,11 @@
                 "description": "Path to the .hurl file to debug",
                 "default": "${file}"
               },
+              "debugScripts": {
+                "type": "boolean",
+                "default": true,
+                "description": "Let VS Code's JavaScript debugger attach to # @before / # @after hooks, so breakpoints in .hurl/scripts stop."
+              },
               "profile": {
                 "type": "string",
                 "description": "Profile name from hurl.settings.json"

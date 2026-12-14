@@ -33,3 +33,4 @@ tikv-jemallocator.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tungstenite = "0.26"
