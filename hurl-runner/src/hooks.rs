@@ -31,7 +31,7 @@ pub struct ScriptsConfig {
     #[serde(default)]
     pub after: Vec<String>,
     /// Per-hook time limit in milliseconds.
-    #[serde(default, alias = "timeout_ms")]
+    #[serde(default, rename = "timeoutMs", alias = "timeout_ms")]
     pub timeout_ms: Option<u64>,
 }
 
