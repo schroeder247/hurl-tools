@@ -1,0 +1,30 @@
+hurl-tools
+Copyright 2024-2026 Thomas Schroeder and the hurl-tools contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product is not affiliated with, endorsed by, or sponsored by Orange or
+the Hurl project. "Hurl" is used only to describe compatibility with the Hurl
+file format and tool.
+
+-------------------------------------------------------------------------------
+Third-party software included in this product
+-------------------------------------------------------------------------------
+
+Hurl (https://hurl.dev, https://github.com/Orange-OpenSource/hurl)
+Copyright (C) Orange
+Licensed under the Apache License, Version 2.0.
+
+  - The Hurl command-line front end (src/main.rs, src/run.rs and src/cli/ of
+    the `hurl` crate) is vendored, with minimal mechanical changes, in
+    hurl-embedded/src/vendor/. The changes are made by
+    scripts/vendor-hurl-cli.sh: the binary entry point becomes a library
+    function that takes its arguments, and the reported version is pinned.
+    The original copyright headers are preserved in each file.
+  - The `hurl`, `hurl_core` and `hurlfmt` crates are linked into the
+    hurl-tools binaries as dependencies.
+
+Binaries built from this repository also statically link other open-source
+libraries (for example libcurl, OpenSSL and libxml2, depending on platform)
+under their own licenses. `cargo about` or `cargo license` lists the full set
+of Rust dependencies and their licenses.

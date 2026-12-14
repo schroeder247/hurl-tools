@@ -36,6 +36,7 @@ rm -rf "$ext/bin"
 mkdir -p "$ext/bin"
 cp "$bin" "$ext/bin/hurl-tools$exe"
 cp "$root/LICENSE" "$ext/LICENSE"
+cp "$root/NOTICE" "$ext/NOTICE"
 chmod +x "$ext/bin/hurl-tools$exe"
 
 cd "$ext"
