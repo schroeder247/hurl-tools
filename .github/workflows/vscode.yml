@@ -28,6 +28,29 @@ jobs:
       - run: npm test
       - run: npm run bundle
 
+  integration-tests:
+    name: Extension integration tests (VS Code)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y libxml2-dev libcurl4-openssl-dev xvfb
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p hurl-tools-cli
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - name: Run tests in VS Code
+        working-directory: editors/vscode
+        env:
+          HURL_TOOLS_PATH: ${{ github.workspace }}/target/debug/hurl-tools
+        run: |
+          npm ci
+          xvfb-run -a npm run test:integration
+
   package:
     name: VSIX ${{ matrix.vsce }}
     runs-on: ${{ matrix.os }}
