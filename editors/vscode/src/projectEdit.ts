@@ -127,7 +127,8 @@ export function unrequireSecret(text: string, name: string): string {
 
 /** Inserts a `# @before` / `# @after` hook comment above the request at `requestLine` (0-based). */
 export function attachHook(text: string, requestLine: number, phase: 'before' | 'after', script: string): string {
-    const lines = text.split('\n');
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
+    const lines = text.split(/\r?\n/);
     const comment = `# @${phase} ${script}`;
     // Already there among the comments right above the request?
     for (let i = requestLine - 1; i >= 0 && lines[i].trim().startsWith('#'); i--) {
@@ -136,5 +137,5 @@ export function attachHook(text: string, requestLine: number, phase: 'before' | 
         }
     }
     lines.splice(requestLine, 0, comment);
-    return lines.join('\n');
+    return lines.join(eol);
 }

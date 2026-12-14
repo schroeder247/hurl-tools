@@ -52,3 +52,9 @@ describe('project edits', () => {
         assert.strictEqual(attachHook(once, 2, 'before', 'sign.js'), once);
     });
 });
+
+describe('attachHook line endings', () => {
+    it('keeps CRLF files CRLF', () => {
+        assert.strictEqual(attachHook('GET x\r\nHTTP 200\r\n', 0, 'after', 'a.js'), '# @after a.js\r\nGET x\r\nHTTP 200\r\n');
+    });
+});

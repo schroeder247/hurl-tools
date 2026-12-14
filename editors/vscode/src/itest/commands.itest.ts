@@ -38,7 +38,9 @@ describe('Every Hurl command', function () {
     const ws = () => vscode.workspace.workspaceFolders![0].uri.fsPath;
     const f = (...p: string[]) => path.join(ws(), ...p);
     const uri = (...p: string[]) => vscode.Uri.file(f(...p));
-    const read = (...p: string[]) => (fs.existsSync(f(...p)) ? fs.readFileSync(f(...p), 'utf8') : '');
+    /** File text with LF line endings (Windows checks the fixtures out with CRLF). */
+    const lf = (t: string) => t.replace(/\r\n/g, '\n');
+    const read = (...p: string[]) => (fs.existsSync(f(...p)) ? lf(fs.readFileSync(f(...p), 'utf8')) : '');
     const exec = <T = unknown>(id: string, ...args: unknown[]) => vscode.commands.executeCommand<T>(id, ...args);
     const clip = () => vscode.env.clipboard.readText();
 
@@ -48,7 +50,7 @@ describe('Every Hurl command', function () {
         ed.selection = new vscode.Selection(line1 - 1, 0, line1 - 1, 0);
         return ed;
     };
-    const docText = async (rel: string) => (await vscode.workspace.openTextDocument(uri(rel))).getText();
+    const docText = async (rel: string) => lf((await vscode.workspace.openTextDocument(uri(rel))).getText());
     /** Saves and closes every editor, so no "save changes?" dialog can appear. */
     const closeAll = async () => {
         await exec('workbench.action.files.saveAll');
@@ -320,7 +322,7 @@ describe('Every Hurl command', function () {
                 await ed.edit((e) => e.replace(new vscode.Range(0, 0, ed.document.lineCount, 0), 'GET   {{host}}/hello\nHTTP   200\n'));
                 await eventuallyAsync('the restarted server to format', async () => {
                     await exec('hurl.formatFile');
-                    return ed.document.getText() === 'GET {{host}}/hello\nHTTP 200\n' ? true : undefined;
+                    return lf(ed.document.getText()) === 'GET {{host}}/hello\nHTTP 200\n' ? true : undefined;
                 });
                 await ed.document.save();
             }
@@ -374,7 +376,7 @@ describe('Every Hurl command', function () {
                 await exec('hurl.addHook');
                 assert.ok(fs.existsSync(f('.hurl/scripts/attach-1.after.js')));
                 const doc = await vscode.workspace.openTextDocument(uri('attach.hurl'));
-                assert.match(doc.getText(), /^# @after attach-1\.after\.js\n/);
+                assert.match(lf(doc.getText()), /^# @after attach-1\.after\.js\n/);
                 await doc.save();
             }
         }],
