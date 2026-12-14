@@ -48,8 +48,43 @@ Design sketch:
 - **Shared surfaces.** Running, debugging, Test Explorer, Problems and the Hurl
   output channel work the same from either view. Diagnostics from the language
   server are mapped onto the card fields they belong to.
+- **Familiar layout.** It should feel like the API clients people already know:
+  a request bar (method, URL, Send) on top, request tabs (Params, Headers,
+  Body, Auth, Captures, Asserts, Scripts) below it, and the response with Body,
+  Headers, Cookies, Timeline and Tests tabs beside or under it.
+- **Script data on each step.** A Scripts tab and a side panel on each card show
+  the step's `@before`/`@after` hooks: what the hook received (request,
+  response, variables) and what it changed (`vars.set`, request edits, logs,
+  `test()` results) on the last run, with a link to the script and a Debug
+  button.
+- **Latest data per step and per file.** Each card shows its last status,
+  time, captures and response from `.hurl/cache/`, with how old it is and the
+  profile it ran under; the file header shows the file's last run as a whole.
+- **Resolves against the cache.** `{{name}}` in a field shows its current value
+  and where it comes from (`.env` layer, profile, secret, or a capture cached
+  from an earlier run), the same resolution the runner, hooks and LSP use.
 - **Accessibility and themes.** Built with VS Code's webview UI toolkit styles
   and theme variables, keyboard-only operable, with screen reader labels.
+
+**Notebook view to match.** Hooks show as their own cells between request
+cells (a read-only "before" cell above the request and an "after" cell below,
+opening the script on click), so the data flow from step to step is visible.
+Their outputs (variables set, logs, tests) render under the cell.
+
+**Cache work this needs.** The v2 cache (`.hurl/cache/<path>.hurl.json`) already
+keeps the latest result per file and per entry: status, time, asserts,
+captures, response and a content hash, plus the profile; runs, hooks and the LSP
+already read captured variables from `.hurl/.env.cache`. Gaps to close first:
+
+1. Running one request or "run to here" rewrites the file's cache with only the
+   entries that ran, so other steps lose their latest data. Merge by entry
+   instead, keeping entries whose content hash still matches.
+2. Hook data is not cached: variables a hook set, request changes, logs and
+   `test()` results.
+3. Only `METHOD url` of the request is kept, not the resolved request that was
+   sent (URL, headers, body, with secrets redacted).
+4. Timestamps are per file, not per entry; variables used and the layer each
+   came from are not recorded yet.
 
 Open questions: whether notebooks and the visual editor share a cell model, and
 how much of `[Options]` to expose as forms versus a raw block.
