@@ -13,7 +13,9 @@ const HURL_GITIGNORE: &str = "\
 cache/\n\
 .env.cache\n\
 .env.local\n\
-.env.*.local\n";
+.env.*.local\n\
+# Generated script types\n\
+types/\n";
 
 /// Initialize a new Hurl project with config files and optional examples.
 pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
