@@ -4,6 +4,17 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
 
+/// JSON Schema for `.hurl/settings.json`, written into each project so editors validate it offline.
+const SETTINGS_SCHEMA: &str = include_str!("../../editors/vscode/schemas/hurl.settings.schema.json");
+
+/// Keeps per-user files out of git wherever the project lives, even inside an existing repo.
+const HURL_GITIGNORE: &str = "\
+# Per-user Hurl files (auto-generated or local overrides)\n\
+cache/\n\
+.env.cache\n\
+.env.local\n\
+.env.*.local\n";
+
 /// Initialize a new Hurl project with config files and optional examples.
 pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     if !path.exists() {
@@ -36,7 +47,7 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     if !settings_path.exists() {
         let settings_content = format!(
             r#"{{
-  "$schema": "https://raw.githubusercontent.com/schroeder247/hurl-tools/main/settings.schema.json",
+  "$schema": "./schemas/settings.schema.json",
   "variables": {{
     "inline": {{
       "host": "{}"
@@ -75,13 +86,26 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     let cache_dir = hurl_dir.join("cache");
     fs::create_dir_all(&cache_dir)?;
 
-    // Create .gitignore if it doesn't exist
+    // Settings schema, referenced by settings.json's "$schema"
+    let schema_path = hurl_dir.join("schemas").join("settings.schema.json");
+    if !schema_path.exists() {
+        fs::write(&schema_path, SETTINGS_SCHEMA)?;
+        println!("Created: {}", schema_path.display());
+    }
+
+    // .hurl/.gitignore works when the project is embedded in an existing repo
+    let hurl_gitignore = hurl_dir.join(".gitignore");
+    if !hurl_gitignore.exists() {
+        fs::write(&hurl_gitignore, HURL_GITIGNORE)?;
+        println!("Created: {}", hurl_gitignore.display());
+    }
+
+    // Create .gitignore for a standalone project; inside an existing git repo,
+    // .hurl/.gitignore is enough and the repo's own files stay untouched.
     let gitignore_path = path.join(".gitignore");
-    if !gitignore_path.exists() {
+    let in_repo = path.canonicalize().ok().is_some_and(|p| p.ancestors().any(|a| a.join(".git").exists()));
+    if !gitignore_path.exists() && !in_repo {
         let gitignore_content = "\
-# Hurl outputs\n\
-*.html\n\
-\n\
 # Hurl cache (auto-generated)\n\
 .hurl/cache/\n\
 .hurl/.env.cache\n\
@@ -256,6 +280,38 @@ mod tests {
         assert!(gitignore_path.exists());
         let content = std::fs::read_to_string(&gitignore_path).unwrap();
         assert!(content.contains(".hurl/cache/"));
+    }
+
+    #[test]
+    fn init_embedded_keeps_existing_gitignore_and_ignores_local_files() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join(".gitignore"), "node_modules/\n").unwrap();
+        init_project(tmp.path(), "http://localhost:8080", false).unwrap();
+        assert_eq!(std::fs::read_to_string(tmp.path().join(".gitignore")).unwrap(), "node_modules/\n");
+        let local = std::fs::read_to_string(tmp.path().join(".hurl/.gitignore")).unwrap();
+        assert!(local.contains(".env.local") && local.contains(".env.cache") && local.contains("cache/"));
+    }
+
+    #[test]
+    fn init_inside_git_repo_adds_no_gitignore_to_the_subfolder() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join(".git")).unwrap();
+        let dir = tmp.path().join("api-tests");
+        init_project(&dir, "http://localhost:8080", false).unwrap();
+        assert!(!dir.join(".gitignore").exists());
+        assert!(dir.join(".hurl/.gitignore").exists());
+    }
+
+    #[test]
+    fn init_writes_local_settings_schema() {
+        let tmp = TempDir::new().unwrap();
+        init_project(tmp.path(), "http://localhost:8080", false).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(tmp.path().join(".hurl/settings.json")).unwrap()).unwrap();
+        assert_eq!(settings["$schema"], "./schemas/settings.schema.json");
+        let schema: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(tmp.path().join(".hurl/schemas/settings.schema.json")).unwrap()).unwrap();
+        assert!(schema["properties"]["variables"]["properties"]["requiredSecrets"].is_object());
     }
 
     #[test]

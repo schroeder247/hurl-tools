@@ -1,8 +1,9 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { describeSource, resolveTool, ToolCommand } from './server';
+import { readProfiles } from './profiles';
 import { projectRoot } from './run';
-import { registerWorkflows } from './workflows';
+import { registerWorkflows, Workflows } from './workflows';
 import {
     LanguageClient,
     LanguageClientOptions,
@@ -13,6 +14,7 @@ import {
 let client: LanguageClient | undefined;
 let outputChannel: vscode.OutputChannel;
 let extensionPath = '';
+let workflows: Workflows;
 
 function tool(mode: 'lsp' | 'dap' | 'run'): ToolCommand {
     return resolveTool(mode, extensionPath, vscode.workspace.getConfiguration('hurl'));
@@ -22,6 +24,8 @@ function tool(mode: 'lsp' | 'dap' | 'run'): ToolCommand {
 export interface HurlExtensionApi {
     /** The most recent run started from the editor (Send, Run to Here, tests, notebooks). */
     lastRun(): import('./run').RunResult | undefined;
+    /** Stores a secret for the project that owns `file`, as "Hurl: Set Secret" does. */
+    setSecret(file: string, name: string, value: string): Promise<void>;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<HurlExtensionApi> {
@@ -30,7 +34,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     context.subscriptions.push(outputChannel);
 
     // Editor workflows first, so they work even if the language server fails to start.
-    const store = registerWorkflows(context, () => tool('run'), outputChannel);
+    workflows = registerWorkflows(context, () => tool('run'), outputChannel);
+    const store = workflows.store;
 
     // Start the language server without blocking activation: commands, tests and
     // CodeLens work without it, and a failure only shows a notification.
@@ -56,7 +61,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     );
 
     outputChannel.appendLine('Hurl extension activated');
-    return { lastRun: () => store.last };
+    return {
+        lastRun: () => store.last,
+        setSecret: (file, name, value) => workflows.secrets.store(projectRoot(file), name, value)
+    };
 }
 
 export function deactivate(): Thenable<void> | undefined {
@@ -135,7 +143,8 @@ async function runHurlFile(verbose: boolean): Promise<void> {
 
     await editor.document.save();
     const file = editor.document.fileName;
-    await vscode.tasks.executeTask(createRunTask({ type: 'hurl', file, verbose }, path.basename(file)));
+    const profile = workflows.profileFor(file);
+    await vscode.tasks.executeTask(await createRunTask({ type: 'hurl', file, verbose, profile }, path.basename(file)));
 }
 
 async function runHurlFileWithProfile(): Promise<void> {
@@ -145,10 +154,10 @@ async function runHurlFileWithProfile(): Promise<void> {
         return;
     }
 
-    const profile = await vscode.window.showInputBox({
-        prompt: 'Enter profile name',
-        placeHolder: 'dev, staging, prod'
-    });
+    const names = readProfiles(projectRoot(editor.document.fileName));
+    const profile = names.length
+        ? await vscode.window.showQuickPick(names, { title: 'Run with profile' })
+        : await vscode.window.showInputBox({ prompt: 'Enter profile name', placeHolder: 'dev, staging, prod' });
 
     if (!profile) {
         return;
@@ -157,7 +166,7 @@ async function runHurlFileWithProfile(): Promise<void> {
     await editor.document.save();
     const file = editor.document.fileName;
     await vscode.tasks.executeTask(
-        createRunTask({ type: 'hurl', file, profile }, `${path.basename(file)} (${profile})`)
+        await createRunTask({ type: 'hurl', file, profile }, `${path.basename(file)} (${profile})`)
     );
 }
 
@@ -168,7 +177,7 @@ interface HurlTaskDefinition extends vscode.TaskDefinition {
 }
 
 /** Builds a task that runs a file through `hurl-tools run`, without shell quoting. */
-function createRunTask(definition: HurlTaskDefinition, name: string): vscode.Task {
+async function createRunTask(definition: HurlTaskDefinition, name: string): Promise<vscode.Task> {
     const runner = tool('run');
     const args = [...runner.args];
     if (definition.verbose) {
@@ -187,7 +196,8 @@ function createRunTask(definition: HurlTaskDefinition, name: string): vscode.Tas
         vscode.TaskScope.Workspace,
         name,
         'hurl',
-        new vscode.ProcessExecution(runner.command, args, { cwd }),
+        // Secrets arrive as HURL_SECRET_* so Hurl redacts them in the terminal.
+        new vscode.ProcessExecution(runner.command, args, { cwd, env: await secretEnvFor(cwd) }),
         '$hurl'
     );
     task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, clear: true };
@@ -204,14 +214,23 @@ async function formatHurlFile(): Promise<void> {
     await vscode.commands.executeCommand('editor.action.formatDocument');
 }
 
+/** Only the extension's additions (secrets), so a task does not copy the whole environment. */
+async function secretEnvFor(root: string): Promise<Record<string, string>> {
+    return workflows ? workflows.secrets.env(root) : {};
+}
+
 class HurlDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
-    createDebugAdapterDescriptor(
-        _session: vscode.DebugSession,
+    async createDebugAdapterDescriptor(
+        session: vscode.DebugSession,
         _executable: vscode.DebugAdapterExecutable | undefined
-    ): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
+    ): Promise<vscode.DebugAdapterDescriptor> {
         const dap = tool('dap');
         outputChannel.appendLine(`Starting debug adapter from ${describeSource(dap)}`);
-        return new vscode.DebugAdapterExecutable(dap.command, dap.args);
+        const program = typeof session.configuration.program === 'string' ? session.configuration.program : undefined;
+        const root = program && path.isAbsolute(program) ? projectRoot(program) : session.workspaceFolder?.uri.fsPath;
+        // Merged into the adapter's environment; its Hurl child inherits them.
+        const env = root ? await secretEnvFor(root) : {};
+        return new vscode.DebugAdapterExecutable(dap.command, dap.args, Object.keys(env).length ? { env } : undefined);
     }
 }
 
@@ -222,7 +241,7 @@ class HurlTaskProvider implements vscode.TaskProvider {
         return [];
     }
 
-    resolveTask(task: vscode.Task): vscode.Task | undefined {
+    resolveTask(task: vscode.Task): Promise<vscode.Task> | undefined {
         const definition = task.definition as HurlTaskDefinition;
         if (definition.type === HurlTaskProvider.TaskType && definition.file) {
             return createRunTask(definition, task.name);
