@@ -80,6 +80,8 @@ across minor versions. Release tags are `vscode-v<version>`.
 - Requests view nests by folder with file icons and per-file results; empty variable
   layers say how to add one; result decorations stay out of notebook cells.
 - Pipeline view: clearer counts and a diagram that fits the panel.
+- The Responses view's "Open Response" command no longer shares its id with the command
+  VS Code adds to open that view.
 
 ### Changed
 - The language for `.hurl/.env*` files is now `hurl-env`, so it never claims (or starts
