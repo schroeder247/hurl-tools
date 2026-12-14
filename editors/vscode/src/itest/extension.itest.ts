@@ -160,7 +160,7 @@ describe('Hurl extension', () => {
         } finally {
             tracker.dispose();
             vscode.debug.removeBreakpoints(vscode.debug.breakpoints);
-            await vscode.debug.stopDebugging();
+            await Promise.resolve(vscode.debug.stopDebugging()).catch((e) => note(`stopDebugging: ${e}`));
         }
     });
 });
