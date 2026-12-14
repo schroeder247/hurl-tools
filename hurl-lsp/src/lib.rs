@@ -14,7 +14,6 @@
 //!
 //! Optimized with jemalloc, lazy statics, and memchr SIMD search.
 
-
 mod script_hooks;
 
 use dashmap::DashMap;
@@ -52,16 +51,11 @@ fn log(msg: &str) {
 const MAX_SEARCH_DEPTH: usize = 4;
 
 /// Pre-compiled regex for variable references - compiled once at first use.
-static VAR_REGEX: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}").unwrap()
-});
+static VAR_REGEX: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}").unwrap());
 
 /// Environment file patterns to search for variables.
-const ENV_FILE_PATTERNS: &[&str] = &[
-    ".hurl/.env",
-    ".hurl/.env.local",
-    ".hurl/.env.*",
-];
+const ENV_FILE_PATTERNS: &[&str] = &[".hurl/.env", ".hurl/.env.local", ".hurl/.env.*"];
 
 const HTTP_METHODS: &[&str] = &[
     "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE",
@@ -71,7 +65,10 @@ const REQUEST_SECTIONS: &[(&str, &str)] = &[
     ("[QueryStringParams]", "Query string parameters (full name)"),
     ("[Query]", "Query string parameters"),
     ("[FormParams]", "Form parameters (full name)"),
-    ("[Form]", "Form parameters (application/x-www-form-urlencoded)"),
+    (
+        "[Form]",
+        "Form parameters (application/x-www-form-urlencoded)",
+    ),
     ("[MultipartFormData]", "Multipart form data (full name)"),
     ("[Multipart]", "Multipart form data for file uploads"),
     ("[Cookies]", "Request cookies"),
@@ -130,19 +127,47 @@ const PREDICATES: &[(&str, &str)] = &[
 const QUERIES: &[(&str, &str, &str)] = &[
     ("status", "HTTP status code (integer)", "status == 200"),
     ("version", "HTTP version string", "version == \"HTTP/1.1\""),
-    ("url", "Final URL after redirects", "url == \"https://example.com\""),
-    ("header", "Response header value", "header \"Content-Type\" contains \"json\""),
-    ("cookie", "Cookie value or attribute", "cookie \"session\" exists"),
+    (
+        "url",
+        "Final URL after redirects",
+        "url == \"https://example.com\"",
+    ),
+    (
+        "header",
+        "Response header value",
+        "header \"Content-Type\" contains \"json\"",
+    ),
+    (
+        "cookie",
+        "Cookie value or attribute",
+        "cookie \"session\" exists",
+    ),
     ("body", "Response body as text", "body contains \"success\""),
     ("bytes", "Response body as bytes", "bytes count == 1024"),
-    ("xpath", "XPath query on HTML/XML", "xpath \"//title\" == \"Home\""),
-    ("jsonpath", "JSONPath query on JSON", "jsonpath \"$.id\" == 123"),
-    ("regex", "Regex capture group", "regex \"id=(\\d+)\" == \"42\""),
+    (
+        "xpath",
+        "XPath query on HTML/XML",
+        "xpath \"//title\" == \"Home\"",
+    ),
+    (
+        "jsonpath",
+        "JSONPath query on JSON",
+        "jsonpath \"$.id\" == 123",
+    ),
+    (
+        "regex",
+        "Regex capture group",
+        "regex \"id=(\\d+)\" == \"42\"",
+    ),
     ("variable", "Variable value", "variable \"token\" exists"),
     ("duration", "Request duration in ms", "duration < 1000"),
     ("sha256", "SHA-256 hash of body", "sha256 == hex,abc123...;"),
     ("md5", "MD5 hash of body", "md5 == hex,abc123...;"),
-    ("certificate", "SSL certificate info", "certificate \"Subject\" contains \"example.com\""),
+    (
+        "certificate",
+        "SSL certificate info",
+        "certificate \"Subject\" contains \"example.com\"",
+    ),
     ("ip", "Server IP address", "ip isIpv4"),
     ("redirects", "Redirect chain", "redirects count == 2"),
 ];
@@ -150,57 +175,193 @@ const QUERIES: &[(&str, &str, &str)] = &[
 // Complete list of filters
 const FILTERS: &[(&str, &str, &str)] = &[
     // Collection filters
-    ("count", "Number of elements in collection", "jsonpath \"$.items\" count == 5"),
-    ("first", "First element of collection", "jsonpath \"$.items\" first == \"a\""),
-    ("last", "Last element of collection", "jsonpath \"$.items\" last == \"z\""),
-    ("nth", "Element at index (0-based, negative supported)", "jsonpath \"$.items\" nth 2 == \"c\""),
+    (
+        "count",
+        "Number of elements in collection",
+        "jsonpath \"$.items\" count == 5",
+    ),
+    (
+        "first",
+        "First element of collection",
+        "jsonpath \"$.items\" first == \"a\"",
+    ),
+    (
+        "last",
+        "Last element of collection",
+        "jsonpath \"$.items\" last == \"z\"",
+    ),
+    (
+        "nth",
+        "Element at index (0-based, negative supported)",
+        "jsonpath \"$.items\" nth 2 == \"c\"",
+    ),
     // String filters
-    ("split", "Split string by delimiter", "body split \",\" count == 3"),
-    ("replace", "Replace literal string", "body replace \"old\" \"new\""),
-    ("replaceRegex", "Replace with regex pattern", "body replaceRegex \"\\d+\" \"X\""),
-    ("regex", "Extract regex capture group", "body regex \"id=(\\d+)\""),
+    (
+        "split",
+        "Split string by delimiter",
+        "body split \",\" count == 3",
+    ),
+    (
+        "replace",
+        "Replace literal string",
+        "body replace \"old\" \"new\"",
+    ),
+    (
+        "replaceRegex",
+        "Replace with regex pattern",
+        "body replaceRegex \"\\d+\" \"X\"",
+    ),
+    (
+        "regex",
+        "Extract regex capture group",
+        "body regex \"id=(\\d+)\"",
+    ),
     // Encoding filters
-    ("urlEncode", "URL percent-encode string", "variable \"q\" urlEncode"),
-    ("urlDecode", "URL percent-decode string", "header \"Location\" urlDecode"),
+    (
+        "urlEncode",
+        "URL percent-encode string",
+        "variable \"q\" urlEncode",
+    ),
+    (
+        "urlDecode",
+        "URL percent-decode string",
+        "header \"Location\" urlDecode",
+    ),
     ("htmlEscape", "Escape HTML entities", "body htmlEscape"),
-    ("htmlUnescape", "Unescape HTML entities", "body htmlUnescape"),
+    (
+        "htmlUnescape",
+        "Unescape HTML entities",
+        "body htmlUnescape",
+    ),
     ("base64Encode", "Base64 encode", "body base64Encode"),
     ("base64Decode", "Base64 decode", "body base64Decode"),
-    ("base64UrlSafeEncode", "URL-safe Base64 encode", "body base64UrlSafeEncode"),
-    ("base64UrlSafeDecode", "URL-safe Base64 decode", "body base64UrlSafeDecode"),
-    ("utf8Encode", "Encode string to UTF-8 bytes", "body utf8Encode"),
-    ("utf8Decode", "Decode UTF-8 bytes to string", "bytes utf8Decode"),
+    (
+        "base64UrlSafeEncode",
+        "URL-safe Base64 encode",
+        "body base64UrlSafeEncode",
+    ),
+    (
+        "base64UrlSafeDecode",
+        "URL-safe Base64 decode",
+        "body base64UrlSafeDecode",
+    ),
+    (
+        "utf8Encode",
+        "Encode string to UTF-8 bytes",
+        "body utf8Encode",
+    ),
+    (
+        "utf8Decode",
+        "Decode UTF-8 bytes to string",
+        "bytes utf8Decode",
+    ),
     ("toHex", "Convert bytes to hex string", "bytes toHex"),
     // Type conversion
-    ("toInt", "Convert to integer", "jsonpath \"$.count\" toInt == 42"),
-    ("toFloat", "Convert to float", "jsonpath \"$.price\" toFloat > 9.99"),
-    ("toString", "Convert to string", "status toString startsWith \"2\""),
+    (
+        "toInt",
+        "Convert to integer",
+        "jsonpath \"$.count\" toInt == 42",
+    ),
+    (
+        "toFloat",
+        "Convert to float",
+        "jsonpath \"$.price\" toFloat > 9.99",
+    ),
+    (
+        "toString",
+        "Convert to string",
+        "status toString startsWith \"2\"",
+    ),
     // Date filters
-    ("toDate", "Parse date string with format", "header \"Date\" toDate \"%a, %d %b %Y\""),
-    ("dateFormat", "Format date with strftime", "variable \"date\" dateFormat \"%Y-%m-%d\""),
-    ("daysAfterNow", "Days between date and now (positive=future)", "variable \"expires\" daysAfterNow > 30"),
-    ("daysBeforeNow", "Days between now and date (positive=past)", "variable \"created\" daysBeforeNow < 7"),
+    (
+        "toDate",
+        "Parse date string with format",
+        "header \"Date\" toDate \"%a, %d %b %Y\"",
+    ),
+    (
+        "dateFormat",
+        "Format date with strftime",
+        "variable \"date\" dateFormat \"%Y-%m-%d\"",
+    ),
+    (
+        "daysAfterNow",
+        "Days between date and now (positive=future)",
+        "variable \"expires\" daysAfterNow > 30",
+    ),
+    (
+        "daysBeforeNow",
+        "Days between now and date (positive=past)",
+        "variable \"created\" daysBeforeNow < 7",
+    ),
     // Query filters (for chaining)
-    ("jsonpath", "Apply JSONPath to value", "body jsonpath \"$.data\""),
+    (
+        "jsonpath",
+        "Apply JSONPath to value",
+        "body jsonpath \"$.data\"",
+    ),
     ("xpath", "Apply XPath to value", "body xpath \"//item\""),
-    ("urlQueryParam", "Extract URL query parameter", "url urlQueryParam \"page\""),
+    (
+        "urlQueryParam",
+        "Extract URL query parameter",
+        "url urlQueryParam \"page\"",
+    ),
     // Other
-    ("decode", "Decode with specific charset", "body decode \"iso-8859-1\""),
-    ("location", "Extract Location from redirect", "redirects nth 0 location"),
+    (
+        "decode",
+        "Decode with specific charset",
+        "body decode \"iso-8859-1\"",
+    ),
+    (
+        "location",
+        "Extract Location from redirect",
+        "redirects nth 0 location",
+    ),
 ];
 
 // All entry options for [Options] section
 const OPTIONS: &[(&str, &str, &str)] = &[
     // Boolean options
-    ("aws-sigv4", "AWS Signature V4 authentication", "aws-sigv4: aws:amz:us-east-1:s3"),
-    ("compressed", "Request compressed response (br, gzip, deflate)", "compressed: true"),
-    ("insecure", "Skip SSL certificate verification", "insecure: true"),
+    (
+        "aws-sigv4",
+        "AWS Signature V4 authentication",
+        "aws-sigv4: aws:amz:us-east-1:s3",
+    ),
+    (
+        "compressed",
+        "Request compressed response (br, gzip, deflate)",
+        "compressed: true",
+    ),
+    (
+        "insecure",
+        "Skip SSL certificate verification",
+        "insecure: true",
+    ),
     ("location", "Follow HTTP redirects", "location: true"),
-    ("location-trusted", "Follow redirects and send auth to other hosts", "location-trusted: true"),
-    ("path-as-is", "Don't normalize URL path (keep ../ etc.)", "path-as-is: true"),
-    ("skip", "Skip this request (conditional execution)", "skip: true"),
-    ("verbose", "Enable verbose output for this request", "verbose: true"),
-    ("very-verbose", "Enable very verbose output with body", "very-verbose: true"),
+    (
+        "location-trusted",
+        "Follow redirects and send auth to other hosts",
+        "location-trusted: true",
+    ),
+    (
+        "path-as-is",
+        "Don't normalize URL path (keep ../ etc.)",
+        "path-as-is: true",
+    ),
+    (
+        "skip",
+        "Skip this request (conditional execution)",
+        "skip: true",
+    ),
+    (
+        "verbose",
+        "Enable verbose output for this request",
+        "verbose: true",
+    ),
+    (
+        "very-verbose",
+        "Enable very verbose output with body",
+        "very-verbose: true",
+    ),
     ("http1.0", "Use HTTP/1.0", "http1.0: true"),
     ("http1.1", "Use HTTP/1.1", "http1.1: true"),
     ("http2", "Use HTTP/2", "http2: true"),
@@ -208,27 +369,99 @@ const OPTIONS: &[(&str, &str, &str)] = &[
     ("ipv4", "Use IPv4 addresses only", "ipv4: true"),
     ("ipv6", "Use IPv6 addresses only", "ipv6: true"),
     ("netrc", "Use .netrc file for authentication", "netrc: true"),
-    ("netrc-optional", "Use .netrc if available", "netrc-optional: true"),
+    (
+        "netrc-optional",
+        "Use .netrc if available",
+        "netrc-optional: true",
+    ),
     // Value options
-    ("cacert", "CA certificate file for peer verification", "cacert: /path/to/ca.crt"),
-    ("cert", "Client certificate file", "cert: /path/to/client.crt"),
-    ("key", "Private key file for client cert", "key: /path/to/client.key"),
-    ("connect-timeout", "Connection timeout in seconds", "connect-timeout: 10"),
-    ("connect-to", "Connect to specific host:port", "connect-to: example.com:443:localhost:8443"),
-    ("delay", "Delay before request (ms or duration)", "delay: 1000"),
-    ("limit-rate", "Transfer rate limit in bytes/sec", "limit-rate: 1000000"),
-    ("max-redirs", "Maximum number of redirects to follow", "max-redirs: 10"),
-    ("max-time", "Maximum time for request in seconds", "max-time: 30"),
-    ("netrc-file", "Custom netrc file path", "netrc-file: /path/to/.netrc"),
-    ("output", "Write response body to file", "output: response.json"),
-    ("pinnedpubkey", "Public key to pin for SSL", "pinnedpubkey: sha256//abc123..."),
+    (
+        "cacert",
+        "CA certificate file for peer verification",
+        "cacert: /path/to/ca.crt",
+    ),
+    (
+        "cert",
+        "Client certificate file",
+        "cert: /path/to/client.crt",
+    ),
+    (
+        "key",
+        "Private key file for client cert",
+        "key: /path/to/client.key",
+    ),
+    (
+        "connect-timeout",
+        "Connection timeout in seconds",
+        "connect-timeout: 10",
+    ),
+    (
+        "connect-to",
+        "Connect to specific host:port",
+        "connect-to: example.com:443:localhost:8443",
+    ),
+    (
+        "delay",
+        "Delay before request (ms or duration)",
+        "delay: 1000",
+    ),
+    (
+        "limit-rate",
+        "Transfer rate limit in bytes/sec",
+        "limit-rate: 1000000",
+    ),
+    (
+        "max-redirs",
+        "Maximum number of redirects to follow",
+        "max-redirs: 10",
+    ),
+    (
+        "max-time",
+        "Maximum time for request in seconds",
+        "max-time: 30",
+    ),
+    (
+        "netrc-file",
+        "Custom netrc file path",
+        "netrc-file: /path/to/.netrc",
+    ),
+    (
+        "output",
+        "Write response body to file",
+        "output: response.json",
+    ),
+    (
+        "pinnedpubkey",
+        "Public key to pin for SSL",
+        "pinnedpubkey: sha256//abc123...",
+    ),
     ("proxy", "Use proxy server", "proxy: http://proxy:8080"),
     ("repeat", "Repeat this request N times", "repeat: 3"),
-    ("resolve", "Custom DNS resolution", "resolve: example.com:443:127.0.0.1"),
-    ("retry", "Retry count on failure (-1 for infinite)", "retry: 3"),
-    ("retry-interval", "Delay between retries (ms)", "retry-interval: 1000"),
-    ("unix-socket", "Connect via Unix socket", "unix-socket: /var/run/docker.sock"),
-    ("user", "User credentials for auth", "user: username:password"),
+    (
+        "resolve",
+        "Custom DNS resolution",
+        "resolve: example.com:443:127.0.0.1",
+    ),
+    (
+        "retry",
+        "Retry count on failure (-1 for infinite)",
+        "retry: 3",
+    ),
+    (
+        "retry-interval",
+        "Delay between retries (ms)",
+        "retry-interval: 1000",
+    ),
+    (
+        "unix-socket",
+        "Connect via Unix socket",
+        "unix-socket: /var/run/docker.sock",
+    ),
+    (
+        "user",
+        "User credentials for auth",
+        "user: username:password",
+    ),
     ("variable", "Define a variable", "variable: host=localhost"),
 ];
 
@@ -257,114 +490,340 @@ const CERTIFICATE_ATTRIBUTES: &[(&str, &str)] = &[
 const TEMPLATE_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("newUuid", "Generate random UUID v4", "{{newUuid}}"),
     ("newDate", "Current UTC timestamp (RFC 3339)", "{{newDate}}"),
-    ("getEnv", "Get environment variable", "{{getEnv \"API_KEY\"}}"),
+    (
+        "getEnv",
+        "Get environment variable",
+        "{{getEnv \"API_KEY\"}}",
+    ),
 ];
 
 // Comprehensive HTTP status codes
 const HTTP_STATUS_CODES: &[(u16, &str, &str)] = &[
     // 1xx Informational
-    (100, "Continue", "Server received request headers, client should proceed"),
-    (101, "Switching Protocols", "Server is switching protocols as requested"),
-    (102, "Processing", "Server is processing the request (WebDAV)"),
-    (103, "Early Hints", "Preload resources while server prepares response"),
+    (
+        100,
+        "Continue",
+        "Server received request headers, client should proceed",
+    ),
+    (
+        101,
+        "Switching Protocols",
+        "Server is switching protocols as requested",
+    ),
+    (
+        102,
+        "Processing",
+        "Server is processing the request (WebDAV)",
+    ),
+    (
+        103,
+        "Early Hints",
+        "Preload resources while server prepares response",
+    ),
     // 2xx Success
     (200, "OK", "Request succeeded"),
     (201, "Created", "Resource created successfully"),
     (202, "Accepted", "Request accepted for processing"),
-    (203, "Non-Authoritative Information", "Response from transforming proxy"),
+    (
+        203,
+        "Non-Authoritative Information",
+        "Response from transforming proxy",
+    ),
     (204, "No Content", "Request succeeded, no content to return"),
     (205, "Reset Content", "Reset the document view"),
-    (206, "Partial Content", "Partial resource returned (range request)"),
+    (
+        206,
+        "Partial Content",
+        "Partial resource returned (range request)",
+    ),
     (207, "Multi-Status", "Multiple status codes (WebDAV)"),
-    (208, "Already Reported", "Members already enumerated (WebDAV)"),
+    (
+        208,
+        "Already Reported",
+        "Members already enumerated (WebDAV)",
+    ),
     (226, "IM Used", "Response is delta encoding"),
     // 3xx Redirection
     (300, "Multiple Choices", "Multiple options for the resource"),
-    (301, "Moved Permanently", "Resource moved permanently to new URL"),
+    (
+        301,
+        "Moved Permanently",
+        "Resource moved permanently to new URL",
+    ),
     (302, "Found", "Resource temporarily at different URL"),
     (303, "See Other", "Response at different URI (use GET)"),
-    (304, "Not Modified", "Resource not modified since last request"),
+    (
+        304,
+        "Not Modified",
+        "Resource not modified since last request",
+    ),
     (305, "Use Proxy", "Must access through proxy (deprecated)"),
-    (307, "Temporary Redirect", "Temporarily at different URL (keep method)"),
-    (308, "Permanent Redirect", "Permanently at different URL (keep method)"),
+    (
+        307,
+        "Temporary Redirect",
+        "Temporarily at different URL (keep method)",
+    ),
+    (
+        308,
+        "Permanent Redirect",
+        "Permanently at different URL (keep method)",
+    ),
     // 4xx Client Errors
-    (400, "Bad Request", "Server cannot process due to client error"),
+    (
+        400,
+        "Bad Request",
+        "Server cannot process due to client error",
+    ),
     (401, "Unauthorized", "Authentication required"),
     (402, "Payment Required", "Reserved for future use"),
     (403, "Forbidden", "Server refuses to authorize request"),
     (404, "Not Found", "Resource not found"),
-    (405, "Method Not Allowed", "HTTP method not allowed for this resource"),
+    (
+        405,
+        "Method Not Allowed",
+        "HTTP method not allowed for this resource",
+    ),
     (406, "Not Acceptable", "No content matching Accept headers"),
-    (407, "Proxy Authentication Required", "Proxy authentication needed"),
-    (408, "Request Timeout", "Server timed out waiting for request"),
+    (
+        407,
+        "Proxy Authentication Required",
+        "Proxy authentication needed",
+    ),
+    (
+        408,
+        "Request Timeout",
+        "Server timed out waiting for request",
+    ),
     (409, "Conflict", "Request conflicts with current state"),
     (410, "Gone", "Resource permanently removed"),
     (411, "Length Required", "Content-Length header required"),
-    (412, "Precondition Failed", "Precondition in headers not met"),
+    (
+        412,
+        "Precondition Failed",
+        "Precondition in headers not met",
+    ),
     (413, "Payload Too Large", "Request entity too large"),
     (414, "URI Too Long", "Request URI too long"),
     (415, "Unsupported Media Type", "Media type not supported"),
-    (416, "Range Not Satisfiable", "Requested range not available"),
+    (
+        416,
+        "Range Not Satisfiable",
+        "Requested range not available",
+    ),
     (417, "Expectation Failed", "Expect header cannot be met"),
     (418, "I'm a teapot", "I'm a teapot (RFC 2324)"),
-    (421, "Misdirected Request", "Request directed to wrong server"),
-    (422, "Unprocessable Entity", "Request well-formed but semantic errors"),
+    (
+        421,
+        "Misdirected Request",
+        "Request directed to wrong server",
+    ),
+    (
+        422,
+        "Unprocessable Entity",
+        "Request well-formed but semantic errors",
+    ),
     (423, "Locked", "Resource is locked (WebDAV)"),
-    (424, "Failed Dependency", "Request failed due to previous failure (WebDAV)"),
-    (425, "Too Early", "Server unwilling to risk processing replay"),
-    (426, "Upgrade Required", "Client should switch to different protocol"),
+    (
+        424,
+        "Failed Dependency",
+        "Request failed due to previous failure (WebDAV)",
+    ),
+    (
+        425,
+        "Too Early",
+        "Server unwilling to risk processing replay",
+    ),
+    (
+        426,
+        "Upgrade Required",
+        "Client should switch to different protocol",
+    ),
     (428, "Precondition Required", "Request must be conditional"),
     (429, "Too Many Requests", "Rate limit exceeded"),
     (431, "Request Header Fields Too Large", "Headers too large"),
-    (451, "Unavailable For Legal Reasons", "Blocked for legal reasons"),
+    (
+        451,
+        "Unavailable For Legal Reasons",
+        "Blocked for legal reasons",
+    ),
     // 5xx Server Errors
     (500, "Internal Server Error", "Generic server error"),
-    (501, "Not Implemented", "Server does not support functionality"),
+    (
+        501,
+        "Not Implemented",
+        "Server does not support functionality",
+    ),
     (502, "Bad Gateway", "Invalid response from upstream server"),
     (503, "Service Unavailable", "Server temporarily unavailable"),
     (504, "Gateway Timeout", "Upstream server timed out"),
-    (505, "HTTP Version Not Supported", "HTTP version not supported"),
-    (506, "Variant Also Negotiates", "Transparent content negotiation loop"),
-    (507, "Insufficient Storage", "Server cannot store representation (WebDAV)"),
+    (
+        505,
+        "HTTP Version Not Supported",
+        "HTTP version not supported",
+    ),
+    (
+        506,
+        "Variant Also Negotiates",
+        "Transparent content negotiation loop",
+    ),
+    (
+        507,
+        "Insufficient Storage",
+        "Server cannot store representation (WebDAV)",
+    ),
     (508, "Loop Detected", "Infinite loop detected (WebDAV)"),
     (510, "Not Extended", "Further extensions required"),
-    (511, "Network Authentication Required", "Network authentication needed"),
+    (
+        511,
+        "Network Authentication Required",
+        "Network authentication needed",
+    ),
 ];
 
 // Common HTTP headers
 // Headers sorted by popularity/frequency of use (most common first)
 const COMMON_HEADERS: &[(&str, &str, &str, u8)] = &[
     // Most common request headers (priority 0)
-    ("Content-Type", "MIME type of request body", "Content-Type: application/json", 0),
-    ("Authorization", "Authentication credentials", "Authorization: Bearer {{token}}", 0),
-    ("Accept", "Acceptable response content types", "Accept: application/json", 0),
+    (
+        "Content-Type",
+        "MIME type of request body",
+        "Content-Type: application/json",
+        0,
+    ),
+    (
+        "Authorization",
+        "Authentication credentials",
+        "Authorization: Bearer {{token}}",
+        0,
+    ),
+    (
+        "Accept",
+        "Acceptable response content types",
+        "Accept: application/json",
+        0,
+    ),
     // Common request headers (priority 1)
-    ("Content-Length", "Size of request body in bytes", "Content-Length: 1234", 1),
-    ("Cookie", "HTTP cookies", "Cookie: session={{session_id}}", 1),
-    ("User-Agent", "Client identifier string", "User-Agent: Mozilla/5.0", 1),
+    (
+        "Content-Length",
+        "Size of request body in bytes",
+        "Content-Length: 1234",
+        1,
+    ),
+    (
+        "Cookie",
+        "HTTP cookies",
+        "Cookie: session={{session_id}}",
+        1,
+    ),
+    (
+        "User-Agent",
+        "Client identifier string",
+        "User-Agent: Mozilla/5.0",
+        1,
+    ),
     ("Host", "Target host and port", "Host: api.example.com", 1),
     // Less common request headers (priority 2)
-    ("Accept-Encoding", "Acceptable content encodings", "Accept-Encoding: gzip, deflate, br", 2),
-    ("Accept-Language", "Acceptable languages", "Accept-Language: en-US,en;q=0.9", 2),
-    ("Cache-Control", "Caching directives", "Cache-Control: no-cache", 2),
-    ("Origin", "Request origin for CORS", "Origin: https://example.com", 2),
-    ("Referer", "Previous page URL", "Referer: https://example.com/page", 2),
+    (
+        "Accept-Encoding",
+        "Acceptable content encodings",
+        "Accept-Encoding: gzip, deflate, br",
+        2,
+    ),
+    (
+        "Accept-Language",
+        "Acceptable languages",
+        "Accept-Language: en-US,en;q=0.9",
+        2,
+    ),
+    (
+        "Cache-Control",
+        "Caching directives",
+        "Cache-Control: no-cache",
+        2,
+    ),
+    (
+        "Origin",
+        "Request origin for CORS",
+        "Origin: https://example.com",
+        2,
+    ),
+    (
+        "Referer",
+        "Previous page URL",
+        "Referer: https://example.com/page",
+        2,
+    ),
     // Conditional headers (priority 3)
-    ("If-Match", "Conditional request (ETag match)", "If-Match: \"abc123\"", 3),
-    ("If-Modified-Since", "Conditional request (modification date)", "If-Modified-Since: Sat, 01 Jan 2024 00:00:00 GMT", 3),
-    ("If-None-Match", "Conditional request (ETag no match)", "If-None-Match: \"abc123\"", 3),
-    ("Range", "Request specific byte range", "Range: bytes=0-1023", 3),
+    (
+        "If-Match",
+        "Conditional request (ETag match)",
+        "If-Match: \"abc123\"",
+        3,
+    ),
+    (
+        "If-Modified-Since",
+        "Conditional request (modification date)",
+        "If-Modified-Since: Sat, 01 Jan 2024 00:00:00 GMT",
+        3,
+    ),
+    (
+        "If-None-Match",
+        "Conditional request (ETag no match)",
+        "If-None-Match: \"abc123\"",
+        3,
+    ),
+    (
+        "Range",
+        "Request specific byte range",
+        "Range: bytes=0-1023",
+        3,
+    ),
     // Less common (priority 4)
-    ("Accept-Charset", "Acceptable character sets", "Accept-Charset: utf-8", 4),
-    ("X-Requested-With", "Indicates AJAX request", "X-Requested-With: XMLHttpRequest", 4),
+    (
+        "Accept-Charset",
+        "Acceptable character sets",
+        "Accept-Charset: utf-8",
+        4,
+    ),
+    (
+        "X-Requested-With",
+        "Indicates AJAX request",
+        "X-Requested-With: XMLHttpRequest",
+        4,
+    ),
     // Response headers for assertions (priority 5)
-    ("Content-Disposition", "Attachment or inline display", "Content-Disposition: attachment", 5),
+    (
+        "Content-Disposition",
+        "Attachment or inline display",
+        "Content-Disposition: attachment",
+        5,
+    ),
     ("ETag", "Resource version identifier", "ETag: \"abc123\"", 5),
     ("Location", "Redirect target URL", "Location: /new-path", 5),
-    ("Set-Cookie", "Set a cookie", "Set-Cookie: session=abc; HttpOnly", 5),
-    ("WWW-Authenticate", "Authentication method", "WWW-Authenticate: Bearer", 5),
-    ("X-RateLimit-Limit", "Rate limit ceiling", "X-RateLimit-Limit: 100", 5),
-    ("X-RateLimit-Remaining", "Remaining requests", "X-RateLimit-Remaining: 99", 5),
+    (
+        "Set-Cookie",
+        "Set a cookie",
+        "Set-Cookie: session=abc; HttpOnly",
+        5,
+    ),
+    (
+        "WWW-Authenticate",
+        "Authentication method",
+        "WWW-Authenticate: Bearer",
+        5,
+    ),
+    (
+        "X-RateLimit-Limit",
+        "Rate limit ceiling",
+        "X-RateLimit-Limit: 100",
+        5,
+    ),
+    (
+        "X-RateLimit-Remaining",
+        "Remaining requests",
+        "X-RateLimit-Remaining: 99",
+        5,
+    ),
 ];
 
 // Content-Type values
@@ -447,9 +906,15 @@ const ACCEPT_LANGUAGES: &[(&str, &str)] = &[
 const CONTENT_DISPOSITIONS: &[(&str, &str)] = &[
     ("inline", "Display in browser"),
     ("attachment", "Download as file"),
-    ("attachment; filename=\"file.txt\"", "Download with filename"),
+    (
+        "attachment; filename=\"file.txt\"",
+        "Download with filename",
+    ),
     ("form-data; name=\"field\"", "Form field data"),
-    ("form-data; name=\"file\"; filename=\"upload.txt\"", "Form file upload"),
+    (
+        "form-data; name=\"file\"; filename=\"upload.txt\"",
+        "Form file upload",
+    ),
 ];
 
 // Snippets for common patterns
@@ -536,7 +1001,9 @@ struct HurlConfigVariables {
 struct ProfileConfig {
     #[serde(default)]
     variables: HashMap<String, serde_json::Value>,
+    /// Read by the runner; parsed here so profiles with it still load.
     #[serde(default)]
+    #[allow(dead_code)]
     insecure: bool,
 }
 
@@ -546,15 +1013,15 @@ struct ProfileConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum VariableSource {
-    System,            // From system environment (lowest priority)
-    EnvFile,           // From .env, .env.local, etc.
-    EnvCache,          // From .env.cache (captured variables)
-    HurlConfigFile,    // From file listed in hurl.config [variables] files
+    System,                    // From system environment (lowest priority)
+    EnvFile,                   // From .env, .env.local, etc.
+    EnvCache,                  // From .env.cache (captured variables)
+    HurlConfigFile,            // From file listed in hurl.config [variables] files
     HurlConfigProfile(String), // From a profile in hurl.config
-    HurlConfig,        // From hurl.config [variables] inline
-    HurlConfigSecret,  // From hurl.config [variables] secrets
-    HurlOption,        // From [Options] variable: in a .hurl file
-    HurlCapture,       // From [Captures] in a .hurl file (highest priority)
+    HurlConfig,                // From hurl.config [variables] inline
+    HurlConfigSecret,          // From hurl.config [variables] secrets
+    HurlOption,                // From [Options] variable: in a .hurl file
+    HurlCapture,               // From [Captures] in a .hurl file (highest priority)
 }
 
 impl VariableSource {
@@ -688,8 +1155,8 @@ struct CaptureCacheResult {
 
 /// Compute content hash for cache validation (must match hurl-runner)
 fn compute_content_hash(content: &str) -> String {
-    use std::hash::{Hash, Hasher};
     use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     content.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
@@ -697,9 +1164,10 @@ fn compute_content_hash(content: &str) -> String {
 
 /// Load cache file for a hurl URI, validate content hashes, return only valid entries.
 fn load_valid_cache(uri: &Url, workspace_root: &Path) -> Option<HurlFileCache> {
-    let file_name = uri.to_file_path().ok().and_then(|p| {
-        p.file_name().map(|n| n.to_string_lossy().to_string())
-    })?;
+    let file_name = uri
+        .to_file_path()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))?;
 
     // Format 2 mirrors the source path under .hurl/cache/; format 1 used the file name only.
     let mirrored = uri.to_file_path().ok().and_then(|p| {
@@ -708,7 +1176,9 @@ fn load_valid_cache(uri: &Url, workspace_root: &Path) -> Option<HurlFileCache> {
         name.push(".json");
         Some(workspace_root.join(".hurl/cache").join(name))
     });
-    let legacy = workspace_root.join(".hurl/cache").join(format!("{}.json", file_name));
+    let legacy = workspace_root
+        .join(".hurl/cache")
+        .join(format!("{}.json", file_name));
     let cache_content = mirrored
         .and_then(|p| fs::read_to_string(p).ok())
         .or_else(|| fs::read_to_string(&legacy).ok())?;
@@ -742,7 +1212,11 @@ fn load_valid_cache(uri: &Url, workspace_root: &Path) -> Option<HurlFileCache> {
 }
 
 /// Format hover text for an `[Asserts]` section header.
-fn format_assert_section_hover(entry: &EntryCacheResult, file_lines: &[&str], timestamp: &str) -> Option<String> {
+fn format_assert_section_hover(
+    entry: &EntryCacheResult,
+    file_lines: &[&str],
+    timestamp: &str,
+) -> Option<String> {
     let passed = entry.asserts.iter().filter(|a| a.success).count();
     let failed = entry.asserts.iter().filter(|a| !a.success).count();
     let total = entry.asserts.len();
@@ -756,18 +1230,28 @@ fn format_assert_section_hover(entry: &EntryCacheResult, file_lines: &[&str], ti
     if failed == 0 {
         text.push_str(&format!("**Asserts: {} passed** ✓\n\n", total));
     } else {
-        text.push_str(&format!("**Asserts: {} passed, {} failed** ✗\n\n", passed, failed));
+        text.push_str(&format!(
+            "**Asserts: {} passed, {} failed** ✗\n\n",
+            passed, failed
+        ));
     }
 
-    let status_str = entry.status.map(|s| format!("HTTP {}", s)).unwrap_or_default();
-    text.push_str(&format!("`{}` — {} — {}ms\n\n", entry.request, status_str, entry.time_ms));
+    let status_str = entry
+        .status
+        .map(|s| format!("HTTP {}", s))
+        .unwrap_or_default();
+    text.push_str(&format!(
+        "`{}` — {} — {}ms\n\n",
+        entry.request, status_str, entry.time_ms
+    ));
 
     text.push_str("---\n\n");
 
     for assert in &entry.asserts {
         let icon = if assert.success { "✓" } else { "✗" };
         let line_content = if assert.line > 0 {
-            file_lines.get((assert.line - 1) as usize)
+            file_lines
+                .get((assert.line - 1) as usize)
                 .map(|l| l.trim())
                 .unwrap_or("?")
         } else {
@@ -788,7 +1272,9 @@ fn format_assert_section_hover(entry: &EntryCacheResult, file_lines: &[&str], ti
 
 /// Format hover text for an individual assert line.
 fn format_assert_line_hover(entry: &EntryCacheResult, line_1based: u32) -> Option<String> {
-    let matching: Vec<&AssertCacheResult> = entry.asserts.iter()
+    let matching: Vec<&AssertCacheResult> = entry
+        .asserts
+        .iter()
         .filter(|a| a.line == line_1based)
         .collect();
 
@@ -796,7 +1282,10 @@ fn format_assert_line_hover(entry: &EntryCacheResult, line_1based: u32) -> Optio
         return None;
     }
 
-    let status_str = entry.status.map(|s| format!("HTTP {}", s)).unwrap_or_default();
+    let status_str = entry
+        .status
+        .map(|s| format!("HTTP {}", s))
+        .unwrap_or_default();
     let request_summary = format!("`{}` — {} — {}ms", entry.request, status_str, entry.time_ms);
 
     let mut text = String::new();
@@ -822,14 +1311,18 @@ fn format_assert_line_hover(entry: &EntryCacheResult, line_1based: u32) -> Optio
 
 impl VariableInfo {
     fn new() -> Self {
-        Self { sources: Vec::new() }
+        Self {
+            sources: Vec::new(),
+        }
     }
 
     /// Adds a source and maintains priority order (highest first)
     /// Deduplicates by file path - if same file already exists, update it
     fn add_source(&mut self, loc: VariableLocation) {
         // Check for existing source from the same file and source type
-        if let Some(existing) = self.sources.iter_mut()
+        if let Some(existing) = self
+            .sources
+            .iter_mut()
             .find(|s| s.uri == loc.uri && s.source == loc.source)
         {
             // Update existing source with new value
@@ -840,7 +1333,9 @@ impl VariableInfo {
 
         // Insert maintaining descending priority order
         let priority = loc.source.priority();
-        let pos = self.sources.iter()
+        let pos = self
+            .sources
+            .iter()
             .position(|s| s.source.priority() < priority)
             .unwrap_or(self.sources.len());
         self.sources.insert(pos, loc);
@@ -905,14 +1400,23 @@ impl std::fmt::Debug for LoadedSchema {
 
 impl LoadedSchema {
     /// Generate a JSON snippet from the schema with VSCode snippet placeholders
-    fn generate_snippet(&self, type_defaults: Option<&serde_json::Map<String, serde_json::Value>>) -> String {
+    fn generate_snippet(
+        &self,
+        type_defaults: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> String {
         let mut placeholder_idx = 1;
-        let json = self.schema_to_snippet(&self.schema_json, &mut placeholder_idx, 0, type_defaults);
-        json
+
+        self.schema_to_snippet(&self.schema_json, &mut placeholder_idx, 0, type_defaults)
     }
 
     /// Convert schema to JSON snippet with placeholders
-    fn schema_to_snippet(&self, schema: &serde_json::Value, idx: &mut u32, indent: usize, type_defaults: Option<&serde_json::Map<String, serde_json::Value>>) -> String {
+    fn schema_to_snippet(
+        &self,
+        schema: &serde_json::Value,
+        idx: &mut u32,
+        indent: usize,
+        type_defaults: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> String {
         let indent_str = "  ".repeat(indent);
         let inner_indent = "  ".repeat(indent + 1);
 
@@ -941,13 +1445,11 @@ impl LoadedSchema {
 
         match schema_type {
             Some("object") => {
-                let properties = schema.get("properties")
-                    .and_then(|v| v.as_object());
-                let required = schema.get("required")
+                let properties = schema.get("properties").and_then(|v| v.as_object());
+                let required = schema
+                    .get("required")
                     .and_then(|v| v.as_array())
-                    .map(|arr| arr.iter()
-                        .filter_map(|v| v.as_str())
-                        .collect::<Vec<_>>())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
                     .unwrap_or_default();
 
                 if let Some(props) = properties {
@@ -966,18 +1468,27 @@ impl LoadedSchema {
                     let mut parts = Vec::new();
                     for name in prop_names {
                         if let Some(prop_schema) = props.get(name) {
-                            let value = self.schema_to_snippet(prop_schema, idx, indent + 1, type_defaults);
+                            let value =
+                                self.schema_to_snippet(prop_schema, idx, indent + 1, type_defaults);
                             parts.push(format!("{}\"{}\": {}", inner_indent, name, value));
                         }
                     }
 
                     if parts.is_empty() {
-                        format!("{{${}}}", { let i = *idx; *idx += 1; i })
+                        format!("{{${}}}", {
+                            let i = *idx;
+                            *idx += 1;
+                            i
+                        })
                     } else {
                         format!("{{\n{}\n{}}}", parts.join(",\n"), indent_str)
                     }
                 } else {
-                    format!("{{${}}}", { let i = *idx; *idx += 1; i })
+                    format!("{{${}}}", {
+                        let i = *idx;
+                        *idx += 1;
+                        i
+                    })
                 }
             }
 
@@ -987,7 +1498,11 @@ impl LoadedSchema {
                     let item = self.schema_to_snippet(item_schema, idx, indent + 1, type_defaults);
                     format!("[\n{}{}\n{}]", inner_indent, item, indent_str)
                 } else {
-                    format!("[${}]", { let i = *idx; *idx += 1; i })
+                    format!("[${}]", {
+                        let i = *idx;
+                        *idx += 1;
+                        i
+                    })
                 }
             }
 
@@ -1055,24 +1570,47 @@ impl LoadedSchema {
             serde_json::Value::Null => "null".to_string(),
             serde_json::Value::Array(arr) => {
                 if arr.is_empty() {
-                    format!("[${}]", { let i = *idx; *idx += 1; i })
+                    format!("[${}]", {
+                        let i = *idx;
+                        *idx += 1;
+                        i
+                    })
                 } else {
                     let inner_indent = "  ".repeat(indent + 1);
                     let indent_str = "  ".repeat(indent);
-                    let items: Vec<String> = arr.iter()
-                        .map(|v| format!("{}{}", inner_indent, self.value_to_snippet(v, idx, indent + 1)))
+                    let items: Vec<String> = arr
+                        .iter()
+                        .map(|v| {
+                            format!(
+                                "{}{}",
+                                inner_indent,
+                                self.value_to_snippet(v, idx, indent + 1)
+                            )
+                        })
                         .collect();
                     format!("[\n{}\n{}]", items.join(",\n"), indent_str)
                 }
             }
             serde_json::Value::Object(obj) => {
                 if obj.is_empty() {
-                    format!("{{${}}}", { let i = *idx; *idx += 1; i })
+                    format!("{{${}}}", {
+                        let i = *idx;
+                        *idx += 1;
+                        i
+                    })
                 } else {
                     let inner_indent = "  ".repeat(indent + 1);
                     let indent_str = "  ".repeat(indent);
-                    let items: Vec<String> = obj.iter()
-                        .map(|(k, v)| format!("{}\"{}\": {}", inner_indent, k, self.value_to_snippet(v, idx, indent + 1)))
+                    let items: Vec<String> = obj
+                        .iter()
+                        .map(|(k, v)| {
+                            format!(
+                                "{}\"{}\": {}",
+                                inner_indent,
+                                k,
+                                self.value_to_snippet(v, idx, indent + 1)
+                            )
+                        })
                         .collect();
                     format!("{{\n{}\n{}}}", items.join(",\n"), indent_str)
                 }
@@ -1081,13 +1619,20 @@ impl LoadedSchema {
     }
 
     /// Generate plain JSON (no snippets) for preview
-    fn generate_example_json(&self, type_defaults: Option<&serde_json::Map<String, serde_json::Value>>) -> String {
+    fn generate_example_json(
+        &self,
+        type_defaults: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> String {
         let json = self.schema_to_example(&self.schema_json, type_defaults);
         serde_json::to_string_pretty(&json).unwrap_or_else(|_| "{}".to_string())
     }
 
     /// Convert schema to example JSON value
-    fn schema_to_example(&self, schema: &serde_json::Value, type_defaults: Option<&serde_json::Map<String, serde_json::Value>>) -> serde_json::Value {
+    fn schema_to_example(
+        &self,
+        schema: &serde_json::Value,
+        type_defaults: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> serde_json::Value {
         // Check for default/example first
         if let Some(default) = schema.get("default") {
             return default.clone();
@@ -1110,7 +1655,10 @@ impl LoadedSchema {
                 let mut obj = serde_json::Map::new();
                 if let Some(props) = schema.get("properties").and_then(|v| v.as_object()) {
                     for (name, prop_schema) in props {
-                        obj.insert(name.clone(), self.schema_to_example(prop_schema, type_defaults));
+                        obj.insert(
+                            name.clone(),
+                            self.schema_to_example(prop_schema, type_defaults),
+                        );
                     }
                 }
                 serde_json::Value::Object(obj)
@@ -1176,11 +1724,9 @@ struct SchemaCache {
 #[inline]
 fn is_http_method_line(trimmed: &str) -> bool {
     match trimmed.as_bytes().first() {
-        Some(b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T') => {
-            HTTP_METHODS.iter().any(|m| {
-                trimmed.starts_with(m) && trimmed.get(m.len()..m.len() + 1).map_or(false, |c| c == " ")
-            })
-        }
+        Some(b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T') => HTTP_METHODS
+            .iter()
+            .any(|m| trimmed.starts_with(m) && (trimmed.get(m.len()..m.len() + 1) == Some(" "))),
         _ => false,
     }
 }
@@ -1189,7 +1735,9 @@ fn is_http_method_line(trimmed: &str) -> bool {
 fn url_matches_pattern(url: &str, pattern: &str) -> bool {
     // Extract path from URL for matching
     let path = url.split('?').next().unwrap_or(url);
-    let path = path.trim_start_matches("http://").trim_start_matches("https://");
+    let path = path
+        .trim_start_matches("http://")
+        .trim_start_matches("https://");
     let path = path.split('/').skip(1).collect::<Vec<_>>().join("/");
 
     // Simple pattern matching: ** matches anything, * matches single segment
@@ -1274,7 +1822,10 @@ fn has_body_started(lines: &[&str], from_line: usize) -> (bool, Option<&'static 
         if trimmed.starts_with('`') {
             return (true, Some("raw"));
         }
-        if trimmed.starts_with("file,") || trimmed.starts_with("base64,") || trimmed.starts_with("hex,") {
+        if trimmed.starts_with("file,")
+            || trimmed.starts_with("base64,")
+            || trimmed.starts_with("hex,")
+        {
             return (true, Some("file"));
         }
 
@@ -1287,24 +1838,6 @@ fn has_body_started(lines: &[&str], from_line: usize) -> (bool, Option<&'static 
     }
 
     (false, None)
-}
-
-/// Check if current line could be a header (key: value pattern, not in body)
-fn is_header_line(line: &str) -> bool {
-    let trimmed = line.trim();
-    // Must have colon, not be a section, not start with body chars
-    if let Some(colon_pos) = trimmed.find(':') {
-        let before = &trimmed[..colon_pos];
-        // Header key: no spaces, no special chars, not a section
-        !before.is_empty()
-            && !before.contains(' ')
-            && !before.starts_with('[')
-            && !before.starts_with('{')
-            && !before.starts_with('<')
-            && !before.starts_with('`')
-    } else {
-        false
-    }
 }
 
 fn get_document_context(lines: &[&str], from_line: usize) -> DocumentContext {
@@ -1357,16 +1890,16 @@ fn get_document_context(lines: &[&str], from_line: usize) -> DocumentContext {
             if crossed_empty_line && in_section.is_none() {
                 return DocumentContext::BetweenEntries;
             }
-            if in_section.is_some() {
-                return DocumentContext::InSection(in_section.unwrap());
+            if let Some(section) = in_section {
+                return DocumentContext::InSection(section);
             }
             return DocumentContext::AfterResponseLine;
         }
 
         // Check for HTTP method (request line)
         if HTTP_METHODS.iter().any(|m| line.starts_with(m)) {
-            if in_section.is_some() {
-                return DocumentContext::InSection(in_section.unwrap());
+            if let Some(section) = in_section {
+                return DocumentContext::InSection(section);
             }
             return DocumentContext::AfterRequestLine;
         }
@@ -1381,8 +1914,23 @@ fn get_document_context(lines: &[&str], from_line: usize) -> DocumentContext {
 
 fn is_after_query(text: &str) -> bool {
     let query_keywords = [
-        "status", "version", "url", "header", "cookie", "body", "bytes", "xpath", "jsonpath",
-        "regex", "variable", "duration", "sha256", "md5", "certificate", "ip", "redirects",
+        "status",
+        "version",
+        "url",
+        "header",
+        "cookie",
+        "body",
+        "bytes",
+        "xpath",
+        "jsonpath",
+        "regex",
+        "variable",
+        "duration",
+        "sha256",
+        "md5",
+        "certificate",
+        "ip",
+        "redirects",
     ];
     for keyword in query_keywords {
         if text.starts_with(keyword) && text.len() > keyword.len() {
@@ -1456,10 +2004,8 @@ fn is_in_json_body(lines: &[&str], current_line: usize) -> bool {
                 if stack.last() == Some(&'{') {
                     stack.pop();
                 }
-            } else if chars[j] == ']' {
-                if stack.last() == Some(&'[') {
-                    stack.pop();
-                }
+            } else if chars[j] == ']' && stack.last() == Some(&'[') {
+                stack.pop();
             }
             j += 1;
         }
@@ -1472,9 +2018,7 @@ fn is_in_json_body(lines: &[&str], current_line: usize) -> bool {
 /// Find JSON property keys already defined in the current body
 /// Scans backward from cursor to the opening `{` to find `"key":` patterns
 fn find_defined_json_keys(lines: &[&str], current_line: usize) -> Vec<String> {
-    static KEY_RE: Lazy<Regex> = Lazy::new(|| {
-        Regex::new(r#"^\s*"([^"]+)"\s*:"#).unwrap()
-    });
+    static KEY_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"^\s*"([^"]+)"\s*:"#).unwrap());
 
     let mut keys = Vec::new();
     let mut brace_depth: i32 = 0;
@@ -1529,9 +2073,7 @@ fn lookup_type_default<'a>(
 }
 
 /// Regex for matching JSON property keys: `"key":`
-static JSON_PROP_KEY_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#""([^"]+)"\s*:"#).unwrap()
-});
+static JSON_PROP_KEY_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#""([^"]+)"\s*:"#).unwrap());
 
 /// Extract the JSON property key name when the cursor is on a `"key":` pattern.
 /// Returns `(key_name, start_col, end_col)` of the quoted key span, or `None`.
@@ -1543,7 +2085,7 @@ fn get_json_property_key_at_position(line: &str, col: usize) -> Option<(String, 
         if start >= line.len() {
             return None;
         }
-        let caps = JSON_PROP_KEY_RE.captures(&line[start..])? ;
+        let caps = JSON_PROP_KEY_RE.captures(&line[start..])?;
         let key_match = caps.get(0)?;
         let key_name_match = caps.get(1)?;
         // The key span in the original line: from opening quote to closing quote (inclusive)
@@ -1571,7 +2113,10 @@ fn build_schema_property_docs(
     let mut parts = Vec::new();
 
     // Header: **"email"** — `string` (`email`)
-    let prop_type = prop_schema.get("type").and_then(|v| v.as_str()).unwrap_or("any");
+    let prop_type = prop_schema
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("any");
     let format = prop_schema.get("format").and_then(|v| v.as_str());
     let header = if let Some(fmt) = format {
         format!("**\"{}\"** — `{}` (`{}`)", prop_name, prop_type, fmt)
@@ -1591,7 +2136,10 @@ fn build_schema_property_docs(
 
     // Required status
     parts.push(String::new());
-    parts.push(format!("**Required:** {}", if is_required { "yes" } else { "no" }));
+    parts.push(format!(
+        "**Required:** {}",
+        if is_required { "yes" } else { "no" }
+    ));
 
     // Constraints
     let mut constraints = Vec::new();
@@ -1628,7 +2176,8 @@ fn build_schema_property_docs(
 
     // Enum values
     if let Some(enum_vals) = prop_schema.get("enum").and_then(|v| v.as_array()) {
-        let vals: Vec<String> = enum_vals.iter()
+        let vals: Vec<String> = enum_vals
+            .iter()
             .filter_map(|v| match v {
                 serde_json::Value::String(s) => Some(format!("`\"{}\"`", s)),
                 serde_json::Value::Number(n) => Some(format!("`{}`", n)),
@@ -1681,7 +2230,10 @@ fn build_schema_property_docs(
 /// Build a concise one-liner for completion `detail` field.
 /// Examples: `string (email) — users`, `integer [1..12] — payment`, `string enum(3) — payment`
 fn build_schema_detail_summary(prop_schema: &serde_json::Value, schema_name: &str) -> String {
-    let prop_type = prop_schema.get("type").and_then(|v| v.as_str()).unwrap_or("any");
+    let prop_type = prop_schema
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("any");
     let format = prop_schema.get("format").and_then(|v| v.as_str());
     let enum_vals = prop_schema.get("enum").and_then(|v| v.as_array());
     let minimum = prop_schema.get("minimum").and_then(|v| v.as_f64());
@@ -1690,8 +2242,16 @@ fn build_schema_detail_summary(prop_schema: &serde_json::Value, schema_name: &st
     let type_part = if let Some(enum_arr) = enum_vals {
         format!("{} enum({})", prop_type, enum_arr.len())
     } else if let (Some(min), Some(max)) = (minimum, maximum) {
-        let min_str = if min == (min as i64) as f64 { format!("{}", min as i64) } else { format!("{}", min) };
-        let max_str = if max == (max as i64) as f64 { format!("{}", max as i64) } else { format!("{}", max) };
+        let min_str = if min == (min as i64) as f64 {
+            format!("{}", min as i64)
+        } else {
+            format!("{}", min)
+        };
+        let max_str = if max == (max as i64) as f64 {
+            format!("{}", max as i64)
+        } else {
+            format!("{}", max)
+        };
         format!("{} [{}..{}]", prop_type, min_str, max_str)
     } else if let Some(fmt) = format {
         format!("{} ({})", prop_type, fmt)
@@ -1807,7 +2367,10 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
     // Hurl grammar: METHOD URL \n [headers] \n [body] \n HTTP status
     if trimmed.starts_with('{') && !trimmed.starts_with("{{") {
         // Just typed `{` at line start - offer schema snippets
-        if trimmed == "{" && matches!(doc_context, DocumentContext::AfterRequestLine) && !body_started {
+        if trimmed == "{"
+            && matches!(doc_context, DocumentContext::AfterRequestLine)
+            && !body_started
+        {
             return CompletionContext::JsonBodyStart;
         }
         // Check if this is inside an existing JSON body or starting a new one
@@ -1826,7 +2389,10 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
 
     if trimmed.starts_with('<') {
         // Just typed `<` at line start - offer XML body
-        if trimmed == "<" && matches!(doc_context, DocumentContext::AfterRequestLine) && !body_started {
+        if trimmed == "<"
+            && matches!(doc_context, DocumentContext::AfterRequestLine)
+            && !body_started
+        {
             return CompletionContext::XmlBodyStart;
         }
         // Starting XML body - only valid if after request and no body yet
@@ -1865,7 +2431,8 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
                     CompletionContext::AfterRequest
                 }
             }
-            DocumentContext::AfterResponseLine => CompletionContext::LineStart, // New request
+            // Response sections ([Asserts], [Captures]...) or a new request.
+            DocumentContext::AfterResponseLine => CompletionContext::AfterResponse,
             DocumentContext::InSection(ref s) => match s.as_str() {
                 "[Asserts]" => CompletionContext::InAsserts,
                 "[Captures]" => CompletionContext::InCaptures,
@@ -1916,7 +2483,9 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
             {
                 return match header_lower.as_str() {
                     "content-type" | "accept" => CompletionContext::ContentTypeValue,
-                    "accept-encoding" | "content-encoding" => CompletionContext::AcceptEncodingValue,
+                    "accept-encoding" | "content-encoding" => {
+                        CompletionContext::AcceptEncodingValue
+                    }
                     "cache-control" => CompletionContext::CacheControlValue,
                     "authorization" => CompletionContext::AuthorizationValue,
                     "connection" => CompletionContext::ConnectionValue,
@@ -2015,7 +2584,8 @@ fn parse_typed_jsonpath(path: &str) -> Option<(Vec<PathStep>, String)> {
             }
             steps.push(PathStep::Key(after[..end].to_string()));
             rest = &after[end..];
-        } else if let Some(after) = rest.strip_prefix('[') {
+        } else {
+            let after = rest.strip_prefix('[')?;
             let close = after.find(']')?;
             let inner = after[..close].trim();
             let step = if inner == "*" {
@@ -2023,19 +2593,22 @@ fn parse_typed_jsonpath(path: &str) -> Option<(Vec<PathStep>, String)> {
             } else if let Ok(i) = inner.parse::<usize>() {
                 PathStep::Index(i)
             } else {
-                let quoted = inner.strip_prefix('\'').and_then(|k| k.strip_suffix('\''))?;
+                let quoted = inner
+                    .strip_prefix('\'')
+                    .and_then(|k| k.strip_suffix('\''))?;
                 PathStep::Key(quoted.to_string())
             };
             steps.push(step);
             rest = &after[close + 1..];
-        } else {
-            return None;
         }
     }
 }
 
 /// Follows `steps` into `value`; a wildcard or index on an array takes that (or the first) element.
-fn walk_json<'a>(value: &'a serde_json::Value, steps: &[PathStep]) -> Option<&'a serde_json::Value> {
+fn walk_json<'a>(
+    value: &'a serde_json::Value,
+    steps: &[PathStep],
+) -> Option<&'a serde_json::Value> {
     steps.iter().try_fold(value, |v, step| match (step, v) {
         (PathStep::Key(k), serde_json::Value::Object(m)) => m.get(k),
         (PathStep::Index(i), serde_json::Value::Array(a)) => a.get(*i),
@@ -2065,13 +2638,20 @@ fn jsonpath_completions(body: &serde_json::Value, typed: &str) -> Vec<Completion
         Some(serde_json::Value::Object(map)) => map
             .iter()
             .map(|(k, v)| {
-                let simple = !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                let simple =
+                    !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
                 CompletionItem {
                     label: k.clone(),
                     kind: Some(CompletionItemKind::FIELD),
                     detail: Some(json_preview(v)),
-                    documentation: Some(Documentation::String("From the last response of this request".to_string())),
-                    insert_text: Some(if simple { k.clone() } else { format!("['{}']", k.replace('\'', "\\'")) }),
+                    documentation: Some(Documentation::String(
+                        "From the last response of this request".to_string(),
+                    )),
+                    insert_text: Some(if simple {
+                        k.clone()
+                    } else {
+                        format!("['{}']", k.replace('\'', "\\'"))
+                    }),
                     ..Default::default()
                 }
             })
@@ -2139,7 +2719,9 @@ impl HurlLanguageServer {
     /// Clears the cached schemas so they are re-read from disk on next use.
     async fn reload_schemas(&self, changed_path: &str) {
         // Find which workspace root owns this path and clear its cache
-        let matching_root: Option<String> = self.schemas.iter()
+        let matching_root: Option<String> = self
+            .schemas
+            .iter()
             .find(|entry| changed_path.starts_with(entry.key().as_str()))
             .map(|entry| entry.key().clone());
 
@@ -2215,11 +2797,14 @@ impl HurlLanguageServer {
 
     /// Load schemas from a directory, extracting URL pattern from schema metadata
     fn load_schemas_from_dir(&self, dir: &Path, schemas: &mut Vec<(SchemaMapping, LoadedSchema)>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
 
         for entry in entries.flatten() {
             let path = entry.path();
-            let filename = path.file_name()
+            let filename = path
+                .file_name()
                 .map(|f| f.to_string_lossy().to_string())
                 .unwrap_or_default();
             if filename.ends_with(".schema.json") {
@@ -2242,12 +2827,14 @@ impl HurlLanguageServer {
         let schema_value: serde_json::Value = serde_json::from_str(&content).ok()?;
 
         // Extract metadata from schema
-        let url_pattern = schema_value.get("x-url")
+        let url_pattern = schema_value
+            .get("x-url")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .unwrap_or_else(|| {
                 // Fallback: use filename as pattern (strip .schema.json suffix)
-                let pattern = path.file_name()
+                let pattern = path
+                    .file_name()
                     .map(|s| {
                         let name = s.to_string_lossy().to_string();
                         name.trim_end_matches(".schema.json")
@@ -2258,12 +2845,14 @@ impl HurlLanguageServer {
                 format!("**/{}", pattern)
             });
 
-        let content_type = schema_value.get("x-content-type")
+        let content_type = schema_value
+            .get("x-content-type")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .or_else(|| Some("application/json".to_string()));
 
-        let http_method = schema_value.get("x-http-method")
+        let http_method = schema_value
+            .get("x-http-method")
             .and_then(|v| v.as_str())
             .map(|s| s.to_uppercase());
 
@@ -2273,16 +2862,20 @@ impl HurlLanguageServer {
             url_pattern,
             content_type,
             http_method,
-            schema: path.file_name()
+            schema: path
+                .file_name()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default(),
         };
 
-        Some((mapping, LoadedSchema {
-            validator,
-            schema_json: schema_value,
-            path: path.to_path_buf(),
-        }))
+        Some((
+            mapping,
+            LoadedSchema {
+                validator,
+                schema_json: schema_value,
+                path: path.to_path_buf(),
+            },
+        ))
     }
 
     /// Load and compile a single schema file (without metadata extraction)
@@ -2317,7 +2910,7 @@ impl HurlLanguageServer {
 
             // Check HTTP method filter
             match (&mapping.http_method, http_method) {
-                (None, _) => {} // No method filter on schema — matches all methods
+                (None, _) => {}              // No method filter on schema — matches all methods
                 (Some(_), None) => continue, // Schema requires specific method but request has none
                 (Some(expected), Some(actual)) => {
                     if !expected.eq_ignore_ascii_case(actual) {
@@ -2339,10 +2932,6 @@ impl HurlLanguageServer {
         url_matches_pattern(url, pattern)
     }
 
-    fn match_pattern_parts(&self, pattern: &[&str], path: &[&str]) -> bool {
-        match_pattern_parts(pattern, path)
-    }
-
     /// Validate JSON and XML bodies for syntax and against schemas
     fn validate_bodies(
         &self,
@@ -2353,7 +2942,9 @@ impl HurlLanguageServer {
 
         // Load schemas for this workspace
         let root_key = workspace_root.to_string_lossy().to_string();
-        let schemas = self.schemas.entry(root_key.clone())
+        let schemas = self
+            .schemas
+            .entry(root_key.clone())
             .or_insert_with(|| self.load_schemas(workspace_root));
 
         for entry in &hurl_file.entries {
@@ -2364,8 +2955,15 @@ impl HurlLanguageServer {
             let method = request.method.to_string();
 
             // Get Content-Type from headers
-            let content_type = request.headers.iter()
-                .find(|h| h.key.to_source().to_string().eq_ignore_ascii_case("content-type"))
+            let content_type = request
+                .headers
+                .iter()
+                .find(|h| {
+                    h.key
+                        .to_source()
+                        .to_string()
+                        .eq_ignore_ascii_case("content-type")
+                })
                 .map(|h| h.value.to_source().to_string());
 
             // Validate request body
@@ -2395,10 +2993,13 @@ impl HurlLanguageServer {
                                     content_type.as_deref(),
                                     Some(&method),
                                 ) {
-                                    let errors: Vec<_> = schema.validator.iter_errors(&json_val).collect();
+                                    let errors: Vec<_> =
+                                        schema.validator.iter_errors(&json_val).collect();
 
                                     for (i, error) in errors.iter().enumerate() {
-                                        if i >= 5 { break; }
+                                        if i >= 5 {
+                                            break;
+                                        }
 
                                         diagnostics.push(Diagnostic {
                                             range: Range {
@@ -2416,8 +3017,7 @@ impl HurlLanguageServer {
                                             code: Some(NumberOrString::String("S001".to_string())),
                                             message: format!(
                                                 "Schema validation: {} (path: {})",
-                                                error,
-                                                error.instance_path
+                                                error, error.instance_path
                                             ),
                                             ..Default::default()
                                         });
@@ -2499,16 +3099,20 @@ impl HurlLanguageServer {
         let mut vars: HashMap<String, VariableInfo> = HashMap::new();
 
         // Helper to add a variable location
-        let add_var = |vars: &mut HashMap<String, VariableInfo>, name: String, loc: VariableLocation| {
-            vars.entry(name).or_insert_with(VariableInfo::new).add_source(loc);
-        };
+        let add_var =
+            |vars: &mut HashMap<String, VariableInfo>, name: String, loc: VariableLocation| {
+                vars.entry(name)
+                    .or_insert_with(VariableInfo::new)
+                    .add_source(loc);
+            };
 
         // 0. Load from system environment - only HURL_ prefixed variables
         // Strip the HURL_ prefix so HURL_HOST becomes HOST
         for (key, value) in std::env::vars() {
             if let Some((var_name, value)) = system_variable(&key, value) {
                 let loc = VariableLocation {
-                    uri: Url::parse("env://system").unwrap_or_else(|_| Url::parse("file:///").unwrap()),
+                    uri: Url::parse("env://system")
+                        .unwrap_or_else(|_| Url::parse("file:///").unwrap()),
                     line: 0,
                     column: 0,
                     value,
@@ -2528,7 +3132,9 @@ impl HurlLanguageServer {
                 for entry in walker.filter_map(|e| e.ok()) {
                     if let Ok(content) = fs::read_to_string(entry.path()) {
                         if let Ok(uri) = Url::from_file_path(entry.path()) {
-                            let file_name = entry.path().file_name()
+                            let file_name = entry
+                                .path()
+                                .file_name()
                                 .map(|n| n.to_string_lossy().to_string())
                                 .unwrap_or_else(|| ".env".to_string());
                             // Detect .env.cache for special source type
@@ -2537,7 +3143,9 @@ impl HurlLanguageServer {
                             } else {
                                 VariableSource::EnvFile
                             };
-                            self.parse_env_content_into(&content, &uri, &file_name, source, &mut vars);
+                            self.parse_env_content_into(
+                                &content, &uri, &file_name, source, &mut vars,
+                            );
                         }
                     }
                 }
@@ -2549,7 +3157,13 @@ impl HurlLanguageServer {
         if cache_path.exists() {
             if let Ok(content) = fs::read_to_string(&cache_path) {
                 if let Ok(uri) = Url::from_file_path(&cache_path) {
-                    self.parse_env_content_into(&content, &uri, ".env.cache", VariableSource::EnvCache, &mut vars);
+                    self.parse_env_content_into(
+                        &content,
+                        &uri,
+                        ".env.cache",
+                        VariableSource::EnvCache,
+                        &mut vars,
+                    );
                 }
             }
         }
@@ -2565,7 +3179,9 @@ impl HurlLanguageServer {
             for entry in walker.filter_map(|e| e.ok()) {
                 if let Ok(content) = fs::read_to_string(entry.path()) {
                     if let Ok(uri) = Url::from_file_path(entry.path()) {
-                        let file_name = entry.path().file_name()
+                        let file_name = entry
+                            .path()
+                            .file_name()
                             .map(|n| n.to_string_lossy().to_string())
                             .unwrap_or_else(|| "file.hurl".to_string());
                         self.extract_hurl_variables_into(&content, &uri, &file_name, &mut vars);
@@ -2614,7 +3230,9 @@ impl HurlLanguageServer {
                     source: source.clone(),
                     file_name: file_name.to_string(),
                 };
-                vars.entry(key.to_string()).or_insert_with(VariableInfo::new).add_source(loc);
+                vars.entry(key.to_string())
+                    .or_insert_with(VariableInfo::new)
+                    .add_source(loc);
             }
         }
     }
@@ -2680,7 +3298,9 @@ impl HurlLanguageServer {
                 source: VariableSource::HurlConfig,
                 file_name: "settings.json".to_string(),
             };
-            vars.entry(key.clone()).or_insert_with(VariableInfo::new).add_source(loc);
+            vars.entry(key.clone())
+                .or_insert_with(VariableInfo::new)
+                .add_source(loc);
         }
 
         // Load secrets from [variables.secrets] section (masked values)
@@ -2689,7 +3309,9 @@ impl HurlLanguageServer {
             // The actual secret value is masked.
             let _value_valid = matches!(
                 value,
-                serde_json::Value::String(_) | serde_json::Value::Number(_) | serde_json::Value::Bool(_)
+                serde_json::Value::String(_)
+                    | serde_json::Value::Number(_)
+                    | serde_json::Value::Bool(_)
             );
             if !_value_valid {
                 continue;
@@ -2716,7 +3338,9 @@ impl HurlLanguageServer {
                 source: VariableSource::HurlConfigSecret,
                 file_name: "settings.json".to_string(),
             };
-            vars.entry(key.clone()).or_insert_with(VariableInfo::new).add_source(loc);
+            vars.entry(key.clone())
+                .or_insert_with(VariableInfo::new)
+                .add_source(loc);
         }
 
         // Secrets each user stores outside the repo: only their names are in settings.json.
@@ -2734,7 +3358,9 @@ impl HurlLanguageServer {
                 source: VariableSource::HurlConfigSecret,
                 file_name: "settings.json".to_string(),
             };
-            vars.entry(name.clone()).or_insert_with(VariableInfo::new).add_source(loc);
+            vars.entry(name.clone())
+                .or_insert_with(VariableInfo::new)
+                .add_source(loc);
         }
 
         // Load secrets from secrets_file (if specified)
@@ -2747,7 +3373,8 @@ impl HurlLanguageServer {
 
             if let Ok(file_content) = fs::read_to_string(&full_path) {
                 if let Ok(file_uri) = Url::from_file_path(&full_path) {
-                    let var_file_name = full_path.file_name()
+                    let var_file_name = full_path
+                        .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| "secrets".to_string());
                     // Parse secrets file as .env format but mask all values
@@ -2767,7 +3394,9 @@ impl HurlLanguageServer {
                                     source: VariableSource::HurlConfigSecret,
                                     file_name: var_file_name.clone(),
                                 };
-                                vars.entry(name).or_insert_with(VariableInfo::new).add_source(loc);
+                                vars.entry(name)
+                                    .or_insert_with(VariableInfo::new)
+                                    .add_source(loc);
                             }
                         }
                     }
@@ -2785,10 +3414,17 @@ impl HurlLanguageServer {
 
             if let Ok(file_content) = fs::read_to_string(&full_path) {
                 if let Ok(file_uri) = Url::from_file_path(&full_path) {
-                    let var_file_name = full_path.file_name()
+                    let var_file_name = full_path
+                        .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| "variables".to_string());
-                    self.parse_env_content_into(&file_content, &file_uri, &var_file_name, VariableSource::HurlConfigFile, vars);
+                    self.parse_env_content_into(
+                        &file_content,
+                        &file_uri,
+                        &var_file_name,
+                        VariableSource::HurlConfigFile,
+                        vars,
+                    );
                 }
             }
         }
@@ -2797,7 +3433,8 @@ impl HurlLanguageServer {
         let profile_names: Vec<String> = config.profiles.keys().cloned().collect();
         if !profile_names.is_empty() {
             log(&format!("Found profiles: {:?}", profile_names));
-            self.profiles.insert(root.to_string_lossy().to_string(), profile_names);
+            self.profiles
+                .insert(root.to_string_lossy().to_string(), profile_names);
         }
 
         // Load variables from all profiles (lower priority than inline vars)
@@ -2835,7 +3472,9 @@ impl HurlLanguageServer {
                     source: VariableSource::HurlConfigProfile(profile_name.clone()),
                     file_name: format!("settings.json [profile: {}]", profile_name),
                 };
-                vars.entry(key.clone()).or_insert_with(VariableInfo::new).add_source(loc);
+                vars.entry(key.clone())
+                    .or_insert_with(VariableInfo::new)
+                    .add_source(loc);
                 profile_var_count += 1;
             }
         }
@@ -2872,7 +3511,8 @@ impl HurlLanguageServer {
                 in_captures = true;
                 in_options = false;
                 continue;
-            } else if trimmed.starts_with('[') || HTTP_METHODS.iter().any(|m| trimmed.starts_with(m))
+            } else if trimmed.starts_with('[')
+                || HTTP_METHODS.iter().any(|m| trimmed.starts_with(m))
             {
                 in_options = false;
                 in_captures = false;
@@ -2894,7 +3534,9 @@ impl HurlLanguageServer {
                                 source: VariableSource::HurlOption,
                                 file_name: file_name.to_string(),
                             };
-                            vars.entry(key).or_insert_with(VariableInfo::new).add_source(loc);
+                            vars.entry(key)
+                                .or_insert_with(VariableInfo::new)
+                                .add_source(loc);
                         }
                     }
                 }
@@ -2912,7 +3554,9 @@ impl HurlLanguageServer {
                             source: VariableSource::HurlCapture,
                             file_name: file_name.to_string(),
                         };
-                        vars.entry(var_name.to_string()).or_insert_with(VariableInfo::new).add_source(loc);
+                        vars.entry(var_name.to_string())
+                            .or_insert_with(VariableInfo::new)
+                            .add_source(loc);
                     }
                 }
             }
@@ -2922,9 +3566,7 @@ impl HurlLanguageServer {
     fn is_valid_variable_name(name: &str) -> bool {
         !name.is_empty()
             && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     }
 
     /// Generate a detail string for variable completion items
@@ -2990,7 +3632,12 @@ impl HurlLanguageServer {
     }
 
     /// Get file content preview for hover
-    fn get_file_content_preview(&self, workspace_root: &Path, file_path: &str, max_lines: usize) -> Option<String> {
+    fn get_file_content_preview(
+        &self,
+        workspace_root: &Path,
+        file_path: &str,
+        max_lines: usize,
+    ) -> Option<String> {
         let full_path = workspace_root.join(file_path);
 
         if !full_path.exists() {
@@ -3020,9 +3667,7 @@ impl HurlLanguageServer {
                 };
 
                 // Detect file type for syntax highlighting
-                let ext = full_path.extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("");
+                let ext = full_path.extension().and_then(|e| e.to_str()).unwrap_or("");
                 let lang = match ext {
                     "json" => "json",
                     "xml" | "html" => "xml",
@@ -3039,10 +3684,7 @@ impl HurlLanguageServer {
             }
             Err(_) => {
                 // Binary file
-                Some(format!(
-                    "**{}**\n\n_Binary file ({})_",
-                    file_path, size_str
-                ))
+                Some(format!("**{}**\n\n_Binary file ({})_", file_path, size_str))
             }
         }
     }
@@ -3071,12 +3713,11 @@ impl HurlLanguageServer {
                 if key == var_name {
                     value = line[eq_pos + 1..].trim().to_string();
                     // Remove quotes
-                    if (value.starts_with('"') && value.ends_with('"'))
-                        || (value.starts_with('\'') && value.ends_with('\''))
+                    if ((value.starts_with('"') && value.ends_with('"'))
+                        || (value.starts_with('\'') && value.ends_with('\'')))
+                        && value.len() >= 2
                     {
-                        if value.len() >= 2 {
-                            value = value[1..value.len() - 1].to_string();
-                        }
+                        value = value[1..value.len() - 1].to_string();
                     }
                     break;
                 }
@@ -3112,16 +3753,18 @@ impl HurlLanguageServer {
                 "\n\n**{} usages** in {} files:\n{}",
                 usage_count,
                 usage_files.len(),
-                usage_files.iter().take(5).map(|f| format!("- {}", f)).collect::<Vec<_>>().join("\n")
+                usage_files
+                    .iter()
+                    .take(5)
+                    .map(|f| format!("- {}", f))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             )
         } else {
             "\n\n_No usages found in .hurl files_".to_string()
         };
 
-        let hover_text = format!(
-            "**{}**\n\n```\n{}\n```{}",
-            var_name, value, usage_text
-        );
+        let hover_text = format!("**{}**\n\n```\n{}\n```{}", var_name, value, usage_text);
 
         Ok(Some(Hover {
             contents: HoverContents::Markup(MarkupContent {
@@ -3151,7 +3794,11 @@ impl HurlLanguageServer {
     }
 
     /// Get variable name at cursor position in hurl.config [variables] section
-    async fn get_config_variable_at_position(&self, uri: &Url, position: Position) -> Option<String> {
+    async fn get_config_variable_at_position(
+        &self,
+        uri: &Url,
+        position: Position,
+    ) -> Option<String> {
         let path = uri.to_file_path().ok()?;
         let content = fs::read_to_string(&path).ok()?;
         let lines: Vec<&str> = content.lines().collect();
@@ -3194,7 +3841,12 @@ impl HurlLanguageServer {
     }
 
     /// JSONPath key completion from the cached last response of the entry at `position`.
-    fn cached_jsonpath_completions(&self, uri: &Url, content: &str, position: Position) -> Option<Vec<CompletionItem>> {
+    fn cached_jsonpath_completions(
+        &self,
+        uri: &Url,
+        content: &str,
+        position: Position,
+    ) -> Option<Vec<CompletionItem>> {
         let line = content.lines().nth(position.line as usize)?;
         let before: String = line.chars().take(position.character as usize).collect();
         let typed = jsonpath_prefix(&before)?;
@@ -3278,7 +3930,12 @@ impl HurlLanguageServer {
         match parser::parse_hurl_file(content) {
             Ok(hurl_file) => {
                 // File parsed successfully - run linting
-                diagnostics.extend(self.lint_hurl_file(&hurl_file, &lines, content, &workspace_vars));
+                diagnostics.extend(self.lint_hurl_file(
+                    &hurl_file,
+                    &lines,
+                    content,
+                    &workspace_vars,
+                ));
 
                 // Validate JSON bodies against schemas
                 if let Some(workspace_root) = self.get_workspace_root(uri) {
@@ -3352,7 +4009,12 @@ impl HurlLanguageServer {
     }
 
     /// Get the length of the error span for highlighting
-    fn get_error_span_length(&self, kind: &parser::ParseErrorKind, line: &str, col: usize) -> usize {
+    fn get_error_span_length(
+        &self,
+        kind: &parser::ParseErrorKind,
+        line: &str,
+        col: usize,
+    ) -> usize {
         use parser::ParseErrorKind::*;
         match kind {
             Method { name } => name.len().max(1),
@@ -3365,7 +4027,8 @@ impl HurlLanguageServer {
             _ => {
                 // Try to find word boundary
                 let remaining = &line[col.min(line.len())..];
-                remaining.find(|c: char| c.is_whitespace() || c == ']' || c == '}')
+                remaining
+                    .find(|c: char| c.is_whitespace() || c == ']' || c == '}')
                     .unwrap_or(remaining.len())
                     .max(1)
             }
@@ -3409,11 +4072,17 @@ impl HurlLanguageServer {
             Version => "E031",
             XPathExpr => "E032",
             Xml => "E033",
-        }.to_string()
+        }
+        .to_string()
     }
 
     /// Format a parse error into a human-readable message with suggestion
-    fn format_parse_error(&self, kind: &parser::ParseErrorKind, _line: &str, _col: usize) -> (String, String) {
+    fn format_parse_error(
+        &self,
+        kind: &parser::ParseErrorKind,
+        _line: &str,
+        _col: usize,
+    ) -> (String, String) {
         use parser::ParseErrorKind::*;
 
         match kind {
@@ -3657,7 +4326,10 @@ impl HurlLanguageServer {
                     diagnostics.push(Diagnostic {
                         range: Range {
                             start: Position { line, character: 0 },
-                            end: Position { line, character: 100 },
+                            end: Position {
+                                line,
+                                character: 100,
+                            },
                         },
                         severity: Some(DiagnosticSeverity::ERROR),
                         code: Some(NumberOrString::String("hurl-assert-fail".to_string())),
@@ -3682,8 +4354,14 @@ impl HurlLanguageServer {
         if failed_count > 0 {
             diagnostics.push(Diagnostic {
                 range: Range {
-                    start: Position { line: 0, character: 0 },
-                    end: Position { line: 0, character: 1 },
+                    start: Position {
+                        line: 0,
+                        character: 0,
+                    },
+                    end: Position {
+                        line: 0,
+                        character: 1,
+                    },
                 },
                 severity: Some(DiagnosticSeverity::WARNING),
                 code: Some(NumberOrString::String("hurl-test-summary".to_string())),
@@ -3712,8 +4390,10 @@ impl HurlLanguageServer {
         workspace_vars: &HashMap<String, VariableInfo>,
     ) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
-        let mut defined_variables: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut used_variables: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut defined_variables: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut used_variables: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
 
         // 1. Collect HURL_ prefixed system environment variables (strip prefix)
         for (key, _) in std::env::vars() {
@@ -3737,8 +4417,14 @@ impl HurlLanguageServer {
             if request.url.to_string().trim().is_empty() {
                 diagnostics.push(Diagnostic {
                     range: Range {
-                        start: Position { line: entry_line, character: 0 },
-                        end: Position { line: entry_line, character: 10 },
+                        start: Position {
+                            line: entry_line,
+                            character: 0,
+                        },
+                        end: Position {
+                            line: entry_line,
+                            character: 10,
+                        },
                     },
                     severity: Some(DiagnosticSeverity::ERROR),
                     source: Some("hurl-lsp".to_string()),
@@ -3800,8 +4486,14 @@ impl HurlLanguageServer {
                     let col = cap.get(0).map(|m| m.start()).unwrap_or(0);
                     diagnostics.push(Diagnostic {
                         range: Range {
-                            start: Position { line: line_num as u32, character: col as u32 },
-                            end: Position { line: line_num as u32, character: (col + var_name.len() + 4) as u32 },
+                            start: Position {
+                                line: line_num as u32,
+                                character: col as u32,
+                            },
+                            end: Position {
+                                line: line_num as u32,
+                                character: (col + var_name.len() + 4) as u32,
+                            },
                         },
                         severity: Some(DiagnosticSeverity::WARNING),
                         source: Some("hurl-lsp".to_string()),
@@ -3834,13 +4526,20 @@ impl HurlLanguageServer {
             if line.starts_with('\t') {
                 diagnostics.push(Diagnostic {
                     range: Range {
-                        start: Position { line: line_num as u32, character: 0 },
-                        end: Position { line: line_num as u32, character: 1 },
+                        start: Position {
+                            line: line_num as u32,
+                            character: 0,
+                        },
+                        end: Position {
+                            line: line_num as u32,
+                            character: 1,
+                        },
                     },
                     severity: Some(DiagnosticSeverity::HINT),
                     source: Some("hurl-lsp".to_string()),
                     code: Some(NumberOrString::String("S001".to_string())),
-                    message: "Consider using spaces instead of tabs for consistent formatting.".to_string(),
+                    message: "Consider using spaces instead of tabs for consistent formatting."
+                        .to_string(),
                     ..Default::default()
                 });
             }
@@ -3850,8 +4549,14 @@ impl HurlLanguageServer {
                 let trailing_start = line.trim_end().len();
                 diagnostics.push(Diagnostic {
                     range: Range {
-                        start: Position { line: line_num as u32, character: trailing_start as u32 },
-                        end: Position { line: line_num as u32, character: line.len() as u32 },
+                        start: Position {
+                            line: line_num as u32,
+                            character: trailing_start as u32,
+                        },
+                        end: Position {
+                            line: line_num as u32,
+                            character: line.len() as u32,
+                        },
                     },
                     severity: Some(DiagnosticSeverity::HINT),
                     source: Some("hurl-lsp".to_string()),
@@ -3877,13 +4582,22 @@ impl HurlLanguageServer {
                 if trimmed == *typo {
                     diagnostics.push(Diagnostic {
                         range: Range {
-                            start: Position { line: line_num as u32, character: 0 },
-                            end: Position { line: line_num as u32, character: line.len() as u32 },
+                            start: Position {
+                                line: line_num as u32,
+                                character: 0,
+                            },
+                            end: Position {
+                                line: line_num as u32,
+                                character: line.len() as u32,
+                            },
                         },
                         severity: Some(DiagnosticSeverity::ERROR),
                         source: Some("hurl-lsp".to_string()),
                         code: Some(NumberOrString::String("L005".to_string())),
-                        message: format!("Did you mean `{}`? Section names are case-sensitive.", correct),
+                        message: format!(
+                            "Did you mean `{}`? Section names are case-sensitive.",
+                            correct
+                        ),
                         ..Default::default()
                     });
                 }
@@ -3893,20 +4607,30 @@ impl HurlLanguageServer {
             if trimmed.contains(':') && !trimmed.starts_with('#') && !trimmed.starts_with('[') {
                 if let Some(colon_pos) = trimmed.find(':') {
                     let after_colon = &trimmed[colon_pos + 1..];
-                    if !after_colon.is_empty() && !after_colon.starts_with(' ') && !after_colon.starts_with('\t') {
+                    if !after_colon.is_empty()
+                        && !after_colon.starts_with(' ')
+                        && !after_colon.starts_with('\t')
+                    {
                         // Check if this looks like a header (not a URL or other content)
                         let before_colon = &trimmed[..colon_pos];
                         if !before_colon.contains('/') && !before_colon.contains('{') {
                             let line_offset = line.find(trimmed).unwrap_or(0);
                             diagnostics.push(Diagnostic {
                                 range: Range {
-                                    start: Position { line: line_num as u32, character: (line_offset + colon_pos + 1) as u32 },
-                                    end: Position { line: line_num as u32, character: (line_offset + colon_pos + 2) as u32 },
+                                    start: Position {
+                                        line: line_num as u32,
+                                        character: (line_offset + colon_pos + 1) as u32,
+                                    },
+                                    end: Position {
+                                        line: line_num as u32,
+                                        character: (line_offset + colon_pos + 2) as u32,
+                                    },
                                 },
                                 severity: Some(DiagnosticSeverity::HINT),
                                 source: Some("hurl-lsp".to_string()),
                                 code: Some(NumberOrString::String("S003".to_string())),
-                                message: "Consider adding a space after the colon for readability.".to_string(),
+                                message: "Consider adding a space after the colon for readability."
+                                    .to_string(),
                                 ..Default::default()
                             });
                         }
@@ -3966,7 +4690,7 @@ impl HurlLanguageServer {
                     }
 
                     // Start new entry
-                    let url = trimmed[method.len()..].trim();
+                    let url = trimmed.strip_prefix(method).unwrap_or(trimmed).trim();
                     let name = format!("{} {}", method, url);
                     current_entry_start = Some((line_num as u32, name, method.to_string()));
                     break;
@@ -4044,26 +4768,6 @@ impl HurlLanguageServer {
         get_completion_context(content, position)
     }
 
-    /// Determine where we are in the document structure
-    /// Check if body has already started in the current request (between method line and HTTP response)
-    /// Returns (body_started, body_type) where body_type indicates what kind of body
-    fn has_body_started(&self, lines: &[&str], from_line: usize) -> (bool, Option<&'static str>) {
-        has_body_started(lines, from_line)
-    }
-
-    /// Check if current line could be a header (key: value pattern, not in body)
-    fn is_header_line(&self, line: &str) -> bool {
-        is_header_line(line)
-    }
-
-    fn get_document_context(&self, lines: &[&str], from_line: usize) -> DocumentContext {
-        get_document_context(lines, from_line)
-    }
-
-    fn is_after_query(&self, text: &str) -> bool {
-        is_after_query(text)
-    }
-
     /// Check if cursor is inside a JSON object body (not array, not a variable `{{`)
     fn is_in_json_body(&self, lines: &[&str], current_line: usize) -> bool {
         is_in_json_body(lines, current_line)
@@ -4121,39 +4825,6 @@ impl HurlLanguageServer {
         None
     }
 
-    /// Check if cursor is at the start of an empty JSON body (just after opening brace)
-    fn is_at_json_body_start(&self, lines: &[&str], line_num: usize, col: usize) -> bool {
-        let line = lines.get(line_num).copied().unwrap_or("");
-        let trimmed = line.trim();
-
-        // Check if we're on a line that starts with { or right after it
-        // Look at the previous non-empty line
-        if trimmed.is_empty() || trimmed == "{" {
-            // Check if previous line was just {
-            for i in (0..line_num).rev() {
-                let prev = lines.get(i).copied().unwrap_or("").trim();
-                if prev.is_empty() {
-                    continue;
-                }
-                if prev == "{" || prev.ends_with('{') {
-                    return true;
-                }
-                break;
-            }
-        }
-
-        // Check if we're right after { on the same line
-        if col > 0 && col <= line.len() {
-            let before = &line[..col];
-            let trimmed_before = before.trim();
-            if trimmed_before == "{" || trimmed_before.ends_with('{') {
-                return true;
-            }
-        }
-
-        false
-    }
-
     fn get_variable_at_position(&self, content: &str, position: Position) -> Option<String> {
         let lines: Vec<&str> = content.lines().collect();
         let line = lines.get(position.line as usize)?;
@@ -4183,7 +4854,9 @@ impl HurlLanguageServer {
                 if prev_line == "[Captures]" {
                     in_captures = true;
                     break;
-                } else if prev_line.starts_with('[') || HTTP_METHODS.iter().any(|m| prev_line.starts_with(m)) {
+                } else if prev_line.starts_with('[')
+                    || HTTP_METHODS.iter().any(|m| prev_line.starts_with(m))
+                {
                     break;
                 }
             }
@@ -4270,13 +4943,19 @@ impl HurlLanguageServer {
     }
 
     /// Hover for `[Asserts]` section header: summary of all assertions for the entry.
-    fn get_assert_section_hover(&self, uri: &Url, line_1based: u32, file_lines: &[&str]) -> Option<String> {
+    fn get_assert_section_hover(
+        &self,
+        uri: &Url,
+        line_1based: u32,
+        file_lines: &[&str],
+    ) -> Option<String> {
         let workspace_root = self.get_workspace_root(uri)?;
         let cache = load_valid_cache(uri, &workspace_root)?;
 
-        let entry = cache.entries.iter().find(|e| {
-            line_1based >= e.line && line_1based < e.end_line
-        })?;
+        let entry = cache
+            .entries
+            .iter()
+            .find(|e| line_1based >= e.line && line_1based < e.end_line)?;
 
         format_assert_section_hover(entry, file_lines, &cache.timestamp)
     }
@@ -4286,9 +4965,10 @@ impl HurlLanguageServer {
         let workspace_root = self.get_workspace_root(uri)?;
         let cache = load_valid_cache(uri, &workspace_root)?;
 
-        let entry = cache.entries.iter().find(|e| {
-            line_1based >= e.line && line_1based < e.end_line
-        })?;
+        let entry = cache
+            .entries
+            .iter()
+            .find(|e| line_1based >= e.line && line_1based < e.end_line)?;
 
         format_assert_line_hover(entry, line_1based)
     }
@@ -4340,24 +5020,69 @@ impl LanguageServer for HurlLanguageServer {
                         ".".to_string(),
                         "@".to_string(),
                         // Letters - trigger on any letter for responsive completion
-                        "a".to_string(), "b".to_string(), "c".to_string(), "d".to_string(),
-                        "e".to_string(), "f".to_string(), "g".to_string(), "h".to_string(),
-                        "i".to_string(), "j".to_string(), "k".to_string(), "l".to_string(),
-                        "m".to_string(), "n".to_string(), "o".to_string(), "p".to_string(),
-                        "q".to_string(), "r".to_string(), "s".to_string(), "t".to_string(),
-                        "u".to_string(), "v".to_string(), "w".to_string(), "x".to_string(),
-                        "y".to_string(), "z".to_string(),
-                        "A".to_string(), "B".to_string(), "C".to_string(), "D".to_string(),
-                        "E".to_string(), "F".to_string(), "G".to_string(), "H".to_string(),
-                        "I".to_string(), "J".to_string(), "K".to_string(), "L".to_string(),
-                        "M".to_string(), "N".to_string(), "O".to_string(), "P".to_string(),
-                        "Q".to_string(), "R".to_string(), "S".to_string(), "T".to_string(),
-                        "U".to_string(), "V".to_string(), "W".to_string(), "X".to_string(),
-                        "Y".to_string(), "Z".to_string(),
+                        "a".to_string(),
+                        "b".to_string(),
+                        "c".to_string(),
+                        "d".to_string(),
+                        "e".to_string(),
+                        "f".to_string(),
+                        "g".to_string(),
+                        "h".to_string(),
+                        "i".to_string(),
+                        "j".to_string(),
+                        "k".to_string(),
+                        "l".to_string(),
+                        "m".to_string(),
+                        "n".to_string(),
+                        "o".to_string(),
+                        "p".to_string(),
+                        "q".to_string(),
+                        "r".to_string(),
+                        "s".to_string(),
+                        "t".to_string(),
+                        "u".to_string(),
+                        "v".to_string(),
+                        "w".to_string(),
+                        "x".to_string(),
+                        "y".to_string(),
+                        "z".to_string(),
+                        "A".to_string(),
+                        "B".to_string(),
+                        "C".to_string(),
+                        "D".to_string(),
+                        "E".to_string(),
+                        "F".to_string(),
+                        "G".to_string(),
+                        "H".to_string(),
+                        "I".to_string(),
+                        "J".to_string(),
+                        "K".to_string(),
+                        "L".to_string(),
+                        "M".to_string(),
+                        "N".to_string(),
+                        "O".to_string(),
+                        "P".to_string(),
+                        "Q".to_string(),
+                        "R".to_string(),
+                        "S".to_string(),
+                        "T".to_string(),
+                        "U".to_string(),
+                        "V".to_string(),
+                        "W".to_string(),
+                        "X".to_string(),
+                        "Y".to_string(),
+                        "Z".to_string(),
                         // Numbers (for status codes)
-                        "0".to_string(), "1".to_string(), "2".to_string(), "3".to_string(),
-                        "4".to_string(), "5".to_string(), "6".to_string(), "7".to_string(),
-                        "8".to_string(), "9".to_string(),
+                        "0".to_string(),
+                        "1".to_string(),
+                        "2".to_string(),
+                        "3".to_string(),
+                        "4".to_string(),
+                        "5".to_string(),
+                        "6".to_string(),
+                        "7".to_string(),
+                        "8".to_string(),
+                        "9".to_string(),
                     ]),
                     resolve_provider: Some(false),
                     ..Default::default()
@@ -4481,7 +5206,9 @@ impl LanguageServer for HurlLanguageServer {
 
         // Handle .env file hover - show variable usage count
         if path.ends_with(".env") || path.contains(".env.") {
-            return self.hover_env_file(uri, params.text_document_position_params.position).await;
+            return self
+                .hover_env_file(uri, params.text_document_position_params.position)
+                .await;
         }
 
         if !path.ends_with(".hurl") {
@@ -4583,15 +5310,23 @@ impl LanguageServer for HurlLanguageServer {
         // File path hover (for file,path; syntax)
         if let Some((file_path, start_col, end_col)) = Self::get_file_path_at_position(line, col) {
             if let Some(workspace_root) = self.get_workspace_root(uri) {
-                if let Some(hover_text) = self.get_file_content_preview(&workspace_root, &file_path, 10) {
+                if let Some(hover_text) =
+                    self.get_file_content_preview(&workspace_root, &file_path, 10)
+                {
                     return Ok(Some(Hover {
                         contents: HoverContents::Markup(MarkupContent {
                             kind: MarkupKind::Markdown,
                             value: hover_text,
                         }),
                         range: Some(Range {
-                            start: Position { line: position.line, character: start_col as u32 },
-                            end: Position { line: position.line, character: end_col as u32 },
+                            start: Position {
+                                line: position.line,
+                                character: start_col as u32,
+                            },
+                            end: Position {
+                                line: position.line,
+                                character: end_col as u32,
+                            },
                         }),
                     }));
                 }
@@ -4600,36 +5335,56 @@ impl LanguageServer for HurlLanguageServer {
 
         // Schema property hover (for JSON body property keys)
         if self.is_in_json_body(&lines, position.line as usize) {
-            if let Some((key_name, key_start, key_end)) = get_json_property_key_at_position(line, col) {
+            if let Some((key_name, key_start, key_end)) =
+                get_json_property_key_at_position(line, col)
+            {
                 if let Some(workspace_root) = self.get_workspace_root(uri) {
                     let root_key = workspace_root.to_string_lossy().to_string();
-                    let schemas = self.schemas.entry(root_key.clone())
+                    let schemas = self
+                        .schemas
+                        .entry(root_key.clone())
                         .or_insert_with(|| self.load_schemas(&workspace_root));
 
-                    if let Some(entry_url) = self.find_current_entry_url(&lines, position.line as usize) {
-                        let entry_method = find_current_entry_method(&lines, position.line as usize);
+                    if let Some(entry_url) =
+                        self.find_current_entry_url(&lines, position.line as usize)
+                    {
+                        let entry_method =
+                            find_current_entry_method(&lines, position.line as usize);
                         if let Some(schema) = self.find_schema(
                             &schemas.request_schemas,
                             &entry_url,
                             Some("application/json"),
                             entry_method.as_deref(),
                         ) {
-                            if let Some(props) = schema.schema_json.get("properties").and_then(|v| v.as_object()) {
+                            if let Some(props) = schema
+                                .schema_json
+                                .get("properties")
+                                .and_then(|v| v.as_object())
+                            {
                                 if let Some(prop_schema) = props.get(&key_name) {
-                                    let schema_name = schema.path.file_stem()
+                                    let schema_name = schema
+                                        .path
+                                        .file_stem()
                                         .map(|s| {
                                             let name = s.to_string_lossy().to_string();
                                             name.trim_end_matches(".schema").to_string()
                                         })
                                         .unwrap_or_else(|| "schema".to_string());
 
-                                    let required: Vec<&str> = schema.schema_json.get("required")
+                                    let required: Vec<&str> = schema
+                                        .schema_json
+                                        .get("required")
                                         .and_then(|v| v.as_array())
                                         .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
                                         .unwrap_or_default();
                                     let is_required = required.contains(&key_name.as_str());
 
-                                    let hover_text = build_schema_property_docs(&key_name, prop_schema, &schema_name, is_required);
+                                    let hover_text = build_schema_property_docs(
+                                        &key_name,
+                                        prop_schema,
+                                        &schema_name,
+                                        is_required,
+                                    );
 
                                     return Ok(Some(Hover {
                                         contents: HoverContents::Markup(MarkupContent {
@@ -4637,8 +5392,14 @@ impl LanguageServer for HurlLanguageServer {
                                             value: hover_text,
                                         }),
                                         range: Some(Range {
-                                            start: Position { line: position.line, character: key_start as u32 },
-                                            end: Position { line: position.line, character: key_end as u32 },
+                                            start: Position {
+                                                line: position.line,
+                                                character: key_start as u32,
+                                            },
+                                            end: Position {
+                                                line: position.line,
+                                                character: key_end as u32,
+                                            },
                                         }),
                                     }));
                                 }
@@ -4695,7 +5456,9 @@ impl LanguageServer for HurlLanguageServer {
 
         // A hook comment's script: go to its exported hook function.
         if let Some(root) = self.get_workspace_root(uri) {
-            if let Some(location) = script_hooks::definition(line, col as u32, &root.join(script_hooks::SCRIPTS_DIR)) {
+            if let Some(location) =
+                script_hooks::definition(line, col as u32, &root.join(script_hooks::SCRIPTS_DIR))
+            {
                 return Ok(Some(GotoDefinitionResponse::Scalar(location)));
             }
         }
@@ -4709,8 +5472,14 @@ impl LanguageServer for HurlLanguageServer {
                         let location = Location {
                             uri: file_uri,
                             range: Range {
-                                start: Position { line: 0, character: 0 },
-                                end: Position { line: 0, character: 0 },
+                                start: Position {
+                                    line: 0,
+                                    character: 0,
+                                },
+                                end: Position {
+                                    line: 0,
+                                    character: 0,
+                                },
                             },
                         };
                         return Ok(Some(GotoDefinitionResponse::Scalar(location)));
@@ -4724,27 +5493,43 @@ impl LanguageServer for HurlLanguageServer {
             if let Some((key_name, _, _)) = get_json_property_key_at_position(line, col) {
                 if let Some(workspace_root) = self.get_workspace_root(uri) {
                     let root_key = workspace_root.to_string_lossy().to_string();
-                    let schemas = self.schemas.entry(root_key.clone())
+                    let schemas = self
+                        .schemas
+                        .entry(root_key.clone())
                         .or_insert_with(|| self.load_schemas(&workspace_root));
 
-                    if let Some(entry_url) = self.find_current_entry_url(&lines, position.line as usize) {
-                        let entry_method = find_current_entry_method(&lines, position.line as usize);
+                    if let Some(entry_url) =
+                        self.find_current_entry_url(&lines, position.line as usize)
+                    {
+                        let entry_method =
+                            find_current_entry_method(&lines, position.line as usize);
                         if let Some(schema) = self.find_schema(
                             &schemas.request_schemas,
                             &entry_url,
                             Some("application/json"),
                             entry_method.as_deref(),
                         ) {
-                            if let Some(props) = schema.schema_json.get("properties").and_then(|v| v.as_object()) {
+                            if let Some(props) = schema
+                                .schema_json
+                                .get("properties")
+                                .and_then(|v| v.as_object())
+                            {
                                 if props.contains_key(&key_name) {
-                                    let target_line = Self::find_property_line_in_schema(&schema.path, &key_name)
-                                        .unwrap_or(0);
+                                    let target_line =
+                                        Self::find_property_line_in_schema(&schema.path, &key_name)
+                                            .unwrap_or(0);
                                     if let Ok(schema_uri) = Url::from_file_path(&schema.path) {
                                         let location = Location {
                                             uri: schema_uri,
                                             range: Range {
-                                                start: Position { line: target_line, character: 0 },
-                                                end: Position { line: target_line, character: 0 },
+                                                start: Position {
+                                                    line: target_line,
+                                                    character: 0,
+                                                },
+                                                end: Position {
+                                                    line: target_line,
+                                                    character: 0,
+                                                },
                                             },
                                         };
                                         return Ok(Some(GotoDefinitionResponse::Scalar(location)));
@@ -4791,13 +5576,15 @@ impl LanguageServer for HurlLanguageServer {
         Ok(Some(GotoDefinitionResponse::Scalar(location)))
     }
 
-    async fn references(
-        &self,
-        params: ReferenceParams,
-    ) -> Result<Option<Vec<Location>>> {
+    async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
         let uri = &params.text_document_position.text_document.uri;
         let position = params.text_document_position.position;
-        log(&format!("references request: {} line {} char {}", uri.path(), position.line, position.character));
+        log(&format!(
+            "references request: {} line {} char {}",
+            uri.path(),
+            position.line,
+            position.character
+        ));
 
         // Get variable name at cursor position
         let var_name = if uri.path().ends_with(".hurl") {
@@ -4840,8 +5627,14 @@ impl LanguageServer for HurlLanguageServer {
                     locations.push(Location {
                         uri: var_loc.uri.clone(),
                         range: Range {
-                            start: Position { line: var_loc.line, character: var_loc.column },
-                            end: Position { line: var_loc.line, character: var_loc.column + var_name.len() as u32 },
+                            start: Position {
+                                line: var_loc.line,
+                                character: var_loc.column,
+                            },
+                            end: Position {
+                                line: var_loc.line,
+                                character: var_loc.column + var_name.len() as u32,
+                            },
                         },
                     });
                 }
@@ -4865,8 +5658,14 @@ impl LanguageServer for HurlLanguageServer {
                                 locations.push(Location {
                                     uri: file_uri.clone(),
                                     range: Range {
-                                        start: Position { line: line_num as u32, character: col as u32 },
-                                        end: Position { line: line_num as u32, character: (col + pattern.len()) as u32 },
+                                        start: Position {
+                                            line: line_num as u32,
+                                            character: col as u32,
+                                        },
+                                        end: Position {
+                                            line: line_num as u32,
+                                            character: (col + pattern.len()) as u32,
+                                        },
                                     },
                                 });
                                 search_start = col + pattern.len();
@@ -4889,8 +5688,14 @@ impl LanguageServer for HurlLanguageServer {
                             locations.push(Location {
                                 uri: file_uri.clone(),
                                 range: Range {
-                                    start: Position { line: line_num as u32, character: 0 },
-                                    end: Position { line: line_num as u32, character: var_name.len() as u32 },
+                                    start: Position {
+                                        line: line_num as u32,
+                                        character: 0,
+                                    },
+                                    end: Position {
+                                        line: line_num as u32,
+                                        character: var_name.len() as u32,
+                                    },
                                 },
                             });
                         }
@@ -4978,15 +5783,21 @@ impl LanguageServer for HurlLanguageServer {
                 let _url = parts.get(1).unwrap_or(&"").trim();
 
                 let range = Range {
-                    start: Position { line: line_num as u32, character: 0 },
-                    end: Position { line: line_num as u32, character: line.len() as u32 },
+                    start: Position {
+                        line: line_num as u32,
+                        character: 0,
+                    },
+                    end: Position {
+                        line: line_num as u32,
+                        character: line.len() as u32,
+                    },
                 };
 
                 // Run this entry
                 lenses.push(CodeLens {
                     range,
                     command: Some(Command {
-                        title: format!("▶ Run"),
+                        title: "▶ Run".to_string(),
                         command: "hurl.runEntry".to_string(),
                         arguments: Some(vec![
                             serde_json::json!(file_path),
@@ -5016,55 +5827,81 @@ impl LanguageServer for HurlLanguageServer {
 
         // Add "Run All" lens at the top if there are entries
         if entry_index > 0 {
-            lenses.insert(0, CodeLens {
-                range: Range {
-                    start: Position { line: 0, character: 0 },
-                    end: Position { line: 0, character: 0 },
+            lenses.insert(
+                0,
+                CodeLens {
+                    range: Range {
+                        start: Position {
+                            line: 0,
+                            character: 0,
+                        },
+                        end: Position {
+                            line: 0,
+                            character: 0,
+                        },
+                    },
+                    command: Some(Command {
+                        title: format!("▶ Run All ({} entries)", entry_index),
+                        command: "hurl.runFile".to_string(),
+                        arguments: Some(vec![serde_json::json!(file_path)]),
+                    }),
+                    data: None,
                 },
-                command: Some(Command {
-                    title: format!("▶ Run All ({} entries)", entry_index),
-                    command: "hurl.runFile".to_string(),
-                    arguments: Some(vec![serde_json::json!(file_path)]),
-                }),
-                data: None,
-            });
+            );
 
             // Add "Debug All" lens
-            lenses.insert(1, CodeLens {
-                range: Range {
-                    start: Position { line: 0, character: 0 },
-                    end: Position { line: 0, character: 0 },
+            lenses.insert(
+                1,
+                CodeLens {
+                    range: Range {
+                        start: Position {
+                            line: 0,
+                            character: 0,
+                        },
+                        end: Position {
+                            line: 0,
+                            character: 0,
+                        },
+                    },
+                    command: Some(Command {
+                        title: "🐛 Debug All".to_string(),
+                        command: "hurl.debugFile".to_string(),
+                        arguments: Some(vec![serde_json::json!(file_path)]),
+                    }),
+                    data: None,
                 },
-                command: Some(Command {
-                    title: "🐛 Debug All".to_string(),
-                    command: "hurl.debugFile".to_string(),
-                    arguments: Some(vec![serde_json::json!(file_path)]),
-                }),
-                data: None,
-            });
+            );
 
             // Add profile-specific run lenses if profiles exist
             if let Some(workspace_root) = self.get_workspace_root(uri) {
                 let root_key = workspace_root.to_string_lossy().to_string();
                 if let Some(profiles) = self.profiles.get(&root_key) {
-                    let mut insert_pos = 2; // After "Run All" and "Debug All"
-                    for profile_name in profiles.iter() {
-                        lenses.insert(insert_pos, CodeLens {
-                            range: Range {
-                                start: Position { line: 0, character: 0 },
-                                end: Position { line: 0, character: 0 },
+                    // After "Run All" and "Debug All".
+                    for (insert_pos, profile_name) in (2..).zip(profiles.iter()) {
+                        lenses.insert(
+                            insert_pos,
+                            CodeLens {
+                                range: Range {
+                                    start: Position {
+                                        line: 0,
+                                        character: 0,
+                                    },
+                                    end: Position {
+                                        line: 0,
+                                        character: 0,
+                                    },
+                                },
+                                command: Some(Command {
+                                    title: format!("▶ Run [{}]", profile_name),
+                                    command: "hurl.runFileWithProfile".to_string(),
+                                    arguments: Some(vec![
+                                        serde_json::json!(file_path),
+                                        serde_json::json!(profile_name),
+                                    ]),
+                                }),
+                                data: None,
                             },
-                            command: Some(Command {
-                                title: format!("▶ Run [{}]", profile_name),
-                                command: "hurl.runFileWithProfile".to_string(),
-                                arguments: Some(vec![
-                                    serde_json::json!(file_path),
-                                    serde_json::json!(profile_name),
-                                ]),
-                            }),
-                            data: None,
-                        });
-                        insert_pos += 1;
+                        );
                     }
                 }
             }
@@ -5091,7 +5928,9 @@ impl LanguageServer for HurlLanguageServer {
         if let Some(root) = self.get_workspace_root(uri) {
             if let Some(line) = content.lines().nth(position.line as usize) {
                 let before: String = line.chars().take(position.character as usize).collect();
-                if let Some(items) = script_hooks::completions(&before, &root.join(script_hooks::SCRIPTS_DIR)) {
+                if let Some(items) =
+                    script_hooks::completions(&before, &root.join(script_hooks::SCRIPTS_DIR))
+                {
                     return Ok(Some(CompletionResponse::Array(items)));
                 }
             }
@@ -5103,7 +5942,10 @@ impl LanguageServer for HurlLanguageServer {
         }
 
         let context = self.get_completion_context(&content, position);
-        log(&format!("completion at line {} char {}: {:?}", position.line, position.character, context));
+        log(&format!(
+            "completion at line {} char {}: {:?}",
+            position.line, position.character, context
+        ));
         let mut items = Vec::new();
 
         match context {
@@ -5174,7 +6016,8 @@ impl LanguageServer for HurlLanguageServer {
                 let text_before_cursor = &current_line[..col.min(current_line.len())];
 
                 // Extract the URL part after the method
-                let current_url_part = HTTP_METHODS.iter()
+                let current_url_part = HTTP_METHODS
+                    .iter()
                     .find(|m| text_before_cursor.trim().to_uppercase().starts_with(*m))
                     .map(|m| text_before_cursor.trim()[m.len()..].trim_start())
                     .unwrap_or("");
@@ -5216,7 +6059,8 @@ impl LanguageServer for HurlLanguageServer {
                                 .collect();
 
                             let path = url_part.find('/').map(|i| {
-                                let end = url_part[i..].find(|c: char| c == ' ' || c == '?')
+                                let end = url_part[i..]
+                                    .find([' ', '?'])
                                     .map(|e| i + e)
                                     .unwrap_or(url_part.len());
                                 url_part[i..end].to_string()
@@ -5241,17 +6085,26 @@ impl LanguageServer for HurlLanguageServer {
                 for pattern in &patterns {
                     if let Some(ref path) = pattern.path {
                         // If current URL is a prefix of this pattern's URL, suggest the continuation
-                        if !current_url_part.is_empty() && pattern.full_url.starts_with(current_url_part) {
+                        if !current_url_part.is_empty()
+                            && pattern.full_url.starts_with(current_url_part)
+                        {
                             let continuation = &pattern.full_url[current_url_part.len()..];
                             if !continuation.is_empty() && !continuation.starts_with(' ') {
                                 // Get just the next path segment or the rest of the path
-                                let insert_text = if continuation.starts_with('/') && ends_with_slash {
-                                    continuation[1..].to_string() // Skip leading / if we already have one
-                                } else {
-                                    continuation.to_string()
-                                };
-                                if !insert_text.is_empty() && !path_suggestions.iter().any(|(p, _, _)| p == &insert_text) {
-                                    path_suggestions.push((insert_text, pattern.method.clone(), pattern.line_num));
+                                let insert_text =
+                                    if continuation.starts_with('/') && ends_with_slash {
+                                        continuation[1..].to_string() // Skip leading / if we already have one
+                                    } else {
+                                        continuation.to_string()
+                                    };
+                                if !insert_text.is_empty()
+                                    && !path_suggestions.iter().any(|(p, _, _)| p == &insert_text)
+                                {
+                                    path_suggestions.push((
+                                        insert_text,
+                                        pattern.method.clone(),
+                                        pattern.line_num,
+                                    ));
                                 }
                             }
                         }
@@ -5263,22 +6116,37 @@ impl LanguageServer for HurlLanguageServer {
                             } else {
                                 path.clone()
                             };
-                            if !insert_text.is_empty() && !path_suggestions.iter().any(|(p, _, _)| p == &insert_text) {
-                                path_suggestions.push((insert_text, pattern.method.clone(), pattern.line_num));
+                            if !insert_text.is_empty()
+                                && !path_suggestions.iter().any(|(p, _, _)| p == &insert_text)
+                            {
+                                path_suggestions.push((
+                                    insert_text,
+                                    pattern.method.clone(),
+                                    pattern.line_num,
+                                ));
                             }
                         }
                     }
                 }
 
                 // 3. Categorize variables by priority
-                let url_keywords = ["host", "url", "base", "api", "endpoint", "server", "domain", "uri", "http", "https"];
-                let mut url_vars: Vec<(&String, &VariableInfo, Option<(String, usize)>)> = Vec::new();
+                let url_keywords = [
+                    "host", "url", "base", "api", "endpoint", "server", "domain", "uri", "http",
+                    "https",
+                ];
+                let mut url_vars: Vec<(&String, &VariableInfo, Option<(String, usize)>)> =
+                    Vec::new();
                 let mut used_vars: Vec<(&String, &VariableInfo)> = Vec::new();
                 let mut other_vars: Vec<(&String, &VariableInfo)> = Vec::new();
 
                 // Find which vars are used in other method lines
-                let vars_from_patterns: Vec<(String, String, usize)> = patterns.iter()
-                    .flat_map(|p| p.vars.iter().map(|v| (v.clone(), p.method.clone(), p.line_num)))
+                let vars_from_patterns: Vec<(String, String, usize)> = patterns
+                    .iter()
+                    .flat_map(|p| {
+                        p.vars
+                            .iter()
+                            .map(|v| (v.clone(), p.method.clone(), p.line_num))
+                    })
                     .fold(Vec::new(), |mut acc, (v, m, l)| {
                         if !acc.iter().any(|(n, _, _)| n == &v) {
                             acc.push((v, m, l));
@@ -5289,7 +6157,8 @@ impl LanguageServer for HurlLanguageServer {
                 for (name, info) in vars.iter() {
                     let name_lower = name.to_lowercase();
                     let already_used = vars_in_current_url.contains(name);
-                    let method_usage = vars_from_patterns.iter()
+                    let method_usage = vars_from_patterns
+                        .iter()
                         .find(|(n, _, _)| n == name)
                         .map(|(_, m, l)| (m.clone(), *l));
                     let is_url_var = url_keywords.iter().any(|kw| name_lower.contains(kw))
@@ -5418,9 +6287,10 @@ impl LanguageServer for HurlLanguageServer {
                         label: version.to_string(),
                         kind: Some(CompletionItemKind::CONSTANT),
                         detail: Some("HTTP version (replace HTTP)".to_string()),
-                        documentation: Some(Documentation::String(
-                            format!("Use {} followed by status code", version),
-                        )),
+                        documentation: Some(Documentation::String(format!(
+                            "Use {} followed by status code",
+                            version
+                        ))),
                         sort_text: Some(format!("1{}", version)), // After status codes
                         ..Default::default()
                     });
@@ -5566,10 +6436,7 @@ impl LanguageServer for HurlLanguageServer {
                         label: query.to_string(),
                         kind: Some(CompletionItemKind::FUNCTION),
                         detail: Some(desc.to_string()),
-                        documentation: Some(Documentation::String(format!(
-                            "Example: {}",
-                            example
-                        ))),
+                        documentation: Some(Documentation::String(format!("Example: {}", example))),
                         ..Default::default()
                     });
                 }
@@ -5588,10 +6455,7 @@ impl LanguageServer for HurlLanguageServer {
                         label: filter.to_string(),
                         kind: Some(CompletionItemKind::METHOD),
                         detail: Some(format!("Filter: {}", desc)),
-                        documentation: Some(Documentation::String(format!(
-                            "Example: {}",
-                            example
-                        ))),
+                        documentation: Some(Documentation::String(format!("Example: {}", example))),
                         ..Default::default()
                     });
                 }
@@ -5604,10 +6468,7 @@ impl LanguageServer for HurlLanguageServer {
                         label: query.to_string(),
                         kind: Some(CompletionItemKind::FUNCTION),
                         detail: Some(desc.to_string()),
-                        documentation: Some(Documentation::String(format!(
-                            "Example: {}",
-                            example
-                        ))),
+                        documentation: Some(Documentation::String(format!("Example: {}", example))),
                         ..Default::default()
                     });
                 }
@@ -5635,10 +6496,7 @@ impl LanguageServer for HurlLanguageServer {
                         label: opt.to_string(),
                         kind: Some(CompletionItemKind::PROPERTY),
                         detail: Some(desc.to_string()),
-                        documentation: Some(Documentation::String(format!(
-                            "Example: {}",
-                            example
-                        ))),
+                        documentation: Some(Documentation::String(format!("Example: {}", example))),
                         insert_text: Some(format!("{}: ", opt)),
                         ..Default::default()
                     });
@@ -5700,7 +6558,10 @@ impl LanguageServer for HurlLanguageServer {
                             detail: Some(desc.to_string()),
                             text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                                 range: Range {
-                                    start: Position { line: position.line, character: bracket_col },
+                                    start: Position {
+                                        line: position.line,
+                                        character: bracket_col,
+                                    },
                                     end: position,
                                 },
                                 new_text: section.to_string(),
@@ -5950,12 +6811,24 @@ impl LanguageServer for HurlLanguageServer {
                 // Show files that can be used as body content
                 if let Some(workspace_root) = self.get_workspace_root(uri) {
                     // Common file patterns for body content
-                    let patterns = ["*.json", "*.xml", "*.txt", "*.html", "*.csv", "*.bin", "*.dat", "fixtures/*", "data/*", "testdata/*"];
+                    let patterns = [
+                        "*.json",
+                        "*.xml",
+                        "*.txt",
+                        "*.html",
+                        "*.csv",
+                        "*.bin",
+                        "*.dat",
+                        "fixtures/*",
+                        "data/*",
+                        "testdata/*",
+                    ];
 
                     for pattern in patterns {
-                        if let Ok(walker) = GlobWalkerBuilder::from_patterns(&workspace_root, &[pattern])
-                            .max_depth(3)
-                            .build()
+                        if let Ok(walker) =
+                            GlobWalkerBuilder::from_patterns(&workspace_root, &[pattern])
+                                .max_depth(3)
+                                .build()
                         {
                             for entry in walker.filter_map(|e| e.ok()).take(20) {
                                 if let Ok(rel_path) = entry.path().strip_prefix(&workspace_root) {
@@ -6014,7 +6887,8 @@ impl LanguageServer for HurlLanguageServer {
                 // Check if cursor is in a value position (after "key":)
                 // If so, skip schema property key suggestions and offer value completions instead
                 let text_before = &current_line[..col.min(current_line.len())];
-                let value_context = JSON_PROP_KEY_RE.captures(text_before)
+                let value_context = JSON_PROP_KEY_RE
+                    .captures(text_before)
                     .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()));
                 let in_value_position = value_context.is_some();
 
@@ -6036,13 +6910,18 @@ impl LanguageServer for HurlLanguageServer {
                 // Try to find a matching schema for the current request URL
                 if let Some(workspace_root) = self.get_workspace_root(uri) {
                     let root_key = workspace_root.to_string_lossy().to_string();
-                    let schemas = self.schemas.entry(root_key.clone())
+                    let schemas = self
+                        .schemas
+                        .entry(root_key.clone())
                         .or_insert_with(|| self.load_schemas(&workspace_root));
 
                     let type_defaults_ref = schemas.type_defaults.as_ref();
 
-                    if let Some(entry_url) = self.find_current_entry_url(&lines, position.line as usize) {
-                        let entry_method = find_current_entry_method(&lines, position.line as usize);
+                    if let Some(entry_url) =
+                        self.find_current_entry_url(&lines, position.line as usize)
+                    {
+                        let entry_method =
+                            find_current_entry_method(&lines, position.line as usize);
                         if let Some(schema) = self.find_schema(
                             &schemas.request_schemas,
                             &entry_url,
@@ -6051,7 +6930,9 @@ impl LanguageServer for HurlLanguageServer {
                         ) {
                             has_schema = true;
 
-                            let schema_name = schema.path.file_stem()
+                            let schema_name = schema
+                                .path
+                                .file_stem()
                                 .map(|s| {
                                     let name = s.to_string_lossy().to_string();
                                     name.trim_end_matches(".schema").to_string()
@@ -6060,62 +6941,99 @@ impl LanguageServer for HurlLanguageServer {
 
                             if let Some(ref current_key) = value_context {
                                 // Value position: offer value completions for this property
-                                if let Some(props) = schema.schema_json.get("properties").and_then(|v| v.as_object()) {
+                                if let Some(props) = schema
+                                    .schema_json
+                                    .get("properties")
+                                    .and_then(|v| v.as_object())
+                                {
                                     if let Some(prop_schema) = props.get(current_key.as_str()) {
                                         // When user already typed `"`, don't back up over it —
                                         // insert unquoted text after it. When no quote, use start_col
                                         // which may include the full replacement.
-                                        let end_pos = Position { line: position.line, character: end_col };
+                                        let end_pos = Position {
+                                            line: position.line,
+                                            character: end_col,
+                                        };
                                         let value_edit_range = Range {
                                             start: position,
                                             end: end_pos,
                                         };
                                         let value_replace_range = Range {
-                                            start: Position { line: position.line, character: start_col },
+                                            start: Position {
+                                                line: position.line,
+                                                character: start_col,
+                                            },
                                             end: end_pos,
                                         };
 
                                         // Helper: convert a schema value to (label, insert) pair,
                                         // stripping outer quotes when user already typed one.
-                                        let fmt_val = |val: &serde_json::Value| -> Option<(String, String)> {
-                                            match val {
-                                                serde_json::Value::String(s) => {
-                                                    if value_has_quote {
-                                                        Some((s.clone(), s.clone()))
-                                                    } else {
-                                                        Some((format!("\"{}\"", s), format!("\"{}\"", s)))
+                                        let fmt_val =
+                                            |val: &serde_json::Value| -> Option<(String, String)> {
+                                                match val {
+                                                    serde_json::Value::String(s) => {
+                                                        if value_has_quote {
+                                                            Some((s.clone(), s.clone()))
+                                                        } else {
+                                                            Some((
+                                                                format!("\"{}\"", s),
+                                                                format!("\"{}\"", s),
+                                                            ))
+                                                        }
                                                     }
+                                                    serde_json::Value::Number(n) => {
+                                                        if value_has_quote {
+                                                            None
+                                                        } else {
+                                                            Some((n.to_string(), n.to_string()))
+                                                        }
+                                                    }
+                                                    serde_json::Value::Bool(b) => {
+                                                        if value_has_quote {
+                                                            None
+                                                        } else {
+                                                            Some((b.to_string(), b.to_string()))
+                                                        }
+                                                    }
+                                                    serde_json::Value::Null => {
+                                                        if value_has_quote {
+                                                            None
+                                                        } else {
+                                                            Some((
+                                                                "null".to_string(),
+                                                                "null".to_string(),
+                                                            ))
+                                                        }
+                                                    }
+                                                    _ => None,
                                                 }
-                                                serde_json::Value::Number(n) => {
-                                                    if value_has_quote { None }
-                                                    else { Some((n.to_string(), n.to_string())) }
-                                                }
-                                                serde_json::Value::Bool(b) => {
-                                                    if value_has_quote { None }
-                                                    else { Some((b.to_string(), b.to_string())) }
-                                                }
-                                                serde_json::Value::Null => {
-                                                    if value_has_quote { None }
-                                                    else { Some(("null".to_string(), "null".to_string())) }
-                                                }
-                                                _ => None,
-                                            }
+                                            };
+
+                                        let edit_range = if value_has_quote {
+                                            value_edit_range
+                                        } else {
+                                            value_replace_range
                                         };
 
-                                        let edit_range = if value_has_quote { value_edit_range } else { value_replace_range };
-
                                         // Enum values: offer each as a separate completion
-                                        if let Some(enum_values) = prop_schema.get("enum").and_then(|v| v.as_array()) {
+                                        if let Some(enum_values) =
+                                            prop_schema.get("enum").and_then(|v| v.as_array())
+                                        {
                                             for (i, val) in enum_values.iter().enumerate() {
                                                 if let Some((label, insert)) = fmt_val(val) {
                                                     items.push(CompletionItem {
                                                         label,
                                                         kind: Some(CompletionItemKind::ENUM_MEMBER),
-                                                        detail: Some(format!("enum value — {}", schema_name)),
-                                                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
-                                                            range: edit_range,
-                                                            new_text: insert,
-                                                        })),
+                                                        detail: Some(format!(
+                                                            "enum value — {}",
+                                                            schema_name
+                                                        )),
+                                                        text_edit: Some(CompletionTextEdit::Edit(
+                                                            TextEdit {
+                                                                range: edit_range,
+                                                                new_text: insert,
+                                                            },
+                                                        )),
                                                         sort_text: Some(format!("!{}", i)),
                                                         ..Default::default()
                                                     });
@@ -6129,11 +7047,16 @@ impl LanguageServer for HurlLanguageServer {
                                                 items.push(CompletionItem {
                                                     label,
                                                     kind: Some(CompletionItemKind::CONSTANT),
-                                                    detail: Some(format!("const — {}", schema_name)),
-                                                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
-                                                        range: edit_range,
-                                                        new_text: insert,
-                                                    })),
+                                                    detail: Some(format!(
+                                                        "const — {}",
+                                                        schema_name
+                                                    )),
+                                                    text_edit: Some(CompletionTextEdit::Edit(
+                                                        TextEdit {
+                                                            range: edit_range,
+                                                            new_text: insert,
+                                                        },
+                                                    )),
                                                     sort_text: Some("!0".to_string()),
                                                     ..Default::default()
                                                 });
@@ -6146,11 +7069,16 @@ impl LanguageServer for HurlLanguageServer {
                                                 items.push(CompletionItem {
                                                     label,
                                                     kind: Some(CompletionItemKind::VALUE),
-                                                    detail: Some(format!("default — {}", schema_name)),
-                                                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
-                                                        range: edit_range,
-                                                        new_text: insert,
-                                                    })),
+                                                    detail: Some(format!(
+                                                        "default — {}",
+                                                        schema_name
+                                                    )),
+                                                    text_edit: Some(CompletionTextEdit::Edit(
+                                                        TextEdit {
+                                                            range: edit_range,
+                                                            new_text: insert,
+                                                        },
+                                                    )),
                                                     sort_text: Some("!0".to_string()),
                                                     ..Default::default()
                                                 });
@@ -6163,11 +7091,16 @@ impl LanguageServer for HurlLanguageServer {
                                                 items.push(CompletionItem {
                                                     label,
                                                     kind: Some(CompletionItemKind::VALUE),
-                                                    detail: Some(format!("example — {}", schema_name)),
-                                                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
-                                                        range: edit_range,
-                                                        new_text: insert,
-                                                    })),
+                                                    detail: Some(format!(
+                                                        "example — {}",
+                                                        schema_name
+                                                    )),
+                                                    text_edit: Some(CompletionTextEdit::Edit(
+                                                        TextEdit {
+                                                            range: edit_range,
+                                                            new_text: insert,
+                                                        },
+                                                    )),
                                                     sort_text: Some("!1".to_string()),
                                                     ..Default::default()
                                                 });
@@ -6181,8 +7114,10 @@ impl LanguageServer for HurlLanguageServer {
                                             || prop_schema.get("example").is_some();
 
                                         if !has_specific {
-                                            let prop_type = prop_schema.get("type").and_then(|v| v.as_str());
-                                            let format = prop_schema.get("format").and_then(|v| v.as_str());
+                                            let prop_type =
+                                                prop_schema.get("type").and_then(|v| v.as_str());
+                                            let format =
+                                                prop_schema.get("format").and_then(|v| v.as_str());
 
                                             if let Some(val) = lookup_type_default(
                                                 type_defaults_ref,
@@ -6193,16 +7128,22 @@ impl LanguageServer for HurlLanguageServer {
                                                     let detail_str = if let Some(f) = format {
                                                         format!("{} default — {}", f, schema_name)
                                                     } else {
-                                                        format!("{} default — {}", prop_type.unwrap_or("type"), schema_name)
+                                                        format!(
+                                                            "{} default — {}",
+                                                            prop_type.unwrap_or("type"),
+                                                            schema_name
+                                                        )
                                                     };
                                                     items.push(CompletionItem {
                                                         label,
                                                         kind: Some(CompletionItemKind::VALUE),
                                                         detail: Some(detail_str),
-                                                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
-                                                            range: edit_range,
-                                                            new_text: insert,
-                                                        })),
+                                                        text_edit: Some(CompletionTextEdit::Edit(
+                                                            TextEdit {
+                                                                range: edit_range,
+                                                                new_text: insert,
+                                                            },
+                                                        )),
                                                         sort_text: Some("!2".to_string()),
                                                         ..Default::default()
                                                     });
@@ -6212,9 +7153,15 @@ impl LanguageServer for HurlLanguageServer {
                                     }
                                 }
                             } else {
-                            // Key position: offer individual properties not yet defined
-                            if let Some(props) = schema.schema_json.get("properties").and_then(|v| v.as_object()) {
-                                    let required: Vec<&str> = schema.schema_json.get("required")
+                                // Key position: offer individual properties not yet defined
+                                if let Some(props) = schema
+                                    .schema_json
+                                    .get("properties")
+                                    .and_then(|v| v.as_object())
+                                {
+                                    let required: Vec<&str> = schema
+                                        .schema_json
+                                        .get("required")
                                         .and_then(|v| v.as_array())
                                         .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
                                         .unwrap_or_default();
@@ -6225,78 +7172,151 @@ impl LanguageServer for HurlLanguageServer {
 
                                     for (prop_name, prop_schema) in props {
                                         // Skip already-defined properties (unless array type allows multiples)
-                                        if defined_keys.iter().any(|k| k == prop_name) && !is_array_type(prop_schema) {
+                                        if defined_keys.iter().any(|k| k == prop_name)
+                                            && !is_array_type(prop_schema)
+                                        {
                                             continue;
                                         }
 
                                         let is_required = required.contains(&prop_name.as_str());
-                                        let prop_type = prop_schema.get("type")
+                                        let prop_type = prop_schema
+                                            .get("type")
                                             .and_then(|v| v.as_str())
                                             .unwrap_or("any");
 
                                         // Generate insert text based on enforced values
-                                        let (insert_text, insert_format) = if let Some(enum_values) = prop_schema.get("enum").and_then(|v| v.as_array()) {
-                                            let choices: Vec<String> = enum_values.iter()
-                                                .filter_map(|v| match v {
-                                                    serde_json::Value::String(s) => Some(format!("\"{}\"", s)),
-                                                    serde_json::Value::Number(n) => Some(n.to_string()),
-                                                    serde_json::Value::Bool(b) => Some(b.to_string()),
-                                                    serde_json::Value::Null => Some("null".to_string()),
-                                                    _ => None,
-                                                })
-                                                .collect();
-                                            if choices.len() == 1 {
-                                                (format!("\"{}\": {}", prop_name, choices[0]), InsertTextFormat::PLAIN_TEXT)
-                                            } else {
-                                                (format!("\"{}\": ${{1|{}|}}", prop_name, choices.join(",")), InsertTextFormat::SNIPPET)
-                                            }
-                                        } else if let Some(const_val) = prop_schema.get("const") {
-                                            let val_str = match const_val {
-                                                serde_json::Value::String(s) => format!("\"{}\"", s),
-                                                other => other.to_string(),
-                                            };
-                                            (format!("\"{}\": {}", prop_name, val_str), InsertTextFormat::PLAIN_TEXT)
-                                        } else if let Some(default) = prop_schema.get("default") {
-                                            let val_str = match default {
-                                                serde_json::Value::String(s) => format!("\"${{1:{}}}\"", s),
-                                                serde_json::Value::Number(n) => format!("${{1:{}}}", n),
-                                                serde_json::Value::Bool(b) => format!("${{1:{}}}", b),
-                                                serde_json::Value::Null => "null".to_string(),
-                                                _ => "$0".to_string(),
-                                            };
-                                            (format!("\"{}\": {}", prop_name, val_str), InsertTextFormat::SNIPPET)
-                                        } else if let Some(example) = prop_schema.get("example") {
-                                            let val_str = match example {
-                                                serde_json::Value::String(s) => format!("\"${{1:{}}}\"", s),
-                                                serde_json::Value::Number(n) => format!("${{1:{}}}", n),
-                                                serde_json::Value::Bool(b) => format!("${{1:{}}}", b),
-                                                serde_json::Value::Null => "null".to_string(),
-                                                _ => "$0".to_string(),
-                                            };
-                                            (format!("\"{}\": {}", prop_name, val_str), InsertTextFormat::SNIPPET)
-                                        } else if let Some(val) = lookup_type_default(type_defaults_ref, prop_type, prop_schema.get("format").and_then(|v| v.as_str())) {
-                                            let val_str = match val {
-                                                serde_json::Value::String(s) => format!("\"${{1:{}}}\"", s),
-                                                serde_json::Value::Number(n) => format!("${{1:{}}}", n),
-                                                serde_json::Value::Bool(b) => format!("${{1:{}}}", b),
-                                                _ => "$0".to_string(),
-                                            };
-                                            (format!("\"{}\": {}", prop_name, val_str), InsertTextFormat::SNIPPET)
-                                        } else {
-                                            // No defaults — use type-appropriate placeholder
-                                            let val_str = match prop_type {
-                                                "string" => "\"$1\"".to_string(),
-                                                "integer" | "number" => {
-                                                    let min = prop_schema.get("minimum").and_then(|v| v.as_i64()).unwrap_or(0);
-                                                    format!("${{1:{}}}", min)
+                                        let (insert_text, insert_format) =
+                                            if let Some(enum_values) =
+                                                prop_schema.get("enum").and_then(|v| v.as_array())
+                                            {
+                                                let choices: Vec<String> = enum_values
+                                                    .iter()
+                                                    .filter_map(|v| match v {
+                                                        serde_json::Value::String(s) => {
+                                                            Some(format!("\"{}\"", s))
+                                                        }
+                                                        serde_json::Value::Number(n) => {
+                                                            Some(n.to_string())
+                                                        }
+                                                        serde_json::Value::Bool(b) => {
+                                                            Some(b.to_string())
+                                                        }
+                                                        serde_json::Value::Null => {
+                                                            Some("null".to_string())
+                                                        }
+                                                        _ => None,
+                                                    })
+                                                    .collect();
+                                                if choices.len() == 1 {
+                                                    (
+                                                        format!(
+                                                            "\"{}\": {}",
+                                                            prop_name, choices[0]
+                                                        ),
+                                                        InsertTextFormat::PLAIN_TEXT,
+                                                    )
+                                                } else {
+                                                    (
+                                                        format!(
+                                                            "\"{}\": ${{1|{}|}}",
+                                                            prop_name,
+                                                            choices.join(",")
+                                                        ),
+                                                        InsertTextFormat::SNIPPET,
+                                                    )
                                                 }
-                                                "boolean" => "${1:true}".to_string(),
-                                                "array" => "[$1]".to_string(),
-                                                "object" => "{$1}".to_string(),
-                                                _ => "$0".to_string(),
+                                            } else if let Some(const_val) = prop_schema.get("const")
+                                            {
+                                                let val_str = match const_val {
+                                                    serde_json::Value::String(s) => {
+                                                        format!("\"{}\"", s)
+                                                    }
+                                                    other => other.to_string(),
+                                                };
+                                                (
+                                                    format!("\"{}\": {}", prop_name, val_str),
+                                                    InsertTextFormat::PLAIN_TEXT,
+                                                )
+                                            } else if let Some(default) = prop_schema.get("default")
+                                            {
+                                                let val_str = match default {
+                                                    serde_json::Value::String(s) => {
+                                                        format!("\"${{1:{}}}\"", s)
+                                                    }
+                                                    serde_json::Value::Number(n) => {
+                                                        format!("${{1:{}}}", n)
+                                                    }
+                                                    serde_json::Value::Bool(b) => {
+                                                        format!("${{1:{}}}", b)
+                                                    }
+                                                    serde_json::Value::Null => "null".to_string(),
+                                                    _ => "$0".to_string(),
+                                                };
+                                                (
+                                                    format!("\"{}\": {}", prop_name, val_str),
+                                                    InsertTextFormat::SNIPPET,
+                                                )
+                                            } else if let Some(example) = prop_schema.get("example")
+                                            {
+                                                let val_str = match example {
+                                                    serde_json::Value::String(s) => {
+                                                        format!("\"${{1:{}}}\"", s)
+                                                    }
+                                                    serde_json::Value::Number(n) => {
+                                                        format!("${{1:{}}}", n)
+                                                    }
+                                                    serde_json::Value::Bool(b) => {
+                                                        format!("${{1:{}}}", b)
+                                                    }
+                                                    serde_json::Value::Null => "null".to_string(),
+                                                    _ => "$0".to_string(),
+                                                };
+                                                (
+                                                    format!("\"{}\": {}", prop_name, val_str),
+                                                    InsertTextFormat::SNIPPET,
+                                                )
+                                            } else if let Some(val) = lookup_type_default(
+                                                type_defaults_ref,
+                                                prop_type,
+                                                prop_schema.get("format").and_then(|v| v.as_str()),
+                                            ) {
+                                                let val_str = match val {
+                                                    serde_json::Value::String(s) => {
+                                                        format!("\"${{1:{}}}\"", s)
+                                                    }
+                                                    serde_json::Value::Number(n) => {
+                                                        format!("${{1:{}}}", n)
+                                                    }
+                                                    serde_json::Value::Bool(b) => {
+                                                        format!("${{1:{}}}", b)
+                                                    }
+                                                    _ => "$0".to_string(),
+                                                };
+                                                (
+                                                    format!("\"{}\": {}", prop_name, val_str),
+                                                    InsertTextFormat::SNIPPET,
+                                                )
+                                            } else {
+                                                // No defaults — use type-appropriate placeholder
+                                                let val_str = match prop_type {
+                                                    "string" => "\"$1\"".to_string(),
+                                                    "integer" | "number" => {
+                                                        let min = prop_schema
+                                                            .get("minimum")
+                                                            .and_then(|v| v.as_i64())
+                                                            .unwrap_or(0);
+                                                        format!("${{1:{}}}", min)
+                                                    }
+                                                    "boolean" => "${1:true}".to_string(),
+                                                    "array" => "[$1]".to_string(),
+                                                    "object" => "{$1}".to_string(),
+                                                    _ => "$0".to_string(),
+                                                };
+                                                (
+                                                    format!("\"{}\": {}", prop_name, val_str),
+                                                    InsertTextFormat::SNIPPET,
+                                                )
                                             };
-                                            (format!("\"{}\": {}", prop_name, val_str), InsertTextFormat::SNIPPET)
-                                        };
 
                                         let label = if is_required {
                                             format!("\"{}\"* ({})", prop_name, prop_type)
@@ -6307,20 +7327,40 @@ impl LanguageServer for HurlLanguageServer {
                                         items.push(CompletionItem {
                                             label,
                                             kind: Some(CompletionItemKind::PROPERTY),
-                                            detail: Some(build_schema_detail_summary(prop_schema, &schema_name)),
-                                            documentation: Some(Documentation::MarkupContent(MarkupContent {
-                                                kind: MarkupKind::Markdown,
-                                                value: build_schema_property_docs(prop_name, prop_schema, &schema_name, is_required),
-                                            })),
+                                            detail: Some(build_schema_detail_summary(
+                                                prop_schema,
+                                                &schema_name,
+                                            )),
+                                            documentation: Some(Documentation::MarkupContent(
+                                                MarkupContent {
+                                                    kind: MarkupKind::Markdown,
+                                                    value: build_schema_property_docs(
+                                                        prop_name,
+                                                        prop_schema,
+                                                        &schema_name,
+                                                        is_required,
+                                                    ),
+                                                },
+                                            )),
                                             text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                                                 range: Range {
-                                                    start: Position { line: position.line, character: start_col },
-                                                    end: Position { line: position.line, character: end_col },
+                                                    start: Position {
+                                                        line: position.line,
+                                                        character: start_col,
+                                                    },
+                                                    end: Position {
+                                                        line: position.line,
+                                                        character: end_col,
+                                                    },
                                                 },
                                                 new_text: insert_text,
                                             })),
                                             insert_text_format: Some(insert_format),
-                                            sort_text: Some(if is_required { "!1".to_string() } else { "!2".to_string() }),
+                                            sort_text: Some(if is_required {
+                                                "!1".to_string()
+                                            } else {
+                                                "!2".to_string()
+                                            }),
                                             ..Default::default()
                                         });
                                     }
@@ -6333,8 +7373,14 @@ impl LanguageServer for HurlLanguageServer {
                 // Generic JSON structure completions - ONLY if no schema matched and in key position
                 if !has_schema && !in_value_position {
                     let generic_edit_range = Range {
-                        start: Position { line: position.line, character: start_col },
-                        end: Position { line: position.line, character: end_col },
+                        start: Position {
+                            line: position.line,
+                            character: start_col,
+                        },
+                        end: Position {
+                            line: position.line,
+                            character: end_col,
+                        },
                     };
                     items.push(CompletionItem {
                         label: "\"key\": \"value\"".to_string(),
@@ -6400,20 +7446,27 @@ impl LanguageServer for HurlLanguageServer {
 
                 if let Some(workspace_root) = self.get_workspace_root(uri) {
                     let root_key = workspace_root.to_string_lossy().to_string();
-                    let schemas = self.schemas.entry(root_key.clone())
+                    let schemas = self
+                        .schemas
+                        .entry(root_key.clone())
                         .or_insert_with(|| self.load_schemas(&workspace_root));
 
                     let type_defaults_ref = schemas.type_defaults.as_ref();
 
-                    if let Some(entry_url) = self.find_current_entry_url(&lines, position.line as usize) {
-                        let entry_method = find_current_entry_method(&lines, position.line as usize);
+                    if let Some(entry_url) =
+                        self.find_current_entry_url(&lines, position.line as usize)
+                    {
+                        let entry_method =
+                            find_current_entry_method(&lines, position.line as usize);
                         if let Some(schema) = self.find_schema(
                             &schemas.request_schemas,
                             &entry_url,
                             Some("application/json"),
                             entry_method.as_deref(),
                         ) {
-                            let schema_name = schema.path.file_name()
+                            let schema_name = schema
+                                .path
+                                .file_name()
                                 .map(|s| {
                                     let name = s.to_string_lossy().to_string();
                                     name.trim_end_matches(".schema.json")
@@ -6423,7 +7476,9 @@ impl LanguageServer for HurlLanguageServer {
                                 .unwrap_or_else(|| "schema".to_string());
 
                             // Get relative path for display
-                            let display_path = schema.path.strip_prefix(&workspace_root)
+                            let display_path = schema
+                                .path
+                                .strip_prefix(&workspace_root)
                                 .unwrap_or(&schema.path)
                                 .display()
                                 .to_string();
@@ -6435,13 +7490,18 @@ impl LanguageServer for HurlLanguageServer {
                                 label: format!("{{...}} JSON {} ({})", schema_name, display_path),
                                 kind: Some(CompletionItemKind::SNIPPET),
                                 detail: Some("Insert full JSON body from schema".to_string()),
-                                documentation: Some(Documentation::String(schema.generate_example_json(type_defaults_ref))),
+                                documentation: Some(Documentation::String(
+                                    schema.generate_example_json(type_defaults_ref),
+                                )),
                                 insert_text: Some(snippet),
                                 insert_text_format: Some(InsertTextFormat::SNIPPET),
                                 // Replace the `{` the user typed
                                 text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                                     range: Range {
-                                        start: Position { line: position.line, character: 0 },
+                                        start: Position {
+                                            line: position.line,
+                                            character: 0,
+                                        },
                                         end: position,
                                     },
                                     new_text: schema.generate_snippet(type_defaults_ref),
@@ -6479,7 +7539,9 @@ impl LanguageServer for HurlLanguageServer {
                     label: "<element attr=\"\">".to_string(),
                     kind: Some(CompletionItemKind::SNIPPET),
                     detail: Some("Element with attribute".to_string()),
-                    insert_text: Some("<${1:element} ${2:attr}=\"${3:value}\">$0</${1:element}>".to_string()),
+                    insert_text: Some(
+                        "<${1:element} ${2:attr}=\"${3:value}\">$0</${1:element}>".to_string(),
+                    ),
                     insert_text_format: Some(InsertTextFormat::SNIPPET),
                     ..Default::default()
                 });
@@ -6503,7 +7565,9 @@ impl LanguageServer for HurlLanguageServer {
                     label: "<?xml version=\"1.0\"?>".to_string(),
                     kind: Some(CompletionItemKind::SNIPPET),
                     detail: Some("XML declaration".to_string()),
-                    insert_text: Some("<?xml version=\"1.0\" encoding=\"${1:UTF-8}\"?>".to_string()),
+                    insert_text: Some(
+                        "<?xml version=\"1.0\" encoding=\"${1:UTF-8}\"?>".to_string(),
+                    ),
                     insert_text_format: Some(InsertTextFormat::SNIPPET),
                     ..Default::default()
                 });
@@ -6519,7 +7583,10 @@ impl LanguageServer for HurlLanguageServer {
                     insert_text_format: Some(InsertTextFormat::SNIPPET),
                     text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                         range: Range {
-                            start: Position { line: position.line, character: 0 },
+                            start: Position {
+                                line: position.line,
+                                character: 0,
+                            },
                             end: position,
                         },
                         new_text: "<${1:element}>$0</${1:element}>".to_string(),
@@ -6712,49 +7779,49 @@ impl HurlLanguageServer {
 /// Where we are in the document structure
 #[derive(Debug)]
 enum DocumentContext {
-    AfterRequestLine,   // After GET/POST/etc, before HTTP response
-    AfterResponseLine,  // After HTTP 200, before sections or new entry
-    InSection(String),  // Inside a section like [Asserts]
-    BetweenEntries,     // Between complete request/response blocks
+    AfterRequestLine,  // After GET/POST/etc, before HTTP response
+    AfterResponseLine, // After HTTP 200, before sections or new entry
+    InSection(String), // Inside a section like [Asserts]
+    BetweenEntries,    // Between complete request/response blocks
 }
 
 #[derive(Debug)]
 enum CompletionContext {
-    LineStart,          // Start of line, between entries - show methods, snippets
-    MethodUrl,          // After HTTP method - show URLs, endpoints, url-like variables
-    Section,            // After [ - show section names
-    HttpVersion,        // Typing HTTP - show versions
-    HttpStatus,         // After HTTP version - show status codes
-    AfterRequest,       // Empty line after request - show headers, request sections
-    AfterResponse,      // Empty line after HTTP response - show response sections
-    InAsserts,          // Inside [Asserts] - show queries, predicates, filters
-    InCaptures,         // Inside [Captures] - show queries, filters
-    InOptions,          // Inside [Options] - show options
-    InHeaders,          // In request headers area - show common headers
-    InQueryParams,      // Inside [Query] - show variables
-    InFormParams,       // Inside [Form] - show variables
-    InMultipart,        // Inside [Multipart] - show file syntax
-    InBasicAuth,        // Inside [BasicAuth] - show username/password
-    InCookies,          // Inside [Cookies] - show cookie syntax
-    ContentTypeValue,   // After Content-Type: or Accept: - show MIME types
-    AcceptEncodingValue, // After Accept-Encoding: - show encodings
-    CacheControlValue,  // After Cache-Control: - show cache directives
-    AuthorizationValue, // After Authorization: - show auth schemes
-    ConnectionValue,    // After Connection: - show connection options
-    AcceptLanguageValue, // After Accept-Language: - show language codes
-    ContentDispositionValue, // After Content-Disposition: - show disposition types
-    CookieAttribute,    // After cookie "name"[ - show attributes
-    CertificateAttribute, // After certificate - show attributes
-    AfterQuery,         // After a query keyword - show predicates, filters
-    VariableAfterSingleBrace,  // After { - show variables
-    VariableAfterDoubleBrace,  // After {{ - show variables
-    FileBody,           // After file, - show file paths
-    JsonBody,           // In JSON body - show JSON structure
-    JsonBodyStart,      // Just typed `{` - offer full schema snippet
-    XmlBody,            // In XML body - show XML structure
-    XmlBodyStart,       // Just typed `<` - offer XML body snippet
-    RawStringBody,      // In raw string body (backticks)
-    General,            // General context - show variables
+    LineStart,                // Start of line, between entries - show methods, snippets
+    MethodUrl,                // After HTTP method - show URLs, endpoints, url-like variables
+    Section,                  // After [ - show section names
+    HttpVersion,              // Typing HTTP - show versions
+    HttpStatus,               // After HTTP version - show status codes
+    AfterRequest,             // Empty line after request - show headers, request sections
+    AfterResponse,            // Empty line after HTTP response - show response sections
+    InAsserts,                // Inside [Asserts] - show queries, predicates, filters
+    InCaptures,               // Inside [Captures] - show queries, filters
+    InOptions,                // Inside [Options] - show options
+    InHeaders,                // In request headers area - show common headers
+    InQueryParams,            // Inside [Query] - show variables
+    InFormParams,             // Inside [Form] - show variables
+    InMultipart,              // Inside [Multipart] - show file syntax
+    InBasicAuth,              // Inside [BasicAuth] - show username/password
+    InCookies,                // Inside [Cookies] - show cookie syntax
+    ContentTypeValue,         // After Content-Type: or Accept: - show MIME types
+    AcceptEncodingValue,      // After Accept-Encoding: - show encodings
+    CacheControlValue,        // After Cache-Control: - show cache directives
+    AuthorizationValue,       // After Authorization: - show auth schemes
+    ConnectionValue,          // After Connection: - show connection options
+    AcceptLanguageValue,      // After Accept-Language: - show language codes
+    ContentDispositionValue,  // After Content-Disposition: - show disposition types
+    CookieAttribute,          // After cookie "name"[ - show attributes
+    CertificateAttribute,     // After certificate - show attributes
+    AfterQuery,               // After a query keyword - show predicates, filters
+    VariableAfterSingleBrace, // After { - show variables
+    VariableAfterDoubleBrace, // After {{ - show variables
+    FileBody,                 // After file, - show file paths
+    JsonBody,                 // In JSON body - show JSON structure
+    JsonBodyStart,            // Just typed `{` - offer full schema snippet
+    XmlBody,                  // In XML body - show XML structure
+    XmlBodyStart,             // Just typed `<` - offer XML body snippet
+    RawStringBody,            // In raw string body (backticks)
+    General,                  // General context - show variables
 }
 
 // ============================================================================
@@ -6815,19 +7882,43 @@ mod tests {
         assert_eq!(parse_typed_jsonpath("$."), Some((vec![], String::new())));
         assert_eq!(
             parse_typed_jsonpath("$.data.users[0].na"),
-            Some((vec![PathStep::Key("data".into()), PathStep::Key("users".into()), PathStep::Index(0)], "na".into()))
+            Some((
+                vec![
+                    PathStep::Key("data".into()),
+                    PathStep::Key("users".into()),
+                    PathStep::Index(0)
+                ],
+                "na".into()
+            ))
         );
-        assert_eq!(parse_typed_jsonpath("$['a b'][*]."), Some((vec![PathStep::Key("a b".into()), PathStep::Wildcard], String::new())));
+        assert_eq!(
+            parse_typed_jsonpath("$['a b'][*]."),
+            Some((
+                vec![PathStep::Key("a b".into()), PathStep::Wildcard],
+                String::new()
+            ))
+        );
         assert_eq!(parse_typed_jsonpath("$..x"), None);
     }
 
     #[test]
     fn completes_keys_under_the_path() {
         let body = json!({"data": {"users": [{"id": 1, "full name": "Ada"}]}});
-        let labels = |t: &str| jsonpath_completions(&body, t).into_iter().map(|i| i.label).collect::<Vec<_>>();
+        let labels = |t: &str| {
+            jsonpath_completions(&body, t)
+                .into_iter()
+                .map(|i| i.label)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(labels("$."), vec!["data"]);
         assert_eq!(labels("$.data.users"), vec!["users"]);
-        assert_eq!(labels("$.data.users."), Vec::<String>::new().into_iter().chain(["[0]".to_string(), "[*]".to_string()]).collect::<Vec<_>>());
+        assert_eq!(
+            labels("$.data.users."),
+            Vec::<String>::new()
+                .into_iter()
+                .chain(["[0]".to_string(), "[*]".to_string()])
+                .collect::<Vec<_>>()
+        );
         let items = jsonpath_completions(&body, "$.data.users[0].");
         let full = items.iter().find(|i| i.label == "full name").unwrap();
         assert_eq!(full.insert_text.as_deref(), Some("['full name']"));
@@ -6849,7 +7940,10 @@ mod tests {
         let uri = Url::from_file_path(root.join("api/u.hurl")).unwrap();
         let (service, _) = LspService::new(HurlLanguageServer::new);
         std::fs::create_dir_all(root.join(".hurl")).unwrap();
-        let items = service.inner().cached_jsonpath_completions(&uri, src, Position::new(3, 11)).unwrap();
+        let items = service
+            .inner()
+            .cached_jsonpath_completions(&uri, src, Position::new(3, 11))
+            .unwrap();
         assert_eq!(items[0].label, "total");
     }
 
@@ -6859,9 +7953,18 @@ mod tests {
 
     #[test]
     fn system_variable_maps_hurl_prefixes() {
-        assert_eq!(system_variable("HURL_SECRET_token", "s3cret".into()), Some(("token".into(), "<secret>".into())));
-        assert_eq!(system_variable("HURL_VARIABLE_host", "h".into()), Some(("host".into(), "h".into())));
-        assert_eq!(system_variable("HURL_HOST", "h".into()), Some(("HOST".into(), "h".into())));
+        assert_eq!(
+            system_variable("HURL_SECRET_token", "s3cret".into()),
+            Some(("token".into(), "<secret>".into()))
+        );
+        assert_eq!(
+            system_variable("HURL_VARIABLE_host", "h".into()),
+            Some(("host".into(), "h".into()))
+        );
+        assert_eq!(
+            system_variable("HURL_HOST", "h".into()),
+            Some(("HOST".into(), "h".into()))
+        );
         assert_eq!(system_variable("HURL_SECRET_", "x".into()), None);
         assert_eq!(system_variable("PATH", "x".into()), None);
     }
@@ -6892,12 +7995,18 @@ mod tests {
 
     #[test]
     fn url_pattern_wildcard_segment() {
-        assert!(url_matches_pattern("https://api.com/users/123", "**/users/*"));
+        assert!(url_matches_pattern(
+            "https://api.com/users/123",
+            "**/users/*"
+        ));
     }
 
     #[test]
     fn url_pattern_double_star_prefix() {
-        assert!(url_matches_pattern("https://api.com/api/v1/users", "**/users"));
+        assert!(url_matches_pattern(
+            "https://api.com/api/v1/users",
+            "**/users"
+        ));
     }
 
     #[test]
@@ -6907,12 +8016,18 @@ mod tests {
 
     #[test]
     fn url_pattern_with_query_string() {
-        assert!(url_matches_pattern("https://api.com/users?page=1", "**/users"));
+        assert!(url_matches_pattern(
+            "https://api.com/users?page=1",
+            "**/users"
+        ));
     }
 
     #[test]
     fn url_pattern_nested_wildcards() {
-        assert!(url_matches_pattern("https://api.com/api/posts/42/comments", "**/posts/*/comments"));
+        assert!(url_matches_pattern(
+            "https://api.com/api/posts/42/comments",
+            "**/posts/*/comments"
+        ));
     }
 
     #[test]
@@ -6932,7 +8047,13 @@ mod tests {
     #[test]
     fn ctx_empty_file() {
         assert!(matches!(
-            get_completion_context("", Position { line: 0, character: 0 }),
+            get_completion_context(
+                "",
+                Position {
+                    line: 0,
+                    character: 0
+                }
+            ),
             CompletionContext::LineStart
         ));
     }
@@ -6941,7 +8062,13 @@ mod tests {
     fn ctx_line_start_between_entries() {
         let content = "GET https://api.com\nHTTP 200\n\n";
         assert!(matches!(
-            get_completion_context(content, Position { line: 2, character: 0 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 2,
+                    character: 0
+                }
+            ),
             CompletionContext::LineStart
         ));
     }
@@ -6949,7 +8076,13 @@ mod tests {
     #[test]
     fn ctx_method_url_get() {
         assert!(matches!(
-            get_completion_context("GET ", Position { line: 0, character: 4 }),
+            get_completion_context(
+                "GET ",
+                Position {
+                    line: 0,
+                    character: 4
+                }
+            ),
             CompletionContext::MethodUrl
         ));
     }
@@ -6957,7 +8090,13 @@ mod tests {
     #[test]
     fn ctx_method_url_post() {
         assert!(matches!(
-            get_completion_context("POST ", Position { line: 0, character: 5 }),
+            get_completion_context(
+                "POST ",
+                Position {
+                    line: 0,
+                    character: 5
+                }
+            ),
             CompletionContext::MethodUrl
         ));
     }
@@ -6965,7 +8104,13 @@ mod tests {
     #[test]
     fn ctx_http_version() {
         assert!(matches!(
-            get_completion_context("HTTP", Position { line: 0, character: 4 }),
+            get_completion_context(
+                "HTTP",
+                Position {
+                    line: 0,
+                    character: 4
+                }
+            ),
             CompletionContext::HttpVersion
         ));
     }
@@ -6973,7 +8118,13 @@ mod tests {
     #[test]
     fn ctx_http_status() {
         assert!(matches!(
-            get_completion_context("HTTP 2", Position { line: 0, character: 6 }),
+            get_completion_context(
+                "HTTP 2",
+                Position {
+                    line: 0,
+                    character: 6
+                }
+            ),
             CompletionContext::HttpStatus
         ));
     }
@@ -6982,7 +8133,13 @@ mod tests {
     fn ctx_after_request() {
         let content = "GET {{host}}/api\n";
         assert!(matches!(
-            get_completion_context(content, Position { line: 1, character: 0 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 1,
+                    character: 0
+                }
+            ),
             CompletionContext::AfterRequest
         ));
     }
@@ -6991,7 +8148,13 @@ mod tests {
     fn ctx_section_bracket() {
         let content = "GET url\n[";
         assert!(matches!(
-            get_completion_context(content, Position { line: 1, character: 1 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 1,
+                    character: 1
+                }
+            ),
             CompletionContext::Section
         ));
     }
@@ -7000,7 +8163,13 @@ mod tests {
     fn ctx_in_asserts() {
         let content = "GET url\nHTTP 200\n[Asserts]\n";
         assert!(matches!(
-            get_completion_context(content, Position { line: 3, character: 0 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 3,
+                    character: 0
+                }
+            ),
             CompletionContext::InAsserts
         ));
     }
@@ -7009,7 +8178,13 @@ mod tests {
     fn ctx_in_captures() {
         let content = "GET url\nHTTP 200\n[Captures]\n";
         assert!(matches!(
-            get_completion_context(content, Position { line: 3, character: 0 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 3,
+                    character: 0
+                }
+            ),
             CompletionContext::InCaptures
         ));
     }
@@ -7018,7 +8193,13 @@ mod tests {
     fn ctx_in_options() {
         let content = "GET url\n[Options]\n";
         assert!(matches!(
-            get_completion_context(content, Position { line: 2, character: 0 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 2,
+                    character: 0
+                }
+            ),
             CompletionContext::InOptions
         ));
     }
@@ -7027,7 +8208,13 @@ mod tests {
     fn ctx_after_query() {
         let content = "GET url\nHTTP 200\n[Asserts]\nstatus ==";
         assert!(matches!(
-            get_completion_context(content, Position { line: 3, character: 9 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 3,
+                    character: 9
+                }
+            ),
             CompletionContext::AfterQuery
         ));
     }
@@ -7036,7 +8223,13 @@ mod tests {
     fn ctx_json_body_start() {
         let content = "POST url\n{";
         assert!(matches!(
-            get_completion_context(content, Position { line: 1, character: 1 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 1,
+                    character: 1
+                }
+            ),
             CompletionContext::JsonBodyStart
         ));
     }
@@ -7046,7 +8239,13 @@ mod tests {
         // Inside an existing JSON body, non-empty line triggers JsonBody
         let content = "POST url\n{\n  \"";
         assert!(matches!(
-            get_completion_context(content, Position { line: 2, character: 3 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 2,
+                    character: 3
+                }
+            ),
             CompletionContext::JsonBody
         ));
     }
@@ -7056,7 +8255,13 @@ mod tests {
         // Double brace NOT at line start (after "GET ")
         let content = "GET {{";
         assert!(matches!(
-            get_completion_context(content, Position { line: 0, character: 6 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 0,
+                    character: 6
+                }
+            ),
             CompletionContext::VariableAfterDoubleBrace | CompletionContext::MethodUrl
         ));
     }
@@ -7065,7 +8270,13 @@ mod tests {
     fn ctx_variable_double_brace_in_header() {
         let content = "GET url\nAuthorization: Bearer {{";
         assert!(matches!(
-            get_completion_context(content, Position { line: 1, character: 30 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 1,
+                    character: 30
+                }
+            ),
             CompletionContext::VariableAfterDoubleBrace
         ));
     }
@@ -7074,7 +8285,13 @@ mod tests {
     fn ctx_content_type_value() {
         let content = "GET url\nContent-Type: ";
         assert!(matches!(
-            get_completion_context(content, Position { line: 1, character: 14 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 1,
+                    character: 14
+                }
+            ),
             CompletionContext::ContentTypeValue
         ));
     }
@@ -7083,7 +8300,13 @@ mod tests {
     fn ctx_authorization_value() {
         let content = "GET url\nAuthorization: ";
         assert!(matches!(
-            get_completion_context(content, Position { line: 1, character: 15 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 1,
+                    character: 15
+                }
+            ),
             CompletionContext::AuthorizationValue
         ));
     }
@@ -7092,7 +8315,13 @@ mod tests {
     fn ctx_cache_control_value() {
         let content = "GET url\nCache-Control: ";
         assert!(matches!(
-            get_completion_context(content, Position { line: 1, character: 15 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 1,
+                    character: 15
+                }
+            ),
             CompletionContext::CacheControlValue
         ));
     }
@@ -7101,7 +8330,13 @@ mod tests {
     fn ctx_file_body() {
         let content = "POST url\nfile,";
         assert!(matches!(
-            get_completion_context(content, Position { line: 1, character: 5 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 1,
+                    character: 5
+                }
+            ),
             CompletionContext::FileBody
         ));
     }
@@ -7110,7 +8345,13 @@ mod tests {
     fn ctx_xml_body_start() {
         let content = "POST url\n<";
         assert!(matches!(
-            get_completion_context(content, Position { line: 1, character: 1 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 1,
+                    character: 1
+                }
+            ),
             CompletionContext::XmlBodyStart
         ));
     }
@@ -7119,7 +8360,13 @@ mod tests {
     fn ctx_in_query_params() {
         let content = "GET url\n[Query]\n";
         assert!(matches!(
-            get_completion_context(content, Position { line: 2, character: 0 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 2,
+                    character: 0
+                }
+            ),
             CompletionContext::InQueryParams
         ));
     }
@@ -7128,7 +8375,13 @@ mod tests {
     fn ctx_in_form_params() {
         let content = "GET url\n[Form]\n";
         assert!(matches!(
-            get_completion_context(content, Position { line: 2, character: 0 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 2,
+                    character: 0
+                }
+            ),
             CompletionContext::InFormParams
         ));
     }
@@ -7137,7 +8390,13 @@ mod tests {
     fn ctx_in_basic_auth() {
         let content = "GET url\n[BasicAuth]\n";
         assert!(matches!(
-            get_completion_context(content, Position { line: 2, character: 0 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 2,
+                    character: 0
+                }
+            ),
             CompletionContext::InBasicAuth
         ));
     }
@@ -7146,7 +8405,13 @@ mod tests {
     fn ctx_in_headers() {
         let content = "GET url\nX-Custom";
         assert!(matches!(
-            get_completion_context(content, Position { line: 1, character: 8 }),
+            get_completion_context(
+                content,
+                Position {
+                    line: 1,
+                    character: 8
+                }
+            ),
             CompletionContext::InHeaders
         ));
     }
@@ -7157,13 +8422,19 @@ mod tests {
 
     #[test]
     fn doc_ctx_empty() {
-        assert!(matches!(get_document_context(&[], 0), DocumentContext::BetweenEntries));
+        assert!(matches!(
+            get_document_context(&[], 0),
+            DocumentContext::BetweenEntries
+        ));
     }
 
     #[test]
     fn doc_ctx_after_request() {
         let lines = vec!["GET url", ""];
-        assert!(matches!(get_document_context(&lines, 1), DocumentContext::AfterRequestLine));
+        assert!(matches!(
+            get_document_context(&lines, 1),
+            DocumentContext::AfterRequestLine
+        ));
     }
 
     #[test]
@@ -7171,14 +8442,20 @@ mod tests {
         // Empty line after HTTP response with no section -> BetweenEntries
         // (empty line causes crossed_empty_line=true, triggering new block)
         let lines = vec!["GET url", "HTTP 200", ""];
-        assert!(matches!(get_document_context(&lines, 2), DocumentContext::BetweenEntries));
+        assert!(matches!(
+            get_document_context(&lines, 2),
+            DocumentContext::BetweenEntries
+        ));
     }
 
     #[test]
     fn doc_ctx_after_response_no_blank() {
         // Non-empty line immediately after HTTP response -> AfterResponseLine
         let lines = vec!["GET url", "HTTP 200", "[Asserts]"];
-        assert!(matches!(get_document_context(&lines, 1), DocumentContext::AfterResponseLine));
+        assert!(matches!(
+            get_document_context(&lines, 1),
+            DocumentContext::AfterResponseLine
+        ));
     }
 
     #[test]
@@ -7204,7 +8481,10 @@ mod tests {
     #[test]
     fn doc_ctx_between_entries() {
         let lines = vec!["GET url", "HTTP 200", "", ""];
-        assert!(matches!(get_document_context(&lines, 3), DocumentContext::BetweenEntries));
+        assert!(matches!(
+            get_document_context(&lines, 3),
+            DocumentContext::BetweenEntries
+        ));
     }
 
     #[test]
@@ -7219,21 +8499,37 @@ mod tests {
     #[test]
     fn doc_ctx_after_headers() {
         let lines = vec!["GET url", "Content-Type: json", ""];
-        assert!(matches!(get_document_context(&lines, 2), DocumentContext::AfterRequestLine));
+        assert!(matches!(
+            get_document_context(&lines, 2),
+            DocumentContext::AfterRequestLine
+        ));
     }
 
     #[test]
     fn doc_ctx_multiple_entries() {
         // Empty line after second response -> BetweenEntries (crossed empty line)
         let lines = vec!["GET url1", "HTTP 200", "", "GET url2", "HTTP 201", ""];
-        assert!(matches!(get_document_context(&lines, 5), DocumentContext::BetweenEntries));
+        assert!(matches!(
+            get_document_context(&lines, 5),
+            DocumentContext::BetweenEntries
+        ));
     }
 
     #[test]
     fn doc_ctx_multiple_entries_no_blank() {
         // Non-empty content right after second HTTP response -> AfterResponseLine
-        let lines = vec!["GET url1", "HTTP 200", "", "GET url2", "HTTP 201", "[Asserts]"];
-        assert!(matches!(get_document_context(&lines, 4), DocumentContext::AfterResponseLine));
+        let lines = vec![
+            "GET url1",
+            "HTTP 200",
+            "",
+            "GET url2",
+            "HTTP 201",
+            "[Asserts]",
+        ];
+        assert!(matches!(
+            get_document_context(&lines, 4),
+            DocumentContext::AfterResponseLine
+        ));
     }
 
     #[test]
@@ -7382,13 +8678,19 @@ mod tests {
     #[test]
     fn url_detect_simple() {
         let lines = vec!["GET https://api.com/users", ""];
-        assert_eq!(find_current_entry_url(&lines, 1), Some("https://api.com/users".to_string()));
+        assert_eq!(
+            find_current_entry_url(&lines, 1),
+            Some("https://api.com/users".to_string())
+        );
     }
 
     #[test]
     fn url_detect_with_headers() {
         let lines = vec!["POST {{host}}/api", "Content-Type: json", ""];
-        assert_eq!(find_current_entry_url(&lines, 2), Some("{{host}}/api".to_string()));
+        assert_eq!(
+            find_current_entry_url(&lines, 2),
+            Some("{{host}}/api".to_string())
+        );
     }
 
     #[test]
@@ -7418,7 +8720,10 @@ mod tests {
     fn snippet_string_email_no_defaults() {
         let s = make_schema(json!({"type": "string", "format": "email"}));
         let result = s.generate_snippet(None);
-        assert!(!result.contains("user@example.com"), "No hardcoded defaults without defaults file");
+        assert!(
+            !result.contains("user@example.com"),
+            "No hardcoded defaults without defaults file"
+        );
         assert!(result.contains("${1:}"));
     }
 
@@ -7426,7 +8731,10 @@ mod tests {
     fn snippet_string_uri_no_defaults() {
         let s = make_schema(json!({"type": "string", "format": "uri"}));
         let result = s.generate_snippet(None);
-        assert!(!result.contains("https://example.com"), "No hardcoded defaults without defaults file");
+        assert!(
+            !result.contains("https://example.com"),
+            "No hardcoded defaults without defaults file"
+        );
         assert!(result.contains("${1:}"));
     }
 
@@ -7540,7 +8848,9 @@ mod tests {
 
     #[test]
     fn example_json_simple() {
-        let s = make_schema(json!({"type": "object", "properties": {"title": {"type": "string"}, "userId": {"type": "integer"}}, "required": ["title", "userId"]}));
+        let s = make_schema(
+            json!({"type": "object", "properties": {"title": {"type": "string"}, "userId": {"type": "integer"}}, "required": ["title", "userId"]}),
+        );
         let result = s.generate_example_json(None);
         let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert!(parsed.is_object());
@@ -7548,7 +8858,9 @@ mod tests {
 
     #[test]
     fn example_json_nested() {
-        let s = make_schema(json!({"type": "object", "properties": {"name": {"type": "string"}, "address": {"type": "object", "properties": {"city": {"type": "string"}}}}}));
+        let s = make_schema(
+            json!({"type": "object", "properties": {"name": {"type": "string"}, "address": {"type": "object", "properties": {"city": {"type": "string"}}}}}),
+        );
         let result = s.generate_example_json(None);
         let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert!(parsed.get("address").unwrap().is_object());
@@ -7556,10 +8868,15 @@ mod tests {
 
     #[test]
     fn example_json_with_defaults() {
-        let s = make_schema(json!({"type": "object", "properties": {"active": {"type": "boolean", "default": false}}}));
+        let s = make_schema(
+            json!({"type": "object", "properties": {"active": {"type": "boolean", "default": false}}}),
+        );
         let result = s.generate_example_json(None);
         let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(parsed.get("active").unwrap(), &serde_json::Value::Bool(false));
+        assert_eq!(
+            parsed.get("active").unwrap(),
+            &serde_json::Value::Bool(false)
+        );
     }
 
     // ========================================================================
@@ -7569,7 +8886,10 @@ mod tests {
     #[test]
     fn type_default_lookup_format_match() {
         let mut map = serde_json::Map::new();
-        map.insert("string:email".to_string(), serde_json::json!("custom@test.com"));
+        map.insert(
+            "string:email".to_string(),
+            serde_json::json!("custom@test.com"),
+        );
         map.insert("string".to_string(), serde_json::json!("fallback"));
         let result = lookup_type_default(Some(&map), "string", Some("email"));
         assert_eq!(result, Some(&serde_json::json!("custom@test.com")));
@@ -7609,10 +8929,16 @@ mod tests {
     #[test]
     fn snippet_with_type_defaults_email() {
         let mut map = serde_json::Map::new();
-        map.insert("string:email".to_string(), serde_json::json!("admin@corp.com"));
+        map.insert(
+            "string:email".to_string(),
+            serde_json::json!("admin@corp.com"),
+        );
         let s = make_schema(json!({"type": "string", "format": "email"}));
         let result = s.generate_snippet(Some(&map));
-        assert!(result.contains("admin@corp.com"), "Custom email default should be used");
+        assert!(
+            result.contains("admin@corp.com"),
+            "Custom email default should be used"
+        );
     }
 
     #[test]
@@ -7621,14 +8947,22 @@ mod tests {
         map.insert("integer".to_string(), serde_json::json!(42));
         let s = make_schema(json!({"type": "integer"}));
         let result = s.generate_snippet(Some(&map));
-        assert!(result.contains("42"), "Custom integer default should be used");
+        assert!(
+            result.contains("42"),
+            "Custom integer default should be used"
+        );
     }
 
     #[test]
     fn example_json_with_type_defaults() {
         let mut map = serde_json::Map::new();
-        map.insert("string:email".to_string(), serde_json::json!("admin@corp.com"));
-        let s = make_schema(json!({"type": "object", "properties": {"email": {"type": "string", "format": "email"}}}));
+        map.insert(
+            "string:email".to_string(),
+            serde_json::json!("admin@corp.com"),
+        );
+        let s = make_schema(
+            json!({"type": "object", "properties": {"email": {"type": "string", "format": "email"}}}),
+        );
         let result = s.generate_example_json(Some(&map));
         let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(parsed.get("email").unwrap(), "admin@corp.com");
@@ -7712,40 +9046,6 @@ mod tests {
                     "type": "string",
                     "enum": ["available", "pending", "sold"]
                 }
-            }
-        }))
-    }
-
-    fn petstore_order_schema() -> LoadedSchema {
-        make_schema(json!({
-            "type": "object",
-            "x-url": "**/store/order",
-            "x-content-type": "application/json",
-            "properties": {
-                "id": { "type": "integer" },
-                "petId": { "type": "integer" },
-                "quantity": { "type": "integer" },
-                "shipDate": { "type": "string", "format": "date-time" },
-                "status": { "type": "string", "enum": ["placed", "approved", "delivered"] },
-                "complete": { "type": "boolean", "default": false }
-            }
-        }))
-    }
-
-    fn petstore_user_schema() -> LoadedSchema {
-        make_schema(json!({
-            "type": "object",
-            "x-url": "**/user",
-            "x-content-type": "application/json",
-            "properties": {
-                "id": { "type": "integer" },
-                "username": { "type": "string" },
-                "firstName": { "type": "string" },
-                "lastName": { "type": "string" },
-                "email": { "type": "string", "format": "email" },
-                "password": { "type": "string" },
-                "phone": { "type": "string" },
-                "userStatus": { "type": "integer" }
             }
         }))
     }
@@ -8164,7 +9464,16 @@ mod tests {
 
     #[test]
     fn pass5_url_isolation_entry3() {
-        let lines = vec!["GET url1", "HTTP 200", "", "POST url2", "HTTP 201", "", "DELETE url3", ""];
+        let lines = vec![
+            "GET url1",
+            "HTTP 200",
+            "",
+            "POST url2",
+            "HTTP 201",
+            "",
+            "DELETE url3",
+            "",
+        ];
         assert_eq!(find_current_entry_url(&lines, 7), Some("url3".to_string()));
     }
 
@@ -8508,37 +9817,70 @@ mod tests {
     #[test]
     fn pass4_url_from_post_body() {
         let lines = vec!["POST https://api.com/users", "Content-Type: json", "{", ""];
-        assert_eq!(find_current_entry_url(&lines, 3), Some("https://api.com/users".to_string()));
+        assert_eq!(
+            find_current_entry_url(&lines, 3),
+            Some("https://api.com/users".to_string())
+        );
     }
 
     #[test]
     fn pass4_url_from_get_headers() {
         let lines = vec!["GET https://api.com/items", "Accept: json", ""];
-        assert_eq!(find_current_entry_url(&lines, 2), Some("https://api.com/items".to_string()));
+        assert_eq!(
+            find_current_entry_url(&lines, 2),
+            Some("https://api.com/items".to_string())
+        );
     }
 
     #[test]
     fn pass4_url_from_put_form() {
         let lines = vec!["PUT https://api.com/settings", "[Form]", "key: val", ""];
-        assert_eq!(find_current_entry_url(&lines, 3), Some("https://api.com/settings".to_string()));
+        assert_eq!(
+            find_current_entry_url(&lines, 3),
+            Some("https://api.com/settings".to_string())
+        );
     }
 
     #[test]
     fn pass4_url_from_multipart() {
-        let lines = vec!["POST https://api.com/upload", "[Multipart]", "file: file,path.txt", ""];
-        assert_eq!(find_current_entry_url(&lines, 3), Some("https://api.com/upload".to_string()));
+        let lines = vec![
+            "POST https://api.com/upload",
+            "[Multipart]",
+            "file: file,path.txt",
+            "",
+        ];
+        assert_eq!(
+            find_current_entry_url(&lines, 3),
+            Some("https://api.com/upload".to_string())
+        );
     }
 
     #[test]
     fn pass4_url_from_basicauth() {
-        let lines = vec!["GET https://api.com/protected", "[BasicAuth]", "admin: secret", ""];
-        assert_eq!(find_current_entry_url(&lines, 3), Some("https://api.com/protected".to_string()));
+        let lines = vec![
+            "GET https://api.com/protected",
+            "[BasicAuth]",
+            "admin: secret",
+            "",
+        ];
+        assert_eq!(
+            find_current_entry_url(&lines, 3),
+            Some("https://api.com/protected".to_string())
+        );
     }
 
     #[test]
     fn pass4_url_from_cookies() {
-        let lines = vec!["GET https://api.com/session", "[Cookies]", "sid: abc123", ""];
-        assert_eq!(find_current_entry_url(&lines, 3), Some("https://api.com/session".to_string()));
+        let lines = vec![
+            "GET https://api.com/session",
+            "[Cookies]",
+            "sid: abc123",
+            "",
+        ];
+        assert_eq!(
+            find_current_entry_url(&lines, 3),
+            Some("https://api.com/session".to_string())
+        );
     }
 
     #[test]
@@ -9006,7 +10348,7 @@ mod tests {
         let content = "# Petstore\nPOST {{host}}/v2/pet\n{\n  \"name\": \"doggie\"\n}\nHTTP 200\n";
         assert!(matches!(
             get_completion_context(content, pos(6, 0)),
-            CompletionContext::LineStart
+            CompletionContext::AfterResponse
         ));
     }
 
@@ -9048,7 +10390,8 @@ mod tests {
 
     #[test]
     fn pass1_between_entries() {
-        let content = "# Petstore\nPOST url\n{\n}\nHTTP 200\n[Captures]\npet_id: jsonpath \"$.id\"\n\n";
+        let content =
+            "# Petstore\nPOST url\n{\n}\nHTTP 200\n[Captures]\npet_id: jsonpath \"$.id\"\n\n";
         assert!(matches!(
             get_completion_context(content, pos(7, 0)),
             CompletionContext::LineStart
@@ -9184,8 +10527,14 @@ mod tests {
         let photo_pos = snippet.find("\"photoUrls\"").unwrap();
         let category_pos = snippet.find("\"category\"").unwrap();
         let tags_pos = snippet.find("\"tags\"").unwrap();
-        assert!(name_pos < category_pos, "required 'name' should come before optional 'category'");
-        assert!(photo_pos < tags_pos, "required 'photoUrls' should come before optional 'tags'");
+        assert!(
+            name_pos < category_pos,
+            "required 'name' should come before optional 'category'"
+        );
+        assert!(
+            photo_pos < tags_pos,
+            "required 'photoUrls' should come before optional 'tags'"
+        );
     }
 
     #[test]
@@ -9193,23 +10542,35 @@ mod tests {
         let s = petstore_pet_schema();
         let snippet = s.generate_snippet(None);
         // enum uses first value via value_to_snippet
-        assert!(snippet.contains("available"), "status enum should contain 'available'");
+        assert!(
+            snippet.contains("available"),
+            "status enum should contain 'available'"
+        );
     }
 
     #[test]
     fn pass1_pet_nested_category() {
         let s = petstore_pet_schema();
         let snippet = s.generate_snippet(None);
-        assert!(snippet.contains("\"category\""), "snippet should contain category");
+        assert!(
+            snippet.contains("\"category\""),
+            "snippet should contain category"
+        );
         // category is an object, so it should have nested structure
-        assert!(snippet.contains("\"category\": {"), "category should be nested object");
+        assert!(
+            snippet.contains("\"category\": {"),
+            "category should be nested object"
+        );
     }
 
     #[test]
     fn pass1_pet_array_photourls() {
         let s = petstore_pet_schema();
         let snippet = s.generate_snippet(None);
-        assert!(snippet.contains("\"photoUrls\": ["), "photoUrls should be array");
+        assert!(
+            snippet.contains("\"photoUrls\": ["),
+            "photoUrls should be array"
+        );
     }
 
     #[test]
@@ -9352,7 +10713,8 @@ mod tests {
 
     #[test]
     fn pass2_trip_id_var() {
-        let content = "POST {{api_base}}/bookings\nContent-Type: application/json\n{\n  \"trip_id\": \"{{";
+        let content =
+            "POST {{api_base}}/bookings\nContent-Type: application/json\n{\n  \"trip_id\": \"{{";
         assert!(matches!(
             get_completion_context(content, pos(3, 17)),
             CompletionContext::VariableAfterDoubleBrace
@@ -9361,7 +10723,8 @@ mod tests {
 
     #[test]
     fn pass2_body_boolean() {
-        let content = "POST {{api_base}}/bookings\n{\n  \"trip_id\": \"abc\",\n  \"has_bicycle\": true,";
+        let content =
+            "POST {{api_base}}/bookings\n{\n  \"trip_id\": \"abc\",\n  \"has_bicycle\": true,";
         assert!(matches!(
             get_completion_context(content, pos(3, 24)),
             CompletionContext::JsonBody
@@ -9532,17 +10895,29 @@ mod tests {
         let passenger_pos = snippet.find("\"passenger_name\"").unwrap();
         let bicycle_pos = snippet.find("\"has_bicycle\"").unwrap();
         let dog_pos = snippet.find("\"has_dog\"").unwrap();
-        assert!(trip_pos < bicycle_pos, "required trip_id before optional has_bicycle");
-        assert!(passenger_pos < dog_pos, "required passenger_name before optional has_dog");
+        assert!(
+            trip_pos < bicycle_pos,
+            "required trip_id before optional has_bicycle"
+        );
+        assert!(
+            passenger_pos < dog_pos,
+            "required passenger_name before optional has_dog"
+        );
     }
 
     #[test]
     fn pass2_booking_uuid_format() {
         let s = train_booking_schema();
         let mut defaults = serde_json::Map::new();
-        defaults.insert("string:uuid".to_string(), serde_json::json!("00000000-0000-0000-0000-000000000000"));
+        defaults.insert(
+            "string:uuid".to_string(),
+            serde_json::json!("00000000-0000-0000-0000-000000000000"),
+        );
         let snippet = s.generate_snippet(Some(&defaults));
-        assert!(snippet.contains("00000000-0000-0000-0000-000000000000"), "uuid format should use zero UUID from defaults");
+        assert!(
+            snippet.contains("00000000-0000-0000-0000-000000000000"),
+            "uuid format should use zero UUID from defaults"
+        );
     }
 
     #[test]
@@ -9550,7 +10925,10 @@ mod tests {
         let s = train_booking_schema();
         let snippet = s.generate_snippet(None);
         // has_bicycle has default=false, so snippet should contain false
-        assert!(snippet.contains("false"), "has_bicycle default should be false");
+        assert!(
+            snippet.contains("false"),
+            "has_bicycle default should be false"
+        );
     }
 
     #[test]
@@ -9560,7 +10938,10 @@ mod tests {
         // Both has_bicycle and has_dog have default=false
         let first_false = snippet.find("false").unwrap();
         let second_false = snippet[first_false + 5..].find("false");
-        assert!(second_false.is_some(), "should have two false values for two boolean defaults");
+        assert!(
+            second_false.is_some(),
+            "should have two false values for two boolean defaults"
+        );
     }
 
     #[test]
@@ -9568,7 +10949,10 @@ mod tests {
         let s = train_payment_schema();
         let snippet = s.generate_snippet(None);
         // enum uses first value
-        assert!(snippet.contains("USD"), "currency enum should contain USD (first value)");
+        assert!(
+            snippet.contains("USD"),
+            "currency enum should contain USD (first value)"
+        );
     }
 
     #[test]
@@ -9576,7 +10960,10 @@ mod tests {
         let s = train_payment_schema();
         let snippet = s.generate_snippet(None);
         // enum uses first value
-        assert!(snippet.contains("card"), "source enum should contain 'card' (first value)");
+        assert!(
+            snippet.contains("card"),
+            "source enum should contain 'card' (first value)"
+        );
     }
 
     #[test]
@@ -9600,7 +10987,10 @@ mod tests {
         let s = train_payment_schema();
         let snippet = s.generate_snippet(None);
         // amount type=number → uses 0 as default
-        assert!(snippet.contains(":0}"), "amount should use 0 as default for number type");
+        assert!(
+            snippet.contains(":0}"),
+            "amount should use 0 as default for number type"
+        );
     }
 
     #[test]
@@ -9610,7 +11000,10 @@ mod tests {
 
     #[test]
     fn pass2_url_matches_payment() {
-        assert!(url_matches_pattern("{{api_base}}/bookings/{{id}}/payment", "**/bookings/*/payment"));
+        assert!(url_matches_pattern(
+            "{{api_base}}/bookings/{{id}}/payment",
+            "**/bookings/*/payment"
+        ));
     }
 
     #[test]
@@ -9621,14 +11014,21 @@ mod tests {
     #[test]
     fn pass2_find_url_booking() {
         let lines = vec!["POST {{api_base}}/bookings", "Content-Type: json", "{", ""];
-        assert_eq!(find_current_entry_url(&lines, 3), Some("{{api_base}}/bookings".to_string()));
+        assert_eq!(
+            find_current_entry_url(&lines, 3),
+            Some("{{api_base}}/bookings".to_string())
+        );
     }
 
     #[test]
     fn pass2_find_url_payment() {
         let lines = vec![
-            "POST {{api_base}}/bookings", "HTTP 201", "",
-            "POST {{api_base}}/bookings/{{booking_id}}/payment", "{", ""
+            "POST {{api_base}}/bookings",
+            "HTTP 201",
+            "",
+            "POST {{api_base}}/bookings/{{booking_id}}/payment",
+            "{",
+            "",
         ];
         assert_eq!(
             find_current_entry_url(&lines, 5),
@@ -9706,7 +11106,8 @@ mod tests {
 
     #[test]
     fn pass3_body_name() {
-        let content = "POST {{museum_api}}/special-events\n{\n  \"name\": \"Impressionist Masters\",";
+        let content =
+            "POST {{museum_api}}/special-events\n{\n  \"name\": \"Impressionist Masters\",";
         assert!(matches!(
             get_completion_context(content, pos(2, 35)),
             CompletionContext::JsonBody
@@ -10018,9 +11419,18 @@ mod tests {
         let dates_pos = snippet.find("\"dates\"").unwrap();
         let desc_pos = snippet.find("\"description\"").unwrap();
         assert!(name_pos < dates_pos, "required name before optional dates");
-        assert!(location_pos < desc_pos, "required location before optional description");
-        assert!(event_type_pos < dates_pos, "required eventType before optional dates");
-        assert!(price_pos < desc_pos, "required price before optional description");
+        assert!(
+            location_pos < desc_pos,
+            "required location before optional description"
+        );
+        assert!(
+            event_type_pos < dates_pos,
+            "required eventType before optional dates"
+        );
+        assert!(
+            price_pos < desc_pos,
+            "required price before optional description"
+        );
     }
 
     #[test]
@@ -10028,28 +11438,40 @@ mod tests {
         let s = museum_event_schema();
         let snippet = s.generate_snippet(None);
         // enum uses first value
-        assert!(snippet.contains("event"), "eventType enum should contain 'event'");
+        assert!(
+            snippet.contains("event"),
+            "eventType enum should contain 'event'"
+        );
     }
 
     #[test]
     fn pass3_event_example_name() {
         let s = museum_event_schema();
         let snippet = s.generate_snippet(None);
-        assert!(snippet.contains("Mona Lisa Exclusive Viewing"), "name example should be in snippet");
+        assert!(
+            snippet.contains("Mona Lisa Exclusive Viewing"),
+            "name example should be in snippet"
+        );
     }
 
     #[test]
     fn pass3_event_example_location() {
         let s = museum_event_schema();
         let snippet = s.generate_snippet(None);
-        assert!(snippet.contains("West Wing Gallery"), "location example should be in snippet");
+        assert!(
+            snippet.contains("West Wing Gallery"),
+            "location example should be in snippet"
+        );
     }
 
     #[test]
     fn pass3_event_example_price() {
         let s = museum_event_schema();
         let snippet = s.generate_snippet(None);
-        assert!(snippet.contains("25"), "price example (25.0) should be in snippet");
+        assert!(
+            snippet.contains("25"),
+            "price example (25.0) should be in snippet"
+        );
     }
 
     #[test]
@@ -10057,8 +11479,14 @@ mod tests {
         let s = museum_event_schema();
         let snippet = s.generate_snippet(None);
         assert!(snippet.contains("\"dates\": ["), "dates should be array");
-        assert!(snippet.contains("\"startDate\""), "dates items should have startDate");
-        assert!(snippet.contains("\"endDate\""), "dates items should have endDate");
+        assert!(
+            snippet.contains("\"startDate\""),
+            "dates items should have startDate"
+        );
+        assert!(
+            snippet.contains("\"endDate\""),
+            "dates items should have endDate"
+        );
     }
 
     #[test]
@@ -10066,7 +11494,10 @@ mod tests {
         let s = museum_ticket_schema();
         let snippet = s.generate_snippet(None);
         // enum uses first value
-        assert!(snippet.contains("general"), "ticketType enum should contain 'general'");
+        assert!(
+            snippet.contains("general"),
+            "ticketType enum should contain 'general'"
+        );
     }
 
     #[test]
@@ -10075,30 +11506,48 @@ mod tests {
         let mut defaults = serde_json::Map::new();
         defaults.insert("string:date".to_string(), serde_json::json!("2024-01-01"));
         let snippet = s.generate_snippet(Some(&defaults));
-        assert!(snippet.contains("2024-01-01"), "ticketDate date format should use 2024-01-01 from defaults");
+        assert!(
+            snippet.contains("2024-01-01"),
+            "ticketDate date format should use 2024-01-01 from defaults"
+        );
     }
 
     #[test]
     fn pass3_ticket_email_format() {
         let s = museum_ticket_schema();
         let mut defaults = serde_json::Map::new();
-        defaults.insert("string:email".to_string(), serde_json::json!("user@example.com"));
+        defaults.insert(
+            "string:email".to_string(),
+            serde_json::json!("user@example.com"),
+        );
         let snippet = s.generate_snippet(Some(&defaults));
-        assert!(snippet.contains("user@example.com"), "email format should use user@example.com from defaults");
+        assert!(
+            snippet.contains("user@example.com"),
+            "email format should use user@example.com from defaults"
+        );
     }
 
     #[test]
     fn pass3_ticket_uuid_format() {
         let s = museum_ticket_schema();
         let mut defaults = serde_json::Map::new();
-        defaults.insert("string:uuid".to_string(), serde_json::json!("00000000-0000-0000-0000-000000000000"));
+        defaults.insert(
+            "string:uuid".to_string(),
+            serde_json::json!("00000000-0000-0000-0000-000000000000"),
+        );
         let snippet = s.generate_snippet(Some(&defaults));
-        assert!(snippet.contains("00000000-0000-0000-0000-000000000000"), "uuid format should use zero UUID from defaults");
+        assert!(
+            snippet.contains("00000000-0000-0000-0000-000000000000"),
+            "uuid format should use zero UUID from defaults"
+        );
     }
 
     #[test]
     fn pass3_url_matches_events() {
-        assert!(url_matches_pattern("{{museum_api}}/special-events", "**/special-events"));
+        assert!(url_matches_pattern(
+            "{{museum_api}}/special-events",
+            "**/special-events"
+        ));
     }
 
     #[test]
@@ -10114,7 +11563,7 @@ mod tests {
             "  \"location\": \"y\",",
             "  \"eventType\": \"event\",",
             "  \"price\": 25.00,",
-            ""
+            "",
         ];
         let keys = find_defined_json_keys(&lines, 5);
         assert!(keys.contains(&"name".to_string()));
@@ -10337,20 +11786,32 @@ mod tests {
     #[test]
     fn assert_section_hover_all_passed() {
         let entry = make_entry(vec![
-            AssertCacheResult { line: 5, success: true, message: None },
-            AssertCacheResult { line: 7, success: true, message: None },
-            AssertCacheResult { line: 8, success: true, message: None },
+            AssertCacheResult {
+                line: 5,
+                success: true,
+                message: None,
+            },
+            AssertCacheResult {
+                line: 7,
+                success: true,
+                message: None,
+            },
+            AssertCacheResult {
+                line: 8,
+                success: true,
+                message: None,
+            },
         ]);
         let file_lines: Vec<&str> = vec![
-            "# comment",              // line 1
-            "",                        // line 2
-            "GET https://example.com", // line 3
-            "HTTP 200",                // line 4
-            "HTTP 200",                // line 5
-            "[Asserts]",               // line 6
+            "# comment",                   // line 1
+            "",                            // line 2
+            "GET https://example.com",     // line 3
+            "HTTP 200",                    // line 4
+            "HTTP 200",                    // line 5
+            "[Asserts]",                   // line 6
             "jsonpath \"$\" isCollection", // line 7
             "jsonpath \"$\" count > 0",    // line 8
-            "",                        // line 9
+            "",                            // line 9
         ];
 
         let result = format_assert_section_hover(&entry, &file_lines, "2026-01-28 00:51:11 UTC");
@@ -10371,12 +11832,27 @@ mod tests {
     #[test]
     fn assert_section_hover_with_failure() {
         let entry = make_entry(vec![
-            AssertCacheResult { line: 5, success: true, message: None },
-            AssertCacheResult { line: 7, success: true, message: None },
-            AssertCacheResult { line: 8, success: false, message: Some("actual value is 0".to_string()) },
+            AssertCacheResult {
+                line: 5,
+                success: true,
+                message: None,
+            },
+            AssertCacheResult {
+                line: 7,
+                success: true,
+                message: None,
+            },
+            AssertCacheResult {
+                line: 8,
+                success: false,
+                message: Some("actual value is 0".to_string()),
+            },
         ]);
         let file_lines: Vec<&str> = vec![
-            "", "", "", "",
+            "",
+            "",
+            "",
+            "",
             "HTTP 200",
             "[Asserts]",
             "jsonpath \"$\" isCollection",
@@ -10399,9 +11875,11 @@ mod tests {
 
     #[test]
     fn assert_line_hover_passed() {
-        let entry = make_entry(vec![
-            AssertCacheResult { line: 7, success: true, message: None },
-        ]);
+        let entry = make_entry(vec![AssertCacheResult {
+            line: 7,
+            success: true,
+            message: None,
+        }]);
         let result = format_assert_line_hover(&entry, 7);
         let text = result.unwrap();
         assert!(text.contains("**Assertion passed** ✓"));
@@ -10412,9 +11890,11 @@ mod tests {
 
     #[test]
     fn assert_line_hover_failed() {
-        let entry = make_entry(vec![
-            AssertCacheResult { line: 8, success: false, message: Some("actual value is 0".to_string()) },
-        ]);
+        let entry = make_entry(vec![AssertCacheResult {
+            line: 8,
+            success: false,
+            message: Some("actual value is 0".to_string()),
+        }]);
         let result = format_assert_line_hover(&entry, 8);
         let text = result.unwrap();
         assert!(text.contains("**Assertion failed** ✗"));
@@ -10424,9 +11904,11 @@ mod tests {
 
     #[test]
     fn assert_line_hover_no_match() {
-        let entry = make_entry(vec![
-            AssertCacheResult { line: 7, success: true, message: None },
-        ]);
+        let entry = make_entry(vec![AssertCacheResult {
+            line: 7,
+            success: true,
+            message: None,
+        }]);
         let result = format_assert_line_hover(&entry, 99);
         assert!(result.is_none());
     }
@@ -10434,8 +11916,16 @@ mod tests {
     #[test]
     fn assert_line_hover_multiple_asserts_same_line() {
         let entry = make_entry(vec![
-            AssertCacheResult { line: 5, success: true, message: None },
-            AssertCacheResult { line: 5, success: false, message: Some("wrong status".to_string()) },
+            AssertCacheResult {
+                line: 5,
+                success: true,
+                message: None,
+            },
+            AssertCacheResult {
+                line: 5,
+                success: false,
+                message: Some("wrong status".to_string()),
+            },
         ]);
         let result = format_assert_line_hover(&entry, 5);
         let text = result.unwrap();

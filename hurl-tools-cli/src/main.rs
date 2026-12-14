@@ -98,12 +98,12 @@ fn main() -> Result<()> {
     let args = Args::parse();
 
     match args.command {
-        Command::Init { path, base_url, examples } => {
-            init::init_project(&path, &base_url, examples)
-        }
-        Command::Profiles => {
-            profiles::list_profiles()
-        }
+        Command::Init {
+            path,
+            base_url,
+            examples,
+        } => init::init_project(&path, &base_url, examples),
+        Command::Profiles => profiles::list_profiles(),
         Command::Lsp { .. } => {
             hurl_lsp::main();
             Ok(())
@@ -119,12 +119,8 @@ fn main() -> Result<()> {
             std::process::exit(hurl_embedded::exit_code_to_i32(code));
         }
         Command::Schemas { action } => match action {
-            SchemasCommand::Pull { from, output } => {
-                schemas::pull_schemas(&from, &output)
-            }
-            SchemasCommand::List => {
-                schemas::list_schemas()
-            }
+            SchemasCommand::Pull { from, output } => schemas::pull_schemas(&from, &output),
+            SchemasCommand::List => schemas::list_schemas(),
         },
     }
 }

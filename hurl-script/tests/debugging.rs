@@ -26,6 +26,9 @@ fn input() -> HookInput {
     }
 }
 
+/// A debugger session running on its own thread: (paused line, value of sig).
+type Session = std::thread::JoinHandle<(u64, String)>;
+
 /// Attaches, breaks on line 3 of sign.js, evaluates `sig` there and resumes.
 /// Returns (paused line, value of sig).
 fn debug_session(url: &str) -> (u64, String) {
@@ -84,7 +87,7 @@ fn a_debugger_stops_at_a_breakpoint_in_a_hook() {
     )
     .unwrap();
 
-    let seen: Arc<Mutex<Option<std::thread::JoinHandle<(u64, String)>>>> = Arc::default();
+    let seen: Arc<Mutex<Option<Session>>> = Arc::default();
     let targets: Arc<Mutex<Vec<DebugTarget>>> = Arc::default();
     let (seen2, targets2) = (seen.clone(), targets.clone());
     let host = ScriptHost::new(&scripts)

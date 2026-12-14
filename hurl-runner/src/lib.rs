@@ -506,7 +506,7 @@ impl HurlConfig {
                 let content = fs::read_to_string(&path)
                     .with_context(|| format!("Failed to read config: {}", path.display()))?;
 
-                if path.extension().map_or(false, |e| e == "json") {
+                if path.extension().is_some_and(|e| e == "json") {
                     serde_json::from_str(&content)
                         .with_context(|| format!("Failed to parse JSON config: {}", path.display()))
                 } else {
@@ -878,10 +878,9 @@ fn find_entry_at_line(content: &str, line_number: u32) -> Option<u32> {
             if matches!(
                 first_byte,
                 b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T' | b'L' | b'U' | b'V'
-            ) {
-                if HTTP_METHODS.iter().any(|m| trimmed.starts_with(m)) {
-                    entry_count += 1;
-                }
+            ) && HTTP_METHODS.iter().any(|m| trimmed.starts_with(m))
+            {
+                entry_count += 1;
             }
         }
 
@@ -1444,7 +1443,11 @@ fn cache_path_for(root: &Path, hurl_file: &Path) -> PathBuf {
     // Relative paths are relative to the project root. Canonicalize both sides so a
     // symlinked folder (macOS /var -> /private/var) still strips.
     let abs = |p: &Path| {
-        let joined = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        };
         joined.canonicalize().unwrap_or(joined)
     };
     let file = abs(hurl_file);
@@ -2196,8 +2199,10 @@ mod required_secret_tests {
 
     #[test]
     fn reports_only_unset_required_secrets() {
-        let mut v = VariablesConfig::default();
-        v.required_secrets = vec!["a".into(), "b".into(), "c".into()];
+        let mut v = VariablesConfig {
+            required_secrets: vec!["a".into(), "b".into(), "c".into()],
+            ..Default::default()
+        };
         v.secrets.insert("a".into(), "x".into());
         let missing = missing_required_secrets(&v, |k| k == "HURL_SECRET_b");
         assert_eq!(missing, vec!["c".to_string()]);
