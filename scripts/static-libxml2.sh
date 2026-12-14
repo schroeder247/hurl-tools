@@ -48,5 +48,6 @@ Libs.private: ${private[*]}
 Cflags: -I$includedir/libxml2
 PC
 
-echo "export PKG_CONFIG_PATH=$dest/pkgconfig\${PKG_CONFIG_PATH:+:\$PKG_CONFIG_PATH}"
+# Expanded here, so the output also works as KEY=VALUE lines for $GITHUB_ENV.
+echo "export PKG_CONFIG_PATH=$dest/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 echo "export PKG_CONFIG_ALL_STATIC=1"
