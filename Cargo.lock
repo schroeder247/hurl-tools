@@ -1322,6 +1322,7 @@ dependencies = [
  "anyhow",
  "deno_core",
  "dunce",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
