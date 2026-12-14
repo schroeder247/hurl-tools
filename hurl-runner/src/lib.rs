@@ -21,6 +21,8 @@
 //! - Minimal string allocations using static strings where possible
 
 
+mod hooks;
+
 use anyhow::{Context, Result};
 use clap::Parser;
 use once_cell::sync::Lazy;
@@ -174,6 +176,9 @@ struct HurlConfig {
     netrc: NetrcConfig,
     #[serde(default)]
     profiles: HashMap<String, ProfileConfig>,
+    /// JavaScript hooks run around every request (`.hurl/scripts/`).
+    #[serde(default)]
+    scripts: hooks::ScriptsConfig,
 }
 
 /// HTTP-related configuration options.
@@ -1086,12 +1091,18 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
         eprintln!("hurl args: {:?}", hurl_args);
     }
 
-    // Execute hurl - output goes to stdout, report goes to temp dir
-    // Run the embedded Hurl CLI in-process: no separate `hurl` install is needed.
-    let exit_code = hurl_embedded::run_cli(
-        std::iter::once(std::ffi::OsString::from("hurl"))
-            .chain(hurl_args.iter().map(std::ffi::OsString::from)),
-    );
+    // Files with JavaScript hooks run request by request; the rest run in one Hurl call.
+    let scripted = scripted_files(&args.files, &config.scripts);
+    let exit_code = if scripted.is_empty() {
+        // Execute hurl - output goes to stdout, report goes to temp dir
+        // Run the embedded Hurl CLI in-process: no separate `hurl` install is needed.
+        hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
+            std::iter::once(std::ffi::OsString::from("hurl"))
+                .chain(hurl_args.iter().map(std::ffi::OsString::from)),
+        ))
+    } else {
+        run_with_hooks(&args, &config, &report_dir, &scripted)?
+    };
 
     // Parse and cache results
     let workspace_root = std::env::current_dir().unwrap_or_default();
@@ -1143,7 +1154,7 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
         }
     }
 
-    let code = hurl_embedded::exit_code_to_i32(exit_code);
+    let code = exit_code;
     if args.json {
         let doc = json_results(&report_dir, code)?;
         println!("{}", serde_json::to_string(&doc)?);
@@ -1153,6 +1164,75 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     let _ = fs::remove_dir_all(&report_dir);
 
     std::process::exit(code);
+}
+
+/// Files among `files` whose requests have hooks, with their parsed hook bindings.
+fn scripted_files(files: &[PathBuf], scripts: &hooks::ScriptsConfig) -> Vec<(PathBuf, Vec<hooks::EntryHooks>)> {
+    files
+        .iter()
+        .filter_map(|f| {
+            let content = fs::read_to_string(f).ok()?;
+            let entries = hooks::entry_hooks(&content, scripts)?;
+            hooks::has_hooks(&entries).then(|| (f.clone(), entries))
+        })
+        .collect()
+}
+
+/// Runs every file, scripted ones request by request, plain ones through Hurl directly.
+/// Returns the first non-zero exit code.
+fn run_with_hooks(
+    args: &RunArgs,
+    config: &HurlConfig,
+    report_dir: &Path,
+    scripted: &[(PathBuf, Vec<hooks::EntryHooks>)],
+) -> Result<i32> {
+    let root = std::env::current_dir().unwrap_or_default();
+    let mut host = hurl_script::ScriptHost::new(root.join(".hurl/scripts"));
+    if let Some(ms) = config.scripts.timeout_ms {
+        host = host.with_timeout(std::time::Duration::from_millis(ms));
+    }
+
+    let mut vars = hooks::read_dotenv_files(&config.variables.files);
+    vars.extend(config.variables.inline.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let mut secrets: std::collections::BTreeMap<String, String> =
+        config.variables.secrets.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (k, v) in std::env::vars() {
+        if let Some(name) = k.strip_prefix("HURL_SECRET_") {
+            secrets.insert(name.to_string(), v);
+        }
+    }
+
+    let mut code = 0;
+    for file in &args.files {
+        let mut file_args = build_hurl_args(config, &[]);
+        let file_code = if let Some((_, entries)) = scripted.iter().find(|(f, _)| f == file) {
+            let run = hooks::ScriptedRun {
+                base_args: hooks::without_entry_range(file_args),
+                report_dir,
+                host: &host,
+                vars: vars.clone(),
+                secrets: secrets.clone(),
+                profile: args.profile.clone(),
+                from_entry: config.run.from_entry,
+                to_entry: config.run.to_entry,
+                quiet: args.json,
+            };
+            hooks::run_file(&run, file, entries)?
+        } else {
+            file_args.extend(["--report-json".into(), report_dir.display().to_string()]);
+            if args.json {
+                file_args.push("--no-output".into());
+            }
+            file_args.push(file.display().to_string());
+            hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
+                std::iter::once(std::ffi::OsString::from("hurl")).chain(file_args.iter().map(std::ffi::OsString::from)),
+            ))
+        };
+        if code == 0 {
+            code = file_code;
+        }
+    }
+    Ok(code)
 }
 
 // ============================================================================
