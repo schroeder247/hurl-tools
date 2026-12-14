@@ -117,8 +117,8 @@ async function revealLine(file: string, line1: number): Promise<void> {
     await vscode.window.showTextDocument(doc, { selection: new vscode.Range(pos, pos), viewColumn: vscode.ViewColumn.One });
 }
 
-const esc = (s: string) =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const esc = (s: string | undefined) =>
+    String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 function header(headers: { name: string; value: string }[], name: string): string | undefined {
     return headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value;
