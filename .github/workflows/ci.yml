@@ -39,9 +39,6 @@ jobs:
   lint:
     name: Rust lint (clippy, rustfmt)
     runs-on: ubuntu-latest
-    # Advisory until the existing code is formatted and clippy-clean; flip to
-    # blocking by removing this line.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -54,6 +51,9 @@ jobs:
       - name: clippy
         if: always()
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: clippy without the JavaScript engine
+        if: always()
+        run: cargo clippy -p hurl-tools-cli --no-default-features --all-targets --locked -- -D warnings
 
   secrets:
     name: Secret scan

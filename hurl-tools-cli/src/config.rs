@@ -43,16 +43,18 @@ impl HurlConfig {
                 let content = fs::read_to_string(&path)
                     .with_context(|| format!("Failed to read config: {}", path.display()))?;
 
-                if path.extension().map_or(false, |e| e == "json") {
+                if path.extension().is_some_and(|e| e == "json") {
                     serde_json::from_str(&content)
                         .with_context(|| format!("Failed to parse JSON config: {}", path.display()))
                 } else {
-                    let toml_value: toml::Value = toml::from_str(&content)
-                        .with_context(|| format!("Failed to parse TOML config: {}", path.display()))?;
+                    let toml_value: toml::Value = toml::from_str(&content).with_context(|| {
+                        format!("Failed to parse TOML config: {}", path.display())
+                    })?;
 
                     let json_value = toml_to_json(toml_value);
-                    serde_json::from_value(json_value)
-                        .with_context(|| format!("Failed to convert TOML config: {}", path.display()))
+                    serde_json::from_value(json_value).with_context(|| {
+                        format!("Failed to convert TOML config: {}", path.display())
+                    })
                 }
             }
             None => Ok(Self::default()),
@@ -117,8 +119,8 @@ mod tests {
 
     #[test]
     fn toml_to_json_float() {
-        let result = toml_to_json(toml::Value::Float(3.14));
-        assert_eq!(result, json!(3.14));
+        let result = toml_to_json(toml::Value::Float(2.5));
+        assert_eq!(result, json!(2.5));
     }
 
     #[test]
@@ -159,7 +161,8 @@ mod tests {
 
     #[test]
     fn config_load_valid_json() {
-        let json = r#"{"profiles":{"dev":{"variables":{"host":"http://localhost"},"insecure":true}}}"#;
+        let json =
+            r#"{"profiles":{"dev":{"variables":{"host":"http://localhost"},"insecure":true}}}"#;
         let config: HurlConfig = serde_json::from_str(json).unwrap();
         assert_eq!(config.profiles.len(), 1);
         assert!(config.profiles.contains_key("dev"));
