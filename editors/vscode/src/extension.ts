@@ -8,8 +8,7 @@ import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 import {
     LanguageClient,
     LanguageClientOptions,
-    ServerOptions,
-    TransportKind
+    ServerOptions
 } from 'vscode-languageclient/node';
 
 let client: LanguageClient | undefined;
@@ -80,8 +79,9 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<vo
     outputChannel.appendLine(`Starting language server from ${describeSource(lsp)}`);
 
     const serverOptions: ServerOptions = {
-        run: { command: lsp.command, args: lsp.args, transport: TransportKind.stdio },
-        debug: { command: lsp.command, args: lsp.args, transport: TransportKind.stdio }
+        // No transport option: the client then talks over stdio without adding --stdio.
+        run: { command: lsp.command, args: lsp.args },
+        debug: { command: lsp.command, args: lsp.args }
     };
 
     const clientOptions: LanguageClientOptions = {
