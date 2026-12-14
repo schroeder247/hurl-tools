@@ -56,6 +56,8 @@ across minor versions. Release tags are `vscode-v<version>`.
 - Releases include CycloneDX SBOMs, SHA-256 checksums and signed build provenance.
 
 ### Changed
+- The language for `.hurl/.env*` files is now `hurl-env`, so it never claims (or starts
+  the extension for) an app's own `.env` files.
 - **Run All Requests in File** (editor title ▷, Ctrl/Cmd+Alt+Enter) runs inside the
   editor: results are recorded, the response viewer opens on the first failure or last
   response, and a summary shows. **Run File in Terminal (Verbose)** keeps Hurl's own

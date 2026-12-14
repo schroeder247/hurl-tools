@@ -95,7 +95,7 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<vo
     const clientOptions: LanguageClientOptions = {
         documentSelector: [
             { scheme: 'file', language: 'hurl' },
-            { scheme: 'file', language: 'dotenv' }
+            { scheme: 'file', language: 'hurl-env' }
         ],
         synchronize: {
             fileEvents: [

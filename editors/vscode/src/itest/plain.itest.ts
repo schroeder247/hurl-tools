@@ -14,7 +14,7 @@ describe('Hurl in a project without Hurl files', () => {
         const env = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root, '.env')));
         await vscode.window.showTextDocument(env);
         await new Promise((r) => setTimeout(r, 3000));
-        assert.strictEqual(vscode.extensions.getExtension('schroeder247.hurl')!.isActive, false);
-        assert.notStrictEqual(env.languageId, 'hurl');
+        assert.strictEqual(vscode.extensions.getExtension('schroeder247.hurl')!.isActive, false, `activated with ${env.languageId} open`);
+        assert.ok(!['hurl', 'hurl-env'].includes(env.languageId), env.languageId);
     });
 });
