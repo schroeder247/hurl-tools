@@ -19,7 +19,8 @@ use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(name = "hurl-tools")]
-#[command(about = "Hurl project tooling: init, profiles, schema management")]
+#[command(about = "Hurl tooling: language server, debug adapter, runner, and project commands")]
+#[command(version)]
 struct Args {
     #[command(subcommand)]
     command: Command,
@@ -43,6 +44,24 @@ enum Command {
     },
     /// List available profiles from settings.json
     Profiles,
+    /// Start the Hurl language server on stdio
+    Lsp,
+    /// Start the Hurl debug adapter on stdio
+    Dap,
+    /// Run .hurl files with .hurl/settings.json, profiles and .env files (see `run --help`)
+    #[command(disable_help_flag = true)]
+    Run {
+        /// Arguments passed to the runner
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
+    /// Run the embedded Hurl CLI directly, exactly like `hurl` (see `hurl --help`)
+    #[command(disable_help_flag = true)]
+    Hurl {
+        /// Arguments passed to Hurl
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Manage JSON schemas for body validation
     Schemas {
         #[command(subcommand)]
@@ -67,6 +86,7 @@ enum SchemasCommand {
 }
 
 fn main() -> Result<()> {
+    hurl_embedded::dispatch_self_hurl();
     let args = Args::parse();
 
     match args.command {
@@ -75,6 +95,20 @@ fn main() -> Result<()> {
         }
         Command::Profiles => {
             profiles::list_profiles()
+        }
+        Command::Lsp => {
+            hurl_lsp::main();
+            Ok(())
+        }
+        Command::Dap => hurl_dap::main(),
+        Command::Run { args } => {
+            hurl_runner::main_with_args(std::iter::once("hurl-tools run".into()).chain(args))
+        }
+        Command::Hurl { args } => {
+            let code = hurl_embedded::run_cli(
+                std::iter::once(std::ffi::OsString::from("hurl")).chain(args),
+            );
+            std::process::exit(hurl_embedded::exit_code_to_i32(code));
         }
         Command::Schemas { action } => match action {
             SchemasCommand::Pull { from, output } => {

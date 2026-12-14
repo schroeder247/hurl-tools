@@ -6,16 +6,21 @@ authors.workspace = true
 license.workspace = true
 description = "Language Server Protocol implementation for Hurl files"
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "hurl-lsp"
 path = "src/main.rs"
 
 [dependencies]
+hurl-embedded = { path = "../hurl-embedded" }
 tower-lsp.workspace = true
 tokio.workspace = true
 dashmap.workspace = true
 globwalk.workspace = true
 hurl_core.workspace = true
+hurlfmt.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true

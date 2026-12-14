@@ -6,11 +6,15 @@ authors.workspace = true
 license.workspace = true
 description = "Hurl file executor with config file support"
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "hurl-runner"
 path = "src/main.rs"
 
 [dependencies]
+hurl-embedded = { path = "../hurl-embedded" }
 hurl.workspace = true
 hurl_core.workspace = true
 toml.workspace = true
@@ -21,7 +25,6 @@ anyhow.workspace = true
 chrono.workspace = true
 once_cell = "1.19"
 smallvec = "1.13"
-openssl.workspace = true
 globwalk.workspace = true
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]

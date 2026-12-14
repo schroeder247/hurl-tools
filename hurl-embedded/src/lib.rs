@@ -1,0 +1,67 @@
+//! The Hurl command line, running in-process.
+//!
+//! The `hurl` crate publishes its engine as a library, but its command-line front end
+//! (option parsing, env vars, reports, summary) only exists in the `hurl` binary. We
+//! vendor those sources unchanged under `src/vendor` (see `scripts/vendor-hurl-cli.sh`)
+//! so `hurl-tools` behaves exactly like the matching Hurl release without requiring a
+//! separate `hurl` install.
+
+#![allow(clippy::all, dead_code, unused_imports)]
+
+#[path = "vendor/cli/mod.rs"]
+mod cli;
+#[path = "vendor/run.rs"]
+mod run;
+
+// The binary's `main.rs` defines items (`HurlRun`, exit codes) that `run.rs` reaches
+// through `crate::`, so it is included at the crate root.
+include!("vendor/entry.rs");
+
+/// The Hurl version this crate embeds.
+pub const HURL_VERSION: &str = include_str!("vendor/HURL_VERSION");
+
+/// Runs the Hurl CLI with `args` (the first item is the program name) and returns its
+/// exit code: 0 success, 1 command line, 2 parsing, 3 runtime, 4 assert error.
+pub fn run_cli<I, T>(args: I) -> std::process::ExitCode
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    main_with_args(args)
+}
+
+/// Hidden first argument that makes any hurl-tools binary act as the Hurl CLI.
+pub const SELF_HURL_ARG: &str = "__hurl";
+
+/// Returns a `Command` that runs the embedded Hurl CLI in a child process, using the
+/// current executable. Use this where Hurl's stdout must not mix with ours, such as
+/// the debug adapter, whose stdout carries the protocol.
+pub fn self_command() -> std::io::Result<std::process::Command> {
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.arg(SELF_HURL_ARG);
+    Ok(cmd)
+}
+
+/// Call first thing in `main`: when the process was started by [`self_command`], runs
+/// the Hurl CLI with the remaining arguments and exits with its code.
+pub fn dispatch_self_hurl() {
+    let mut args = std::env::args_os();
+    let program = args.next();
+    if args.next().as_deref() == Some(std::ffi::OsStr::new(SELF_HURL_ARG)) {
+        let _ = program;
+        let code = run_cli(std::iter::once(std::ffi::OsString::from("hurl")).chain(args));
+        // ExitCode has no accessor; flush and exit through the std conversion.
+        std::process::exit(exit_code_to_i32(code));
+    }
+}
+
+/// Converts an exit code returned by [`run_cli`] to its numeric value.
+pub fn exit_code_to_i32(code: std::process::ExitCode) -> i32 {
+    // ExitCode is opaque; compare against the codes Hurl returns.
+    for c in [0u8, 1, 2, 3, 4, 127] {
+        if code == std::process::ExitCode::from(c) {
+            return c as i32;
+        }
+    }
+    1
+}

@@ -1,0 +1,10173 @@
+//! Hurl Language Server
+//!
+//! A professional-grade LSP for Hurl files providing:
+//! - Completions (methods, sections, status codes, variables, headers, predicates, filters)
+//! - Snippets (common request patterns, captures, asserts)
+//! - Hover (variables, HTTP status codes, queries, predicates)
+//! - Diagnostics (syntax errors via hurl_core parser)
+//! - Go to Definition (variables to .env, hurl.config, or [Captures])
+//! - Find References (from .env to .hurl files)
+//! - Document Symbols (outline of HTTP requests)
+//! - Formatting (in-process via the hurlfmt crate)
+//!
+//! # Performance
+//!
+//! Optimized with jemalloc, lazy statics, and memchr SIMD search.
+
+
+use dashmap::DashMap;
+use globwalk::GlobWalkerBuilder;
+use hurl_core::parser;
+use hurl_core::types::ToSource;
+use once_cell::sync::Lazy;
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use regex::Regex;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use tower_lsp::jsonrpc::Result;
+use tower_lsp::lsp_types::*;
+use tower_lsp::{Client, LanguageServer, LspService, Server};
+
+fn log(msg: &str) {
+    if let Ok(mut f) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/hurl-lsp.log")
+    {
+        let _ = writeln!(f, "{}", msg);
+        let _ = f.flush();
+    }
+}
+
+// ============================================================================
+// Constants
+// ============================================================================
+
+const MAX_SEARCH_DEPTH: usize = 4;
+
+/// Pre-compiled regex for variable references - compiled once at first use.
+static VAR_REGEX: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}").unwrap()
+});
+
+/// Environment file patterns to search for variables.
+const ENV_FILE_PATTERNS: &[&str] = &[
+    ".hurl/.env",
+    ".hurl/.env.local",
+    ".hurl/.env.*",
+];
+
+const HTTP_METHODS: &[&str] = &[
+    "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE",
+];
+
+const REQUEST_SECTIONS: &[(&str, &str)] = &[
+    ("[QueryStringParams]", "Query string parameters (full name)"),
+    ("[Query]", "Query string parameters"),
+    ("[FormParams]", "Form parameters (full name)"),
+    ("[Form]", "Form parameters (application/x-www-form-urlencoded)"),
+    ("[MultipartFormData]", "Multipart form data (full name)"),
+    ("[Multipart]", "Multipart form data for file uploads"),
+    ("[Cookies]", "Request cookies"),
+    ("[Options]", "Request options (retry, delay, etc.)"),
+    ("[BasicAuth]", "Basic authentication credentials"),
+];
+
+const RESPONSE_SECTIONS: &[(&str, &str)] = &[
+    ("[Captures]", "Capture values from response for reuse"),
+    ("[Asserts]", "Assert conditions on response"),
+];
+
+// Complete list of predicates from Hurl grammar
+const PREDICATES: &[(&str, &str)] = &[
+    // Comparison operators
+    ("==", "Equals (shorthand)"),
+    ("!=", "Not equals (shorthand)"),
+    (">", "Greater than"),
+    (">=", "Greater than or equals"),
+    ("<", "Less than"),
+    ("<=", "Less than or equals"),
+    ("equals", "Equals value"),
+    ("notEquals", "Not equals value"),
+    ("greaterThan", "Greater than value"),
+    ("greaterThanOrEquals", "Greater than or equals"),
+    ("lessThan", "Less than value"),
+    ("lessThanOrEquals", "Less than or equals"),
+    // String/binary predicates
+    ("startsWith", "String starts with prefix"),
+    ("endsWith", "String ends with suffix"),
+    ("contains", "String contains substring"),
+    ("includes", "Collection includes value"),
+    ("matches", "Matches regex pattern"),
+    // Existence
+    ("exists", "Value exists (not null)"),
+    ("not exists", "Value does not exist"),
+    // Type predicates
+    ("isBoolean", "Value is boolean (true/false)"),
+    ("isCollection", "Value is array or object"),
+    ("isList", "Value is array"),
+    ("isObject", "Value is object/map"),
+    ("isDate", "Value is date"),
+    ("isIsoDate", "Value is ISO 8601 date"),
+    ("isEmpty", "Value is empty ([], {}, \"\")"),
+    ("isFloat", "Value is floating point number"),
+    ("isInteger", "Value is integer"),
+    ("isNumber", "Value is number (int or float)"),
+    ("isString", "Value is string"),
+    // Format predicates
+    ("isIpv4", "Value is IPv4 address"),
+    ("isIpv6", "Value is IPv6 address"),
+    ("isUuid", "Value is UUID"),
+];
+
+// Complete list of query types
+const QUERIES: &[(&str, &str, &str)] = &[
+    ("status", "HTTP status code (integer)", "status == 200"),
+    ("version", "HTTP version string", "version == \"HTTP/1.1\""),
+    ("url", "Final URL after redirects", "url == \"https://example.com\""),
+    ("header", "Response header value", "header \"Content-Type\" contains \"json\""),
+    ("cookie", "Cookie value or attribute", "cookie \"session\" exists"),
+    ("body", "Response body as text", "body contains \"success\""),
+    ("bytes", "Response body as bytes", "bytes count == 1024"),
+    ("xpath", "XPath query on HTML/XML", "xpath \"//title\" == \"Home\""),
+    ("jsonpath", "JSONPath query on JSON", "jsonpath \"$.id\" == 123"),
+    ("regex", "Regex capture group", "regex \"id=(\\d+)\" == \"42\""),
+    ("variable", "Variable value", "variable \"token\" exists"),
+    ("duration", "Request duration in ms", "duration < 1000"),
+    ("sha256", "SHA-256 hash of body", "sha256 == hex,abc123...;"),
+    ("md5", "MD5 hash of body", "md5 == hex,abc123...;"),
+    ("certificate", "SSL certificate info", "certificate \"Subject\" contains \"example.com\""),
+    ("ip", "Server IP address", "ip isIpv4"),
+    ("redirects", "Redirect chain", "redirects count == 2"),
+];
+
+// Complete list of filters
+const FILTERS: &[(&str, &str, &str)] = &[
+    // Collection filters
+    ("count", "Number of elements in collection", "jsonpath \"$.items\" count == 5"),
+    ("first", "First element of collection", "jsonpath \"$.items\" first == \"a\""),
+    ("last", "Last element of collection", "jsonpath \"$.items\" last == \"z\""),
+    ("nth", "Element at index (0-based, negative supported)", "jsonpath \"$.items\" nth 2 == \"c\""),
+    // String filters
+    ("split", "Split string by delimiter", "body split \",\" count == 3"),
+    ("replace", "Replace literal string", "body replace \"old\" \"new\""),
+    ("replaceRegex", "Replace with regex pattern", "body replaceRegex \"\\d+\" \"X\""),
+    ("regex", "Extract regex capture group", "body regex \"id=(\\d+)\""),
+    // Encoding filters
+    ("urlEncode", "URL percent-encode string", "variable \"q\" urlEncode"),
+    ("urlDecode", "URL percent-decode string", "header \"Location\" urlDecode"),
+    ("htmlEscape", "Escape HTML entities", "body htmlEscape"),
+    ("htmlUnescape", "Unescape HTML entities", "body htmlUnescape"),
+    ("base64Encode", "Base64 encode", "body base64Encode"),
+    ("base64Decode", "Base64 decode", "body base64Decode"),
+    ("base64UrlSafeEncode", "URL-safe Base64 encode", "body base64UrlSafeEncode"),
+    ("base64UrlSafeDecode", "URL-safe Base64 decode", "body base64UrlSafeDecode"),
+    ("utf8Encode", "Encode string to UTF-8 bytes", "body utf8Encode"),
+    ("utf8Decode", "Decode UTF-8 bytes to string", "bytes utf8Decode"),
+    ("toHex", "Convert bytes to hex string", "bytes toHex"),
+    // Type conversion
+    ("toInt", "Convert to integer", "jsonpath \"$.count\" toInt == 42"),
+    ("toFloat", "Convert to float", "jsonpath \"$.price\" toFloat > 9.99"),
+    ("toString", "Convert to string", "status toString startsWith \"2\""),
+    // Date filters
+    ("toDate", "Parse date string with format", "header \"Date\" toDate \"%a, %d %b %Y\""),
+    ("dateFormat", "Format date with strftime", "variable \"date\" dateFormat \"%Y-%m-%d\""),
+    ("daysAfterNow", "Days between date and now (positive=future)", "variable \"expires\" daysAfterNow > 30"),
+    ("daysBeforeNow", "Days between now and date (positive=past)", "variable \"created\" daysBeforeNow < 7"),
+    // Query filters (for chaining)
+    ("jsonpath", "Apply JSONPath to value", "body jsonpath \"$.data\""),
+    ("xpath", "Apply XPath to value", "body xpath \"//item\""),
+    ("urlQueryParam", "Extract URL query parameter", "url urlQueryParam \"page\""),
+    // Other
+    ("decode", "Decode with specific charset", "body decode \"iso-8859-1\""),
+    ("location", "Extract Location from redirect", "redirects nth 0 location"),
+];
+
+// All entry options for [Options] section
+const OPTIONS: &[(&str, &str, &str)] = &[
+    // Boolean options
+    ("aws-sigv4", "AWS Signature V4 authentication", "aws-sigv4: aws:amz:us-east-1:s3"),
+    ("compressed", "Request compressed response (br, gzip, deflate)", "compressed: true"),
+    ("insecure", "Skip SSL certificate verification", "insecure: true"),
+    ("location", "Follow HTTP redirects", "location: true"),
+    ("location-trusted", "Follow redirects and send auth to other hosts", "location-trusted: true"),
+    ("path-as-is", "Don't normalize URL path (keep ../ etc.)", "path-as-is: true"),
+    ("skip", "Skip this request (conditional execution)", "skip: true"),
+    ("verbose", "Enable verbose output for this request", "verbose: true"),
+    ("very-verbose", "Enable very verbose output with body", "very-verbose: true"),
+    ("http1.0", "Use HTTP/1.0", "http1.0: true"),
+    ("http1.1", "Use HTTP/1.1", "http1.1: true"),
+    ("http2", "Use HTTP/2", "http2: true"),
+    ("http3", "Use HTTP/3 (QUIC)", "http3: true"),
+    ("ipv4", "Use IPv4 addresses only", "ipv4: true"),
+    ("ipv6", "Use IPv6 addresses only", "ipv6: true"),
+    ("netrc", "Use .netrc file for authentication", "netrc: true"),
+    ("netrc-optional", "Use .netrc if available", "netrc-optional: true"),
+    // Value options
+    ("cacert", "CA certificate file for peer verification", "cacert: /path/to/ca.crt"),
+    ("cert", "Client certificate file", "cert: /path/to/client.crt"),
+    ("key", "Private key file for client cert", "key: /path/to/client.key"),
+    ("connect-timeout", "Connection timeout in seconds", "connect-timeout: 10"),
+    ("connect-to", "Connect to specific host:port", "connect-to: example.com:443:localhost:8443"),
+    ("delay", "Delay before request (ms or duration)", "delay: 1000"),
+    ("limit-rate", "Transfer rate limit in bytes/sec", "limit-rate: 1000000"),
+    ("max-redirs", "Maximum number of redirects to follow", "max-redirs: 10"),
+    ("max-time", "Maximum time for request in seconds", "max-time: 30"),
+    ("netrc-file", "Custom netrc file path", "netrc-file: /path/to/.netrc"),
+    ("output", "Write response body to file", "output: response.json"),
+    ("pinnedpubkey", "Public key to pin for SSL", "pinnedpubkey: sha256//abc123..."),
+    ("proxy", "Use proxy server", "proxy: http://proxy:8080"),
+    ("repeat", "Repeat this request N times", "repeat: 3"),
+    ("resolve", "Custom DNS resolution", "resolve: example.com:443:127.0.0.1"),
+    ("retry", "Retry count on failure (-1 for infinite)", "retry: 3"),
+    ("retry-interval", "Delay between retries (ms)", "retry-interval: 1000"),
+    ("unix-socket", "Connect via Unix socket", "unix-socket: /var/run/docker.sock"),
+    ("user", "User credentials for auth", "user: username:password"),
+    ("variable", "Define a variable", "variable: host=localhost"),
+];
+
+// Cookie attributes for cookie queries
+const COOKIE_ATTRIBUTES: &[(&str, &str)] = &[
+    ("[Value]", "Cookie value (default)"),
+    ("[Expires]", "Expiration date"),
+    ("[Max-Age]", "Max age in seconds"),
+    ("[Domain]", "Cookie domain"),
+    ("[Path]", "Cookie path"),
+    ("[Secure]", "Secure flag (boolean)"),
+    ("[HttpOnly]", "HttpOnly flag (boolean)"),
+    ("[SameSite]", "SameSite policy (Strict, Lax, None)"),
+];
+
+// Certificate attributes
+const CERTIFICATE_ATTRIBUTES: &[(&str, &str)] = &[
+    ("Subject", "Certificate subject (CN, O, etc.)"),
+    ("Issuer", "Certificate issuer"),
+    ("Start-Date", "Certificate validity start"),
+    ("Expire-Date", "Certificate expiration date"),
+    ("Serial-Number", "Certificate serial number"),
+];
+
+// Template functions
+const TEMPLATE_FUNCTIONS: &[(&str, &str, &str)] = &[
+    ("newUuid", "Generate random UUID v4", "{{newUuid}}"),
+    ("newDate", "Current UTC timestamp (RFC 3339)", "{{newDate}}"),
+    ("getEnv", "Get environment variable", "{{getEnv \"API_KEY\"}}"),
+];
+
+// Comprehensive HTTP status codes
+const HTTP_STATUS_CODES: &[(u16, &str, &str)] = &[
+    // 1xx Informational
+    (100, "Continue", "Server received request headers, client should proceed"),
+    (101, "Switching Protocols", "Server is switching protocols as requested"),
+    (102, "Processing", "Server is processing the request (WebDAV)"),
+    (103, "Early Hints", "Preload resources while server prepares response"),
+    // 2xx Success
+    (200, "OK", "Request succeeded"),
+    (201, "Created", "Resource created successfully"),
+    (202, "Accepted", "Request accepted for processing"),
+    (203, "Non-Authoritative Information", "Response from transforming proxy"),
+    (204, "No Content", "Request succeeded, no content to return"),
+    (205, "Reset Content", "Reset the document view"),
+    (206, "Partial Content", "Partial resource returned (range request)"),
+    (207, "Multi-Status", "Multiple status codes (WebDAV)"),
+    (208, "Already Reported", "Members already enumerated (WebDAV)"),
+    (226, "IM Used", "Response is delta encoding"),
+    // 3xx Redirection
+    (300, "Multiple Choices", "Multiple options for the resource"),
+    (301, "Moved Permanently", "Resource moved permanently to new URL"),
+    (302, "Found", "Resource temporarily at different URL"),
+    (303, "See Other", "Response at different URI (use GET)"),
+    (304, "Not Modified", "Resource not modified since last request"),
+    (305, "Use Proxy", "Must access through proxy (deprecated)"),
+    (307, "Temporary Redirect", "Temporarily at different URL (keep method)"),
+    (308, "Permanent Redirect", "Permanently at different URL (keep method)"),
+    // 4xx Client Errors
+    (400, "Bad Request", "Server cannot process due to client error"),
+    (401, "Unauthorized", "Authentication required"),
+    (402, "Payment Required", "Reserved for future use"),
+    (403, "Forbidden", "Server refuses to authorize request"),
+    (404, "Not Found", "Resource not found"),
+    (405, "Method Not Allowed", "HTTP method not allowed for this resource"),
+    (406, "Not Acceptable", "No content matching Accept headers"),
+    (407, "Proxy Authentication Required", "Proxy authentication needed"),
+    (408, "Request Timeout", "Server timed out waiting for request"),
+    (409, "Conflict", "Request conflicts with current state"),
+    (410, "Gone", "Resource permanently removed"),
+    (411, "Length Required", "Content-Length header required"),
+    (412, "Precondition Failed", "Precondition in headers not met"),
+    (413, "Payload Too Large", "Request entity too large"),
+    (414, "URI Too Long", "Request URI too long"),
+    (415, "Unsupported Media Type", "Media type not supported"),
+    (416, "Range Not Satisfiable", "Requested range not available"),
+    (417, "Expectation Failed", "Expect header cannot be met"),
+    (418, "I'm a teapot", "I'm a teapot (RFC 2324)"),
+    (421, "Misdirected Request", "Request directed to wrong server"),
+    (422, "Unprocessable Entity", "Request well-formed but semantic errors"),
+    (423, "Locked", "Resource is locked (WebDAV)"),
+    (424, "Failed Dependency", "Request failed due to previous failure (WebDAV)"),
+    (425, "Too Early", "Server unwilling to risk processing replay"),
+    (426, "Upgrade Required", "Client should switch to different protocol"),
+    (428, "Precondition Required", "Request must be conditional"),
+    (429, "Too Many Requests", "Rate limit exceeded"),
+    (431, "Request Header Fields Too Large", "Headers too large"),
+    (451, "Unavailable For Legal Reasons", "Blocked for legal reasons"),
+    // 5xx Server Errors
+    (500, "Internal Server Error", "Generic server error"),
+    (501, "Not Implemented", "Server does not support functionality"),
+    (502, "Bad Gateway", "Invalid response from upstream server"),
+    (503, "Service Unavailable", "Server temporarily unavailable"),
+    (504, "Gateway Timeout", "Upstream server timed out"),
+    (505, "HTTP Version Not Supported", "HTTP version not supported"),
+    (506, "Variant Also Negotiates", "Transparent content negotiation loop"),
+    (507, "Insufficient Storage", "Server cannot store representation (WebDAV)"),
+    (508, "Loop Detected", "Infinite loop detected (WebDAV)"),
+    (510, "Not Extended", "Further extensions required"),
+    (511, "Network Authentication Required", "Network authentication needed"),
+];
+
+// Common HTTP headers
+// Headers sorted by popularity/frequency of use (most common first)
+const COMMON_HEADERS: &[(&str, &str, &str, u8)] = &[
+    // Most common request headers (priority 0)
+    ("Content-Type", "MIME type of request body", "Content-Type: application/json", 0),
+    ("Authorization", "Authentication credentials", "Authorization: Bearer {{token}}", 0),
+    ("Accept", "Acceptable response content types", "Accept: application/json", 0),
+    // Common request headers (priority 1)
+    ("Content-Length", "Size of request body in bytes", "Content-Length: 1234", 1),
+    ("Cookie", "HTTP cookies", "Cookie: session={{session_id}}", 1),
+    ("User-Agent", "Client identifier string", "User-Agent: Mozilla/5.0", 1),
+    ("Host", "Target host and port", "Host: api.example.com", 1),
+    // Less common request headers (priority 2)
+    ("Accept-Encoding", "Acceptable content encodings", "Accept-Encoding: gzip, deflate, br", 2),
+    ("Accept-Language", "Acceptable languages", "Accept-Language: en-US,en;q=0.9", 2),
+    ("Cache-Control", "Caching directives", "Cache-Control: no-cache", 2),
+    ("Origin", "Request origin for CORS", "Origin: https://example.com", 2),
+    ("Referer", "Previous page URL", "Referer: https://example.com/page", 2),
+    // Conditional headers (priority 3)
+    ("If-Match", "Conditional request (ETag match)", "If-Match: \"abc123\"", 3),
+    ("If-Modified-Since", "Conditional request (modification date)", "If-Modified-Since: Sat, 01 Jan 2024 00:00:00 GMT", 3),
+    ("If-None-Match", "Conditional request (ETag no match)", "If-None-Match: \"abc123\"", 3),
+    ("Range", "Request specific byte range", "Range: bytes=0-1023", 3),
+    // Less common (priority 4)
+    ("Accept-Charset", "Acceptable character sets", "Accept-Charset: utf-8", 4),
+    ("X-Requested-With", "Indicates AJAX request", "X-Requested-With: XMLHttpRequest", 4),
+    // Response headers for assertions (priority 5)
+    ("Content-Disposition", "Attachment or inline display", "Content-Disposition: attachment", 5),
+    ("ETag", "Resource version identifier", "ETag: \"abc123\"", 5),
+    ("Location", "Redirect target URL", "Location: /new-path", 5),
+    ("Set-Cookie", "Set a cookie", "Set-Cookie: session=abc; HttpOnly", 5),
+    ("WWW-Authenticate", "Authentication method", "WWW-Authenticate: Bearer", 5),
+    ("X-RateLimit-Limit", "Rate limit ceiling", "X-RateLimit-Limit: 100", 5),
+    ("X-RateLimit-Remaining", "Remaining requests", "X-RateLimit-Remaining: 99", 5),
+];
+
+// Content-Type values
+const CONTENT_TYPES: &[(&str, &str)] = &[
+    ("application/json", "JSON data"),
+    ("application/xml", "XML data"),
+    ("application/x-www-form-urlencoded", "Form data"),
+    ("multipart/form-data", "File upload form"),
+    ("text/plain", "Plain text"),
+    ("text/html", "HTML document"),
+    ("text/xml", "XML document"),
+    ("application/javascript", "JavaScript"),
+    ("application/octet-stream", "Binary data"),
+    ("application/pdf", "PDF document"),
+    ("image/png", "PNG image"),
+    ("image/jpeg", "JPEG image"),
+    ("image/gif", "GIF image"),
+    ("image/svg+xml", "SVG image"),
+];
+
+// Accept-Encoding values
+const ACCEPT_ENCODINGS: &[(&str, &str)] = &[
+    ("gzip", "GNU zip compression"),
+    ("deflate", "zlib deflate compression"),
+    ("br", "Brotli compression"),
+    ("identity", "No transformation"),
+    ("*", "Any encoding"),
+    ("gzip, deflate, br", "All common encodings"),
+];
+
+// Cache-Control values
+const CACHE_CONTROLS: &[(&str, &str)] = &[
+    ("no-cache", "Must revalidate before using cached copy"),
+    ("no-store", "Don't cache the response"),
+    ("max-age=0", "Treat as stale immediately"),
+    ("max-age=3600", "Cache for 1 hour"),
+    ("max-age=86400", "Cache for 1 day"),
+    ("private", "Only cache in browser, not proxies"),
+    ("public", "Can be cached by any cache"),
+    ("must-revalidate", "Must revalidate when stale"),
+    ("no-transform", "Don't transform the response"),
+];
+
+// Authorization schemes
+const AUTH_SCHEMES: &[(&str, &str)] = &[
+    ("Bearer ", "Bearer token (OAuth 2.0)"),
+    ("Basic ", "Basic authentication (base64 encoded)"),
+    ("Digest ", "Digest authentication"),
+    ("NTLM ", "NTLM authentication (Windows)"),
+    ("Negotiate ", "SPNEGO/Kerberos authentication"),
+    ("AWS4-HMAC-SHA256 ", "AWS Signature Version 4"),
+];
+
+// Connection values
+const CONNECTION_VALUES: &[(&str, &str)] = &[
+    ("keep-alive", "Keep connection open for reuse"),
+    ("close", "Close connection after response"),
+    ("upgrade", "Request protocol upgrade"),
+];
+
+// Accept-Language common values
+const ACCEPT_LANGUAGES: &[(&str, &str)] = &[
+    ("en-US", "English (United States)"),
+    ("en-GB", "English (United Kingdom)"),
+    ("en", "English (generic)"),
+    ("es", "Spanish"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("zh-CN", "Chinese (Simplified)"),
+    ("zh-TW", "Chinese (Traditional)"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("pt-BR", "Portuguese (Brazil)"),
+    ("ru", "Russian"),
+    ("*", "Any language"),
+    ("en-US,en;q=0.9", "English US preferred, any English"),
+];
+
+// Content-Disposition values
+const CONTENT_DISPOSITIONS: &[(&str, &str)] = &[
+    ("inline", "Display in browser"),
+    ("attachment", "Download as file"),
+    ("attachment; filename=\"file.txt\"", "Download with filename"),
+    ("form-data; name=\"field\"", "Form field data"),
+    ("form-data; name=\"file\"; filename=\"upload.txt\"", "Form file upload"),
+];
+
+// Snippets for common patterns
+const SNIPPETS: &[(&str, &str, &str, &str)] = &[
+    // Basic requests
+    ("get", "GET Request", "GET ${1:https://api.example.com}\nHTTP ${2:200}\n", "Basic GET request with status assertion"),
+    ("post-json", "POST JSON", "POST ${1:https://api.example.com}\nContent-Type: application/json\n{\n  \"${2:key}\": \"${3:value}\"\n}\nHTTP ${4:201}\n", "POST request with JSON body"),
+    ("post-form", "POST Form", "POST ${1:https://api.example.com}\n[Form]\n${2:field}: ${3:value}\nHTTP ${4:200}\n", "POST request with form data"),
+    ("post-multipart", "POST Multipart", "POST ${1:https://api.example.com}\n[Multipart]\n${2:file}: file,${3:path/to/file};\nHTTP ${4:200}\n", "POST request with file upload"),
+    ("post-file", "POST File Body", "POST ${1:https://api.example.com}\nContent-Type: ${2:application/octet-stream}\nfile,${3:path/to/file.bin};\nHTTP ${4:200}\n", "POST request with file as body"),
+    ("body-file", "File Body", "file,${1:path/to/file};\n", "Use file content as request body"),
+    ("put", "PUT Request", "PUT ${1:https://api.example.com/resource/1}\nContent-Type: application/json\n{\n  \"${2:key}\": \"${3:value}\"\n}\nHTTP ${4:200}\n", "PUT request to update resource"),
+    ("patch", "PATCH Request", "PATCH ${1:https://api.example.com/resource/1}\nContent-Type: application/json\n{\n  \"${2:key}\": \"${3:value}\"\n}\nHTTP ${4:200}\n", "PATCH request for partial update"),
+    ("delete", "DELETE Request", "DELETE ${1:https://api.example.com/resource/1}\nHTTP ${2:204}\n", "DELETE request"),
+    // Authentication
+    ("auth-basic", "Basic Auth", "[BasicAuth]\n${1:username}: ${2:password}\n", "Basic authentication section"),
+    ("auth-bearer", "Bearer Token", "Authorization: Bearer {{${1:token}}}\n", "Bearer token authorization header"),
+    ("auth-api-key", "API Key Header", "${1:X-API-Key}: {{${2:api_key}}}\n", "API key authorization header"),
+    // GraphQL
+    ("graphql", "GraphQL Query", "POST ${1:https://api.example.com/graphql}\nContent-Type: application/json\n```graphql\n{\n  ${2:query} {\n    ${3:field}\n  }\n}\n```\nHTTP 200\n", "GraphQL query request"),
+    ("graphql-mutation", "GraphQL Mutation", "POST ${1:https://api.example.com/graphql}\nContent-Type: application/json\n```graphql\nmutation {\n  ${2:createItem}(input: { ${3:field}: \"${4:value}\" }) {\n    ${5:id}\n  }\n}\n```\nHTTP 200\n", "GraphQL mutation request"),
+    // Captures
+    ("capture-json", "Capture JSONPath", "[Captures]\n${1:variable}: jsonpath \"${2:\\$.data.id}\"\n", "Capture value using JSONPath"),
+    ("capture-header", "Capture Header", "[Captures]\n${1:variable}: header \"${2:Location}\"\n", "Capture response header value"),
+    ("capture-cookie", "Capture Cookie", "[Captures]\n${1:session}: cookie \"${2:session_id}\"\n", "Capture cookie value"),
+    ("capture-regex", "Capture Regex", "[Captures]\n${1:variable}: body regex \"${2:id=(\\d+)}\"\n", "Capture value using regex"),
+    ("capture-xpath", "Capture XPath", "[Captures]\n${1:variable}: xpath \"${2://div[@id='content']}\"\n", "Capture value using XPath"),
+    // Asserts
+    ("assert-status", "Assert Status", "[Asserts]\nstatus == ${1:200}\n", "Assert HTTP status code"),
+    ("assert-json", "Assert JSONPath", "[Asserts]\njsonpath \"${1:\\$.success}\" == ${2:true}\n", "Assert JSON value with JSONPath"),
+    ("assert-contains", "Assert Contains", "[Asserts]\nbody contains \"${1:expected text}\"\n", "Assert body contains text"),
+    ("assert-header", "Assert Header", "[Asserts]\nheader \"${1:Content-Type}\" contains \"${2:application/json}\"\n", "Assert response header"),
+    ("assert-duration", "Assert Duration", "[Asserts]\nduration < ${1:1000}\n", "Assert response time in milliseconds"),
+    ("assert-count", "Assert Count", "[Asserts]\njsonpath \"${1:\\$.items}\" count == ${2:10}\n", "Assert array length"),
+    ("assert-exists", "Assert Exists", "[Asserts]\njsonpath \"${1:\\$.id}\" exists\n", "Assert value exists"),
+    ("assert-type", "Assert Type", "[Asserts]\njsonpath \"${1:\\$.id}\" isInteger\n", "Assert value type"),
+    ("assert-regex", "Assert Regex Match", "[Asserts]\nbody matches \"${1:^\\\\d{4}-\\\\d{2}-\\\\d{2}$}\"\n", "Assert body matches regex pattern"),
+    ("assert-xpath", "Assert XPath", "[Asserts]\nxpath \"${1://title}\" == \"${2:Expected Title}\"\n", "Assert HTML/XML with XPath"),
+    // Options
+    ("options-retry", "Retry Options", "[Options]\nretry: ${1:3}\nretry-interval: ${2:1000}\n", "Configure retry behavior"),
+    ("options-timeout", "Timeout Options", "[Options]\nconnect-timeout: ${1:10}\nmax-time: ${2:30}\n", "Configure timeouts"),
+    ("options-follow", "Follow Redirects", "[Options]\nlocation: true\nmax-redirs: ${1:10}\n", "Follow HTTP redirects"),
+    ("options-delay", "Delay Request", "[Options]\ndelay: ${1:1000}\n", "Add delay before request"),
+    // Complete examples
+    ("example-api", "API Test Example", "# ${1:API Test}\nGET {{host}}/api/${2:endpoint}\nAuthorization: Bearer {{token}}\nHTTP 200\n[Asserts]\njsonpath \"$.success\" == true\n[Captures]\n${3:id}: jsonpath \"$.data.id\"\n", "Complete API test with auth, asserts, and captures"),
+    ("example-login", "Login Flow", "# Login\nPOST {{host}}/auth/login\nContent-Type: application/json\n{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}\nHTTP 200\n[Captures]\ntoken: jsonpath \"$.token\"\n\n# Protected Request\nGET {{host}}/api/profile\nAuthorization: Bearer {{token}}\nHTTP 200\n", "Login and use captured token"),
+];
+
+// ============================================================================
+// hurl.config parsing (for loading variables from config)
+// ============================================================================
+
+/// Config from hurl.settings.json (JSON) or hurl.config (TOML)
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HurlConfig {
+    #[serde(default)]
+    variables: HurlConfigVariables,
+    #[serde(default)]
+    profiles: HashMap<String, ProfileConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HurlConfigVariables {
+    /// For JSON: explicit "inline" object. For TOML: we handle separately.
+    #[serde(default)]
+    inline: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    files: Vec<PathBuf>,
+    #[serde(default)]
+    secrets: HashMap<String, serde_json::Value>,
+    #[serde(alias = "secrets_file", alias = "secretsFile")]
+    #[serde(default)]
+    secrets_file: Option<PathBuf>,
+}
+
+/// Profile-specific configuration.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileConfig {
+    #[serde(default)]
+    variables: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    insecure: bool,
+}
+
+// ============================================================================
+// Variable Location (for go-to-definition and hover)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VariableSource {
+    System,            // From system environment (lowest priority)
+    EnvFile,           // From .env, .env.local, etc.
+    EnvCache,          // From .env.cache (captured variables)
+    HurlConfigFile,    // From file listed in hurl.config [variables] files
+    HurlConfigProfile(String), // From a profile in hurl.config
+    HurlConfig,        // From hurl.config [variables] inline
+    HurlConfigSecret,  // From hurl.config [variables] secrets
+    HurlOption,        // From [Options] variable: in a .hurl file
+    HurlCapture,       // From [Captures] in a .hurl file (highest priority)
+}
+
+impl VariableSource {
+    fn display(&self) -> String {
+        match self {
+            VariableSource::System => "system env".to_string(),
+            VariableSource::EnvFile => ".env".to_string(),
+            VariableSource::EnvCache => ".env.cache".to_string(),
+            VariableSource::HurlConfigFile => "variables file".to_string(),
+            VariableSource::HurlConfigProfile(name) => format!("profile: {}", name),
+            VariableSource::HurlConfig => "hurl.settings".to_string(),
+            VariableSource::HurlConfigSecret => "secret".to_string(),
+            VariableSource::HurlOption => "[Options]".to_string(),
+            VariableSource::HurlCapture => "[Captures]".to_string(),
+        }
+    }
+
+    /// Returns the priority (higher = takes precedence)
+    fn priority(&self) -> u8 {
+        match self {
+            VariableSource::System => 0,
+            VariableSource::EnvFile => 1,
+            VariableSource::EnvCache => 2,
+            VariableSource::HurlConfigFile => 3,
+            VariableSource::HurlConfigProfile(_) => 4,
+            VariableSource::HurlConfig => 5,
+            VariableSource::HurlConfigSecret => 5,
+            VariableSource::HurlOption => 6,
+            VariableSource::HurlCapture => 7,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct VariableLocation {
+    uri: Url,
+    line: u32,
+    column: u32,
+    value: String,
+    source: VariableSource,
+    /// File name for display (cached to avoid repeated parsing)
+    file_name: String,
+}
+
+/// All known sources for a variable, sorted by priority (highest first).
+#[derive(Debug, Clone)]
+struct VariableInfo {
+    /// All sources sorted by priority descending (index 0 = effective)
+    sources: Vec<VariableLocation>,
+}
+
+// ============================================================================
+// Assertion Cache Data Structures (matches hurl-runner output)
+// ============================================================================
+
+/// Cached results for a single hurl file.
+#[derive(Debug, Clone, Deserialize)]
+struct HurlFileCache {
+    /// Original file path
+    #[allow(dead_code)]
+    file: String,
+    /// When the cache was created
+    timestamp: String,
+    /// Whether all entries succeeded
+    #[allow(dead_code)]
+    success: bool,
+    /// Total execution time in ms
+    time_ms: u64,
+    /// Results for each entry
+    entries: Vec<EntryCacheResult>,
+}
+
+/// Cached results for a single entry (HTTP request).
+#[derive(Debug, Clone, Deserialize)]
+struct EntryCacheResult {
+    /// Entry index (1-based)
+    #[allow(dead_code)]
+    index: u32,
+    /// Line number where entry starts
+    line: u32,
+    /// Line number where entry ends (exclusive)
+    #[serde(default)]
+    end_line: u32,
+    /// Hash of entry content for cache validation
+    #[serde(default)]
+    content_hash: String,
+    /// HTTP method and URL
+    request: String,
+    /// Whether entry succeeded
+    #[allow(dead_code)]
+    success: bool,
+    /// Response status code
+    status: Option<u16>,
+    /// Execution time in ms
+    time_ms: u64,
+    /// Assertion results
+    asserts: Vec<AssertCacheResult>,
+    /// Captured variables
+    #[allow(dead_code)]
+    captures: Vec<CaptureCacheResult>,
+}
+
+/// Result of a single assertion from cache.
+#[derive(Debug, Clone, Deserialize)]
+struct AssertCacheResult {
+    /// Line number of the assertion
+    line: u32,
+    /// Whether assertion passed
+    success: bool,
+    /// Error message if failed
+    message: Option<String>,
+}
+
+/// Result of a capture from cache.
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+struct CaptureCacheResult {
+    name: String,
+    value: String,
+}
+
+/// Compute content hash for cache validation (must match hurl-runner)
+fn compute_content_hash(content: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    use std::collections::hash_map::DefaultHasher;
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Load cache file for a hurl URI, validate content hashes, return only valid entries.
+fn load_valid_cache(uri: &Url, workspace_root: &Path) -> Option<HurlFileCache> {
+    let file_name = uri.to_file_path().ok().and_then(|p| {
+        p.file_name().map(|n| n.to_string_lossy().to_string())
+    })?;
+
+    let cache_path = workspace_root.join(".hurl/cache").join(format!("{}.json", file_name));
+    let cache_content = fs::read_to_string(&cache_path).ok()?;
+    let mut cache: HurlFileCache = serde_json::from_str(&cache_content).ok()?;
+
+    let file_path = uri.to_file_path().ok()?;
+    let file_content = match fs::read_to_string(&file_path) {
+        Ok(content) => content,
+        Err(_) => return None,
+    };
+    let file_lines: Vec<&str> = file_content.lines().collect();
+    let total_lines = file_lines.len() as u32;
+
+    cache.entries.retain(|entry| {
+        if !entry.content_hash.is_empty() && entry.line > 0 && entry.end_line > 0 {
+            let start_idx = (entry.line - 1) as usize;
+            let end_idx = ((entry.end_line - 1) as usize).min(file_lines.len());
+            if start_idx < file_lines.len() {
+                let entry_text: String = file_lines[start_idx..end_idx].join("\n");
+                let current_hash = compute_content_hash(&entry_text);
+                current_hash == entry.content_hash
+            } else {
+                false
+            }
+        } else {
+            entry.line <= total_lines
+        }
+    });
+
+    Some(cache)
+}
+
+/// Format hover text for an `[Asserts]` section header.
+fn format_assert_section_hover(entry: &EntryCacheResult, file_lines: &[&str], timestamp: &str) -> Option<String> {
+    let passed = entry.asserts.iter().filter(|a| a.success).count();
+    let failed = entry.asserts.iter().filter(|a| !a.success).count();
+    let total = entry.asserts.len();
+
+    if total == 0 {
+        return None;
+    }
+
+    let mut text = String::new();
+
+    if failed == 0 {
+        text.push_str(&format!("**Asserts: {} passed** ✓\n\n", total));
+    } else {
+        text.push_str(&format!("**Asserts: {} passed, {} failed** ✗\n\n", passed, failed));
+    }
+
+    let status_str = entry.status.map(|s| format!("HTTP {}", s)).unwrap_or_default();
+    text.push_str(&format!("`{}` — {} — {}ms\n\n", entry.request, status_str, entry.time_ms));
+
+    text.push_str("---\n\n");
+
+    for assert in &entry.asserts {
+        let icon = if assert.success { "✓" } else { "✗" };
+        let line_content = if assert.line > 0 {
+            file_lines.get((assert.line - 1) as usize)
+                .map(|l| l.trim())
+                .unwrap_or("?")
+        } else {
+            "?"
+        };
+        if assert.success {
+            text.push_str(&format!("- {} `{}`\n", icon, line_content));
+        } else {
+            let err = assert.message.as_deref().unwrap_or("assertion failed");
+            text.push_str(&format!("- {} `{}` — {}\n", icon, line_content, err));
+        }
+    }
+
+    text.push_str(&format!("\n_Last run: {}_", timestamp));
+
+    Some(text)
+}
+
+/// Format hover text for an individual assert line.
+fn format_assert_line_hover(entry: &EntryCacheResult, line_1based: u32) -> Option<String> {
+    let matching: Vec<&AssertCacheResult> = entry.asserts.iter()
+        .filter(|a| a.line == line_1based)
+        .collect();
+
+    if matching.is_empty() {
+        return None;
+    }
+
+    let status_str = entry.status.map(|s| format!("HTTP {}", s)).unwrap_or_default();
+    let request_summary = format!("`{}` — {} — {}ms", entry.request, status_str, entry.time_ms);
+
+    let mut text = String::new();
+
+    for (i, assert) in matching.iter().enumerate() {
+        if i > 0 {
+            text.push_str("\n\n---\n\n");
+        }
+        if assert.success {
+            text.push_str("**Assertion passed** ✓\n\n");
+            text.push_str(&format!("_{}_", request_summary));
+        } else {
+            text.push_str("**Assertion failed** ✗\n\n");
+            if let Some(msg) = &assert.message {
+                text.push_str(&format!("```\n{}\n```\n\n", msg));
+            }
+            text.push_str(&format!("_{}_", request_summary));
+        }
+    }
+
+    Some(text)
+}
+
+impl VariableInfo {
+    fn new() -> Self {
+        Self { sources: Vec::new() }
+    }
+
+    /// Adds a source and maintains priority order (highest first)
+    /// Deduplicates by file path - if same file already exists, update it
+    fn add_source(&mut self, loc: VariableLocation) {
+        // Check for existing source from the same file and source type
+        if let Some(existing) = self.sources.iter_mut()
+            .find(|s| s.uri == loc.uri && s.source == loc.source)
+        {
+            // Update existing source with new value
+            existing.value = loc.value;
+            existing.line = loc.line;
+            return;
+        }
+
+        // Insert maintaining descending priority order
+        let priority = loc.source.priority();
+        let pos = self.sources.iter()
+            .position(|s| s.source.priority() < priority)
+            .unwrap_or(self.sources.len());
+        self.sources.insert(pos, loc);
+    }
+
+    /// Returns the effective (highest priority) location
+    fn effective(&self) -> Option<&VariableLocation> {
+        self.sources.first()
+    }
+
+    /// Returns all sources for precedence display
+    fn all_sources(&self) -> &[VariableLocation] {
+        &self.sources
+    }
+}
+
+// ============================================================================
+// JSON Schema Validation
+// ============================================================================
+
+/// Schema mapping configuration for request/response bodies
+#[derive(Debug, Clone, Deserialize)]
+struct SchemaMapping {
+    /// URL pattern (glob or regex) to match against request URLs
+    url_pattern: String,
+    /// Content-Type to match (e.g., "application/json")
+    #[serde(default)]
+    content_type: Option<String>,
+    /// HTTP method to match (e.g., "POST", "PUT"). None matches any method.
+    #[serde(default)]
+    http_method: Option<String>,
+    /// Path to schema file relative to .hurl/schemas/
+    schema: String,
+}
+
+/// Schema mappings file structure (.hurl/schemas/mappings.json)
+#[derive(Debug, Clone, Deserialize)]
+struct SchemaMappingsFile {
+    #[serde(default)]
+    request: Vec<SchemaMapping>,
+    #[serde(default)]
+    response: Vec<SchemaMapping>,
+}
+
+/// Loaded schema with compiled validator and raw schema for snippet generation
+struct LoadedSchema {
+    /// The compiled JSON schema validator
+    validator: jsonschema::Validator,
+    /// Raw schema JSON for snippet generation
+    schema_json: serde_json::Value,
+    /// Source file path for error messages
+    path: PathBuf,
+}
+
+impl std::fmt::Debug for LoadedSchema {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoadedSchema")
+            .field("path", &self.path)
+            .finish()
+    }
+}
+
+impl LoadedSchema {
+    /// Generate a JSON snippet from the schema with VSCode snippet placeholders
+    fn generate_snippet(&self, type_defaults: Option<&serde_json::Map<String, serde_json::Value>>) -> String {
+        let mut placeholder_idx = 1;
+        let json = self.schema_to_snippet(&self.schema_json, &mut placeholder_idx, 0, type_defaults);
+        json
+    }
+
+    /// Convert schema to JSON snippet with placeholders
+    fn schema_to_snippet(&self, schema: &serde_json::Value, idx: &mut u32, indent: usize, type_defaults: Option<&serde_json::Map<String, serde_json::Value>>) -> String {
+        let indent_str = "  ".repeat(indent);
+        let inner_indent = "  ".repeat(indent + 1);
+
+        // Check for default/example first
+        if let Some(default) = schema.get("default") {
+            return self.value_to_snippet(default, idx, indent);
+        }
+        if let Some(example) = schema.get("example") {
+            return self.value_to_snippet(example, idx, indent);
+        }
+
+        // Check for enum - use first value
+        if let Some(enum_values) = schema.get("enum").and_then(|v| v.as_array()) {
+            if let Some(first) = enum_values.first() {
+                return self.value_to_snippet(first, idx, indent);
+            }
+        }
+
+        // Check for const
+        if let Some(const_val) = schema.get("const") {
+            return self.value_to_snippet(const_val, idx, indent);
+        }
+
+        // Handle by type
+        let schema_type = schema.get("type").and_then(|v| v.as_str());
+
+        match schema_type {
+            Some("object") => {
+                let properties = schema.get("properties")
+                    .and_then(|v| v.as_object());
+                let required = schema.get("required")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>())
+                    .unwrap_or_default();
+
+                if let Some(props) = properties {
+                    // Sort: required fields first, then alphabetical
+                    let mut prop_names: Vec<&String> = props.keys().collect();
+                    prop_names.sort_by(|a, b| {
+                        let a_req = required.contains(&a.as_str());
+                        let b_req = required.contains(&b.as_str());
+                        match (a_req, b_req) {
+                            (true, false) => std::cmp::Ordering::Less,
+                            (false, true) => std::cmp::Ordering::Greater,
+                            _ => a.cmp(b),
+                        }
+                    });
+
+                    let mut parts = Vec::new();
+                    for name in prop_names {
+                        if let Some(prop_schema) = props.get(name) {
+                            let value = self.schema_to_snippet(prop_schema, idx, indent + 1, type_defaults);
+                            parts.push(format!("{}\"{}\": {}", inner_indent, name, value));
+                        }
+                    }
+
+                    if parts.is_empty() {
+                        format!("{{${}}}", { let i = *idx; *idx += 1; i })
+                    } else {
+                        format!("{{\n{}\n{}}}", parts.join(",\n"), indent_str)
+                    }
+                } else {
+                    format!("{{${}}}", { let i = *idx; *idx += 1; i })
+                }
+            }
+
+            Some("array") => {
+                let items = schema.get("items");
+                if let Some(item_schema) = items {
+                    let item = self.schema_to_snippet(item_schema, idx, indent + 1, type_defaults);
+                    format!("[\n{}{}\n{}]", inner_indent, item, indent_str)
+                } else {
+                    format!("[${}]", { let i = *idx; *idx += 1; i })
+                }
+            }
+
+            Some("string") => {
+                let format = schema.get("format").and_then(|v| v.as_str());
+                let default_str = lookup_type_default(type_defaults, "string", format)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let i = *idx;
+                *idx += 1;
+                format!("\"${{{}:{}}}\"", i, default_str)
+            }
+
+            Some("number") | Some("integer") => {
+                let type_name = schema_type.unwrap_or("number");
+                let format = schema.get("format").and_then(|v| v.as_str());
+                let default_num = lookup_type_default(type_defaults, type_name, format)
+                    .and_then(|v| v.as_i64())
+                    .or_else(|| schema.get("minimum").and_then(|v| v.as_i64()))
+                    .unwrap_or(0);
+                let i = *idx;
+                *idx += 1;
+                format!("${{{}:{}}}", i, default_num)
+            }
+
+            Some("boolean") => {
+                let format = schema.get("format").and_then(|v| v.as_str());
+                let default_bool = lookup_type_default(type_defaults, "boolean", format)
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let i = *idx;
+                *idx += 1;
+                format!("${{{}:{}}}", i, default_bool)
+            }
+
+            Some("null") => "null".to_string(),
+
+            _ => {
+                // Unknown type - provide empty placeholder
+                let i = *idx;
+                *idx += 1;
+                format!("${}", i)
+            }
+        }
+    }
+
+    /// Convert a concrete JSON value to snippet format
+    fn value_to_snippet(&self, value: &serde_json::Value, idx: &mut u32, indent: usize) -> String {
+        match value {
+            serde_json::Value::String(s) => {
+                let i = *idx;
+                *idx += 1;
+                format!("\"${{{}:{}}}\"", i, s.replace('"', "\\\""))
+            }
+            serde_json::Value::Number(n) => {
+                let i = *idx;
+                *idx += 1;
+                format!("${{{}:{}}}", i, n)
+            }
+            serde_json::Value::Bool(b) => {
+                let i = *idx;
+                *idx += 1;
+                format!("${{{}:{}}}", i, b)
+            }
+            serde_json::Value::Null => "null".to_string(),
+            serde_json::Value::Array(arr) => {
+                if arr.is_empty() {
+                    format!("[${}]", { let i = *idx; *idx += 1; i })
+                } else {
+                    let inner_indent = "  ".repeat(indent + 1);
+                    let indent_str = "  ".repeat(indent);
+                    let items: Vec<String> = arr.iter()
+                        .map(|v| format!("{}{}", inner_indent, self.value_to_snippet(v, idx, indent + 1)))
+                        .collect();
+                    format!("[\n{}\n{}]", items.join(",\n"), indent_str)
+                }
+            }
+            serde_json::Value::Object(obj) => {
+                if obj.is_empty() {
+                    format!("{{${}}}", { let i = *idx; *idx += 1; i })
+                } else {
+                    let inner_indent = "  ".repeat(indent + 1);
+                    let indent_str = "  ".repeat(indent);
+                    let items: Vec<String> = obj.iter()
+                        .map(|(k, v)| format!("{}\"{}\": {}", inner_indent, k, self.value_to_snippet(v, idx, indent + 1)))
+                        .collect();
+                    format!("{{\n{}\n{}}}", items.join(",\n"), indent_str)
+                }
+            }
+        }
+    }
+
+    /// Generate plain JSON (no snippets) for preview
+    fn generate_example_json(&self, type_defaults: Option<&serde_json::Map<String, serde_json::Value>>) -> String {
+        let json = self.schema_to_example(&self.schema_json, type_defaults);
+        serde_json::to_string_pretty(&json).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Convert schema to example JSON value
+    fn schema_to_example(&self, schema: &serde_json::Value, type_defaults: Option<&serde_json::Map<String, serde_json::Value>>) -> serde_json::Value {
+        // Check for default/example first
+        if let Some(default) = schema.get("default") {
+            return default.clone();
+        }
+        if let Some(example) = schema.get("example") {
+            return example.clone();
+        }
+
+        // Check for enum
+        if let Some(enum_values) = schema.get("enum").and_then(|v| v.as_array()) {
+            if let Some(first) = enum_values.first() {
+                return first.clone();
+            }
+        }
+
+        let schema_type = schema.get("type").and_then(|v| v.as_str());
+
+        match schema_type {
+            Some("object") => {
+                let mut obj = serde_json::Map::new();
+                if let Some(props) = schema.get("properties").and_then(|v| v.as_object()) {
+                    for (name, prop_schema) in props {
+                        obj.insert(name.clone(), self.schema_to_example(prop_schema, type_defaults));
+                    }
+                }
+                serde_json::Value::Object(obj)
+            }
+            Some("array") => {
+                if let Some(items) = schema.get("items") {
+                    serde_json::Value::Array(vec![self.schema_to_example(items, type_defaults)])
+                } else {
+                    serde_json::Value::Array(vec![])
+                }
+            }
+            Some("string") => {
+                let format = schema.get("format").and_then(|v| v.as_str());
+                if let Some(val) = lookup_type_default(type_defaults, "string", format) {
+                    return val.clone();
+                }
+                serde_json::Value::String(String::new())
+            }
+            Some("number") => {
+                let format = schema.get("format").and_then(|v| v.as_str());
+                if let Some(val) = lookup_type_default(type_defaults, "number", format) {
+                    return val.clone();
+                }
+                serde_json::json!(0)
+            }
+            Some("integer") => {
+                let format = schema.get("format").and_then(|v| v.as_str());
+                if let Some(val) = lookup_type_default(type_defaults, "integer", format) {
+                    return val.clone();
+                }
+                serde_json::json!(0)
+            }
+            Some("boolean") => {
+                let format = schema.get("format").and_then(|v| v.as_str());
+                if let Some(val) = lookup_type_default(type_defaults, "boolean", format) {
+                    return val.clone();
+                }
+                serde_json::json!(true)
+            }
+            Some("null") => serde_json::Value::Null,
+            _ => serde_json::Value::Null,
+        }
+    }
+}
+
+/// Schema cache indexed by workspace root
+#[derive(Debug, Default)]
+struct SchemaCache {
+    /// Request body schemas: (url_pattern, content_type) -> schema
+    request_schemas: Vec<(SchemaMapping, LoadedSchema)>,
+    /// Response body schemas: (url_pattern, content_type) -> schema
+    response_schemas: Vec<(SchemaMapping, LoadedSchema)>,
+    /// User-configurable type/format defaults from defaults.schema.json
+    type_defaults: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+// ============================================================================
+// Pure Functions (extracted for testability)
+// ============================================================================
+
+/// Check if a line starts with an HTTP method.
+/// Uses first-byte fast path to avoid unnecessary comparisons.
+#[inline]
+fn is_http_method_line(trimmed: &str) -> bool {
+    match trimmed.as_bytes().first() {
+        Some(b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T') => {
+            HTTP_METHODS.iter().any(|m| {
+                trimmed.starts_with(m) && trimmed.get(m.len()..m.len() + 1).map_or(false, |c| c == " ")
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Simple glob-style pattern matching for URLs
+fn url_matches_pattern(url: &str, pattern: &str) -> bool {
+    // Extract path from URL for matching
+    let path = url.split('?').next().unwrap_or(url);
+    let path = path.trim_start_matches("http://").trim_start_matches("https://");
+    let path = path.split('/').skip(1).collect::<Vec<_>>().join("/");
+
+    // Simple pattern matching: ** matches anything, * matches single segment
+    let pattern_parts: Vec<&str> = pattern.split('/').collect();
+    let path_parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+
+    match_pattern_parts(&pattern_parts, &path_parts)
+}
+
+fn match_pattern_parts(pattern: &[&str], path: &[&str]) -> bool {
+    if pattern.is_empty() {
+        return path.is_empty();
+    }
+
+    let p = pattern[0];
+    if p == "**" {
+        // ** matches zero or more segments
+        for i in 0..=path.len() {
+            if match_pattern_parts(&pattern[1..], &path[i..]) {
+                return true;
+            }
+        }
+        false
+    } else if path.is_empty() {
+        false
+    } else if p == "*" || p == path[0] {
+        match_pattern_parts(&pattern[1..], &path[1..])
+    } else {
+        false
+    }
+}
+
+/// Validate XML syntax (well-formedness)
+fn validate_xml_syntax(xml: &str) -> std::result::Result<(), String> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("at position {}: {}", reader.error_position(), e)),
+            _ => {}
+        }
+        buf.clear();
+    }
+    Ok(())
+}
+
+/// Determine where we are in the document structure
+/// Check if body has already started in the current request (between method line and HTTP response)
+/// Returns (body_started, body_type) where body_type indicates what kind of body
+fn has_body_started(lines: &[&str], from_line: usize) -> (bool, Option<&'static str>) {
+    // Scan backwards from current line to find request line
+    // Track if we've seen body content
+    for i in (0..from_line).rev() {
+        let line = lines.get(i).copied().unwrap_or("");
+        let trimmed = line.trim();
+
+        // Skip empty lines and comments
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        // Stop at HTTP response - we're past the request
+        if trimmed.starts_with("HTTP") {
+            return (false, None);
+        }
+
+        // Stop at request line - no body before this
+        if HTTP_METHODS.iter().any(|m| trimmed.starts_with(m)) {
+            return (false, None);
+        }
+
+        // Check for body starts
+        if trimmed.starts_with('{') && !trimmed.starts_with("{{") {
+            return (true, Some("json"));
+        }
+        if trimmed.starts_with('<') {
+            return (true, Some("xml"));
+        }
+        if trimmed.starts_with('`') {
+            return (true, Some("raw"));
+        }
+        if trimmed.starts_with("file,") || trimmed.starts_with("base64,") || trimmed.starts_with("hex,") {
+            return (true, Some("file"));
+        }
+
+        // Section headers in request context are valid before body
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            continue;
+        }
+
+        // Anything else (headers, section content) - keep scanning
+    }
+
+    (false, None)
+}
+
+/// Check if current line could be a header (key: value pattern, not in body)
+fn is_header_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    // Must have colon, not be a section, not start with body chars
+    if let Some(colon_pos) = trimmed.find(':') {
+        let before = &trimmed[..colon_pos];
+        // Header key: no spaces, no special chars, not a section
+        !before.is_empty()
+            && !before.contains(' ')
+            && !before.starts_with('[')
+            && !before.starts_with('{')
+            && !before.starts_with('<')
+            && !before.starts_with('`')
+    } else {
+        false
+    }
+}
+
+fn get_document_context(lines: &[&str], from_line: usize) -> DocumentContext {
+    // Handle empty file
+    if lines.is_empty() {
+        return DocumentContext::BetweenEntries;
+    }
+
+    let mut in_section: Option<String> = None;
+    let mut crossed_empty_line = false;
+
+    // Clamp from_line to valid range (lines() doesn't include trailing empty lines)
+    let max_line = lines.len() - 1;
+    let start_line = from_line.min(max_line);
+
+    // Check if current line is empty (indicating potential new block)
+    let current_line = lines.get(start_line).map(|l| l.trim()).unwrap_or("");
+    if current_line.is_empty() {
+        crossed_empty_line = true;
+    }
+
+    for i in (0..=start_line).rev() {
+        let line = lines[i].trim();
+
+        // Track empty lines - they can indicate block boundaries
+        if line.is_empty() || line.starts_with('#') {
+            if i < start_line {
+                crossed_empty_line = true;
+            }
+            continue;
+        }
+
+        // Check for section
+        if line.starts_with('[') && line.ends_with(']') {
+            // If we crossed an empty line and found a response section,
+            // we're starting a new block
+            if crossed_empty_line && (line == "[Asserts]" || line == "[Captures]") {
+                return DocumentContext::BetweenEntries;
+            }
+            if in_section.is_none() {
+                in_section = Some(line.to_string());
+            }
+            // Keep looking back to find request/response context
+            continue;
+        }
+
+        // Check for HTTP response line
+        if line.starts_with("HTTP") {
+            // If we crossed an empty line after HTTP response, new block starts
+            if crossed_empty_line && in_section.is_none() {
+                return DocumentContext::BetweenEntries;
+            }
+            if in_section.is_some() {
+                return DocumentContext::InSection(in_section.unwrap());
+            }
+            return DocumentContext::AfterResponseLine;
+        }
+
+        // Check for HTTP method (request line)
+        if HTTP_METHODS.iter().any(|m| line.starts_with(m)) {
+            if in_section.is_some() {
+                return DocumentContext::InSection(in_section.unwrap());
+            }
+            return DocumentContext::AfterRequestLine;
+        }
+
+        // Any other non-empty line means we're still in some context
+        // (could be a header, body content, etc.)
+    }
+
+    // At the start of file or between entries
+    DocumentContext::BetweenEntries
+}
+
+fn is_after_query(text: &str) -> bool {
+    let query_keywords = [
+        "status", "version", "url", "header", "cookie", "body", "bytes", "xpath", "jsonpath",
+        "regex", "variable", "duration", "sha256", "md5", "certificate", "ip", "redirects",
+    ];
+    for keyword in query_keywords {
+        if text.starts_with(keyword) && text.len() > keyword.len() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Check if cursor is inside a JSON object body (not array, not a variable `{{`)
+fn is_in_json_body(lines: &[&str], current_line: usize) -> bool {
+    // Track nesting with a stack: '{' for object, '[' for array
+    // We scan forward from the start to accurately track nesting
+    let mut stack: Vec<char> = Vec::new();
+
+    for i in 0..=current_line {
+        let line = lines.get(i).copied().unwrap_or("");
+        let trimmed = line.trim();
+
+        // Skip comments
+        if trimmed.starts_with('#') {
+            continue;
+        }
+
+        // If we hit a section (but not inside JSON), HTTP method, or response, reset
+        if stack.is_empty() {
+            if trimmed.starts_with("HTTP") {
+                continue;
+            }
+            if HTTP_METHODS.iter().any(|m| trimmed.starts_with(m)) {
+                continue;
+            }
+            // Section headers like [Options] - but only if we're not in JSON
+            if trimmed.starts_with('[') && trimmed.ends_with(']') && !trimmed.contains('"') {
+                continue;
+            }
+        }
+
+        // Parse the line character by character
+        // Vec<char> needed for indexed lookahead (e.g., chars[j+1])
+        let chars: Vec<char> = line.chars().collect();
+        let mut j = 0;
+        while j < chars.len() {
+            // Skip variable syntax {{...}}
+            if j + 1 < chars.len() && chars[j] == '{' && chars[j + 1] == '{' {
+                j += 2;
+                while j + 1 < chars.len() && !(chars[j] == '}' && chars[j + 1] == '}') {
+                    j += 1;
+                }
+                j += 2;
+                continue;
+            }
+            // Skip strings
+            if chars[j] == '"' {
+                j += 1;
+                while j < chars.len() && chars[j] != '"' {
+                    if chars[j] == '\\' && j + 1 < chars.len() {
+                        j += 1;
+                    }
+                    j += 1;
+                }
+                j += 1;
+                continue;
+            }
+
+            if chars[j] == '{' {
+                stack.push('{');
+            } else if chars[j] == '[' {
+                stack.push('[');
+            } else if chars[j] == '}' {
+                if stack.last() == Some(&'{') {
+                    stack.pop();
+                }
+            } else if chars[j] == ']' {
+                if stack.last() == Some(&'[') {
+                    stack.pop();
+                }
+            }
+            j += 1;
+        }
+    }
+
+    // We're in a JSON object if the innermost container is a brace
+    stack.last() == Some(&'{')
+}
+
+/// Find JSON property keys already defined in the current body
+/// Scans backward from cursor to the opening `{` to find `"key":` patterns
+fn find_defined_json_keys(lines: &[&str], current_line: usize) -> Vec<String> {
+    static KEY_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"^\s*"([^"]+)"\s*:"#).unwrap()
+    });
+
+    let mut keys = Vec::new();
+    let mut brace_depth: i32 = 0;
+
+    for i in (0..current_line).rev() {
+        let line = lines.get(i).copied().unwrap_or("");
+        let trimmed = line.trim();
+
+        // Track brace depth to stay in the top-level object
+        // Scanning backwards: '{' means we're leaving a nesting level (decreasing depth),
+        // '}' means entering one (increasing depth)
+        for ch in trimmed.chars() {
+            match ch {
+                '{' => brace_depth -= 1,
+                '}' => brace_depth += 1,
+                _ => {}
+            }
+        }
+
+        // We've gone past the opening brace
+        if brace_depth < 0 {
+            break;
+        }
+
+        // Only extract keys at the top level (brace_depth == 0)
+        if brace_depth == 0 {
+            if let Some(caps) = KEY_RE.captures(trimmed) {
+                if let Some(m) = caps.get(1) {
+                    keys.push(m.as_str().to_string());
+                }
+            }
+        }
+    }
+    keys
+}
+
+/// Look up a default value from user-configurable type defaults.
+/// Tries `type:format` first (e.g. `string:email`), then `type` alone.
+fn lookup_type_default<'a>(
+    defaults: Option<&'a serde_json::Map<String, serde_json::Value>>,
+    type_name: &str,
+    format: Option<&str>,
+) -> Option<&'a serde_json::Value> {
+    let map = defaults?;
+    if let Some(fmt) = format {
+        let key = format!("{}:{}", type_name, fmt);
+        if let Some(val) = map.get(&key) {
+            return Some(val);
+        }
+    }
+    map.get(type_name)
+}
+
+/// Regex for matching JSON property keys: `"key":`
+static JSON_PROP_KEY_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#""([^"]+)"\s*:"#).unwrap()
+});
+
+/// Extract the JSON property key name when the cursor is on a `"key":` pattern.
+/// Returns `(key_name, start_col, end_col)` of the quoted key span, or `None`.
+fn get_json_property_key_at_position(line: &str, col: usize) -> Option<(String, usize, usize)> {
+    for m in JSON_PROP_KEY_RE.find_iter(line) {
+        let start = m.start();
+        // end_col is the position after the closing quote (before the colon/whitespace)
+        // The match includes `"key" :`, we want just the `"key"` part
+        if start >= line.len() {
+            return None;
+        }
+        let caps = JSON_PROP_KEY_RE.captures(&line[start..])? ;
+        let key_match = caps.get(0)?;
+        let key_name_match = caps.get(1)?;
+        // The key span in the original line: from opening quote to closing quote (inclusive)
+        let key_end = start + key_name_match.end() + 1; // +1 for closing quote
+        if col >= start && col <= key_end {
+            return Some((key_name_match.as_str().to_string(), start, key_end));
+        }
+        // Also check full match range for cursor positions on the colon
+        let full_end = start + key_match.end();
+        if col >= start && col < full_end {
+            return Some((key_name_match.as_str().to_string(), start, key_end));
+        }
+    }
+    None
+}
+
+/// Build a Markdown documentation string from schema property metadata.
+/// Used by both completion `documentation` and hover content.
+fn build_schema_property_docs(
+    prop_name: &str,
+    prop_schema: &serde_json::Value,
+    schema_name: &str,
+    is_required: bool,
+) -> String {
+    let mut parts = Vec::new();
+
+    // Header: **"email"** — `string` (`email`)
+    let prop_type = prop_schema.get("type").and_then(|v| v.as_str()).unwrap_or("any");
+    let format = prop_schema.get("format").and_then(|v| v.as_str());
+    let header = if let Some(fmt) = format {
+        format!("**\"{}\"** — `{}` (`{}`)", prop_name, prop_type, fmt)
+    } else {
+        format!("**\"{}\"** — `{}`", prop_name, prop_type)
+    };
+    parts.push(header);
+
+    // Description or title
+    if let Some(desc) = prop_schema.get("description").and_then(|v| v.as_str()) {
+        parts.push(String::new());
+        parts.push(desc.to_string());
+    } else if let Some(title) = prop_schema.get("title").and_then(|v| v.as_str()) {
+        parts.push(String::new());
+        parts.push(title.to_string());
+    }
+
+    // Required status
+    parts.push(String::new());
+    parts.push(format!("**Required:** {}", if is_required { "yes" } else { "no" }));
+
+    // Constraints
+    let mut constraints = Vec::new();
+    if let Some(v) = prop_schema.get("minLength").and_then(|v| v.as_u64()) {
+        constraints.push(format!("minLength: {}", v));
+    }
+    if let Some(v) = prop_schema.get("maxLength").and_then(|v| v.as_u64()) {
+        constraints.push(format!("maxLength: {}", v));
+    }
+    if let Some(v) = prop_schema.get("minimum") {
+        if let Some(n) = v.as_f64() {
+            if n == (n as i64) as f64 {
+                constraints.push(format!("minimum: {}", n as i64));
+            } else {
+                constraints.push(format!("minimum: {}", n));
+            }
+        }
+    }
+    if let Some(v) = prop_schema.get("maximum") {
+        if let Some(n) = v.as_f64() {
+            if n == (n as i64) as f64 {
+                constraints.push(format!("maximum: {}", n as i64));
+            } else {
+                constraints.push(format!("maximum: {}", n));
+            }
+        }
+    }
+    if let Some(pat) = prop_schema.get("pattern").and_then(|v| v.as_str()) {
+        constraints.push(format!("pattern: `{}`", pat));
+    }
+    if !constraints.is_empty() {
+        parts.push(format!("**Constraints:** {}", constraints.join(", ")));
+    }
+
+    // Enum values
+    if let Some(enum_vals) = prop_schema.get("enum").and_then(|v| v.as_array()) {
+        let vals: Vec<String> = enum_vals.iter()
+            .filter_map(|v| match v {
+                serde_json::Value::String(s) => Some(format!("`\"{}\"`", s)),
+                serde_json::Value::Number(n) => Some(format!("`{}`", n)),
+                serde_json::Value::Bool(b) => Some(format!("`{}`", b)),
+                serde_json::Value::Null => Some("`null`".to_string()),
+                _ => None,
+            })
+            .collect();
+        parts.push(format!("**Enum:** {}", vals.join(", ")));
+    }
+
+    // Array items
+    if prop_type == "array" {
+        if let Some(items) = prop_schema.get("items") {
+            let item_type = items.get("type").and_then(|v| v.as_str()).unwrap_or("any");
+            let item_fmt = items.get("format").and_then(|v| v.as_str());
+            if let Some(fmt) = item_fmt {
+                parts.push(format!("**Items:** `{}` (`{}`)", item_type, fmt));
+            } else {
+                parts.push(format!("**Items:** `{}`", item_type));
+            }
+        }
+    }
+
+    // Default value
+    if let Some(default) = prop_schema.get("default") {
+        let val_str = match default {
+            serde_json::Value::String(s) => format!("`\"{}\"`", s),
+            other => format!("`{}`", other),
+        };
+        parts.push(format!("**Default:** {}", val_str));
+    }
+
+    // Example
+    if let Some(example) = prop_schema.get("example") {
+        let val_str = match example {
+            serde_json::Value::String(s) => format!("`\"{}\"`", s),
+            other => format!("`{}`", other),
+        };
+        parts.push(format!("**Example:** {}", val_str));
+    }
+
+    // Source schema
+    parts.push(String::new());
+    parts.push(format!("*from {}.schema.json*", schema_name));
+
+    parts.join("\n")
+}
+
+/// Build a concise one-liner for completion `detail` field.
+/// Examples: `string (email) — users`, `integer [1..12] — payment`, `string enum(3) — payment`
+fn build_schema_detail_summary(prop_schema: &serde_json::Value, schema_name: &str) -> String {
+    let prop_type = prop_schema.get("type").and_then(|v| v.as_str()).unwrap_or("any");
+    let format = prop_schema.get("format").and_then(|v| v.as_str());
+    let enum_vals = prop_schema.get("enum").and_then(|v| v.as_array());
+    let minimum = prop_schema.get("minimum").and_then(|v| v.as_f64());
+    let maximum = prop_schema.get("maximum").and_then(|v| v.as_f64());
+
+    let type_part = if let Some(enum_arr) = enum_vals {
+        format!("{} enum({})", prop_type, enum_arr.len())
+    } else if let (Some(min), Some(max)) = (minimum, maximum) {
+        let min_str = if min == (min as i64) as f64 { format!("{}", min as i64) } else { format!("{}", min) };
+        let max_str = if max == (max as i64) as f64 { format!("{}", max as i64) } else { format!("{}", max) };
+        format!("{} [{}..{}]", prop_type, min_str, max_str)
+    } else if let Some(fmt) = format {
+        format!("{} ({})", prop_type, fmt)
+    } else {
+        prop_type.to_string()
+    };
+
+    format!("{}\u{2003}\u{2014} {}", type_part, schema_name)
+}
+
+/// Find the URL of the current HTTP entry based on cursor position
+/// Looks backward from cursor to find the most recent HTTP method line
+fn find_current_entry_url(lines: &[&str], current_line: usize) -> Option<String> {
+    for i in (0..=current_line).rev() {
+        let line = lines.get(i)?.trim();
+        // Look for HTTP method line
+        for method in HTTP_METHODS {
+            if line.starts_with(method) && line.len() > method.len() {
+                let rest = line[method.len()..].trim();
+                if !rest.is_empty() {
+                    return Some(rest.to_string());
+                }
+            }
+        }
+        // Stop if we hit a response (we've gone past the request)
+        if line.starts_with("HTTP") {
+            continue; // Skip HTTP response lines, keep looking
+        }
+    }
+    None
+}
+
+/// Find the HTTP method of the current entry (e.g. "GET", "POST").
+/// Scans backward from the current line to find the HTTP method line.
+fn find_current_entry_method(lines: &[&str], current_line: usize) -> Option<String> {
+    for i in (0..=current_line).rev() {
+        let line = lines.get(i)?.trim();
+        for method in HTTP_METHODS {
+            if line.starts_with(method) && line.len() > method.len() {
+                let rest = line[method.len()..].trim();
+                if !rest.is_empty() {
+                    return Some(method.to_string());
+                }
+            }
+        }
+        if line.starts_with("HTTP") {
+            continue;
+        }
+    }
+    None
+}
+
+fn get_completion_context(content: &str, position: Position) -> CompletionContext {
+    let lines: Vec<&str> = content.lines().collect();
+    let line_num = position.line as usize;
+    let col = position.character as usize;
+
+    let current_line = lines.get(line_num).copied().unwrap_or("");
+    let text_before_cursor = &current_line[..col.min(current_line.len())];
+    let trimmed = text_before_cursor.trim();
+
+    // Check for HTTP response line - user typing "HTTP" or "HTTP " or "HTTP/1.1 "
+    if trimmed.starts_with("HTTP") {
+        // After "HTTP " or "HTTP/x.x " -> show status codes
+        if text_before_cursor.trim_start().contains(' ') {
+            return CompletionContext::HttpStatus;
+        }
+        // Full "HTTP" or "HTTP/" -> show versions
+        return CompletionContext::HttpVersion;
+    }
+
+    // Check for URL completion after HTTP method (e.g., "GET", "GET ", "POST {{host}}")
+    let trimmed_upper = trimmed.to_uppercase();
+    for method in HTTP_METHODS {
+        if trimmed_upper.starts_with(method) {
+            let after_method = &trimmed[method.len()..];
+            // Trigger if: exactly the method, or method followed by space/content
+            if after_method.is_empty() || after_method.starts_with(' ') {
+                return CompletionContext::MethodUrl;
+            }
+        }
+    }
+
+    // File body completion (after file,, base64,, or hex,)
+    if text_before_cursor.ends_with("file,")
+        || text_before_cursor.ends_with("base64,")
+        || text_before_cursor.ends_with("hex,")
+        || (text_before_cursor.contains("file,") && !text_before_cursor.contains(';'))
+        || (text_before_cursor.contains("base64,") && !text_before_cursor.contains(';'))
+        || (text_before_cursor.contains("hex,") && !text_before_cursor.contains(';'))
+    {
+        return CompletionContext::FileBody;
+    }
+
+    // {{ at line start is not valid Hurl syntax - suppress completions
+    if trimmed.starts_with("{{") {
+        return CompletionContext::General;
+    }
+    // Variable completion - {{ inline always means variable/template syntax
+    if text_before_cursor.ends_with("{{") {
+        return CompletionContext::VariableAfterDoubleBrace;
+    }
+    // Single { NOT at line start = variable start
+    if text_before_cursor.ends_with('{') && !trimmed.starts_with('{') {
+        return CompletionContext::VariableAfterSingleBrace;
+    }
+
+    // Determine document context first - we need this to validate body positions
+    let doc_context = get_document_context(&lines, line_num);
+    let (body_started, body_type) = has_body_started(&lines, line_num);
+
+    // Body type detection at line start - ONLY valid after request line, before body
+    // Hurl grammar: METHOD URL \n [headers] \n [body] \n HTTP status
+    if trimmed.starts_with('{') && !trimmed.starts_with("{{") {
+        // Just typed `{` at line start - offer schema snippets
+        if trimmed == "{" && matches!(doc_context, DocumentContext::AfterRequestLine) && !body_started {
+            return CompletionContext::JsonBodyStart;
+        }
+        // Check if this is inside an existing JSON body or starting a new one
+        if body_started && body_type == Some("json") {
+            return CompletionContext::JsonBody;
+        }
+        // Starting new JSON body - only valid if after request and no body yet
+        if matches!(doc_context, DocumentContext::AfterRequestLine) && !body_started {
+            return CompletionContext::JsonBody;
+        }
+        // Invalid position - but still show JSON completions if user is typing
+        if is_in_json_body(&lines, line_num) {
+            return CompletionContext::JsonBody;
+        }
+    }
+
+    if trimmed.starts_with('<') {
+        // Just typed `<` at line start - offer XML body
+        if trimmed == "<" && matches!(doc_context, DocumentContext::AfterRequestLine) && !body_started {
+            return CompletionContext::XmlBodyStart;
+        }
+        // Starting XML body - only valid if after request and no body yet
+        if matches!(doc_context, DocumentContext::AfterRequestLine) && !body_started {
+            return CompletionContext::XmlBody;
+        }
+    }
+
+    if trimmed.starts_with('`') {
+        // Starting raw string body - only valid if after request and no body yet
+        if matches!(doc_context, DocumentContext::AfterRequestLine) && !body_started {
+            return CompletionContext::RawStringBody;
+        }
+    }
+
+    // Section completion - [ at line start
+    if text_before_cursor.ends_with('[') && !trimmed.starts_with('[') {
+        return CompletionContext::Section;
+    }
+    if trimmed == "[" {
+        return CompletionContext::Section;
+    }
+
+    // Empty line or just starting to type
+    if trimmed.is_empty() {
+        return match doc_context {
+            DocumentContext::AfterRequestLine => {
+                // Only show AfterRequest (headers + body options) if body hasn't started
+                if body_started {
+                    if is_in_json_body(&lines, line_num) {
+                        CompletionContext::JsonBody
+                    } else {
+                        CompletionContext::General // After body, nothing useful to suggest
+                    }
+                } else {
+                    CompletionContext::AfterRequest
+                }
+            }
+            DocumentContext::AfterResponseLine => CompletionContext::LineStart, // New request
+            DocumentContext::InSection(ref s) => match s.as_str() {
+                "[Asserts]" => CompletionContext::InAsserts,
+                "[Captures]" => CompletionContext::InCaptures,
+                "[Options]" => CompletionContext::InOptions,
+                "[Query]" | "[QueryStringParams]" => CompletionContext::InQueryParams,
+                "[Form]" | "[FormParams]" => CompletionContext::InFormParams,
+                "[Multipart]" | "[MultipartFormData]" => CompletionContext::InMultipart,
+                "[BasicAuth]" => CompletionContext::InBasicAuth,
+                "[Cookies]" => CompletionContext::InCookies,
+                _ => CompletionContext::LineStart,
+            },
+            DocumentContext::BetweenEntries => CompletionContext::LineStart,
+        };
+    }
+
+    // Check for query/assert context (inside [Asserts] after a query keyword)
+    if let DocumentContext::InSection(ref s) = doc_context {
+        if s == "[Asserts]" {
+            if is_after_query(trimmed) {
+                return CompletionContext::AfterQuery;
+            }
+            return CompletionContext::InAsserts;
+        }
+        if s == "[Captures]" {
+            return CompletionContext::InCaptures;
+        }
+        if s == "[Options]" {
+            return CompletionContext::InOptions;
+        }
+    }
+
+    // Inside JSON body - check nesting
+    if is_in_json_body(&lines, line_num) {
+        return CompletionContext::JsonBody;
+    }
+
+    // Check for header value context - only if body hasn't started
+    if !body_started {
+        if let Some(colon_pos) = text_before_cursor.find(':') {
+            let before_colon = text_before_cursor[..colon_pos].trim();
+            let header_lower = before_colon.to_lowercase();
+
+            // Only process if it looks like a header (not a section, URL, or option)
+            if !before_colon.is_empty()
+                && !before_colon.starts_with('[')
+                && !before_colon.contains(' ')
+                && !before_colon.contains('/')
+            {
+                return match header_lower.as_str() {
+                    "content-type" | "accept" => CompletionContext::ContentTypeValue,
+                    "accept-encoding" | "content-encoding" => CompletionContext::AcceptEncodingValue,
+                    "cache-control" => CompletionContext::CacheControlValue,
+                    "authorization" => CompletionContext::AuthorizationValue,
+                    "connection" => CompletionContext::ConnectionValue,
+                    "accept-language" => CompletionContext::AcceptLanguageValue,
+                    "content-disposition" => CompletionContext::ContentDispositionValue,
+                    _ => CompletionContext::General, // Unknown header - just variables
+                };
+            }
+        }
+    }
+
+    // Cookie attribute context
+    if trimmed.contains("cookie \"") && text_before_cursor.ends_with('[') {
+        return CompletionContext::CookieAttribute;
+    }
+
+    // Certificate attribute context
+    if trimmed.starts_with("certificate ") && !trimmed.contains('"') {
+        return CompletionContext::CertificateAttribute;
+    }
+
+    // After request line - show headers only if body hasn't started
+    if let DocumentContext::AfterRequestLine = doc_context {
+        if !body_started {
+            return CompletionContext::InHeaders;
+        }
+    }
+
+    // After response line with some text typed - could be starting new request
+    if let DocumentContext::AfterResponseLine = doc_context {
+        // User is typing something - check if it looks like a method or HTTP
+        let upper = trimmed.to_uppercase();
+        if upper.starts_with("HTTP") || "HTTP".starts_with(&upper) {
+            return CompletionContext::LineStart;
+        }
+        for method in HTTP_METHODS {
+            if method.starts_with(&upper) || upper.starts_with(method) {
+                return CompletionContext::LineStart;
+            }
+        }
+    }
+
+    // Between entries (start of file or after complete request/response)
+    if let DocumentContext::BetweenEntries = doc_context {
+        // User is typing something - check if it looks like a method or HTTP
+        let upper = trimmed.to_uppercase();
+        if upper.starts_with("HTTP") || "HTTP".starts_with(&upper) {
+            return CompletionContext::LineStart;
+        }
+        for method in HTTP_METHODS {
+            if method.starts_with(&upper) || upper.starts_with(method) {
+                return CompletionContext::LineStart;
+            }
+        }
+    }
+
+    // Default to general (variables)
+    CompletionContext::General
+}
+
+// ============================================================================
+// Language Server
+// ============================================================================
+
+#[derive(Debug)]
+struct HurlLanguageServer {
+    client: Client,
+    /// Variables indexed by workspace root, then by variable name
+    variables: DashMap<String, HashMap<String, VariableInfo>>,
+    documents: DashMap<String, String>,
+    /// Profiles indexed by workspace root
+    profiles: DashMap<String, Vec<String>>,
+    /// JSON schemas indexed by workspace root
+    schemas: DashMap<String, SchemaCache>,
+}
+
+impl HurlLanguageServer {
+    fn new(client: Client) -> Self {
+        Self {
+            client,
+            variables: DashMap::new(),
+            documents: DashMap::new(),
+            profiles: DashMap::new(),
+            schemas: DashMap::new(),
+        }
+    }
+
+    // ========================================================================
+    // Schema Loading
+    // ========================================================================
+
+    /// Reload schemas for the workspace that contains the given file path.
+    /// Clears the cached schemas so they are re-read from disk on next use.
+    async fn reload_schemas(&self, changed_path: &str) {
+        // Find which workspace root owns this path and clear its cache
+        let matching_root: Option<String> = self.schemas.iter()
+            .find(|entry| changed_path.starts_with(entry.key().as_str()))
+            .map(|entry| entry.key().clone());
+
+        if let Some(root_key) = matching_root {
+            self.schemas.remove(&root_key);
+            log(&format!("Schema cache cleared for workspace: {}", root_key));
+        } else {
+            // Fallback: clear all schema caches
+            self.schemas.clear();
+            log("Schema cache cleared (all workspaces)");
+        }
+        self.client
+            .log_message(MessageType::INFO, "Schemas reloaded")
+            .await;
+    }
+
+    /// Load JSON schemas from .hurl/schemas/ directory
+    fn load_schemas(&self, root: &Path) -> SchemaCache {
+        let mut cache = SchemaCache::default();
+        let schemas_dir = root.join(".hurl/schemas");
+
+        if !schemas_dir.exists() {
+            return cache;
+        }
+
+        // Load request schemas from .hurl/schemas/request/
+        let request_dir = schemas_dir.join("request");
+        if request_dir.exists() {
+            self.load_schemas_from_dir(&request_dir, &mut cache.request_schemas);
+        }
+
+        // Load response schemas from .hurl/schemas/response/
+        let response_dir = schemas_dir.join("response");
+        if response_dir.exists() {
+            self.load_schemas_from_dir(&response_dir, &mut cache.response_schemas);
+        }
+
+        // Also check for a mapping file: .hurl/schemas/mappings.json
+        let mappings_path = schemas_dir.join("mappings.json");
+        if mappings_path.exists() {
+            if let Ok(content) = fs::read_to_string(&mappings_path) {
+                if let Ok(mappings) = serde_json::from_str::<SchemaMappingsFile>(&content) {
+                    for mapping in mappings.request {
+                        let schema_path = schemas_dir.join(&mapping.schema);
+                        if let Some(loaded) = self.load_schema_file(&schema_path) {
+                            cache.request_schemas.push((mapping, loaded));
+                        }
+                    }
+                    for mapping in mappings.response {
+                        let schema_path = schemas_dir.join(&mapping.schema);
+                        if let Some(loaded) = self.load_schema_file(&schema_path) {
+                            cache.response_schemas.push((mapping, loaded));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Load user-configurable type defaults from defaults.schema.json
+        let defaults_path = schemas_dir.join("defaults.schema.json");
+        if defaults_path.exists() {
+            if let Ok(content) = fs::read_to_string(&defaults_path) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
+                    if let Some(map) = val.as_object() {
+                        cache.type_defaults = Some(map.clone());
+                    }
+                }
+            }
+        }
+
+        cache
+    }
+
+    /// Load schemas from a directory, extracting URL pattern from schema metadata
+    fn load_schemas_from_dir(&self, dir: &Path, schemas: &mut Vec<(SchemaMapping, LoadedSchema)>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let filename = path.file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if filename.ends_with(".schema.json") {
+                if let Some((mapping, loaded)) = self.load_schema_with_metadata(&path) {
+                    schemas.push((mapping, loaded));
+                }
+            }
+        }
+    }
+
+    /// Load schema file and extract mapping from metadata fields
+    ///
+    /// Supports these fields in the schema:
+    /// - `x-url`: URL pattern (glob) to match against request URLs
+    /// - `x-content-type`: Content-Type to match (optional, defaults to application/json)
+    ///
+    /// Falls back to filename as URL pattern if `x-url` not specified.
+    fn load_schema_with_metadata(&self, path: &Path) -> Option<(SchemaMapping, LoadedSchema)> {
+        let content = fs::read_to_string(path).ok()?;
+        let schema_value: serde_json::Value = serde_json::from_str(&content).ok()?;
+
+        // Extract metadata from schema
+        let url_pattern = schema_value.get("x-url")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                // Fallback: use filename as pattern (strip .schema.json suffix)
+                let pattern = path.file_name()
+                    .map(|s| {
+                        let name = s.to_string_lossy().to_string();
+                        name.trim_end_matches(".schema.json")
+                            .trim_end_matches(".json")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                format!("**/{}", pattern)
+            });
+
+        let content_type = schema_value.get("x-content-type")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| Some("application/json".to_string()));
+
+        let http_method = schema_value.get("x-http-method")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_uppercase());
+
+        let validator = jsonschema::validator_for(&schema_value).ok()?;
+
+        let mapping = SchemaMapping {
+            url_pattern,
+            content_type,
+            http_method,
+            schema: path.file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        };
+
+        Some((mapping, LoadedSchema {
+            validator,
+            schema_json: schema_value,
+            path: path.to_path_buf(),
+        }))
+    }
+
+    /// Load and compile a single schema file (without metadata extraction)
+    fn load_schema_file(&self, path: &Path) -> Option<LoadedSchema> {
+        let content = fs::read_to_string(path).ok()?;
+        let schema_value: serde_json::Value = serde_json::from_str(&content).ok()?;
+        let validator = jsonschema::validator_for(&schema_value).ok()?;
+        Some(LoadedSchema {
+            validator,
+            schema_json: schema_value,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// Find matching schema for a URL, content type, and HTTP method
+    fn find_schema<'a>(
+        &self,
+        schemas: &'a [(SchemaMapping, LoadedSchema)],
+        url: &str,
+        content_type: Option<&str>,
+        http_method: Option<&str>,
+    ) -> Option<&'a LoadedSchema> {
+        for (mapping, schema) in schemas {
+            // Check content type if specified
+            if let Some(ref ct) = mapping.content_type {
+                if let Some(actual_ct) = content_type {
+                    if !actual_ct.contains(ct) {
+                        continue;
+                    }
+                }
+            }
+
+            // Check HTTP method filter
+            match (&mapping.http_method, http_method) {
+                (None, _) => {} // No method filter on schema — matches all methods
+                (Some(_), None) => continue, // Schema requires specific method but request has none
+                (Some(expected), Some(actual)) => {
+                    if !expected.eq_ignore_ascii_case(actual) {
+                        continue;
+                    }
+                }
+            }
+
+            // Check URL pattern (simple glob matching)
+            if self.url_matches_pattern(url, &mapping.url_pattern) {
+                return Some(schema);
+            }
+        }
+        None
+    }
+
+    /// Simple glob-style pattern matching for URLs
+    fn url_matches_pattern(&self, url: &str, pattern: &str) -> bool {
+        url_matches_pattern(url, pattern)
+    }
+
+    fn match_pattern_parts(&self, pattern: &[&str], path: &[&str]) -> bool {
+        match_pattern_parts(pattern, path)
+    }
+
+    /// Validate JSON and XML bodies for syntax and against schemas
+    fn validate_bodies(
+        &self,
+        hurl_file: &hurl_core::ast::HurlFile,
+        workspace_root: &Path,
+    ) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+
+        // Load schemas for this workspace
+        let root_key = workspace_root.to_string_lossy().to_string();
+        let schemas = self.schemas.entry(root_key.clone())
+            .or_insert_with(|| self.load_schemas(workspace_root));
+
+        for entry in &hurl_file.entries {
+            let request = &entry.request;
+
+            // Get URL and method from request
+            let url = request.url.to_source().to_string();
+            let method = request.method.to_string();
+
+            // Get Content-Type from headers
+            let content_type = request.headers.iter()
+                .find(|h| h.key.to_source().to_string().eq_ignore_ascii_case("content-type"))
+                .map(|h| h.value.to_source().to_string());
+
+            // Validate request body
+            if let Some(ref body) = request.body {
+                let body_line = body.space0.source_info.start.line;
+
+                match &body.value {
+                    // JSON body validation
+                    hurl_core::ast::Bytes::Json(json_value) => {
+                        let json_str = json_value.to_source().to_string();
+
+                        // Skip if contains template variables (can't validate)
+                        if json_str.contains("{{") {
+                            continue;
+                        }
+
+                        // First: validate JSON syntax
+                        let json_result: std::result::Result<serde_json::Value, _> =
+                            serde_json::from_str(&json_str);
+
+                        match json_result {
+                            Ok(json_val) => {
+                                // JSON is valid, now check schema if available
+                                if let Some(schema) = self.find_schema(
+                                    &schemas.request_schemas,
+                                    &url,
+                                    content_type.as_deref(),
+                                    Some(&method),
+                                ) {
+                                    let errors: Vec<_> = schema.validator.iter_errors(&json_val).collect();
+
+                                    for (i, error) in errors.iter().enumerate() {
+                                        if i >= 5 { break; }
+
+                                        diagnostics.push(Diagnostic {
+                                            range: Range {
+                                                start: Position {
+                                                    line: body_line.saturating_sub(1) as u32,
+                                                    character: 0,
+                                                },
+                                                end: Position {
+                                                    line: body_line.saturating_sub(1) as u32,
+                                                    character: 100,
+                                                },
+                                            },
+                                            severity: Some(DiagnosticSeverity::ERROR),
+                                            source: Some("hurl-schema".to_string()),
+                                            code: Some(NumberOrString::String("S001".to_string())),
+                                            message: format!(
+                                                "Schema validation: {} (path: {})",
+                                                error,
+                                                error.instance_path
+                                            ),
+                                            ..Default::default()
+                                        });
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                // JSON syntax error
+                                diagnostics.push(Diagnostic {
+                                    range: Range {
+                                        start: Position {
+                                            line: body_line.saturating_sub(1) as u32,
+                                            character: 0,
+                                        },
+                                        end: Position {
+                                            line: body_line.saturating_sub(1) as u32,
+                                            character: 100,
+                                        },
+                                    },
+                                    severity: Some(DiagnosticSeverity::ERROR),
+                                    source: Some("hurl-json".to_string()),
+                                    code: Some(NumberOrString::String("J001".to_string())),
+                                    message: format!("Invalid JSON syntax: {}", e),
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                    }
+
+                    // XML body validation
+                    hurl_core::ast::Bytes::Xml(xml_str) => {
+                        // Skip if contains template variables (can't validate)
+                        if xml_str.contains("{{") {
+                            continue;
+                        }
+
+                        // Validate XML well-formedness
+                        if let Err(e) = self.validate_xml_syntax(xml_str) {
+                            diagnostics.push(Diagnostic {
+                                range: Range {
+                                    start: Position {
+                                        line: body_line.saturating_sub(1) as u32,
+                                        character: 0,
+                                    },
+                                    end: Position {
+                                        line: body_line.saturating_sub(1) as u32,
+                                        character: 100,
+                                    },
+                                },
+                                severity: Some(DiagnosticSeverity::ERROR),
+                                source: Some("hurl-xml".to_string()),
+                                code: Some(NumberOrString::String("X001".to_string())),
+                                message: format!("Invalid XML: {}", e),
+                                ..Default::default()
+                            });
+                        }
+                        // TODO: XSD schema validation (requires external library or libxml2 bindings)
+                    }
+
+                    // Other body types (multiline string, base64, file, hex) - no validation
+                    _ => {}
+                }
+            }
+        }
+
+        diagnostics
+    }
+
+    /// Validate XML syntax (well-formedness)
+    fn validate_xml_syntax(&self, xml: &str) -> std::result::Result<(), String> {
+        validate_xml_syntax(xml)
+    }
+
+    // ========================================================================
+    // Variable Loading
+    // ========================================================================
+
+    fn load_all_variables(&self, root: &Path) -> HashMap<String, VariableInfo> {
+        let mut vars: HashMap<String, VariableInfo> = HashMap::new();
+
+        // Helper to add a variable location
+        let add_var = |vars: &mut HashMap<String, VariableInfo>, name: String, loc: VariableLocation| {
+            vars.entry(name).or_insert_with(VariableInfo::new).add_source(loc);
+        };
+
+        // 0. Load from system environment - only HURL_ prefixed variables
+        // Strip the HURL_ prefix so HURL_HOST becomes HOST
+        for (key, value) in std::env::vars() {
+            if let Some(var_name) = key.strip_prefix("HURL_") {
+                let loc = VariableLocation {
+                    uri: Url::parse("env://system").unwrap_or_else(|_| Url::parse("file:///").unwrap()),
+                    line: 0,
+                    column: 0,
+                    value,
+                    source: VariableSource::System,
+                    file_name: "system".to_string(),
+                };
+                add_var(&mut vars, var_name.to_string(), loc);
+            }
+        }
+
+        // 1. Load from .env files
+        for pattern in ENV_FILE_PATTERNS {
+            if let Ok(walker) = GlobWalkerBuilder::from_patterns(root, &[*pattern])
+                .max_depth(MAX_SEARCH_DEPTH)
+                .build()
+            {
+                for entry in walker.filter_map(|e| e.ok()) {
+                    if let Ok(content) = fs::read_to_string(entry.path()) {
+                        if let Ok(uri) = Url::from_file_path(entry.path()) {
+                            let file_name = entry.path().file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| ".env".to_string());
+                            // Detect .env.cache for special source type
+                            let source = if file_name == ".env.cache" {
+                                VariableSource::EnvCache
+                            } else {
+                                VariableSource::EnvFile
+                            };
+                            self.parse_env_content_into(&content, &uri, &file_name, source, &mut vars);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Also check for .hurl/.env.cache
+        let cache_path = root.join(".hurl/.env.cache");
+        if cache_path.exists() {
+            if let Ok(content) = fs::read_to_string(&cache_path) {
+                if let Ok(uri) = Url::from_file_path(&cache_path) {
+                    self.parse_env_content_into(&content, &uri, ".env.cache", VariableSource::EnvCache, &mut vars);
+                }
+            }
+        }
+
+        // 2. Load from hurl.config (higher priority)
+        self.load_hurl_config_into(root, &mut vars);
+
+        // 3. Extract from hurl files (captures, [Options] variable:)
+        if let Ok(walker) = GlobWalkerBuilder::from_patterns(root, &["**/*.hurl"])
+            .max_depth(MAX_SEARCH_DEPTH)
+            .build()
+        {
+            for entry in walker.filter_map(|e| e.ok()) {
+                if let Ok(content) = fs::read_to_string(entry.path()) {
+                    if let Ok(uri) = Url::from_file_path(entry.path()) {
+                        let file_name = entry.path().file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "file.hurl".to_string());
+                        self.extract_hurl_variables_into(&content, &uri, &file_name, &mut vars);
+                    }
+                }
+            }
+        }
+
+        vars
+    }
+
+    /// Parse .env content and add to VariableInfo map.
+    /// Variable names are normalized to SCREAMING_SNAKE_CASE.
+    fn parse_env_content_into(
+        &self,
+        content: &str,
+        uri: &Url,
+        file_name: &str,
+        source: VariableSource,
+        vars: &mut HashMap<String, VariableInfo>,
+    ) {
+        for (line_num, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+
+            if let Some(eq_pos) = trimmed.find('=') {
+                let key = trimmed[..eq_pos].trim();
+                let value = trimmed[eq_pos + 1..].trim();
+
+                // Remove quotes if present
+                let value = if (value.starts_with('"') && value.ends_with('"'))
+                    || (value.starts_with('\'') && value.ends_with('\''))
+                {
+                    &value[1..value.len() - 1]
+                } else {
+                    value
+                };
+
+                let loc = VariableLocation {
+                    uri: uri.clone(),
+                    line: line_num as u32,
+                    column: 0,
+                    value: value.to_string(),
+                    source: source.clone(),
+                    file_name: file_name.to_string(),
+                };
+                vars.entry(key.to_string()).or_insert_with(VariableInfo::new).add_source(loc);
+            }
+        }
+    }
+
+    /// Load variables from .hurl/settings.json into VariableInfo map
+    fn load_hurl_config_into(&self, root: &Path, vars: &mut HashMap<String, VariableInfo>) {
+        let config_path = root.join(".hurl/settings.json");
+        if !config_path.exists() {
+            return;
+        }
+
+        let content = match fs::read_to_string(&config_path) {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+
+        let config: HurlConfig = match serde_json::from_str(&content) {
+            Ok(c) => c,
+            Err(e) => {
+                log(&format!("Failed to parse .hurl/settings.json: {}", e));
+                return;
+            }
+        };
+
+        let config_uri = match Url::from_file_path(&config_path) {
+            Ok(u) => u,
+            Err(_) => return,
+        };
+
+        // Find line numbers for variables in the config file
+        let lines: Vec<&str> = content.lines().collect();
+
+        // Load inline variables from [variables] section
+        for (key, value) in &config.variables.inline {
+            // Skip reserved keys
+            if key == "files" || key == "secrets" || key == "secrets_file" || key == "secretsFile" {
+                continue;
+            }
+
+            let value_str = match value {
+                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::Number(n) => n.to_string(),
+                serde_json::Value::Bool(b) => b.to_string(),
+                _ => continue,
+            };
+
+            // Find the line number for this variable
+            let mut line_num = 0;
+            let search_key = format!("\"{}\"", key);
+
+            for (i, line) in lines.iter().enumerate() {
+                if line.contains(&search_key) && line.contains(':') {
+                    line_num = i as u32;
+                    break;
+                }
+            }
+
+            let loc = VariableLocation {
+                uri: config_uri.clone(),
+                line: line_num,
+                column: 0,
+                value: value_str,
+                source: VariableSource::HurlConfig,
+                file_name: "settings.json".to_string(),
+            };
+            vars.entry(key.clone()).or_insert_with(VariableInfo::new).add_source(loc);
+        }
+
+        // Load secrets from [variables.secrets] section (masked values)
+        for (key, value) in &config.variables.secrets {
+            // We only care that the variable name exists for completions/hover/no-undefined-warning.
+            // The actual secret value is masked.
+            let _value_valid = matches!(
+                value,
+                serde_json::Value::String(_) | serde_json::Value::Number(_) | serde_json::Value::Bool(_)
+            );
+            if !_value_valid {
+                continue;
+            }
+
+            let mut line_num = 0;
+            let search_key = format!("\"{}\"", key);
+            let mut in_secrets = false;
+            for (i, line) in lines.iter().enumerate() {
+                if line.contains("\"secrets\"") {
+                    in_secrets = true;
+                }
+                if in_secrets && line.contains(&search_key) && line.contains(':') {
+                    line_num = i as u32;
+                    break;
+                }
+            }
+
+            let loc = VariableLocation {
+                uri: config_uri.clone(),
+                line: line_num,
+                column: 0,
+                value: "<secret>".to_string(),
+                source: VariableSource::HurlConfigSecret,
+                file_name: "settings.json".to_string(),
+            };
+            vars.entry(key.clone()).or_insert_with(VariableInfo::new).add_source(loc);
+        }
+
+        // Load secrets from secrets_file (if specified)
+        if let Some(ref secrets_file) = config.variables.secrets_file {
+            let full_path = if secrets_file.is_absolute() {
+                secrets_file.clone()
+            } else {
+                root.join(secrets_file)
+            };
+
+            if let Ok(file_content) = fs::read_to_string(&full_path) {
+                if let Ok(file_uri) = Url::from_file_path(&full_path) {
+                    let var_file_name = full_path.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "secrets".to_string());
+                    // Parse secrets file as .env format but mask all values
+                    for (i, line) in file_content.lines().enumerate() {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() || trimmed.starts_with('#') {
+                            continue;
+                        }
+                        if let Some(eq_pos) = trimmed.find('=') {
+                            let name = trimmed[..eq_pos].trim().to_string();
+                            if !name.is_empty() {
+                                let loc = VariableLocation {
+                                    uri: file_uri.clone(),
+                                    line: i as u32,
+                                    column: 0,
+                                    value: "<secret>".to_string(),
+                                    source: VariableSource::HurlConfigSecret,
+                                    file_name: var_file_name.clone(),
+                                };
+                                vars.entry(name).or_insert_with(VariableInfo::new).add_source(loc);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Load variables from files specified in variables.files = [...]
+        for file_path in &config.variables.files {
+            let full_path = if file_path.is_absolute() {
+                file_path.clone()
+            } else {
+                root.join(file_path)
+            };
+
+            if let Ok(file_content) = fs::read_to_string(&full_path) {
+                if let Ok(file_uri) = Url::from_file_path(&full_path) {
+                    let var_file_name = full_path.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "variables".to_string());
+                    self.parse_env_content_into(&file_content, &file_uri, &var_file_name, VariableSource::HurlConfigFile, vars);
+                }
+            }
+        }
+
+        // Store profile names and load profile variables for this workspace
+        let profile_names: Vec<String> = config.profiles.keys().cloned().collect();
+        if !profile_names.is_empty() {
+            log(&format!("Found profiles: {:?}", profile_names));
+            self.profiles.insert(root.to_string_lossy().to_string(), profile_names);
+        }
+
+        // Load variables from all profiles (lower priority than inline vars)
+        // This ensures completions/hover/no-undefined-warning work regardless of active profile
+        let mut profile_var_count = 0usize;
+        for (profile_name, profile_config) in &config.profiles {
+            for (key, value) in &profile_config.variables {
+                let value_str = match value {
+                    serde_json::Value::String(s) => s.clone(),
+                    serde_json::Value::Number(n) => n.to_string(),
+                    serde_json::Value::Bool(b) => b.to_string(),
+                    _ => continue,
+                };
+
+                // Find line number for this profile variable
+                let mut line_num = 0;
+                let search_key = format!("\"{}\"", key);
+                let profile_search = format!("\"{}\"", profile_name);
+                let mut in_profile = false;
+                for (i, line) in lines.iter().enumerate() {
+                    if line.contains(&profile_search) {
+                        in_profile = true;
+                    }
+                    if in_profile && line.contains(&search_key) && line.contains(':') {
+                        line_num = i as u32;
+                        break;
+                    }
+                }
+
+                let loc = VariableLocation {
+                    uri: config_uri.clone(),
+                    line: line_num,
+                    column: 0,
+                    value: value_str,
+                    source: VariableSource::HurlConfigProfile(profile_name.clone()),
+                    file_name: format!("settings.json [profile: {}]", profile_name),
+                };
+                vars.entry(key.clone()).or_insert_with(VariableInfo::new).add_source(loc);
+                profile_var_count += 1;
+            }
+        }
+
+        let secret_count = config.variables.secrets.len();
+        log(&format!(
+            "Loaded {} inline + {} secret + {} profile variables from hurl.config",
+            config.variables.inline.len(),
+            secret_count,
+            profile_var_count,
+        ));
+    }
+
+    /// Parse TOML config with flattened [variables] section
+    /// Extract variables from [Options] and [Captures] sections in .hurl files
+    fn extract_hurl_variables_into(
+        &self,
+        content: &str,
+        uri: &Url,
+        file_name: &str,
+        vars: &mut HashMap<String, VariableInfo>,
+    ) {
+        let mut in_options = false;
+        let mut in_captures = false;
+
+        for (line_num, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+
+            if trimmed == "[Options]" {
+                in_options = true;
+                in_captures = false;
+                continue;
+            } else if trimmed == "[Captures]" {
+                in_captures = true;
+                in_options = false;
+                continue;
+            } else if trimmed.starts_with('[') || HTTP_METHODS.iter().any(|m| trimmed.starts_with(m))
+            {
+                in_options = false;
+                in_captures = false;
+                continue;
+            }
+
+            if in_options && trimmed.starts_with("variable:") {
+                if let Some(var_def) = trimmed.strip_prefix("variable:") {
+                    let var_def = var_def.trim();
+                    if let Some(eq_pos) = var_def.find('=') {
+                        let key = var_def[..eq_pos].trim().to_string();
+                        let value = var_def[eq_pos + 1..].trim().to_string();
+                        if !key.is_empty() {
+                            let loc = VariableLocation {
+                                uri: uri.clone(),
+                                line: line_num as u32,
+                                column: line.find("variable:").unwrap_or(0) as u32,
+                                value,
+                                source: VariableSource::HurlOption,
+                                file_name: file_name.to_string(),
+                            };
+                            vars.entry(key).or_insert_with(VariableInfo::new).add_source(loc);
+                        }
+                    }
+                }
+            }
+
+            if in_captures && trimmed.contains(':') && !trimmed.starts_with('#') {
+                if let Some(colon_pos) = trimmed.find(':') {
+                    let var_name = trimmed[..colon_pos].trim();
+                    if Self::is_valid_variable_name(var_name) {
+                        let loc = VariableLocation {
+                            uri: uri.clone(),
+                            line: line_num as u32,
+                            column: (line.len() - line.trim_start().len()) as u32,
+                            value: "<captured>".to_string(),
+                            source: VariableSource::HurlCapture,
+                            file_name: file_name.to_string(),
+                        };
+                        vars.entry(var_name.to_string()).or_insert_with(VariableInfo::new).add_source(loc);
+                    }
+                }
+            }
+        }
+    }
+
+    fn is_valid_variable_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }
+
+    /// Generate a detail string for variable completion items
+    fn format_var_detail(var_info: &VariableInfo) -> String {
+        let var_loc = match var_info.effective() {
+            Some(loc) => loc,
+            None => return "unknown".to_string(),
+        };
+
+        let source = var_loc.source.display();
+
+        if var_loc.value == "<captured>" {
+            format!("({}) [{}]", source, var_loc.file_name)
+        } else if var_loc.value.len() > 30 {
+            let truncated = Self::truncate_str(&var_loc.value, 27);
+            format!("{}... ({}) [{}]", truncated, source, var_loc.file_name)
+        } else {
+            format!("{} ({}) [{}]", var_loc.value, source, var_loc.file_name)
+        }
+    }
+
+    /// Safely truncate a string to at most `max_chars` characters (not bytes).
+    fn truncate_str(s: &str, max_chars: usize) -> &str {
+        match s.char_indices().nth(max_chars) {
+            Some((idx, _)) => &s[..idx],
+            None => s,
+        }
+    }
+
+    fn get_workspace_root(&self, uri: &Url) -> Option<PathBuf> {
+        uri.to_file_path().ok().and_then(|p| {
+            p.parent().map(|parent| {
+                let mut current = parent.to_path_buf();
+                loop {
+                    if current.join(".hurl").is_dir() || current.join(".git").exists() {
+                        return current;
+                    }
+                    if !current.pop() {
+                        break;
+                    }
+                }
+                parent.to_path_buf()
+            })
+        })
+    }
+
+    /// Extract file path from a line containing file,path; syntax
+    /// Returns (file_path, start_col, end_col) if found at the given position
+    fn get_file_path_at_position(line: &str, col: usize) -> Option<(String, usize, usize)> {
+        // Look for file,path; pattern
+        if let Some(file_start) = line.find("file,") {
+            let path_start = file_start + 5; // After "file,"
+            if let Some(semicolon) = line[path_start..].find(';') {
+                let path_end = path_start + semicolon;
+                // Check if cursor is within the path
+                if col >= path_start && col <= path_end {
+                    let path = line[path_start..path_end].trim().to_string();
+                    return Some((path, path_start, path_end));
+                }
+            }
+        }
+        None
+    }
+
+    /// Get file content preview for hover
+    fn get_file_content_preview(&self, workspace_root: &Path, file_path: &str, max_lines: usize) -> Option<String> {
+        let full_path = workspace_root.join(file_path);
+
+        if !full_path.exists() {
+            return Some(format!("**{}**\n\n_File not found_", file_path));
+        }
+
+        // Get file metadata
+        let metadata = fs::metadata(&full_path).ok()?;
+        let size = metadata.len();
+        let size_str = if size < 1024 {
+            format!("{} bytes", size)
+        } else if size < 1024 * 1024 {
+            format!("{:.1} KB", size as f64 / 1024.0)
+        } else {
+            format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+        };
+
+        // Try to read as text
+        match fs::read_to_string(&full_path) {
+            Ok(content) => {
+                let lines: Vec<&str> = content.lines().take(max_lines).collect();
+                let preview = lines.join("\n");
+                let truncated = if content.lines().count() > max_lines {
+                    format!("{}\n...", preview)
+                } else {
+                    preview
+                };
+
+                // Detect file type for syntax highlighting
+                let ext = full_path.extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("");
+                let lang = match ext {
+                    "json" => "json",
+                    "xml" | "html" => "xml",
+                    "yaml" | "yml" => "yaml",
+                    "toml" => "toml",
+                    "csv" => "csv",
+                    _ => "",
+                };
+
+                Some(format!(
+                    "**{}**\n\n_{}_\n\n```{}\n{}\n```",
+                    file_path, size_str, lang, truncated
+                ))
+            }
+            Err(_) => {
+                // Binary file
+                Some(format!(
+                    "**{}**\n\n_Binary file ({})_",
+                    file_path, size_str
+                ))
+            }
+        }
+    }
+
+    /// Hover handler for .env files - shows variable value and usage count
+    async fn hover_env_file(&self, uri: &Url, position: Position) -> Result<Option<Hover>> {
+        let var_name = match self.get_env_variable_at_position(uri, position).await {
+            Some(name) => name,
+            None => return Ok(None),
+        };
+
+        // Get the value from the file
+        let path = match uri.to_file_path() {
+            Ok(p) => p,
+            Err(_) => return Ok(None),
+        };
+        let content = match fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(_) => return Ok(None),
+        };
+
+        let mut value = String::new();
+        for line in content.lines() {
+            if let Some(eq_pos) = line.find('=') {
+                let key = line[..eq_pos].trim();
+                if key == var_name {
+                    value = line[eq_pos + 1..].trim().to_string();
+                    // Remove quotes
+                    if (value.starts_with('"') && value.ends_with('"'))
+                        || (value.starts_with('\'') && value.ends_with('\''))
+                    {
+                        if value.len() >= 2 {
+                            value = value[1..value.len() - 1].to_string();
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        // Count usages in .hurl files
+        let mut usage_count = 0;
+        let mut usage_files = Vec::new();
+        let pattern = format!("{{{{{}}}}}", var_name);
+
+        if let Some(workspace_root) = self.get_workspace_root(uri) {
+            if let Ok(walker) = GlobWalkerBuilder::from_patterns(&workspace_root, &["**/*.hurl"])
+                .max_depth(MAX_SEARCH_DEPTH)
+                .build()
+            {
+                for entry in walker.filter_map(|e| e.ok()) {
+                    if let Ok(file_content) = fs::read_to_string(entry.path()) {
+                        let count = file_content.matches(&pattern).count();
+                        if count > 0 {
+                            usage_count += count;
+                            if let Some(name) = entry.path().file_name().and_then(|n| n.to_str()) {
+                                usage_files.push(format!("{} ({})", name, count));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let usage_text = if usage_count > 0 {
+            format!(
+                "\n\n**{} usages** in {} files:\n{}",
+                usage_count,
+                usage_files.len(),
+                usage_files.iter().take(5).map(|f| format!("- {}", f)).collect::<Vec<_>>().join("\n")
+            )
+        } else {
+            "\n\n_No usages found in .hurl files_".to_string()
+        };
+
+        let hover_text = format!(
+            "**{}**\n\n```\n{}\n```{}",
+            var_name, value, usage_text
+        );
+
+        Ok(Some(Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: hover_text,
+            }),
+            range: None,
+        }))
+    }
+
+    /// Get variable name at cursor position in a .env file
+    async fn get_env_variable_at_position(&self, uri: &Url, position: Position) -> Option<String> {
+        let path = uri.to_file_path().ok()?;
+        let content = fs::read_to_string(&path).ok()?;
+        let lines: Vec<&str> = content.lines().collect();
+        let line = lines.get(position.line as usize)?;
+
+        // .env format: KEY=value
+        if let Some(eq_pos) = line.find('=') {
+            let key = line[..eq_pos].trim();
+            // Check if cursor is on the key
+            if (position.character as usize) <= eq_pos && !key.is_empty() {
+                return Some(key.to_string());
+            }
+        }
+        None
+    }
+
+    /// Get variable name at cursor position in hurl.config [variables] section
+    async fn get_config_variable_at_position(&self, uri: &Url, position: Position) -> Option<String> {
+        let path = uri.to_file_path().ok()?;
+        let content = fs::read_to_string(&path).ok()?;
+        let lines: Vec<&str> = content.lines().collect();
+        let line = lines.get(position.line as usize)?;
+        let trimmed = line.trim();
+
+        // Check if we're in [variables] section
+        let mut in_variables = false;
+        for i in 0..=position.line as usize {
+            let l = lines.get(i).unwrap_or(&"").trim();
+            if l.starts_with('[') {
+                in_variables = l == "[variables]";
+            }
+        }
+
+        if !in_variables {
+            return None;
+        }
+
+        // TOML format: key = "value" or key = value
+        if let Some(eq_pos) = trimmed.find('=') {
+            let key = trimmed[..eq_pos].trim();
+            // Skip reserved keys
+            if key != "files" && key != "secrets" && key != "secrets_file" && !key.is_empty() {
+                return Some(key.to_string());
+            }
+        }
+        None
+    }
+
+    async fn refresh_variables(&self, workspace_root: &Path) {
+        let root_str = workspace_root.to_string_lossy().to_string();
+        let vars = self.load_all_variables(workspace_root);
+        log(&format!(
+            "Loaded {} variables from workspace: {}",
+            vars.len(),
+            vars.keys().take(10).cloned().collect::<Vec<_>>().join(", ")
+        ));
+        self.variables.insert(root_str, vars);
+    }
+
+    async fn get_variables(&self, uri: &Url) -> HashMap<String, VariableInfo> {
+        let workspace_root = match self.get_workspace_root(uri) {
+            Some(root) => root,
+            None => return HashMap::new(),
+        };
+
+        let root_str = workspace_root.to_string_lossy().to_string();
+
+        if let Some(vars) = self.variables.get(&root_str) {
+            return vars.clone();
+        }
+
+        self.refresh_variables(&workspace_root).await;
+        self.variables
+            .get(&root_str)
+            .map(|v| v.clone())
+            .unwrap_or_default()
+    }
+
+    // ========================================================================
+    // Diagnostics
+    // ========================================================================
+
+    /// Get diagnostics for .env files
+    fn get_env_diagnostics(&self, _content: &str) -> Vec<Diagnostic> {
+        // No diagnostics for .env files currently
+        Vec::new()
+    }
+
+    async fn publish_diagnostics(&self, uri: &Url, content: &str) {
+        let diagnostics = self.get_diagnostics(uri, content).await;
+        self.client
+            .publish_diagnostics(uri.clone(), diagnostics, None)
+            .await;
+    }
+
+    async fn get_diagnostics(&self, uri: &Url, content: &str) -> Vec<Diagnostic> {
+        let path = uri.path();
+
+        // Handle .env files
+        if path.ends_with(".env") || path.contains(".env.") {
+            return self.get_env_diagnostics(content);
+        }
+
+        // Only run Hurl diagnostics on .hurl files
+        if !path.ends_with(".hurl") {
+            return Vec::new();
+        }
+
+        let mut diagnostics = Vec::new();
+        let lines: Vec<&str> = content.lines().collect();
+
+        // Get variables for this workspace
+        let workspace_vars = self.get_variables(uri).await;
+
+        // Load assertion results from cache
+        if let Some(workspace_root) = self.get_workspace_root(uri) {
+            diagnostics.extend(self.get_assertion_diagnostics(uri, &workspace_root));
+        }
+
+        // Use hurl_core parser for syntax errors
+        match parser::parse_hurl_file(content) {
+            Ok(hurl_file) => {
+                // File parsed successfully - run linting
+                diagnostics.extend(self.lint_hurl_file(&hurl_file, &lines, content, &workspace_vars));
+
+                // Validate JSON bodies against schemas
+                if let Some(workspace_root) = self.get_workspace_root(uri) {
+                    diagnostics.extend(self.validate_bodies(&hurl_file, &workspace_root));
+                }
+            }
+            Err(e) => {
+                let pos = e.pos;
+                let line_idx = pos.line.saturating_sub(1);
+                let col_idx = pos.column.saturating_sub(1);
+
+                // Get the actual line content for context
+                let line_content = lines.get(line_idx).copied().unwrap_or("");
+                let line_preview = if line_content.len() > 60 {
+                    format!("{}...", Self::truncate_str(line_content, 60))
+                } else {
+                    line_content.to_string()
+                };
+
+                // Calculate error span
+                let error_len = self.get_error_span_length(&e.kind, line_content, col_idx);
+
+                let range = Range {
+                    start: Position {
+                        line: line_idx as u32,
+                        character: col_idx as u32,
+                    },
+                    end: Position {
+                        line: line_idx as u32,
+                        character: (col_idx + error_len) as u32,
+                    },
+                };
+
+                // Generate detailed error message
+                let (message, suggestion) = self.format_parse_error(&e.kind, line_content, col_idx);
+
+                let full_message = if suggestion.is_empty() {
+                    format!(
+                        "{}\n\nLine {}: `{}`\n       {}^",
+                        message,
+                        pos.line,
+                        line_preview,
+                        " ".repeat(col_idx.min(line_preview.len()))
+                    )
+                } else {
+                    format!(
+                        "{}\n\nLine {}: `{}`\n       {}^\n\nSuggestion: {}",
+                        message,
+                        pos.line,
+                        line_preview,
+                        " ".repeat(col_idx.min(line_preview.len())),
+                        suggestion
+                    )
+                };
+
+                diagnostics.push(Diagnostic {
+                    range,
+                    severity: Some(DiagnosticSeverity::ERROR),
+                    source: Some("hurl-lsp".to_string()),
+                    code: Some(NumberOrString::String(self.get_error_code(&e.kind))),
+                    message: full_message,
+                    ..Default::default()
+                });
+            }
+        }
+
+        // Run additional lint checks that don't require a parsed AST
+        diagnostics.extend(self.lint_raw_content(&lines));
+
+        diagnostics
+    }
+
+    /// Get the length of the error span for highlighting
+    fn get_error_span_length(&self, kind: &parser::ParseErrorKind, line: &str, col: usize) -> usize {
+        use parser::ParseErrorKind::*;
+        match kind {
+            Method { name } => name.len().max(1),
+            Expecting { value } => value.len().max(1),
+            InvalidOption(opt) => opt.len().max(1),
+            InvalidDurationUnit(unit) => unit.len().max(1),
+            RequestSectionName { name } | ResponseSectionName { name } => name.len() + 2, // Include []
+            Variable(var) => var.len() + 4, // Include {{ }}
+            UrlIllegalCharacter(_) => 1,
+            _ => {
+                // Try to find word boundary
+                let remaining = &line[col.min(line.len())..];
+                remaining.find(|c: char| c.is_whitespace() || c == ']' || c == '}')
+                    .unwrap_or(remaining.len())
+                    .max(1)
+            }
+        }
+    }
+
+    /// Get error code for the diagnostic
+    fn get_error_code(&self, kind: &parser::ParseErrorKind) -> String {
+        use parser::ParseErrorKind::*;
+        match kind {
+            DuplicateSection => "E001",
+            EscapeChar => "E002",
+            Expecting { .. } => "E003",
+            FileContentType => "E004",
+            Filename => "E005",
+            GraphQlVariables => "E006",
+            HexDigit => "E007",
+            InvalidCookieAttribute => "E008",
+            InvalidDurationUnit(_) => "E009",
+            InvalidOption(_) => "E010",
+            Json(_) => "E011",
+            JsonPathExpr => "E012",
+            Method { .. } => "E013",
+            Multiline => "E014",
+            MultilineLanguageHint(_) => "E015",
+            OddNumberOfHexDigits => "E016",
+            Predicate => "E017",
+            PredicateValue => "E018",
+            RegexExpr { .. } => "E019",
+            RequestSection => "E020",
+            RequestSectionName { .. } => "E021",
+            ResponseSection => "E022",
+            ResponseSectionName { .. } => "E023",
+            Space => "E024",
+            Status => "E025",
+            TemplateVariable => "E026",
+            Unicode => "E027",
+            UrlIllegalCharacter(_) => "E028",
+            UrlInvalidStart => "E029",
+            Variable(_) => "E030",
+            Version => "E031",
+            XPathExpr => "E032",
+            Xml => "E033",
+        }.to_string()
+    }
+
+    /// Format a parse error into a human-readable message with suggestion
+    fn format_parse_error(&self, kind: &parser::ParseErrorKind, _line: &str, _col: usize) -> (String, String) {
+        use parser::ParseErrorKind::*;
+
+        match kind {
+            DuplicateSection => (
+                "Duplicate section found. Each section type can only appear once per request/response.".to_string(),
+                "Remove the duplicate section or merge its contents with the existing one.".to_string()
+            ),
+
+            EscapeChar => (
+                "Invalid escape character. Valid escape sequences are: \\n, \\r, \\t, \\\\, \\\", \\u{XXXX}".to_string(),
+                "Use a valid escape sequence or remove the backslash.".to_string()
+            ),
+
+            Expecting { value } => {
+                let suggestion = match value.as_str() {
+                    ":" => "Add a colon after the header name, e.g., `Content-Type: application/json`",
+                    "}" => "Close the template variable with `}}`",
+                    "{" => "Open the template variable with `{{`",
+                    "]" => "Close the section with `]`",
+                    "[" => "Open a section with `[`, e.g., `[Query]`, `[Asserts]`",
+                    "\"" => "Close the string with a double quote",
+                    _ => ""
+                };
+                (
+                    format!("Expected `{}` at this position.", value),
+                    suggestion.to_string()
+                )
+            },
+
+            FileContentType => (
+                "Invalid file content type. Expected a valid MIME type.".to_string(),
+                "Use a valid content type like `text/plain`, `application/octet-stream`, etc.".to_string()
+            ),
+
+            Filename => (
+                "Invalid filename. The filename cannot be empty or contain invalid characters.".to_string(),
+                "Provide a valid filename for the file reference.".to_string()
+            ),
+
+            GraphQlVariables => (
+                "Invalid GraphQL variables. Variables must be valid JSON object.".to_string(),
+                "Ensure the variables section contains valid JSON, e.g., `variables { \"id\": 1 }`".to_string()
+            ),
+
+            HexDigit => (
+                "Invalid hexadecimal digit. Expected 0-9, a-f, or A-F.".to_string(),
+                "Use valid hex characters: 0123456789abcdefABCDEF".to_string()
+            ),
+
+            InvalidCookieAttribute => {
+                let valid_attrs = "[Value], [Expires], [Max-Age], [Domain], [Path], [Secure], [HttpOnly], [SameSite]";
+                (
+                    format!("Invalid cookie attribute. Valid attributes are: {}", valid_attrs),
+                    "Use one of the valid cookie attributes.".to_string()
+                )
+            },
+
+            InvalidDurationUnit(unit) => (
+                format!("Invalid duration unit `{}`. Valid units are: ms (milliseconds), s (seconds), m (minutes).", unit),
+                "Use a valid duration unit, e.g., `delay: 500ms`, `max-time: 30s`".to_string()
+            ),
+
+            InvalidOption(opt) => {
+                let valid_options = "aws-sigv4, cacert, cert, compressed, connect-timeout, delay, \
+                    http1.0, http1.1, http2, http3, insecure, ipv4, ipv6, location, \
+                    max-redirs, max-time, output, proxy, repeat, retry, retry-interval, \
+                    skip, unix-socket, user, variable, verbose, very-verbose";
+                (
+                    format!("Unknown option `{}`. This is not a valid Hurl option.", opt),
+                    format!("Valid options include: {}", valid_options)
+                )
+            },
+
+            Json(variant) => {
+                let (msg, sug) = match variant {
+                    parser::JsonErrorVariant::MaxDepthExceeded { max_depth } => {
+                        return (
+                            format!("JSON body is nested deeper than the maximum of {max_depth} levels."),
+                            "Flatten the structure or move it to a file body.".to_string(),
+                        );
+                    }
+                    parser::JsonErrorVariant::TrailingComma => (
+                        "Trailing comma in JSON is not allowed.",
+                        "Remove the trailing comma before the closing brace/bracket."
+                    ),
+                    parser::JsonErrorVariant::ExpectingElement => (
+                        "Expected a JSON value (string, number, boolean, null, array, or object).",
+                        "Add a valid JSON value."
+                    ),
+                    parser::JsonErrorVariant::EmptyElement => (
+                        "Empty element in JSON array or object.",
+                        "Add a value or remove the extra comma."
+                    ),
+                };
+                (msg.to_string(), sug.to_string())
+            },
+
+            JsonPathExpr => (
+                "Invalid JSONPath expression. JSONPath must start with `$` and use valid syntax.".to_string(),
+                "Example: `jsonpath \"$.store.book[0].title\"` or `jsonpath \"$.users[*].name\"`".to_string()
+            ),
+
+            Method { name } => {
+                let valid_methods = HTTP_METHODS.join(", ");
+                (
+                    format!("Unknown HTTP method `{}`. ", name),
+                    format!("Valid methods are: {}", valid_methods)
+                )
+            },
+
+            Multiline => (
+                "Invalid multiline string. Multiline strings must be enclosed in triple backticks.".to_string(),
+                "Use ``` to start and end multiline strings. Optional type hint: ```json, ```xml, ```graphql".to_string()
+            ),
+
+            MultilineLanguageHint(attr) => (
+                format!("Invalid multiline language hint `{}`. Valid hints are: base64, hex, json, xml, graphql, raw.", attr),
+                "Use a valid multiline type or remove the attribute.".to_string()
+            ),
+
+            OddNumberOfHexDigits => (
+                "Hex byte array must have an even number of digits (each byte is 2 hex digits).".to_string(),
+                "Add or remove a hex digit to make the count even.".to_string()
+            ),
+
+            Predicate => {
+                let predicates = "==, !=, >, >=, <, <=, contains, startsWith, endsWith, matches, \
+                    exists, isBoolean, isCollection, isDate, isEmpty, isFloat, isInteger, \
+                    isIsoDate, isList, isNumber, isObject, isString, isUuid, isIpv4, isIpv6, includes";
+                (
+                    "Invalid predicate. Could not parse the assertion predicate.".to_string(),
+                    format!("Valid predicates: {}. Use `not` prefix for negation.", predicates)
+                )
+            },
+
+            PredicateValue => (
+                "Invalid predicate value. The value after the predicate is not valid.".to_string(),
+                "Ensure the value matches the expected type (string, number, boolean, etc.)".to_string()
+            ),
+
+            RegexExpr { message } => (
+                format!("Invalid regular expression: {}", message),
+                "Check your regex syntax. Hurl uses Rust regex syntax.".to_string()
+            ),
+
+            RequestSection => (
+                "Invalid request section. Expected a valid section or request body.".to_string(),
+                "Valid request sections: [Query], [Form], [Multipart], [Cookies], [BasicAuth], [Options]".to_string()
+            ),
+
+            RequestSectionName { name } => (
+                format!("Unknown request section `[{}]`.", name),
+                "Valid request sections: [Query], [QueryStringParams], [Form], [FormParams], \
+                    [Multipart], [MultipartFormData], [Cookies], [BasicAuth], [Options]".to_string()
+            ),
+
+            ResponseSection => (
+                "Invalid response section. Expected [Captures] or [Asserts].".to_string(),
+                "Valid response sections: [Captures], [Asserts]".to_string()
+            ),
+
+            ResponseSectionName { name } => (
+                format!("Unknown response section `[{}]`.", name),
+                "Valid response sections: [Captures], [Asserts]".to_string()
+            ),
+
+            Space => (
+                "Expected whitespace (space or tab) at this position.".to_string(),
+                "Add a space between elements.".to_string()
+            ),
+
+            Status => (
+                "Invalid HTTP status code. Expected a number between 100-599 or `*` for any status.".to_string(),
+                "Use a valid status code like 200, 404, 500, or `*` to match any status.".to_string()
+            ),
+
+            TemplateVariable => (
+                "Invalid template variable syntax.".to_string(),
+                "Use `{{variable_name}}` or `{{variable_name | filter}}`. Built-in: `{{newUuid}}`, `{{newDate}}`".to_string()
+            ),
+
+            Unicode => (
+                "Invalid Unicode escape sequence. Expected \\u{XXXX} format with 1-6 hex digits.".to_string(),
+                "Use format: \\u{1F600} for emoji or \\u{00E9} for 'é'".to_string()
+            ),
+
+            UrlIllegalCharacter(c) => (
+                format!("Illegal character `{}` in URL. This character must be percent-encoded.", c),
+                format!("Replace `{}` with `%{:02X}` or use a template variable.", c, *c as u8)
+            ),
+
+            UrlInvalidStart => (
+                "Invalid URL. URLs must start with a scheme (http://, https://) or a template variable.".to_string(),
+                "Example: `https://example.com` or `{{baseurl}}/api/users`".to_string()
+            ),
+
+            Variable(var) => (
+                format!("Invalid variable name `{}`. Variable names must be alphanumeric with underscores.", var),
+                "Use valid characters: a-z, A-Z, 0-9, _ (cannot start with a number)".to_string()
+            ),
+
+            Version => (
+                "Invalid HTTP version. Expected HTTP, HTTP/1.0, HTTP/1.1, HTTP/2, or HTTP/3.".to_string(),
+                "Use a valid HTTP version followed by a status code, e.g., `HTTP/1.1 200`".to_string()
+            ),
+
+            XPathExpr => (
+                "Invalid XPath expression.".to_string(),
+                "Example: `xpath \"//div[@class='content']\"` or `xpath \"string(/html/head/title)\"`".to_string()
+            ),
+
+            Xml => (
+                "Invalid XML content.".to_string(),
+                "Ensure the XML is well-formed with proper opening/closing tags.".to_string()
+            ),
+        }
+    }
+
+    // ========================================================================
+    // Assertion Cache
+    // ========================================================================
+
+    /// Reads assertion results from .hurl.cache and generates diagnostics.
+    fn get_assertion_diagnostics(&self, uri: &Url, workspace_root: &Path) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+
+        let cache = match load_valid_cache(uri, workspace_root) {
+            Some(c) => c,
+            None => return diagnostics,
+        };
+
+        let mut valid_passed = 0usize;
+        let mut valid_failed = 0usize;
+
+        for entry in &cache.entries {
+            for assert in &entry.asserts {
+                if !assert.success {
+                    valid_failed += 1;
+                    let line = assert.line.saturating_sub(1); // Convert to 0-indexed
+                    let message = assert.message.as_deref().unwrap_or("Assertion failed");
+                    diagnostics.push(Diagnostic {
+                        range: Range {
+                            start: Position { line, character: 0 },
+                            end: Position { line, character: 100 },
+                        },
+                        severity: Some(DiagnosticSeverity::ERROR),
+                        code: Some(NumberOrString::String("hurl-assert-fail".to_string())),
+                        source: Some("hurl".to_string()),
+                        message: format!("✗ {}", message),
+                        related_information: None,
+                        tags: None,
+                        code_description: None,
+                        data: None,
+                    });
+                } else {
+                    valid_passed += 1;
+                }
+            }
+        }
+
+        // Use validated counts for summary
+        let failed_count = valid_failed;
+        let passed_count = valid_passed;
+
+        // Only show summary diagnostic when there are failures
+        if failed_count > 0 {
+            diagnostics.push(Diagnostic {
+                range: Range {
+                    start: Position { line: 0, character: 0 },
+                    end: Position { line: 0, character: 1 },
+                },
+                severity: Some(DiagnosticSeverity::WARNING),
+                code: Some(NumberOrString::String("hurl-test-summary".to_string())),
+                source: Some("hurl".to_string()),
+                message: format!(
+                    "Last run: {} passed, {} failed ({}ms) - {}",
+                    passed_count, failed_count, cache.time_ms, cache.timestamp
+                ),
+                related_information: None,
+                tags: None,
+                code_description: None,
+                data: None,
+            });
+        }
+        // Don't show info diagnostic for passed tests - keeps the view clean
+
+        diagnostics
+    }
+
+    /// Lint a successfully parsed Hurl file
+    fn lint_hurl_file(
+        &self,
+        hurl_file: &hurl_core::ast::HurlFile,
+        lines: &[&str],
+        _content: &str,
+        workspace_vars: &HashMap<String, VariableInfo>,
+    ) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        let mut defined_variables: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut used_variables: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        // 1. Collect HURL_ prefixed system environment variables (strip prefix)
+        for (key, _) in std::env::vars() {
+            if let Some(var_name) = key.strip_prefix("HURL_") {
+                defined_variables.insert(var_name.to_string());
+            }
+        }
+
+        // 2. Collect variables from .env files (higher priority - overwrites system)
+        for var_name in workspace_vars.keys() {
+            defined_variables.insert(var_name.clone());
+        }
+
+        for (entry_idx, entry) in hurl_file.entries.iter().enumerate() {
+            let request = &entry.request;
+
+            // Get entry line number from request source info
+            let entry_line = request.source_info.start.line.saturating_sub(1) as u32;
+
+            // Check for missing URL
+            if request.url.to_string().trim().is_empty() {
+                diagnostics.push(Diagnostic {
+                    range: Range {
+                        start: Position { line: entry_line, character: 0 },
+                        end: Position { line: entry_line, character: 10 },
+                    },
+                    severity: Some(DiagnosticSeverity::ERROR),
+                    source: Some("hurl-lsp".to_string()),
+                    code: Some(NumberOrString::String("L001".to_string())),
+                    message: "Request is missing a URL.".to_string(),
+                    ..Default::default()
+                });
+            }
+
+            // Collect captured variables
+            if let Some(response) = &entry.response {
+                for capture in response.captures() {
+                    defined_variables.insert(capture.name.to_string());
+                }
+
+                // Warn if no assertions in response (info level)
+                if response.asserts().is_empty() && entry_idx < hurl_file.entries.len() - 1 {
+                    let response_line = response.source_info.start.line.saturating_sub(1) as u32;
+                    diagnostics.push(Diagnostic {
+                        range: Range {
+                            start: Position { line: response_line, character: 0 },
+                            end: Position { line: response_line, character: 10 },
+                        },
+                        severity: Some(DiagnosticSeverity::HINT),
+                        source: Some("hurl-lsp".to_string()),
+                        code: Some(NumberOrString::String("L002".to_string())),
+                        message: "Response has no assertions. Consider adding [Asserts] to validate the response.".to_string(),
+                        ..Default::default()
+                    });
+                }
+            } else if entry_idx < hurl_file.entries.len() - 1 {
+                // No response section at all (except for last entry)
+                diagnostics.push(Diagnostic {
+                    range: Range {
+                        start: Position { line: entry_line, character: 0 },
+                        end: Position { line: entry_line, character: 10 },
+                    },
+                    severity: Some(DiagnosticSeverity::WARNING),
+                    source: Some("hurl-lsp".to_string()),
+                    code: Some(NumberOrString::String("L003".to_string())),
+                    message: format!("Entry {} has no response section. The response status will not be validated.", entry_idx + 1),
+                    ..Default::default()
+                });
+            }
+        }
+
+        // Check for undefined variables (scan raw content for {{var}})
+        for (line_num, line) in lines.iter().enumerate() {
+            for cap in VAR_REGEX.captures_iter(line) {
+                let var_name = &cap[1];
+                used_variables.insert(var_name.to_string());
+
+                // Skip built-in functions
+                if var_name == "newUuid" || var_name == "newDate" || var_name == "getEnv" {
+                    continue;
+                }
+
+                if !defined_variables.contains(var_name) {
+                    let col = cap.get(0).map(|m| m.start()).unwrap_or(0);
+                    diagnostics.push(Diagnostic {
+                        range: Range {
+                            start: Position { line: line_num as u32, character: col as u32 },
+                            end: Position { line: line_num as u32, character: (col + var_name.len() + 4) as u32 },
+                        },
+                        severity: Some(DiagnosticSeverity::WARNING),
+                        source: Some("hurl-lsp".to_string()),
+                        code: Some(NumberOrString::String("L004".to_string())),
+                        message: format!(
+                            "Variable `{}` is used but not defined.\n\n\
+                            Define it in:\n\
+                            - .env file: `{}=value`\n\
+                            - Command line: `--variable {}=value`\n\
+                            - [Captures] section: `{}: jsonpath \"$.field\"`",
+                            var_name, var_name, var_name, var_name
+                        ),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+
+        diagnostics
+    }
+
+    /// Lint raw content for issues that don't require parsing
+    fn lint_raw_content(&self, lines: &[&str]) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+
+        for (line_num, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+
+            // Check for tabs in indentation (style warning)
+            if line.starts_with('\t') {
+                diagnostics.push(Diagnostic {
+                    range: Range {
+                        start: Position { line: line_num as u32, character: 0 },
+                        end: Position { line: line_num as u32, character: 1 },
+                    },
+                    severity: Some(DiagnosticSeverity::HINT),
+                    source: Some("hurl-lsp".to_string()),
+                    code: Some(NumberOrString::String("S001".to_string())),
+                    message: "Consider using spaces instead of tabs for consistent formatting.".to_string(),
+                    ..Default::default()
+                });
+            }
+
+            // Check for trailing whitespace
+            if line.len() > trimmed.len() && line.ends_with(' ') {
+                let trailing_start = line.trim_end().len();
+                diagnostics.push(Diagnostic {
+                    range: Range {
+                        start: Position { line: line_num as u32, character: trailing_start as u32 },
+                        end: Position { line: line_num as u32, character: line.len() as u32 },
+                    },
+                    severity: Some(DiagnosticSeverity::HINT),
+                    source: Some("hurl-lsp".to_string()),
+                    code: Some(NumberOrString::String("S002".to_string())),
+                    message: "Trailing whitespace.".to_string(),
+                    ..Default::default()
+                });
+            }
+
+            // Check for common typos in sections
+            let section_typos: &[(&str, &str)] = &[
+                ("[Asserts]", "[Assert]"),
+                ("[Asserts]", "[asserts]"),
+                ("[Captures]", "[Capture]"),
+                ("[Captures]", "[captures]"),
+                ("[Options]", "[options]"),
+                ("[Query]", "[query]"),
+                ("[BasicAuth]", "[Basic Auth]"),
+                ("[BasicAuth]", "[Auth]"),
+            ];
+
+            for (correct, typo) in section_typos {
+                if trimmed == *typo {
+                    diagnostics.push(Diagnostic {
+                        range: Range {
+                            start: Position { line: line_num as u32, character: 0 },
+                            end: Position { line: line_num as u32, character: line.len() as u32 },
+                        },
+                        severity: Some(DiagnosticSeverity::ERROR),
+                        source: Some("hurl-lsp".to_string()),
+                        code: Some(NumberOrString::String("L005".to_string())),
+                        message: format!("Did you mean `{}`? Section names are case-sensitive.", correct),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            // Check for deprecated header syntax (no space after colon)
+            if trimmed.contains(':') && !trimmed.starts_with('#') && !trimmed.starts_with('[') {
+                if let Some(colon_pos) = trimmed.find(':') {
+                    let after_colon = &trimmed[colon_pos + 1..];
+                    if !after_colon.is_empty() && !after_colon.starts_with(' ') && !after_colon.starts_with('\t') {
+                        // Check if this looks like a header (not a URL or other content)
+                        let before_colon = &trimmed[..colon_pos];
+                        if !before_colon.contains('/') && !before_colon.contains('{') {
+                            let line_offset = line.find(trimmed).unwrap_or(0);
+                            diagnostics.push(Diagnostic {
+                                range: Range {
+                                    start: Position { line: line_num as u32, character: (line_offset + colon_pos + 1) as u32 },
+                                    end: Position { line: line_num as u32, character: (line_offset + colon_pos + 2) as u32 },
+                                },
+                                severity: Some(DiagnosticSeverity::HINT),
+                                source: Some("hurl-lsp".to_string()),
+                                code: Some(NumberOrString::String("S003".to_string())),
+                                message: "Consider adding a space after the colon for readability.".to_string(),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        diagnostics
+    }
+
+    // ========================================================================
+    // Document Symbols
+    // ========================================================================
+
+    fn get_document_symbols(&self, content: &str) -> Vec<DocumentSymbol> {
+        let mut symbols = Vec::new();
+        let mut current_entry_start: Option<(u32, String, String)> = None;
+
+        for (line_num, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+
+            // Check for HTTP method (start of new entry)
+            for method in HTTP_METHODS {
+                if trimmed.starts_with(method) {
+                    // Close previous entry
+                    if let Some((start_line, name, detail)) = current_entry_start.take() {
+                        #[allow(deprecated)]
+                        symbols.push(DocumentSymbol {
+                            name,
+                            detail: Some(detail),
+                            kind: SymbolKind::FUNCTION,
+                            tags: None,
+                            deprecated: None,
+                            range: Range {
+                                start: Position {
+                                    line: start_line,
+                                    character: 0,
+                                },
+                                end: Position {
+                                    line: line_num.saturating_sub(1) as u32,
+                                    character: 0,
+                                },
+                            },
+                            selection_range: Range {
+                                start: Position {
+                                    line: start_line,
+                                    character: 0,
+                                },
+                                end: Position {
+                                    line: start_line,
+                                    character: trimmed.len() as u32,
+                                },
+                            },
+                            children: None,
+                        });
+                    }
+
+                    // Start new entry
+                    let url = trimmed[method.len()..].trim();
+                    let name = format!("{} {}", method, url);
+                    current_entry_start = Some((line_num as u32, name, method.to_string()));
+                    break;
+                }
+            }
+        }
+
+        // Close last entry
+        if let Some((start_line, name, detail)) = current_entry_start.take() {
+            let line_count = content.lines().count() as u32;
+            #[allow(deprecated)]
+            symbols.push(DocumentSymbol {
+                name,
+                detail: Some(detail),
+                kind: SymbolKind::FUNCTION,
+                tags: None,
+                deprecated: None,
+                range: Range {
+                    start: Position {
+                        line: start_line,
+                        character: 0,
+                    },
+                    end: Position {
+                        line: line_count.saturating_sub(1),
+                        character: 0,
+                    },
+                },
+                selection_range: Range {
+                    start: Position {
+                        line: start_line,
+                        character: 0,
+                    },
+                    end: Position {
+                        line: start_line,
+                        character: 50,
+                    },
+                },
+                children: None,
+            });
+        }
+
+        symbols
+    }
+
+    // ========================================================================
+    // Formatting
+    // ========================================================================
+
+    fn format_document(&self, content: &str) -> Option<Vec<TextEdit>> {
+        let formatted = format_hurl(content)?;
+        if formatted == content {
+            return None;
+        }
+        let line_count = content.lines().count();
+        Some(vec![TextEdit {
+            range: Range {
+                start: Position {
+                    line: 0,
+                    character: 0,
+                },
+                end: Position {
+                    line: line_count as u32,
+                    character: 0,
+                },
+            },
+            new_text: formatted,
+        }])
+    }
+
+    // ========================================================================
+    // Completion Helpers
+    // ========================================================================
+
+    fn get_completion_context(&self, content: &str, position: Position) -> CompletionContext {
+        get_completion_context(content, position)
+    }
+
+    /// Determine where we are in the document structure
+    /// Check if body has already started in the current request (between method line and HTTP response)
+    /// Returns (body_started, body_type) where body_type indicates what kind of body
+    fn has_body_started(&self, lines: &[&str], from_line: usize) -> (bool, Option<&'static str>) {
+        has_body_started(lines, from_line)
+    }
+
+    /// Check if current line could be a header (key: value pattern, not in body)
+    fn is_header_line(&self, line: &str) -> bool {
+        is_header_line(line)
+    }
+
+    fn get_document_context(&self, lines: &[&str], from_line: usize) -> DocumentContext {
+        get_document_context(lines, from_line)
+    }
+
+    fn is_after_query(&self, text: &str) -> bool {
+        is_after_query(text)
+    }
+
+    /// Check if cursor is inside a JSON object body (not array, not a variable `{{`)
+    fn is_in_json_body(&self, lines: &[&str], current_line: usize) -> bool {
+        is_in_json_body(lines, current_line)
+    }
+
+    /// Find JSON property keys already defined in the current body
+    /// Scans backward from cursor to the opening `{` to find `"key":` patterns
+    fn find_defined_json_keys(&self, lines: &[&str], current_line: usize) -> Vec<String> {
+        find_defined_json_keys(lines, current_line)
+    }
+
+    /// Find the URL of the current HTTP entry based on cursor position
+    /// Looks backward from cursor to find the most recent HTTP method line
+    fn find_current_entry_url(&self, lines: &[&str], current_line: usize) -> Option<String> {
+        find_current_entry_url(lines, current_line)
+    }
+
+    /// Find the line number of a property definition in a schema file.
+    /// Searches for `"propertyName"` within a `"properties"` block first,
+    /// then falls back to finding it anywhere in the file.
+    /// Returns a 0-indexed line number.
+    fn find_property_line_in_schema(schema_path: &Path, property_name: &str) -> Option<u32> {
+        let content = fs::read_to_string(schema_path).ok()?;
+        let target = format!("\"{}\"", property_name);
+        let mut in_properties = false;
+
+        // First pass: find within "properties" block
+        for (i, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.contains("\"properties\"") && trimmed.contains('{') {
+                in_properties = true;
+                continue;
+            }
+            if trimmed == "\"properties\": {" || trimmed == "\"properties\":{" {
+                in_properties = true;
+                continue;
+            }
+            // Also handle "properties" on one line and { on the next
+            if trimmed == "\"properties\":" {
+                in_properties = true;
+                continue;
+            }
+            if in_properties && trimmed.contains(&target) {
+                return Some(i as u32);
+            }
+        }
+
+        // Fallback: find anywhere in the file
+        for (i, line) in content.lines().enumerate() {
+            if line.contains(&target) {
+                return Some(i as u32);
+            }
+        }
+
+        None
+    }
+
+    /// Check if cursor is at the start of an empty JSON body (just after opening brace)
+    fn is_at_json_body_start(&self, lines: &[&str], line_num: usize, col: usize) -> bool {
+        let line = lines.get(line_num).copied().unwrap_or("");
+        let trimmed = line.trim();
+
+        // Check if we're on a line that starts with { or right after it
+        // Look at the previous non-empty line
+        if trimmed.is_empty() || trimmed == "{" {
+            // Check if previous line was just {
+            for i in (0..line_num).rev() {
+                let prev = lines.get(i).copied().unwrap_or("").trim();
+                if prev.is_empty() {
+                    continue;
+                }
+                if prev == "{" || prev.ends_with('{') {
+                    return true;
+                }
+                break;
+            }
+        }
+
+        // Check if we're right after { on the same line
+        if col > 0 && col <= line.len() {
+            let before = &line[..col];
+            let trimmed_before = before.trim();
+            if trimmed_before == "{" || trimmed_before.ends_with('{') {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn get_variable_at_position(&self, content: &str, position: Position) -> Option<String> {
+        let lines: Vec<&str> = content.lines().collect();
+        let line = lines.get(position.line as usize)?;
+        let col = position.character as usize;
+
+        // First, check if we're in a {{var}} reference
+        let before = &line[..col.min(line.len())];
+        if let Some(start) = before.rfind("{{") {
+            let after = &line[start..];
+            if let Some(end) = after.find("}}") {
+                let var_section = &after[2..end];
+                let var_name = var_section.trim();
+                if Self::is_valid_variable_name(var_name) {
+                    return Some(var_name.to_string());
+                }
+            }
+        }
+
+        // Check if we're on a [Captures] definition line (var_name: query)
+        // Only if cursor is before the colon (on the variable name)
+        let trimmed = line.trim();
+        if let Some(colon_pos) = trimmed.find(':') {
+            // Check if we're in a [Captures] section by looking at previous lines
+            let mut in_captures = false;
+            for i in (0..position.line as usize).rev() {
+                let prev_line = lines.get(i).map(|l| l.trim()).unwrap_or("");
+                if prev_line == "[Captures]" {
+                    in_captures = true;
+                    break;
+                } else if prev_line.starts_with('[') || HTTP_METHODS.iter().any(|m| prev_line.starts_with(m)) {
+                    break;
+                }
+            }
+
+            if in_captures {
+                let var_name = trimmed[..colon_pos].trim();
+                // Check if cursor is on the variable name part
+                let line_start = line.len() - line.trim_start().len();
+                let var_end = line_start + var_name.len();
+                if col <= var_end && Self::is_valid_variable_name(var_name) {
+                    return Some(var_name.to_string());
+                }
+            }
+        }
+
+        None
+    }
+
+    fn get_status_code_hover(&self, content: &str, position: Position) -> Option<String> {
+        let lines: Vec<&str> = content.lines().collect();
+        let line = lines.get(position.line as usize)?;
+        let col = position.character as usize;
+
+        let trimmed = line.trim();
+        if !trimmed.starts_with("HTTP") {
+            return None;
+        }
+
+        let words: Vec<&str> = trimmed.split_whitespace().collect();
+        if words.len() < 2 {
+            return None;
+        }
+
+        for word in &words {
+            let word_start = line.find(word).unwrap_or(0);
+            let word_end = word_start + word.len();
+
+            if col >= word_start && col <= word_end {
+                if let Ok(code) = word.parse::<u16>() {
+                    for (status_code, name, desc) in HTTP_STATUS_CODES {
+                        if *status_code == code {
+                            return Some(format!("**HTTP {} {}**\n\n{}", code, name, desc));
+                        }
+                    }
+                    return Some(format!("**HTTP {}**\n\nUnknown status code", code));
+                }
+            }
+        }
+
+        None
+    }
+
+    fn get_query_hover(&self, word: &str) -> Option<String> {
+        for (query, desc, example) in QUERIES {
+            if *query == word {
+                return Some(format!(
+                    "**{}** - Query\n\n{}\n\n```hurl\n{}\n```",
+                    query, desc, example
+                ));
+            }
+        }
+        None
+    }
+
+    fn get_predicate_hover(&self, word: &str) -> Option<String> {
+        for (pred, desc) in PREDICATES {
+            if *pred == word {
+                return Some(format!("**{}** - Predicate\n\n{}", pred, desc));
+            }
+        }
+        None
+    }
+
+    fn get_filter_hover(&self, word: &str) -> Option<String> {
+        for (filter, desc, example) in FILTERS {
+            if *filter == word {
+                return Some(format!(
+                    "**{}** - Filter\n\n{}\n\n```hurl\n{}\n```",
+                    filter, desc, example
+                ));
+            }
+        }
+        None
+    }
+
+    /// Hover for `[Asserts]` section header: summary of all assertions for the entry.
+    fn get_assert_section_hover(&self, uri: &Url, line_1based: u32, file_lines: &[&str]) -> Option<String> {
+        let workspace_root = self.get_workspace_root(uri)?;
+        let cache = load_valid_cache(uri, &workspace_root)?;
+
+        let entry = cache.entries.iter().find(|e| {
+            line_1based >= e.line && line_1based < e.end_line
+        })?;
+
+        format_assert_section_hover(entry, file_lines, &cache.timestamp)
+    }
+
+    /// Hover for an individual assert line: pass/fail result.
+    fn get_assert_line_hover(&self, uri: &Url, line_1based: u32) -> Option<String> {
+        let workspace_root = self.get_workspace_root(uri)?;
+        let cache = load_valid_cache(uri, &workspace_root)?;
+
+        let entry = cache.entries.iter().find(|e| {
+            line_1based >= e.line && line_1based < e.end_line
+        })?;
+
+        format_assert_line_hover(entry, line_1based)
+    }
+}
+
+// ============================================================================
+// LSP Implementation
+// ============================================================================
+
+#[tower_lsp::async_trait]
+impl LanguageServer for HurlLanguageServer {
+    async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
+        log("LSP initialize called");
+
+        if let Some(folders) = params.workspace_folders {
+            for folder in folders {
+                if let Ok(path) = folder.uri.to_file_path() {
+                    self.refresh_variables(&path).await;
+                }
+            }
+        } else if let Some(root_uri) = params.root_uri {
+            if let Ok(path) = root_uri.to_file_path() {
+                self.refresh_variables(&path).await;
+            }
+        }
+
+        Ok(InitializeResult {
+            capabilities: ServerCapabilities {
+                text_document_sync: Some(TextDocumentSyncCapability::Options(
+                    TextDocumentSyncOptions {
+                        open_close: Some(true),
+                        change: Some(TextDocumentSyncKind::FULL),
+                        save: Some(TextDocumentSyncSaveOptions::SaveOptions(SaveOptions {
+                            include_text: Some(true),
+                        })),
+                        ..Default::default()
+                    },
+                )),
+                completion_provider: Some(CompletionOptions {
+                    trigger_characters: Some(vec![
+                        // Symbols
+                        "{".to_string(),
+                        "[".to_string(),
+                        "<".to_string(),
+                        ":".to_string(),
+                        " ".to_string(),
+                        "\"".to_string(),
+                        "/".to_string(),
+                        ".".to_string(),
+                        // Letters - trigger on any letter for responsive completion
+                        "a".to_string(), "b".to_string(), "c".to_string(), "d".to_string(),
+                        "e".to_string(), "f".to_string(), "g".to_string(), "h".to_string(),
+                        "i".to_string(), "j".to_string(), "k".to_string(), "l".to_string(),
+                        "m".to_string(), "n".to_string(), "o".to_string(), "p".to_string(),
+                        "q".to_string(), "r".to_string(), "s".to_string(), "t".to_string(),
+                        "u".to_string(), "v".to_string(), "w".to_string(), "x".to_string(),
+                        "y".to_string(), "z".to_string(),
+                        "A".to_string(), "B".to_string(), "C".to_string(), "D".to_string(),
+                        "E".to_string(), "F".to_string(), "G".to_string(), "H".to_string(),
+                        "I".to_string(), "J".to_string(), "K".to_string(), "L".to_string(),
+                        "M".to_string(), "N".to_string(), "O".to_string(), "P".to_string(),
+                        "Q".to_string(), "R".to_string(), "S".to_string(), "T".to_string(),
+                        "U".to_string(), "V".to_string(), "W".to_string(), "X".to_string(),
+                        "Y".to_string(), "Z".to_string(),
+                        // Numbers (for status codes)
+                        "0".to_string(), "1".to_string(), "2".to_string(), "3".to_string(),
+                        "4".to_string(), "5".to_string(), "6".to_string(), "7".to_string(),
+                        "8".to_string(), "9".to_string(),
+                    ]),
+                    resolve_provider: Some(false),
+                    ..Default::default()
+                }),
+                hover_provider: Some(HoverProviderCapability::Simple(true)),
+                definition_provider: Some(OneOf::Left(true)),
+                references_provider: Some(OneOf::Left(true)),
+                document_symbol_provider: Some(OneOf::Left(true)),
+                document_formatting_provider: Some(OneOf::Left(true)),
+                code_lens_provider: Some(CodeLensOptions {
+                    resolve_provider: Some(false),
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+
+    async fn initialized(&self, _: InitializedParams) {
+        log("initialized notification received");
+
+        // Register file watcher for schema files
+        let registration = Registration {
+            id: "schema-watcher".to_string(),
+            method: "workspace/didChangeWatchedFiles".to_string(),
+            register_options: Some(
+                serde_json::to_value(DidChangeWatchedFilesRegistrationOptions {
+                    watchers: vec![
+                        FileSystemWatcher {
+                            glob_pattern: GlobPattern::String("**/*.schema.json".to_string()),
+                            kind: Some(WatchKind::all()),
+                        },
+                        FileSystemWatcher {
+                            glob_pattern: GlobPattern::String("**/schemas.json".to_string()),
+                            kind: Some(WatchKind::all()),
+                        },
+                    ],
+                })
+                .unwrap(),
+            ),
+        };
+        if let Err(e) = self.client.register_capability(vec![registration]).await {
+            log(&format!("Failed to register schema file watcher: {}", e));
+        }
+
+        self.client
+            .log_message(MessageType::INFO, "Hurl LSP initialized")
+            .await;
+        log("initialized complete");
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn did_open(&self, params: DidOpenTextDocumentParams) {
+        log(&format!("did_open: {}", params.text_document.uri));
+        let uri = params.text_document.uri.clone();
+        let content = params.text_document.text.clone();
+        self.documents.insert(uri.to_string(), content.clone());
+
+        log("did_open: getting workspace root");
+        if let Some(root) = self.get_workspace_root(&uri) {
+            log(&format!("did_open: refreshing variables from {:?}", root));
+            self.refresh_variables(&root).await;
+        }
+
+        log("did_open: publishing diagnostics");
+        self.publish_diagnostics(&uri, &content).await;
+        log("did_open: complete");
+    }
+
+    async fn did_change(&self, params: DidChangeTextDocumentParams) {
+        let uri = params.text_document.uri.clone();
+        if let Some(change) = params.content_changes.into_iter().last() {
+            let content = change.text.clone();
+            self.documents.insert(uri.to_string(), content.clone());
+            self.publish_diagnostics(&uri, &content).await;
+        }
+    }
+
+    async fn did_save(&self, params: DidSaveTextDocumentParams) {
+        let uri = params.text_document.uri;
+        let path = uri.path();
+
+        if path.ends_with(".env") || path.contains(".env.") || path.ends_with(".hurl") {
+            if let Some(root) = self.get_workspace_root(&uri) {
+                self.refresh_variables(&root).await;
+            }
+        }
+
+        // Reload schemas when a schema file is saved
+        if path.ends_with(".schema.json") || path.ends_with("schemas.json") {
+            self.reload_schemas(path).await;
+        }
+
+        if let Some(content) = self.documents.get(&uri.to_string()) {
+            self.publish_diagnostics(&uri, &content).await;
+        }
+    }
+
+    async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
+        for event in &params.changes {
+            let path = event.uri.path();
+            if path.ends_with(".schema.json") || path.ends_with("schemas.json") {
+                self.reload_schemas(path).await;
+                return; // One reload is enough
+            }
+        }
+    }
+
+    async fn did_close(&self, params: DidCloseTextDocumentParams) {
+        let uri = params.text_document.uri.to_string();
+        self.documents.remove(&uri);
+    }
+
+    async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
+        log("hover request received");
+        let uri = &params.text_document_position_params.text_document.uri;
+        let path = uri.path();
+
+        // Handle .env file hover - show variable usage count
+        if path.ends_with(".env") || path.contains(".env.") {
+            return self.hover_env_file(uri, params.text_document_position_params.position).await;
+        }
+
+        if !path.ends_with(".hurl") {
+            return Ok(None);
+        }
+
+        let uri_str = uri.to_string();
+        let content = match self.documents.get(&uri_str) {
+            Some(c) => c.clone(),
+            None => return Ok(None),
+        };
+
+        let position = params.text_document_position_params.position;
+        let lines: Vec<&str> = content.lines().collect();
+        let line = match lines.get(position.line as usize) {
+            Some(l) => *l,
+            None => return Ok(None),
+        };
+
+        // [Asserts] section header hover
+        let trimmed_line = line.trim();
+        if trimmed_line == "[Asserts]" {
+            let line_1based = position.line + 1;
+            if let Some(hover_text) = self.get_assert_section_hover(uri, line_1based, &lines) {
+                return Ok(Some(Hover {
+                    contents: HoverContents::Markup(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: hover_text,
+                    }),
+                    range: None,
+                }));
+            }
+        }
+
+        // Individual assert line hover (only inside [Asserts] section)
+        {
+            let doc_ctx = get_document_context(&lines, position.line as usize);
+            if matches!(&doc_ctx, DocumentContext::InSection(s) if s == "[Asserts]") {
+                let line_1based = position.line + 1;
+                if let Some(hover_text) = self.get_assert_line_hover(uri, line_1based) {
+                    return Ok(Some(Hover {
+                        contents: HoverContents::Markup(MarkupContent {
+                            kind: MarkupKind::Markdown,
+                            value: hover_text,
+                        }),
+                        range: None,
+                    }));
+                }
+            }
+        }
+
+        // HTTP status code hover
+        if let Some(hover_text) = self.get_status_code_hover(&content, position) {
+            return Ok(Some(Hover {
+                contents: HoverContents::Markup(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: hover_text,
+                }),
+                range: None,
+            }));
+        }
+
+        // Get word at position for query/predicate/filter hover
+        let col = position.character as usize;
+        let word = Self::get_word_at_position(line, col);
+
+        if let Some(w) = &word {
+            if let Some(hover_text) = self.get_query_hover(w) {
+                return Ok(Some(Hover {
+                    contents: HoverContents::Markup(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: hover_text,
+                    }),
+                    range: None,
+                }));
+            }
+
+            if let Some(hover_text) = self.get_predicate_hover(w) {
+                return Ok(Some(Hover {
+                    contents: HoverContents::Markup(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: hover_text,
+                    }),
+                    range: None,
+                }));
+            }
+
+            if let Some(hover_text) = self.get_filter_hover(w) {
+                return Ok(Some(Hover {
+                    contents: HoverContents::Markup(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: hover_text,
+                    }),
+                    range: None,
+                }));
+            }
+        }
+
+        // File path hover (for file,path; syntax)
+        if let Some((file_path, start_col, end_col)) = Self::get_file_path_at_position(line, col) {
+            if let Some(workspace_root) = self.get_workspace_root(uri) {
+                if let Some(hover_text) = self.get_file_content_preview(&workspace_root, &file_path, 10) {
+                    return Ok(Some(Hover {
+                        contents: HoverContents::Markup(MarkupContent {
+                            kind: MarkupKind::Markdown,
+                            value: hover_text,
+                        }),
+                        range: Some(Range {
+                            start: Position { line: position.line, character: start_col as u32 },
+                            end: Position { line: position.line, character: end_col as u32 },
+                        }),
+                    }));
+                }
+            }
+        }
+
+        // Schema property hover (for JSON body property keys)
+        if self.is_in_json_body(&lines, position.line as usize) {
+            if let Some((key_name, key_start, key_end)) = get_json_property_key_at_position(line, col) {
+                if let Some(workspace_root) = self.get_workspace_root(uri) {
+                    let root_key = workspace_root.to_string_lossy().to_string();
+                    let schemas = self.schemas.entry(root_key.clone())
+                        .or_insert_with(|| self.load_schemas(&workspace_root));
+
+                    if let Some(entry_url) = self.find_current_entry_url(&lines, position.line as usize) {
+                        let entry_method = find_current_entry_method(&lines, position.line as usize);
+                        if let Some(schema) = self.find_schema(
+                            &schemas.request_schemas,
+                            &entry_url,
+                            Some("application/json"),
+                            entry_method.as_deref(),
+                        ) {
+                            if let Some(props) = schema.schema_json.get("properties").and_then(|v| v.as_object()) {
+                                if let Some(prop_schema) = props.get(&key_name) {
+                                    let schema_name = schema.path.file_stem()
+                                        .map(|s| {
+                                            let name = s.to_string_lossy().to_string();
+                                            name.trim_end_matches(".schema").to_string()
+                                        })
+                                        .unwrap_or_else(|| "schema".to_string());
+
+                                    let required: Vec<&str> = schema.schema_json.get("required")
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                                        .unwrap_or_default();
+                                    let is_required = required.contains(&key_name.as_str());
+
+                                    let hover_text = build_schema_property_docs(&key_name, prop_schema, &schema_name, is_required);
+
+                                    return Ok(Some(Hover {
+                                        contents: HoverContents::Markup(MarkupContent {
+                                            kind: MarkupKind::Markdown,
+                                            value: hover_text,
+                                        }),
+                                        range: Some(Range {
+                                            start: Position { line: position.line, character: key_start as u32 },
+                                            end: Position { line: position.line, character: key_end as u32 },
+                                        }),
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Variable hover
+        let var_name = match self.get_variable_at_position(&content, position) {
+            Some(name) => name,
+            None => return Ok(None),
+        };
+
+        let vars = self.get_variables(uri).await;
+        let var_info = match vars.get(&var_name) {
+            Some(v) => v,
+            None => return Ok(None),
+        };
+
+        let hover_text = self.format_variable_hover(&var_name, var_info);
+
+        Ok(Some(Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: hover_text,
+            }),
+            range: None,
+        }))
+    }
+
+    async fn goto_definition(
+        &self,
+        params: GotoDefinitionParams,
+    ) -> Result<Option<GotoDefinitionResponse>> {
+        let uri = &params.text_document_position_params.text_document.uri;
+
+        if !uri.path().ends_with(".hurl") {
+            return Ok(None);
+        }
+
+        let uri_str = uri.to_string();
+        let content = match self.documents.get(&uri_str) {
+            Some(c) => c.clone(),
+            None => return Ok(None),
+        };
+
+        let position = params.text_document_position_params.position;
+        let lines: Vec<&str> = content.lines().collect();
+        let line = lines.get(position.line as usize).unwrap_or(&"");
+        let col = position.character as usize;
+
+        // Check for file path (file,path; syntax)
+        if let Some((file_path, _, _)) = Self::get_file_path_at_position(line, col) {
+            if let Some(workspace_root) = self.get_workspace_root(uri) {
+                let full_path = workspace_root.join(&file_path);
+                if full_path.exists() {
+                    if let Ok(file_uri) = Url::from_file_path(&full_path) {
+                        let location = Location {
+                            uri: file_uri,
+                            range: Range {
+                                start: Position { line: 0, character: 0 },
+                                end: Position { line: 0, character: 0 },
+                            },
+                        };
+                        return Ok(Some(GotoDefinitionResponse::Scalar(location)));
+                    }
+                }
+            }
+        }
+
+        // Go-to-definition for JSON body property keys -> schema file
+        if self.is_in_json_body(&lines, position.line as usize) {
+            if let Some((key_name, _, _)) = get_json_property_key_at_position(line, col) {
+                if let Some(workspace_root) = self.get_workspace_root(uri) {
+                    let root_key = workspace_root.to_string_lossy().to_string();
+                    let schemas = self.schemas.entry(root_key.clone())
+                        .or_insert_with(|| self.load_schemas(&workspace_root));
+
+                    if let Some(entry_url) = self.find_current_entry_url(&lines, position.line as usize) {
+                        let entry_method = find_current_entry_method(&lines, position.line as usize);
+                        if let Some(schema) = self.find_schema(
+                            &schemas.request_schemas,
+                            &entry_url,
+                            Some("application/json"),
+                            entry_method.as_deref(),
+                        ) {
+                            if let Some(props) = schema.schema_json.get("properties").and_then(|v| v.as_object()) {
+                                if props.contains_key(&key_name) {
+                                    let target_line = Self::find_property_line_in_schema(&schema.path, &key_name)
+                                        .unwrap_or(0);
+                                    if let Ok(schema_uri) = Url::from_file_path(&schema.path) {
+                                        let location = Location {
+                                            uri: schema_uri,
+                                            range: Range {
+                                                start: Position { line: target_line, character: 0 },
+                                                end: Position { line: target_line, character: 0 },
+                                            },
+                                        };
+                                        return Ok(Some(GotoDefinitionResponse::Scalar(location)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Check for variable
+        let var_name = match self.get_variable_at_position(&content, position) {
+            Some(name) => name,
+            None => return Ok(None),
+        };
+
+        let vars = self.get_variables(uri).await;
+        let var_info = match vars.get(&var_name) {
+            Some(v) => v,
+            None => return Ok(None),
+        };
+
+        let var_loc = match var_info.effective() {
+            Some(v) => v,
+            None => return Ok(None),
+        };
+
+        let location = Location {
+            uri: var_loc.uri.clone(),
+            range: Range {
+                start: Position {
+                    line: var_loc.line,
+                    character: var_loc.column,
+                },
+                end: Position {
+                    line: var_loc.line,
+                    character: var_loc.column + var_name.len() as u32,
+                },
+            },
+        };
+
+        Ok(Some(GotoDefinitionResponse::Scalar(location)))
+    }
+
+    async fn references(
+        &self,
+        params: ReferenceParams,
+    ) -> Result<Option<Vec<Location>>> {
+        let uri = &params.text_document_position.text_document.uri;
+        let position = params.text_document_position.position;
+        log(&format!("references request: {} line {} char {}", uri.path(), position.line, position.character));
+
+        // Get variable name at cursor position
+        let var_name = if uri.path().ends_with(".hurl") {
+            // In .hurl file - check if on a variable usage
+            let uri_str = uri.to_string();
+            let content = match self.documents.get(&uri_str) {
+                Some(c) => c.clone(),
+                None => return Ok(None),
+            };
+            self.get_variable_at_position(&content, position)
+        } else if uri.path().ends_with(".env") || uri.path().contains(".env.") {
+            // In .env file - get variable name from definition
+            self.get_env_variable_at_position(uri, position).await
+        } else if uri.path().ends_with("hurl.config") {
+            // In hurl.config - get variable name from [variables] section
+            self.get_config_variable_at_position(uri, position).await
+        } else {
+            None
+        };
+
+        let var_name = match var_name {
+            Some(name) => name,
+            None => return Ok(None),
+        };
+
+        // Find all references to this variable in .hurl files
+        let mut locations = Vec::new();
+
+        // Get workspace root
+        let workspace_root = match self.get_workspace_root(uri) {
+            Some(root) => root,
+            None => return Ok(None),
+        };
+
+        // Also include the definition location if requested
+        if params.context.include_declaration {
+            let vars = self.get_variables(uri).await;
+            if let Some(var_info) = vars.get(&var_name) {
+                if let Some(var_loc) = var_info.effective() {
+                    locations.push(Location {
+                        uri: var_loc.uri.clone(),
+                        range: Range {
+                            start: Position { line: var_loc.line, character: var_loc.column },
+                            end: Position { line: var_loc.line, character: var_loc.column + var_name.len() as u32 },
+                        },
+                    });
+                }
+            }
+        }
+
+        // Search all .hurl files for usages of {{var_name}}
+        let pattern = format!("{{{{{}}}}}", var_name);
+        if let Ok(walker) = GlobWalkerBuilder::from_patterns(&workspace_root, &["**/*.hurl"])
+            .max_depth(MAX_SEARCH_DEPTH)
+            .build()
+        {
+            for entry in walker.filter_map(|e| e.ok()) {
+                if let Ok(content) = fs::read_to_string(entry.path()) {
+                    if let Ok(file_uri) = Url::from_file_path(entry.path()) {
+                        // Find all occurrences of {{var_name}} in this file
+                        for (line_num, line) in content.lines().enumerate() {
+                            let mut search_start = 0;
+                            while let Some(pos) = line[search_start..].find(&pattern) {
+                                let col = search_start + pos;
+                                locations.push(Location {
+                                    uri: file_uri.clone(),
+                                    range: Range {
+                                        start: Position { line: line_num as u32, character: col as u32 },
+                                        end: Position { line: line_num as u32, character: (col + pattern.len()) as u32 },
+                                    },
+                                });
+                                search_start = col + pattern.len();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Also search in .hurl/.env.cache for cached captures
+        let cache_path = workspace_root.join(".hurl/.env.cache");
+        if cache_path.exists() {
+            if let Ok(content) = fs::read_to_string(&cache_path) {
+                if let Ok(file_uri) = Url::from_file_path(&cache_path) {
+                    // Look for VAR_NAME= at start of line
+                    let var_pattern = format!("{}=", var_name);
+                    for (line_num, line) in content.lines().enumerate() {
+                        if line.starts_with(&var_pattern) {
+                            locations.push(Location {
+                                uri: file_uri.clone(),
+                                range: Range {
+                                    start: Position { line: line_num as u32, character: 0 },
+                                    end: Position { line: line_num as u32, character: var_name.len() as u32 },
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        if locations.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(locations))
+        }
+    }
+
+    async fn document_symbol(
+        &self,
+        params: DocumentSymbolParams,
+    ) -> Result<Option<DocumentSymbolResponse>> {
+        let uri = &params.text_document.uri;
+
+        if !uri.path().ends_with(".hurl") {
+            return Ok(None);
+        }
+
+        let uri_str = uri.to_string();
+        let content = match self.documents.get(&uri_str) {
+            Some(c) => c.clone(),
+            None => return Ok(None),
+        };
+
+        let symbols = self.get_document_symbols(&content);
+        Ok(Some(DocumentSymbolResponse::Nested(symbols)))
+    }
+
+    async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
+        let uri = &params.text_document.uri;
+
+        if !uri.path().ends_with(".hurl") {
+            return Ok(None);
+        }
+
+        let uri_str = uri.to_string();
+        let content = match self.documents.get(&uri_str) {
+            Some(c) => c.clone(),
+            None => return Ok(None),
+        };
+
+        Ok(self.format_document(&content))
+    }
+
+    async fn code_lens(&self, params: CodeLensParams) -> Result<Option<Vec<CodeLens>>> {
+        let uri = &params.text_document.uri;
+
+        if !uri.path().ends_with(".hurl") {
+            return Ok(None);
+        }
+
+        let uri_str = uri.to_string();
+        let content = match self.documents.get(&uri_str) {
+            Some(c) => c.clone(),
+            None => return Ok(None),
+        };
+
+        let mut lenses = Vec::new();
+        let file_path = uri.path();
+
+        // Find all HTTP entry lines (GET, POST, etc.)
+        let mut entry_index = 0;
+        for (line_num, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+
+            // Skip comments and empty lines
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+
+            // Check if this is an HTTP method line
+            if is_http_method_line(trimmed) {
+                entry_index += 1;
+
+                // Extract method and URL for display
+                let parts: Vec<&str> = trimmed.splitn(2, ' ').collect();
+                let _method = parts.first().unwrap_or(&"");
+                let _url = parts.get(1).unwrap_or(&"").trim();
+
+                let range = Range {
+                    start: Position { line: line_num as u32, character: 0 },
+                    end: Position { line: line_num as u32, character: line.len() as u32 },
+                };
+
+                // Run this entry
+                lenses.push(CodeLens {
+                    range,
+                    command: Some(Command {
+                        title: format!("▶ Run"),
+                        command: "hurl.runEntry".to_string(),
+                        arguments: Some(vec![
+                            serde_json::json!(file_path),
+                            serde_json::json!(entry_index),
+                            serde_json::json!(line_num + 1),
+                        ]),
+                    }),
+                    data: None,
+                });
+
+                // Debug this entry
+                lenses.push(CodeLens {
+                    range,
+                    command: Some(Command {
+                        title: "🐛 Debug".to_string(),
+                        command: "hurl.debugEntry".to_string(),
+                        arguments: Some(vec![
+                            serde_json::json!(file_path),
+                            serde_json::json!(entry_index),
+                            serde_json::json!(line_num + 1),
+                        ]),
+                    }),
+                    data: None,
+                });
+            }
+        }
+
+        // Add "Run All" lens at the top if there are entries
+        if entry_index > 0 {
+            lenses.insert(0, CodeLens {
+                range: Range {
+                    start: Position { line: 0, character: 0 },
+                    end: Position { line: 0, character: 0 },
+                },
+                command: Some(Command {
+                    title: format!("▶ Run All ({} entries)", entry_index),
+                    command: "hurl.runFile".to_string(),
+                    arguments: Some(vec![serde_json::json!(file_path)]),
+                }),
+                data: None,
+            });
+
+            // Add "Debug All" lens
+            lenses.insert(1, CodeLens {
+                range: Range {
+                    start: Position { line: 0, character: 0 },
+                    end: Position { line: 0, character: 0 },
+                },
+                command: Some(Command {
+                    title: "🐛 Debug All".to_string(),
+                    command: "hurl.debugFile".to_string(),
+                    arguments: Some(vec![serde_json::json!(file_path)]),
+                }),
+                data: None,
+            });
+
+            // Add profile-specific run lenses if profiles exist
+            if let Some(workspace_root) = self.get_workspace_root(uri) {
+                let root_key = workspace_root.to_string_lossy().to_string();
+                if let Some(profiles) = self.profiles.get(&root_key) {
+                    let mut insert_pos = 2; // After "Run All" and "Debug All"
+                    for profile_name in profiles.iter() {
+                        lenses.insert(insert_pos, CodeLens {
+                            range: Range {
+                                start: Position { line: 0, character: 0 },
+                                end: Position { line: 0, character: 0 },
+                            },
+                            command: Some(Command {
+                                title: format!("▶ Run [{}]", profile_name),
+                                command: "hurl.runFileWithProfile".to_string(),
+                                arguments: Some(vec![
+                                    serde_json::json!(file_path),
+                                    serde_json::json!(profile_name),
+                                ]),
+                            }),
+                            data: None,
+                        });
+                        insert_pos += 1;
+                    }
+                }
+            }
+        }
+
+        Ok(Some(lenses))
+    }
+
+    async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
+        let uri = &params.text_document_position.text_document.uri;
+        let position = params.text_document_position.position;
+
+        if !uri.path().ends_with(".hurl") {
+            return Ok(None);
+        }
+
+        let uri_str = uri.to_string();
+        let content = match self.documents.get(&uri_str) {
+            Some(c) => c.clone(),
+            None => return Ok(None),
+        };
+
+        let context = self.get_completion_context(&content, position);
+        log(&format!("completion at line {} char {}: {:?}", position.line, position.character, context));
+        let mut items = Vec::new();
+
+        match context {
+            CompletionContext::LineStart => {
+                // HTTP methods
+                for method in HTTP_METHODS {
+                    items.push(CompletionItem {
+                        label: method.to_string(),
+                        kind: Some(CompletionItemKind::KEYWORD),
+                        detail: Some("HTTP method".to_string()),
+                        insert_text: Some(format!("{} ", method)),
+                        ..Default::default()
+                    });
+                }
+
+                // HTTP response - include all versions so they filter as user types
+                items.push(CompletionItem {
+                    label: "HTTP".to_string(),
+                    kind: Some(CompletionItemKind::KEYWORD),
+                    detail: Some("HTTP response (any version)".to_string()),
+                    insert_text: Some("HTTP ".to_string()),
+                    ..Default::default()
+                });
+                for version in &["HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/3"] {
+                    items.push(CompletionItem {
+                        label: version.to_string(),
+                        kind: Some(CompletionItemKind::KEYWORD),
+                        detail: Some("HTTP response with version".to_string()),
+                        insert_text: Some(format!("{} ", version)),
+                        ..Default::default()
+                    });
+                }
+
+                // Sections
+                for (section, desc) in REQUEST_SECTIONS.iter().chain(RESPONSE_SECTIONS.iter()) {
+                    items.push(CompletionItem {
+                        label: section.to_string(),
+                        kind: Some(CompletionItemKind::MODULE),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+
+                // Snippets
+                for (trigger, label, snippet, doc) in SNIPPETS {
+                    items.push(CompletionItem {
+                        label: format!("snippet: {}", trigger),
+                        kind: Some(CompletionItemKind::SNIPPET),
+                        detail: Some(label.to_string()),
+                        documentation: Some(Documentation::String(doc.to_string())),
+                        insert_text: Some(snippet.to_string()),
+                        insert_text_format: Some(InsertTextFormat::SNIPPET),
+                        sort_text: Some(format!("~{}", trigger)), // Sort after regular items
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::MethodUrl => {
+                // Smart URL completion: learn from other entries in the document
+                let vars = self.get_variables(uri).await;
+                let var_re = regex::Regex::new(r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}").unwrap();
+
+                // Get current line context
+                let lines: Vec<&str> = content.lines().collect();
+                let current_line = lines.get(position.line as usize).copied().unwrap_or("");
+                let col = position.character as usize;
+                let text_before_cursor = &current_line[..col.min(current_line.len())];
+
+                // Extract the URL part after the method
+                let current_url_part = HTTP_METHODS.iter()
+                    .find(|m| text_before_cursor.trim().to_uppercase().starts_with(*m))
+                    .map(|m| text_before_cursor.trim()[m.len()..].trim_start())
+                    .unwrap_or("");
+
+                // Check if cursor is after a slash (to avoid //)
+                let ends_with_slash = current_url_part.ends_with('/');
+
+                // Variables already in current URL (lower priority, not excluded)
+                let vars_in_current_url: Vec<String> = var_re
+                    .captures_iter(current_url_part)
+                    .filter_map(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+                    .collect();
+
+                // 1. Extract patterns from other method lines
+                struct UrlPattern {
+                    full_url: String,
+                    method: String,
+                    line_num: usize,
+                    path: Option<String>,
+                    vars: Vec<String>,
+                }
+                let mut patterns: Vec<UrlPattern> = Vec::new();
+
+                for (line_num, line) in content.lines().enumerate() {
+                    if line_num == position.line as usize {
+                        continue;
+                    }
+
+                    let trimmed = line.trim();
+                    let upper = trimmed.to_uppercase();
+
+                    for method in HTTP_METHODS {
+                        if upper.starts_with(method) && trimmed.len() > method.len() {
+                            let url_part = trimmed[method.len()..].trim().to_string();
+
+                            let vars: Vec<String> = var_re
+                                .captures_iter(&url_part)
+                                .filter_map(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+                                .collect();
+
+                            let path = url_part.find('/').map(|i| {
+                                let end = url_part[i..].find(|c: char| c == ' ' || c == '?')
+                                    .map(|e| i + e)
+                                    .unwrap_or(url_part.len());
+                                url_part[i..end].to_string()
+                            });
+
+                            patterns.push(UrlPattern {
+                                full_url: url_part,
+                                method: method.to_string(),
+                                line_num: line_num + 1,
+                                path,
+                                vars,
+                            });
+                            break;
+                        }
+                    }
+                }
+
+                // 2. Smart path completion - find what comes next based on current pattern
+                // If user has typed "{{host}}/" look for patterns that start with "{{host}}/"
+                let mut path_suggestions: Vec<(String, String, usize)> = Vec::new(); // (path_to_insert, method, line)
+
+                for pattern in &patterns {
+                    if let Some(ref path) = pattern.path {
+                        // If current URL is a prefix of this pattern's URL, suggest the continuation
+                        if !current_url_part.is_empty() && pattern.full_url.starts_with(current_url_part) {
+                            let continuation = &pattern.full_url[current_url_part.len()..];
+                            if !continuation.is_empty() && !continuation.starts_with(' ') {
+                                // Get just the next path segment or the rest of the path
+                                let insert_text = if continuation.starts_with('/') && ends_with_slash {
+                                    continuation[1..].to_string() // Skip leading / if we already have one
+                                } else {
+                                    continuation.to_string()
+                                };
+                                if !insert_text.is_empty() && !path_suggestions.iter().any(|(p, _, _)| p == &insert_text) {
+                                    path_suggestions.push((insert_text, pattern.method.clone(), pattern.line_num));
+                                }
+                            }
+                        }
+
+                        // Also add full paths if we're at the start (after host variable)
+                        if current_url_part.ends_with("}}") || current_url_part.ends_with("}}/") {
+                            let insert_text = if ends_with_slash && path.starts_with('/') {
+                                path[1..].to_string()
+                            } else {
+                                path.clone()
+                            };
+                            if !insert_text.is_empty() && !path_suggestions.iter().any(|(p, _, _)| p == &insert_text) {
+                                path_suggestions.push((insert_text, pattern.method.clone(), pattern.line_num));
+                            }
+                        }
+                    }
+                }
+
+                // 3. Categorize variables by priority
+                let url_keywords = ["host", "url", "base", "api", "endpoint", "server", "domain", "uri", "http", "https"];
+                let mut url_vars: Vec<(&String, &VariableInfo, Option<(String, usize)>)> = Vec::new();
+                let mut used_vars: Vec<(&String, &VariableInfo)> = Vec::new();
+                let mut other_vars: Vec<(&String, &VariableInfo)> = Vec::new();
+
+                // Find which vars are used in other method lines
+                let vars_from_patterns: Vec<(String, String, usize)> = patterns.iter()
+                    .flat_map(|p| p.vars.iter().map(|v| (v.clone(), p.method.clone(), p.line_num)))
+                    .fold(Vec::new(), |mut acc, (v, m, l)| {
+                        if !acc.iter().any(|(n, _, _)| n == &v) {
+                            acc.push((v, m, l));
+                        }
+                        acc
+                    });
+
+                for (name, info) in vars.iter() {
+                    let name_lower = name.to_lowercase();
+                    let already_used = vars_in_current_url.contains(name);
+                    let method_usage = vars_from_patterns.iter()
+                        .find(|(n, _, _)| n == name)
+                        .map(|(_, m, l)| (m.clone(), *l));
+                    let is_url_var = url_keywords.iter().any(|kw| name_lower.contains(kw))
+                        || method_usage.is_some();
+
+                    if already_used {
+                        used_vars.push((name, info));
+                    } else if is_url_var {
+                        url_vars.push((name, info, method_usage));
+                    } else {
+                        other_vars.push((name, info));
+                    }
+                }
+
+                // Priority 0: URL variables not yet used
+                for (name, var_info, method_usage) in url_vars {
+                    let base_detail = Self::format_var_detail(var_info);
+                    let detail = if let Some((method, line)) = method_usage {
+                        format!("{} (used in) [{} line {}]", base_detail, method, line)
+                    } else {
+                        format!("{} (url var)", base_detail)
+                    };
+                    items.push(CompletionItem {
+                        label: format!("{{{{{}}}}}", name),
+                        kind: Some(CompletionItemKind::VARIABLE),
+                        detail: Some(detail),
+                        sort_text: Some(format!("0{}", name)),
+                        ..Default::default()
+                    });
+                }
+
+                // Priority 1: Path suggestions from other entries
+                for (path, method, line_num) in &path_suggestions {
+                    items.push(CompletionItem {
+                        label: path.clone(),
+                        kind: Some(CompletionItemKind::REFERENCE),
+                        detail: Some(format!("(endpoint) [{} line {}]", method, line_num)),
+                        sort_text: Some(format!("1{}", path)),
+                        ..Default::default()
+                    });
+                }
+
+                // Priority 2: Other variables
+                for (name, var_info) in other_vars {
+                    items.push(CompletionItem {
+                        label: format!("{{{{{}}}}}", name),
+                        kind: Some(CompletionItemKind::VARIABLE),
+                        detail: Some(Self::format_var_detail(var_info)),
+                        sort_text: Some(format!("2{}", name)),
+                        ..Default::default()
+                    });
+                }
+
+                // Priority 3: Already-used variables (lowest)
+                for (name, var_info) in used_vars {
+                    items.push(CompletionItem {
+                        label: format!("{{{{{}}}}}", name),
+                        kind: Some(CompletionItemKind::VARIABLE),
+                        detail: Some(format!("{} (in url)", Self::format_var_detail(var_info))),
+                        sort_text: Some(format!("3{}", name)),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::HttpVersion => {
+                for version in &["HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/3", "HTTP"] {
+                    items.push(CompletionItem {
+                        label: version.to_string(),
+                        kind: Some(CompletionItemKind::CONSTANT),
+                        detail: Some("HTTP version".to_string()),
+                        insert_text: Some(format!("{} ", version)),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::Section => {
+                let start_col = position.character.saturating_sub(1);
+                for (section, desc) in REQUEST_SECTIONS.iter().chain(RESPONSE_SECTIONS.iter()) {
+                    items.push(CompletionItem {
+                        label: section.to_string(),
+                        kind: Some(CompletionItemKind::MODULE),
+                        detail: Some(desc.to_string()),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range: Range {
+                                start: Position {
+                                    line: position.line,
+                                    character: start_col,
+                                },
+                                end: position,
+                            },
+                            new_text: section.to_string(),
+                        })),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::HttpStatus => {
+                // Status codes first
+                for (code, name, desc) in HTTP_STATUS_CODES {
+                    items.push(CompletionItem {
+                        label: format!("{}", code),
+                        kind: Some(CompletionItemKind::VALUE),
+                        detail: Some(name.to_string()),
+                        documentation: Some(Documentation::String(desc.to_string())),
+                        sort_text: Some(format!("0{:03}", code)), // Status codes first
+                        ..Default::default()
+                    });
+                }
+                // Wildcard
+                items.push(CompletionItem {
+                    label: "*".to_string(),
+                    kind: Some(CompletionItemKind::VALUE),
+                    detail: Some("Any status code".to_string()),
+                    documentation: Some(Documentation::String(
+                        "Match any HTTP status code".to_string(),
+                    )),
+                    sort_text: Some("0000".to_string()),
+                    ..Default::default()
+                });
+                // Also offer HTTP versions (user can choose HTTP/1.1 200 style)
+                for version in &["HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/3"] {
+                    items.push(CompletionItem {
+                        label: version.to_string(),
+                        kind: Some(CompletionItemKind::CONSTANT),
+                        detail: Some("HTTP version (replace HTTP)".to_string()),
+                        documentation: Some(Documentation::String(
+                            format!("Use {} followed by status code", version),
+                        )),
+                        sort_text: Some(format!("1{}", version)), // After status codes
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::AfterRequest => {
+                // After a request line, show headers, body options, and request sections
+
+                // Generic JSON body option
+                items.push(CompletionItem {
+                    label: "{...}".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("JSON body".to_string()),
+                    insert_text: Some("{\n  \"${1:key}\": \"${2:value}\"\n}".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    sort_text: Some("!1".to_string()),
+                    ..Default::default()
+                });
+
+                // XML body option
+                items.push(CompletionItem {
+                    label: "<...>".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("XML body".to_string()),
+                    insert_text: Some("<${1:root}>\n  $0\n</${1:root}>".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    sort_text: Some("!2".to_string()),
+                    ..Default::default()
+                });
+
+                // Common headers (sorted by priority)
+                for (header, desc, example, priority) in COMMON_HEADERS {
+                    items.push(CompletionItem {
+                        label: header.to_string(),
+                        kind: Some(CompletionItemKind::FIELD),
+                        detail: Some(desc.to_string()),
+                        documentation: Some(Documentation::String(example.to_string())),
+                        insert_text: Some(format!("{}: ", header)),
+                        sort_text: Some(format!("0{}{}", priority, header)), // Headers by priority
+                        // Trigger completion after inserting header
+                        command: Some(Command {
+                            title: "Trigger completion".to_string(),
+                            command: "editor::ShowCompletions".to_string(),
+                            arguments: None,
+                        }),
+                        ..Default::default()
+                    });
+                }
+
+                // Request sections
+                for (section, desc) in REQUEST_SECTIONS {
+                    items.push(CompletionItem {
+                        label: section.to_string(),
+                        kind: Some(CompletionItemKind::MODULE),
+                        detail: Some(desc.to_string()),
+                        sort_text: Some(format!("1{}", section)), // Sections after headers
+                        ..Default::default()
+                    });
+                }
+
+                // Body type keywords
+                let body_types = [
+                    ("file,", "File body content", "file,${1:path};"),
+                    ("base64,", "Base64 encoded body", "base64,${1:path};"),
+                    ("hex,", "Hex encoded body", "hex,${1:content};"),
+                ];
+                for (keyword, desc, snippet) in body_types {
+                    items.push(CompletionItem {
+                        label: keyword.to_string(),
+                        kind: Some(CompletionItemKind::KEYWORD),
+                        detail: Some(desc.to_string()),
+                        insert_text: Some(snippet.to_string()),
+                        insert_text_format: Some(InsertTextFormat::SNIPPET),
+                        sort_text: Some(format!("1z{}", keyword)), // After sections, before HTTP
+                        ..Default::default()
+                    });
+                }
+
+                // HTTP response to end request
+                items.push(CompletionItem {
+                    label: "HTTP".to_string(),
+                    kind: Some(CompletionItemKind::KEYWORD),
+                    detail: Some("Start response assertions".to_string()),
+                    insert_text: Some("HTTP ".to_string()),
+                    sort_text: Some("2HTTP".to_string()), // HTTP last
+                    ..Default::default()
+                });
+            }
+
+            CompletionContext::AfterResponse => {
+                // After HTTP response line, show response sections or new request
+                // Response sections first
+                for (section, desc) in RESPONSE_SECTIONS {
+                    items.push(CompletionItem {
+                        label: section.to_string(),
+                        kind: Some(CompletionItemKind::MODULE),
+                        detail: Some(desc.to_string()),
+                        sort_text: Some(format!("0{}", section)),
+                        ..Default::default()
+                    });
+                }
+
+                // Then HTTP methods for new request
+                for method in HTTP_METHODS {
+                    items.push(CompletionItem {
+                        label: method.to_string(),
+                        kind: Some(CompletionItemKind::KEYWORD),
+                        detail: Some("Start new request".to_string()),
+                        insert_text: Some(format!("{} ", method)),
+                        sort_text: Some(format!("1{}", method)),
+                        ..Default::default()
+                    });
+                }
+
+                // Snippets for new requests
+                for (trigger, label, snippet, doc) in SNIPPETS {
+                    if trigger.starts_with("get")
+                        || trigger.starts_with("post")
+                        || trigger.starts_with("put")
+                        || trigger.starts_with("patch")
+                        || trigger.starts_with("delete")
+                        || trigger.starts_with("example")
+                    {
+                        items.push(CompletionItem {
+                            label: format!("snippet: {}", trigger),
+                            kind: Some(CompletionItemKind::SNIPPET),
+                            detail: Some(label.to_string()),
+                            documentation: Some(Documentation::String(doc.to_string())),
+                            insert_text: Some(snippet.to_string()),
+                            insert_text_format: Some(InsertTextFormat::SNIPPET),
+                            sort_text: Some(format!("2{}", trigger)),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+
+            CompletionContext::InAsserts => {
+                // Queries
+                for (query, desc, example) in QUERIES {
+                    items.push(CompletionItem {
+                        label: query.to_string(),
+                        kind: Some(CompletionItemKind::FUNCTION),
+                        detail: Some(desc.to_string()),
+                        documentation: Some(Documentation::String(format!(
+                            "Example: {}",
+                            example
+                        ))),
+                        ..Default::default()
+                    });
+                }
+                // Predicates
+                for (pred, desc) in PREDICATES {
+                    items.push(CompletionItem {
+                        label: pred.to_string(),
+                        kind: Some(CompletionItemKind::OPERATOR),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+                // Filters
+                for (filter, desc, example) in FILTERS {
+                    items.push(CompletionItem {
+                        label: filter.to_string(),
+                        kind: Some(CompletionItemKind::METHOD),
+                        detail: Some(format!("Filter: {}", desc)),
+                        documentation: Some(Documentation::String(format!(
+                            "Example: {}",
+                            example
+                        ))),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::InCaptures => {
+                // Queries
+                for (query, desc, example) in QUERIES {
+                    items.push(CompletionItem {
+                        label: query.to_string(),
+                        kind: Some(CompletionItemKind::FUNCTION),
+                        detail: Some(desc.to_string()),
+                        documentation: Some(Documentation::String(format!(
+                            "Example: {}",
+                            example
+                        ))),
+                        ..Default::default()
+                    });
+                }
+                // Filters
+                for (filter, desc, _) in FILTERS {
+                    items.push(CompletionItem {
+                        label: filter.to_string(),
+                        kind: Some(CompletionItemKind::METHOD),
+                        detail: Some(format!("Filter: {}", desc)),
+                        ..Default::default()
+                    });
+                }
+                // redact keyword
+                items.push(CompletionItem {
+                    label: "redact".to_string(),
+                    kind: Some(CompletionItemKind::KEYWORD),
+                    detail: Some("Mark captured value as secret (redacted in logs)".to_string()),
+                    ..Default::default()
+                });
+            }
+
+            CompletionContext::InOptions => {
+                for (opt, desc, example) in OPTIONS {
+                    items.push(CompletionItem {
+                        label: opt.to_string(),
+                        kind: Some(CompletionItemKind::PROPERTY),
+                        detail: Some(desc.to_string()),
+                        documentation: Some(Documentation::String(format!(
+                            "Example: {}",
+                            example
+                        ))),
+                        insert_text: Some(format!("{}: ", opt)),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::InHeaders => {
+                // Headers - sorted by priority, trigger completion after all headers
+                for (header, desc, example, priority) in COMMON_HEADERS {
+                    items.push(CompletionItem {
+                        label: header.to_string(),
+                        kind: Some(CompletionItemKind::FIELD),
+                        detail: Some(desc.to_string()),
+                        documentation: Some(Documentation::String(example.to_string())),
+                        insert_text: Some(format!("{}: ", header)),
+                        sort_text: Some(format!("{}{}", priority, header)),
+                        // Trigger completion after inserting header for value suggestions
+                        command: Some(Command {
+                            title: "Trigger completion".to_string(),
+                            command: "editor::ShowCompletions".to_string(),
+                            arguments: None,
+                        }),
+                        ..Default::default()
+                    });
+                }
+                // Also include HTTP response options (user might be starting response line)
+                items.push(CompletionItem {
+                    label: "HTTP".to_string(),
+                    kind: Some(CompletionItemKind::KEYWORD),
+                    detail: Some("HTTP response (any version)".to_string()),
+                    insert_text: Some("HTTP ".to_string()),
+                    ..Default::default()
+                });
+                for version in &["HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/3"] {
+                    items.push(CompletionItem {
+                        label: version.to_string(),
+                        kind: Some(CompletionItemKind::KEYWORD),
+                        detail: Some("HTTP response with version".to_string()),
+                        insert_text: Some(format!("{} ", version)),
+                        ..Default::default()
+                    });
+                }
+                // Request sections (user might want to add a section)
+                // Check if line starts with [ to avoid double bracket
+                let current_line = content.lines().nth(position.line as usize).unwrap_or("");
+                let trimmed_line = current_line.trim_start();
+                let starts_with_bracket = trimmed_line.starts_with('[');
+                let bracket_col = if starts_with_bracket {
+                    current_line.find('[').unwrap_or(0) as u32
+                } else {
+                    position.character
+                };
+
+                for (section, desc) in REQUEST_SECTIONS {
+                    let item = if starts_with_bracket {
+                        CompletionItem {
+                            label: section.to_string(),
+                            kind: Some(CompletionItemKind::MODULE),
+                            detail: Some(desc.to_string()),
+                            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                                range: Range {
+                                    start: Position { line: position.line, character: bracket_col },
+                                    end: position,
+                                },
+                                new_text: section.to_string(),
+                            })),
+                            ..Default::default()
+                        }
+                    } else {
+                        CompletionItem {
+                            label: section.to_string(),
+                            kind: Some(CompletionItemKind::MODULE),
+                            detail: Some(desc.to_string()),
+                            ..Default::default()
+                        }
+                    };
+                    items.push(item);
+                }
+            }
+
+            CompletionContext::ContentTypeValue => {
+                for (content_type, desc) in CONTENT_TYPES {
+                    items.push(CompletionItem {
+                        label: content_type.to_string(),
+                        kind: Some(CompletionItemKind::VALUE),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::AcceptEncodingValue => {
+                for (encoding, desc) in ACCEPT_ENCODINGS {
+                    items.push(CompletionItem {
+                        label: encoding.to_string(),
+                        kind: Some(CompletionItemKind::VALUE),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::CacheControlValue => {
+                for (directive, desc) in CACHE_CONTROLS {
+                    items.push(CompletionItem {
+                        label: directive.to_string(),
+                        kind: Some(CompletionItemKind::VALUE),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::AuthorizationValue => {
+                for (scheme, desc) in AUTH_SCHEMES {
+                    items.push(CompletionItem {
+                        label: scheme.to_string(),
+                        kind: Some(CompletionItemKind::VALUE),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::ConnectionValue => {
+                for (value, desc) in CONNECTION_VALUES {
+                    items.push(CompletionItem {
+                        label: value.to_string(),
+                        kind: Some(CompletionItemKind::VALUE),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::AcceptLanguageValue => {
+                for (lang, desc) in ACCEPT_LANGUAGES {
+                    items.push(CompletionItem {
+                        label: lang.to_string(),
+                        kind: Some(CompletionItemKind::VALUE),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::ContentDispositionValue => {
+                for (disposition, desc) in CONTENT_DISPOSITIONS {
+                    items.push(CompletionItem {
+                        label: disposition.to_string(),
+                        kind: Some(CompletionItemKind::VALUE),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::CookieAttribute => {
+                for (attr, desc) in COOKIE_ATTRIBUTES {
+                    items.push(CompletionItem {
+                        label: attr.to_string(),
+                        kind: Some(CompletionItemKind::PROPERTY),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::CertificateAttribute => {
+                for (attr, desc) in CERTIFICATE_ATTRIBUTES {
+                    items.push(CompletionItem {
+                        label: format!("\"{}\"", attr),
+                        kind: Some(CompletionItemKind::PROPERTY),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::AfterQuery => {
+                // Predicates
+                for (pred, desc) in PREDICATES {
+                    items.push(CompletionItem {
+                        label: pred.to_string(),
+                        kind: Some(CompletionItemKind::OPERATOR),
+                        detail: Some(desc.to_string()),
+                        ..Default::default()
+                    });
+                }
+                // Filters
+                for (filter, desc, _) in FILTERS {
+                    items.push(CompletionItem {
+                        label: filter.to_string(),
+                        kind: Some(CompletionItemKind::METHOD),
+                        detail: Some(format!("Filter: {}", desc)),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::VariableAfterSingleBrace => {
+                let start_col = position.character.saturating_sub(1);
+                let vars = self.get_variables(uri).await;
+
+                // Template functions
+                for (func, desc, example) in TEMPLATE_FUNCTIONS {
+                    items.push(CompletionItem {
+                        label: func.to_string(),
+                        kind: Some(CompletionItemKind::FUNCTION),
+                        detail: Some(desc.to_string()),
+                        documentation: Some(Documentation::String(example.to_string())),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range: Range {
+                                start: Position {
+                                    line: position.line,
+                                    character: start_col,
+                                },
+                                end: position,
+                            },
+                            new_text: format!("{{{{{}}}}}", func),
+                        })),
+                        ..Default::default()
+                    });
+                }
+
+                for (name, var_loc) in vars.iter() {
+                    items.push(CompletionItem {
+                        label: name.clone(),
+                        kind: Some(CompletionItemKind::VARIABLE),
+                        detail: Some(Self::format_var_detail(var_loc)),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range: Range {
+                                start: Position {
+                                    line: position.line,
+                                    character: start_col,
+                                },
+                                end: position,
+                            },
+                            new_text: format!("{{{{{}}}}}", name),
+                        })),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::VariableAfterDoubleBrace => {
+                let start_col = position.character.saturating_sub(2);
+                let vars = self.get_variables(uri).await;
+
+                // Template functions
+                for (func, desc, example) in TEMPLATE_FUNCTIONS {
+                    items.push(CompletionItem {
+                        label: func.to_string(),
+                        kind: Some(CompletionItemKind::FUNCTION),
+                        detail: Some(desc.to_string()),
+                        documentation: Some(Documentation::String(example.to_string())),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range: Range {
+                                start: Position {
+                                    line: position.line,
+                                    character: start_col,
+                                },
+                                end: position,
+                            },
+                            new_text: format!("{{{{{}}}}}", func),
+                        })),
+                        ..Default::default()
+                    });
+                }
+
+                for (name, var_loc) in vars.iter() {
+                    items.push(CompletionItem {
+                        label: name.clone(),
+                        kind: Some(CompletionItemKind::VARIABLE),
+                        detail: Some(Self::format_var_detail(var_loc)),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range: Range {
+                                start: Position {
+                                    line: position.line,
+                                    character: start_col,
+                                },
+                                end: position,
+                            },
+                            new_text: format!("{{{{{}}}}}", name),
+                        })),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::InQueryParams
+            | CompletionContext::InFormParams
+            | CompletionContext::InMultipart
+            | CompletionContext::InBasicAuth
+            | CompletionContext::InCookies => {
+                // Variables for these sections
+                let vars = self.get_variables(uri).await;
+                for (name, var_loc) in vars.iter() {
+                    items.push(CompletionItem {
+                        label: format!("{{{{{}}}}}", name),
+                        kind: Some(CompletionItemKind::VARIABLE),
+                        detail: Some(Self::format_var_detail(var_loc)),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::FileBody => {
+                // Show files that can be used as body content
+                if let Some(workspace_root) = self.get_workspace_root(uri) {
+                    // Common file patterns for body content
+                    let patterns = ["*.json", "*.xml", "*.txt", "*.html", "*.csv", "*.bin", "*.dat", "fixtures/*", "data/*", "testdata/*"];
+
+                    for pattern in patterns {
+                        if let Ok(walker) = GlobWalkerBuilder::from_patterns(&workspace_root, &[pattern])
+                            .max_depth(3)
+                            .build()
+                        {
+                            for entry in walker.filter_map(|e| e.ok()).take(20) {
+                                if let Ok(rel_path) = entry.path().strip_prefix(&workspace_root) {
+                                    let path_str = rel_path.display().to_string();
+                                    items.push(CompletionItem {
+                                        label: path_str.clone(),
+                                        kind: Some(CompletionItemKind::FILE),
+                                        detail: Some("File body".to_string()),
+                                        insert_text: Some(format!("{};", path_str)),
+                                        ..Default::default()
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Also show common file type suggestions
+                let suggestions = [
+                    ("data.json", "JSON file body"),
+                    ("request.xml", "XML file body"),
+                    ("payload.bin", "Binary file body"),
+                    ("body.txt", "Text file body"),
+                ];
+
+                for (name, desc) in suggestions {
+                    items.push(CompletionItem {
+                        label: name.to_string(),
+                        kind: Some(CompletionItemKind::FILE),
+                        detail: Some(desc.to_string()),
+                        insert_text: Some(format!("{};", name)),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::JsonBody => {
+                let lines: Vec<&str> = content.lines().collect();
+                let mut has_schema = false;
+
+                // Back up over any quotes before cursor, and consume any quote after cursor
+                let current_line = lines.get(position.line as usize).copied().unwrap_or("");
+                let col = position.character as usize;
+                let bytes = current_line.as_bytes();
+                let mut sc = col;
+                while sc > 0 && bytes.get(sc - 1) == Some(&b'"') {
+                    sc -= 1;
+                }
+                let start_col = sc as u32;
+                let end_col = if bytes.get(col) == Some(&b'"') {
+                    position.character + 1
+                } else {
+                    position.character
+                };
+
+                // Check if cursor is in a value position (after "key":)
+                // If so, skip schema property key suggestions and offer value completions instead
+                let text_before = &current_line[..col.min(current_line.len())];
+                let value_context = JSON_PROP_KEY_RE.captures(text_before)
+                    .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()));
+                let in_value_position = value_context.is_some();
+
+                // Check if user already typed an opening quote for the value
+                // (text after the colon, trimmed, starts with `"`)
+                let value_has_quote = if in_value_position {
+                    if let Some(colon_pos) = text_before.rfind(':') {
+                        text_before[colon_pos + 1..].trim_start().starts_with('"')
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+
+                // Scan existing body to find already-defined property keys
+                let defined_keys = self.find_defined_json_keys(&lines, position.line as usize);
+
+                // Try to find a matching schema for the current request URL
+                if let Some(workspace_root) = self.get_workspace_root(uri) {
+                    let root_key = workspace_root.to_string_lossy().to_string();
+                    let schemas = self.schemas.entry(root_key.clone())
+                        .or_insert_with(|| self.load_schemas(&workspace_root));
+
+                    let type_defaults_ref = schemas.type_defaults.as_ref();
+
+                    if let Some(entry_url) = self.find_current_entry_url(&lines, position.line as usize) {
+                        let entry_method = find_current_entry_method(&lines, position.line as usize);
+                        if let Some(schema) = self.find_schema(
+                            &schemas.request_schemas,
+                            &entry_url,
+                            Some("application/json"),
+                            entry_method.as_deref(),
+                        ) {
+                            has_schema = true;
+
+                            let schema_name = schema.path.file_stem()
+                                .map(|s| {
+                                    let name = s.to_string_lossy().to_string();
+                                    name.trim_end_matches(".schema").to_string()
+                                })
+                                .unwrap_or_else(|| "schema".to_string());
+
+                            if let Some(ref current_key) = value_context {
+                                // Value position: offer value completions for this property
+                                if let Some(props) = schema.schema_json.get("properties").and_then(|v| v.as_object()) {
+                                    if let Some(prop_schema) = props.get(current_key.as_str()) {
+                                        // When user already typed `"`, don't back up over it —
+                                        // insert unquoted text after it. When no quote, use start_col
+                                        // which may include the full replacement.
+                                        let end_pos = Position { line: position.line, character: end_col };
+                                        let value_edit_range = Range {
+                                            start: position,
+                                            end: end_pos,
+                                        };
+                                        let value_replace_range = Range {
+                                            start: Position { line: position.line, character: start_col },
+                                            end: end_pos,
+                                        };
+
+                                        // Helper: convert a schema value to (label, insert) pair,
+                                        // stripping outer quotes when user already typed one.
+                                        let fmt_val = |val: &serde_json::Value| -> Option<(String, String)> {
+                                            match val {
+                                                serde_json::Value::String(s) => {
+                                                    if value_has_quote {
+                                                        Some((s.clone(), s.clone()))
+                                                    } else {
+                                                        Some((format!("\"{}\"", s), format!("\"{}\"", s)))
+                                                    }
+                                                }
+                                                serde_json::Value::Number(n) => {
+                                                    if value_has_quote { None }
+                                                    else { Some((n.to_string(), n.to_string())) }
+                                                }
+                                                serde_json::Value::Bool(b) => {
+                                                    if value_has_quote { None }
+                                                    else { Some((b.to_string(), b.to_string())) }
+                                                }
+                                                serde_json::Value::Null => {
+                                                    if value_has_quote { None }
+                                                    else { Some(("null".to_string(), "null".to_string())) }
+                                                }
+                                                _ => None,
+                                            }
+                                        };
+
+                                        let edit_range = if value_has_quote { value_edit_range } else { value_replace_range };
+
+                                        // Enum values: offer each as a separate completion
+                                        if let Some(enum_values) = prop_schema.get("enum").and_then(|v| v.as_array()) {
+                                            for (i, val) in enum_values.iter().enumerate() {
+                                                if let Some((label, insert)) = fmt_val(val) {
+                                                    items.push(CompletionItem {
+                                                        label,
+                                                        kind: Some(CompletionItemKind::ENUM_MEMBER),
+                                                        detail: Some(format!("enum value — {}", schema_name)),
+                                                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                                                            range: edit_range,
+                                                            new_text: insert,
+                                                        })),
+                                                        sort_text: Some(format!("!{}", i)),
+                                                        ..Default::default()
+                                                    });
+                                                }
+                                            }
+                                        }
+
+                                        // Const value
+                                        if let Some(const_val) = prop_schema.get("const") {
+                                            if let Some((label, insert)) = fmt_val(const_val) {
+                                                items.push(CompletionItem {
+                                                    label,
+                                                    kind: Some(CompletionItemKind::CONSTANT),
+                                                    detail: Some(format!("const — {}", schema_name)),
+                                                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                                                        range: edit_range,
+                                                        new_text: insert,
+                                                    })),
+                                                    sort_text: Some("!0".to_string()),
+                                                    ..Default::default()
+                                                });
+                                            }
+                                        }
+
+                                        // Default value
+                                        if let Some(default_val) = prop_schema.get("default") {
+                                            if let Some((label, insert)) = fmt_val(default_val) {
+                                                items.push(CompletionItem {
+                                                    label,
+                                                    kind: Some(CompletionItemKind::VALUE),
+                                                    detail: Some(format!("default — {}", schema_name)),
+                                                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                                                        range: edit_range,
+                                                        new_text: insert,
+                                                    })),
+                                                    sort_text: Some("!0".to_string()),
+                                                    ..Default::default()
+                                                });
+                                            }
+                                        }
+
+                                        // Example value
+                                        if let Some(example_val) = prop_schema.get("example") {
+                                            if let Some((label, insert)) = fmt_val(example_val) {
+                                                items.push(CompletionItem {
+                                                    label,
+                                                    kind: Some(CompletionItemKind::VALUE),
+                                                    detail: Some(format!("example — {}", schema_name)),
+                                                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                                                        range: edit_range,
+                                                        new_text: insert,
+                                                    })),
+                                                    sort_text: Some("!1".to_string()),
+                                                    ..Default::default()
+                                                });
+                                            }
+                                        }
+
+                                        // Format-based defaults (only if no example/default/enum/const)
+                                        let has_specific = prop_schema.get("enum").is_some()
+                                            || prop_schema.get("const").is_some()
+                                            || prop_schema.get("default").is_some()
+                                            || prop_schema.get("example").is_some();
+
+                                        if !has_specific {
+                                            let prop_type = prop_schema.get("type").and_then(|v| v.as_str());
+                                            let format = prop_schema.get("format").and_then(|v| v.as_str());
+
+                                            if let Some(val) = lookup_type_default(
+                                                type_defaults_ref,
+                                                prop_type.unwrap_or(""),
+                                                format,
+                                            ) {
+                                                if let Some((label, insert)) = fmt_val(val) {
+                                                    let detail_str = if let Some(f) = format {
+                                                        format!("{} default — {}", f, schema_name)
+                                                    } else {
+                                                        format!("{} default — {}", prop_type.unwrap_or("type"), schema_name)
+                                                    };
+                                                    items.push(CompletionItem {
+                                                        label,
+                                                        kind: Some(CompletionItemKind::VALUE),
+                                                        detail: Some(detail_str),
+                                                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                                                            range: edit_range,
+                                                            new_text: insert,
+                                                        })),
+                                                        sort_text: Some("!2".to_string()),
+                                                        ..Default::default()
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                            // Key position: offer individual properties not yet defined
+                            if let Some(props) = schema.schema_json.get("properties").and_then(|v| v.as_object()) {
+                                    let required: Vec<&str> = schema.schema_json.get("required")
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                                        .unwrap_or_default();
+
+                                    let is_array_type = |ps: &serde_json::Value| {
+                                        ps.get("type").and_then(|v| v.as_str()) == Some("array")
+                                    };
+
+                                    for (prop_name, prop_schema) in props {
+                                        // Skip already-defined properties (unless array type allows multiples)
+                                        if defined_keys.iter().any(|k| k == prop_name) && !is_array_type(prop_schema) {
+                                            continue;
+                                        }
+
+                                        let is_required = required.contains(&prop_name.as_str());
+                                        let prop_type = prop_schema.get("type")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("any");
+
+                                        // Generate insert text based on enforced values
+                                        let (insert_text, insert_format) = if let Some(enum_values) = prop_schema.get("enum").and_then(|v| v.as_array()) {
+                                            let choices: Vec<String> = enum_values.iter()
+                                                .filter_map(|v| match v {
+                                                    serde_json::Value::String(s) => Some(format!("\"{}\"", s)),
+                                                    serde_json::Value::Number(n) => Some(n.to_string()),
+                                                    serde_json::Value::Bool(b) => Some(b.to_string()),
+                                                    serde_json::Value::Null => Some("null".to_string()),
+                                                    _ => None,
+                                                })
+                                                .collect();
+                                            if choices.len() == 1 {
+                                                (format!("\"{}\": {}", prop_name, choices[0]), InsertTextFormat::PLAIN_TEXT)
+                                            } else {
+                                                (format!("\"{}\": ${{1|{}|}}", prop_name, choices.join(",")), InsertTextFormat::SNIPPET)
+                                            }
+                                        } else if let Some(const_val) = prop_schema.get("const") {
+                                            let val_str = match const_val {
+                                                serde_json::Value::String(s) => format!("\"{}\"", s),
+                                                other => other.to_string(),
+                                            };
+                                            (format!("\"{}\": {}", prop_name, val_str), InsertTextFormat::PLAIN_TEXT)
+                                        } else if let Some(default) = prop_schema.get("default") {
+                                            let val_str = match default {
+                                                serde_json::Value::String(s) => format!("\"${{1:{}}}\"", s),
+                                                serde_json::Value::Number(n) => format!("${{1:{}}}", n),
+                                                serde_json::Value::Bool(b) => format!("${{1:{}}}", b),
+                                                serde_json::Value::Null => "null".to_string(),
+                                                _ => "$0".to_string(),
+                                            };
+                                            (format!("\"{}\": {}", prop_name, val_str), InsertTextFormat::SNIPPET)
+                                        } else if let Some(example) = prop_schema.get("example") {
+                                            let val_str = match example {
+                                                serde_json::Value::String(s) => format!("\"${{1:{}}}\"", s),
+                                                serde_json::Value::Number(n) => format!("${{1:{}}}", n),
+                                                serde_json::Value::Bool(b) => format!("${{1:{}}}", b),
+                                                serde_json::Value::Null => "null".to_string(),
+                                                _ => "$0".to_string(),
+                                            };
+                                            (format!("\"{}\": {}", prop_name, val_str), InsertTextFormat::SNIPPET)
+                                        } else if let Some(val) = lookup_type_default(type_defaults_ref, prop_type, prop_schema.get("format").and_then(|v| v.as_str())) {
+                                            let val_str = match val {
+                                                serde_json::Value::String(s) => format!("\"${{1:{}}}\"", s),
+                                                serde_json::Value::Number(n) => format!("${{1:{}}}", n),
+                                                serde_json::Value::Bool(b) => format!("${{1:{}}}", b),
+                                                _ => "$0".to_string(),
+                                            };
+                                            (format!("\"{}\": {}", prop_name, val_str), InsertTextFormat::SNIPPET)
+                                        } else {
+                                            // No defaults — use type-appropriate placeholder
+                                            let val_str = match prop_type {
+                                                "string" => "\"$1\"".to_string(),
+                                                "integer" | "number" => {
+                                                    let min = prop_schema.get("minimum").and_then(|v| v.as_i64()).unwrap_or(0);
+                                                    format!("${{1:{}}}", min)
+                                                }
+                                                "boolean" => "${1:true}".to_string(),
+                                                "array" => "[$1]".to_string(),
+                                                "object" => "{$1}".to_string(),
+                                                _ => "$0".to_string(),
+                                            };
+                                            (format!("\"{}\": {}", prop_name, val_str), InsertTextFormat::SNIPPET)
+                                        };
+
+                                        let label = if is_required {
+                                            format!("\"{}\"* ({})", prop_name, prop_type)
+                                        } else {
+                                            format!("\"{}\" ({})", prop_name, prop_type)
+                                        };
+
+                                        items.push(CompletionItem {
+                                            label,
+                                            kind: Some(CompletionItemKind::PROPERTY),
+                                            detail: Some(build_schema_detail_summary(prop_schema, &schema_name)),
+                                            documentation: Some(Documentation::MarkupContent(MarkupContent {
+                                                kind: MarkupKind::Markdown,
+                                                value: build_schema_property_docs(prop_name, prop_schema, &schema_name, is_required),
+                                            })),
+                                            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                                                range: Range {
+                                                    start: Position { line: position.line, character: start_col },
+                                                    end: Position { line: position.line, character: end_col },
+                                                },
+                                                new_text: insert_text,
+                                            })),
+                                            insert_text_format: Some(insert_format),
+                                            sort_text: Some(if is_required { "!1".to_string() } else { "!2".to_string() }),
+                                            ..Default::default()
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Generic JSON structure completions - ONLY if no schema matched and in key position
+                if !has_schema && !in_value_position {
+                    let generic_edit_range = Range {
+                        start: Position { line: position.line, character: start_col },
+                        end: Position { line: position.line, character: end_col },
+                    };
+                    items.push(CompletionItem {
+                        label: "\"key\": \"value\"".to_string(),
+                        kind: Some(CompletionItemKind::SNIPPET),
+                        detail: Some("String property".to_string()),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range: generic_edit_range,
+                            new_text: "\"${1:key}\": \"${2:value}\"".to_string(),
+                        })),
+                        insert_text_format: Some(InsertTextFormat::SNIPPET),
+                        ..Default::default()
+                    });
+                    items.push(CompletionItem {
+                        label: "\"key\": {}".to_string(),
+                        kind: Some(CompletionItemKind::SNIPPET),
+                        detail: Some("Object property".to_string()),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range: generic_edit_range,
+                            new_text: "\"${1:key}\": {\n  $0\n}".to_string(),
+                        })),
+                        insert_text_format: Some(InsertTextFormat::SNIPPET),
+                        ..Default::default()
+                    });
+                    items.push(CompletionItem {
+                        label: "\"key\": []".to_string(),
+                        kind: Some(CompletionItemKind::SNIPPET),
+                        detail: Some("Array property".to_string()),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range: generic_edit_range,
+                            new_text: "\"${1:key}\": [$0]".to_string(),
+                        })),
+                        insert_text_format: Some(InsertTextFormat::SNIPPET),
+                        ..Default::default()
+                    });
+                    items.push(CompletionItem {
+                        label: "\"key\": 0".to_string(),
+                        kind: Some(CompletionItemKind::SNIPPET),
+                        detail: Some("Number property".to_string()),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range: generic_edit_range,
+                            new_text: "\"${1:key}\": ${2:0}".to_string(),
+                        })),
+                        insert_text_format: Some(InsertTextFormat::SNIPPET),
+                        ..Default::default()
+                    });
+                    items.push(CompletionItem {
+                        label: "\"key\": true".to_string(),
+                        kind: Some(CompletionItemKind::SNIPPET),
+                        detail: Some("Boolean property".to_string()),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range: generic_edit_range,
+                            new_text: "\"${1:key}\": ${2|true,false|}".to_string(),
+                        })),
+                        insert_text_format: Some(InsertTextFormat::SNIPPET),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            CompletionContext::JsonBodyStart => {
+                // User just typed `{` - offer full schema snippets
+                let lines: Vec<&str> = content.lines().collect();
+
+                if let Some(workspace_root) = self.get_workspace_root(uri) {
+                    let root_key = workspace_root.to_string_lossy().to_string();
+                    let schemas = self.schemas.entry(root_key.clone())
+                        .or_insert_with(|| self.load_schemas(&workspace_root));
+
+                    let type_defaults_ref = schemas.type_defaults.as_ref();
+
+                    if let Some(entry_url) = self.find_current_entry_url(&lines, position.line as usize) {
+                        let entry_method = find_current_entry_method(&lines, position.line as usize);
+                        if let Some(schema) = self.find_schema(
+                            &schemas.request_schemas,
+                            &entry_url,
+                            Some("application/json"),
+                            entry_method.as_deref(),
+                        ) {
+                            let schema_name = schema.path.file_name()
+                                .map(|s| {
+                                    let name = s.to_string_lossy().to_string();
+                                    name.trim_end_matches(".schema.json")
+                                        .trim_end_matches(".json")
+                                        .to_string()
+                                })
+                                .unwrap_or_else(|| "schema".to_string());
+
+                            // Get relative path for display
+                            let display_path = schema.path.strip_prefix(&workspace_root)
+                                .unwrap_or(&schema.path)
+                                .display()
+                                .to_string();
+
+                            // Generate full body snippet with braces (replaces the `{` user typed)
+                            let snippet = schema.generate_snippet(type_defaults_ref);
+
+                            items.push(CompletionItem {
+                                label: format!("{{...}} JSON {} ({})", schema_name, display_path),
+                                kind: Some(CompletionItemKind::SNIPPET),
+                                detail: Some("Insert full JSON body from schema".to_string()),
+                                documentation: Some(Documentation::String(schema.generate_example_json(type_defaults_ref))),
+                                insert_text: Some(snippet),
+                                insert_text_format: Some(InsertTextFormat::SNIPPET),
+                                // Replace the `{` the user typed
+                                text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                                    range: Range {
+                                        start: Position { line: position.line, character: 0 },
+                                        end: position,
+                                    },
+                                    new_text: schema.generate_snippet(type_defaults_ref),
+                                })),
+                                sort_text: Some("!0".to_string()),
+                                preselect: Some(true),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+
+                // No schema match: return nothing, let the editor's auto-pair handle {}
+            }
+
+            CompletionContext::XmlBody => {
+                // XML structure completions
+                items.push(CompletionItem {
+                    label: "<element></element>".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("XML element".to_string()),
+                    insert_text: Some("<${1:element}>$0</${1:element}>".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+                items.push(CompletionItem {
+                    label: "<element />".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("Self-closing element".to_string()),
+                    insert_text: Some("<${1:element} />".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+                items.push(CompletionItem {
+                    label: "<element attr=\"\">".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("Element with attribute".to_string()),
+                    insert_text: Some("<${1:element} ${2:attr}=\"${3:value}\">$0</${1:element}>".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+                items.push(CompletionItem {
+                    label: "<!-- comment -->".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("XML comment".to_string()),
+                    insert_text: Some("<!-- $0 -->".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+                items.push(CompletionItem {
+                    label: "<![CDATA[]]>".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("CDATA section".to_string()),
+                    insert_text: Some("<![CDATA[$0]]>".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+                items.push(CompletionItem {
+                    label: "<?xml version=\"1.0\"?>".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("XML declaration".to_string()),
+                    insert_text: Some("<?xml version=\"1.0\" encoding=\"${1:UTF-8}\"?>".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+            }
+
+            CompletionContext::XmlBodyStart => {
+                // User just typed `<` - offer XML body snippets
+                items.push(CompletionItem {
+                    label: "<...> XML element".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("Insert XML element".to_string()),
+                    insert_text: Some("<${1:element}>$0</${1:element}>".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                        range: Range {
+                            start: Position { line: position.line, character: 0 },
+                            end: position,
+                        },
+                        new_text: "<${1:element}>$0</${1:element}>".to_string(),
+                    })),
+                    sort_text: Some("!0".to_string()),
+                    preselect: Some(true),
+                    ..Default::default()
+                });
+                items.push(CompletionItem {
+                    label: "<?xml ...?> XML declaration".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("Insert XML declaration".to_string()),
+                    insert_text: Some("<?xml version=\"1.0\" encoding=\"${1:UTF-8}\"?>\n<${2:root}>$0</${2:root}>".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                        range: Range {
+                            start: Position { line: position.line, character: 0 },
+                            end: position,
+                        },
+                        new_text: "<?xml version=\"1.0\" encoding=\"${1:UTF-8}\"?>\n<${2:root}>$0</${2:root}>".to_string(),
+                    })),
+                    sort_text: Some("!1".to_string()),
+                    ..Default::default()
+                });
+            }
+
+            CompletionContext::RawStringBody => {
+                // Raw string body completions
+                items.push(CompletionItem {
+                    label: "`text`".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("Raw string (single line)".to_string()),
+                    insert_text: Some("`${1:text}`".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+                items.push(CompletionItem {
+                    label: "```multiline```".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("Multiline string".to_string()),
+                    insert_text: Some("```\n$0\n```".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+                items.push(CompletionItem {
+                    label: "```json```".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("Multiline JSON string".to_string()),
+                    insert_text: Some("```json\n$0\n```".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+                items.push(CompletionItem {
+                    label: "```xml```".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("Multiline XML string".to_string()),
+                    insert_text: Some("```xml\n$0\n```".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+                items.push(CompletionItem {
+                    label: "```base64```".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("Base64 encoded multiline".to_string()),
+                    insert_text: Some("```base64\n$0\n```".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+                items.push(CompletionItem {
+                    label: "```hex```".to_string(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    detail: Some("Hex encoded multiline".to_string()),
+                    insert_text: Some("```hex\n$0\n```".to_string()),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    ..Default::default()
+                });
+            }
+
+            CompletionContext::General => {
+                // Don't offer completions for {{ at line start (invalid position)
+                let current_line = content.lines().nth(position.line as usize).unwrap_or("");
+                if !current_line.trim().starts_with("{{") {
+                    let vars = self.get_variables(uri).await;
+                    for (name, var_loc) in vars.iter() {
+                        items.push(CompletionItem {
+                            label: format!("{{{{{}}}}}", name),
+                            kind: Some(CompletionItemKind::VARIABLE),
+                            detail: Some(Self::format_var_detail(var_loc)),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+
+        if items.is_empty() {
+            return Ok(None);
+        }
+
+        Ok(Some(CompletionResponse::Array(items)))
+    }
+}
+
+impl HurlLanguageServer {
+    fn get_word_at_position(line: &str, col: usize) -> Option<String> {
+        let chars: Vec<char> = line.chars().collect();
+        if col >= chars.len() {
+            return None;
+        }
+
+        let mut start = col;
+        while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
+            start -= 1;
+        }
+
+        let mut end = col;
+        while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_') {
+            end += 1;
+        }
+
+        if start == end {
+            return None;
+        }
+
+        Some(chars[start..end].iter().collect())
+    }
+
+    /// Formats hover text for a variable showing precedence information.
+    fn format_variable_hover(&self, var_name: &str, var_info: &VariableInfo) -> String {
+        let effective = match var_info.effective() {
+            Some(e) => e,
+            None => return format!("**{}**\n\n_No value found_", var_name),
+        };
+
+        let mut hover = String::new();
+
+        // Header with variable name
+        hover.push_str(&format!("**{}**\n\n", var_name));
+
+        // Effective value
+        if effective.value == "<captured>" {
+            hover.push_str("_Captured variable_ (value set at runtime)\n\n");
+        } else {
+            hover.push_str(&format!("```\n{}\n```\n\n", effective.value));
+        }
+
+        // Source info
+        hover.push_str(&format!(
+            "**Source:** {} (`{}`)\n\n",
+            effective.source.display(),
+            effective.file_name
+        ));
+
+        // Show precedence if there are multiple sources
+        let all_sources = var_info.all_sources();
+        if all_sources.len() > 1 {
+            hover.push_str("---\n\n**Precedence** (highest → lowest):\n\n");
+
+            for (i, loc) in all_sources.iter().enumerate() {
+                let value_preview = if loc.value == "<captured>" {
+                    "_runtime_".to_string()
+                } else if loc.value.len() > 30 {
+                    format!("`{}...`", Self::truncate_str(&loc.value, 30))
+                } else {
+                    format!("`{}`", loc.value)
+                };
+
+                let marker = if i == 0 { "→" } else { " " };
+                let effective_marker = if i == 0 { " ✓" } else { "" };
+
+                hover.push_str(&format!(
+                    "{} **{}** in `{}`: {}{}\n\n",
+                    marker,
+                    loc.source.display(),
+                    loc.file_name,
+                    value_preview,
+                    effective_marker
+                ));
+            }
+        }
+
+        hover
+    }
+}
+
+// ============================================================================
+// Completion Context
+// ============================================================================
+
+/// Where we are in the document structure
+#[derive(Debug)]
+enum DocumentContext {
+    AfterRequestLine,   // After GET/POST/etc, before HTTP response
+    AfterResponseLine,  // After HTTP 200, before sections or new entry
+    InSection(String),  // Inside a section like [Asserts]
+    BetweenEntries,     // Between complete request/response blocks
+}
+
+#[derive(Debug)]
+enum CompletionContext {
+    LineStart,          // Start of line, between entries - show methods, snippets
+    MethodUrl,          // After HTTP method - show URLs, endpoints, url-like variables
+    Section,            // After [ - show section names
+    HttpVersion,        // Typing HTTP - show versions
+    HttpStatus,         // After HTTP version - show status codes
+    AfterRequest,       // Empty line after request - show headers, request sections
+    AfterResponse,      // Empty line after HTTP response - show response sections
+    InAsserts,          // Inside [Asserts] - show queries, predicates, filters
+    InCaptures,         // Inside [Captures] - show queries, filters
+    InOptions,          // Inside [Options] - show options
+    InHeaders,          // In request headers area - show common headers
+    InQueryParams,      // Inside [Query] - show variables
+    InFormParams,       // Inside [Form] - show variables
+    InMultipart,        // Inside [Multipart] - show file syntax
+    InBasicAuth,        // Inside [BasicAuth] - show username/password
+    InCookies,          // Inside [Cookies] - show cookie syntax
+    ContentTypeValue,   // After Content-Type: or Accept: - show MIME types
+    AcceptEncodingValue, // After Accept-Encoding: - show encodings
+    CacheControlValue,  // After Cache-Control: - show cache directives
+    AuthorizationValue, // After Authorization: - show auth schemes
+    ConnectionValue,    // After Connection: - show connection options
+    AcceptLanguageValue, // After Accept-Language: - show language codes
+    ContentDispositionValue, // After Content-Disposition: - show disposition types
+    CookieAttribute,    // After cookie "name"[ - show attributes
+    CertificateAttribute, // After certificate - show attributes
+    AfterQuery,         // After a query keyword - show predicates, filters
+    VariableAfterSingleBrace,  // After { - show variables
+    VariableAfterDoubleBrace,  // After {{ - show variables
+    FileBody,           // After file, - show file paths
+    JsonBody,           // In JSON body - show JSON structure
+    JsonBodyStart,      // Just typed `{` - offer full schema snippet
+    XmlBody,            // In XML body - show XML structure
+    XmlBodyStart,       // Just typed `<` - offer XML body snippet
+    RawStringBody,      // In raw string body (backticks)
+    General,            // General context - show variables
+}
+
+// ============================================================================
+// Main
+// ============================================================================
+
+/// Runs the language server over stdio.
+#[tokio::main]
+pub async fn main() {
+    // Set up panic hook to log panics
+    std::panic::set_hook(Box::new(|panic_info| {
+        let msg = format!("PANIC: {}", panic_info);
+        log(&msg);
+    }));
+
+    log("hurl-lsp starting");
+
+    let stdin = tokio::io::stdin();
+    let stdout = tokio::io::stdout();
+
+    let (service, socket) = LspService::new(HurlLanguageServer::new);
+    Server::new(stdin, stdout, socket).serve(service).await;
+
+    log("hurl-lsp exiting");
+}
+
+#[cfg(test)]
+mod tests {
+    //! Regression test suite. Do not modify existing tests — only add new ones for new features.
+
+    use super::*;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    fn make_schema(json: serde_json::Value) -> LoadedSchema {
+        let validator = jsonschema::validator_for(&json).unwrap();
+        LoadedSchema {
+            validator,
+            schema_json: json,
+            path: PathBuf::from("test.schema.json"),
+        }
+    }
+
+    // ========================================================================
+    // 2A. URL Pattern Matching
+    // ========================================================================
+
+    #[test]
+    fn url_pattern_exact_path() {
+        assert!(url_matches_pattern("https://api.com/users", "**/users"));
+    }
+
+    #[test]
+    fn url_pattern_wildcard_segment() {
+        assert!(url_matches_pattern("https://api.com/users/123", "**/users/*"));
+    }
+
+    #[test]
+    fn url_pattern_double_star_prefix() {
+        assert!(url_matches_pattern("https://api.com/api/v1/users", "**/users"));
+    }
+
+    #[test]
+    fn url_pattern_no_match() {
+        assert!(!url_matches_pattern("https://api.com/posts", "**/users"));
+    }
+
+    #[test]
+    fn url_pattern_with_query_string() {
+        assert!(url_matches_pattern("https://api.com/users?page=1", "**/users"));
+    }
+
+    #[test]
+    fn url_pattern_nested_wildcards() {
+        assert!(url_matches_pattern("https://api.com/api/posts/42/comments", "**/posts/*/comments"));
+    }
+
+    #[test]
+    fn url_pattern_template_variable() {
+        assert!(url_matches_pattern("{{host}}/users", "**/users"));
+    }
+
+    #[test]
+    fn url_pattern_empty() {
+        assert!(match_pattern_parts(&[], &[]));
+    }
+
+    // ========================================================================
+    // 2B. Completion Context
+    // ========================================================================
+
+    #[test]
+    fn ctx_empty_file() {
+        assert!(matches!(
+            get_completion_context("", Position { line: 0, character: 0 }),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn ctx_line_start_between_entries() {
+        let content = "GET https://api.com\nHTTP 200\n\n";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 2, character: 0 }),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn ctx_method_url_get() {
+        assert!(matches!(
+            get_completion_context("GET ", Position { line: 0, character: 4 }),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn ctx_method_url_post() {
+        assert!(matches!(
+            get_completion_context("POST ", Position { line: 0, character: 5 }),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn ctx_http_version() {
+        assert!(matches!(
+            get_completion_context("HTTP", Position { line: 0, character: 4 }),
+            CompletionContext::HttpVersion
+        ));
+    }
+
+    #[test]
+    fn ctx_http_status() {
+        assert!(matches!(
+            get_completion_context("HTTP 2", Position { line: 0, character: 6 }),
+            CompletionContext::HttpStatus
+        ));
+    }
+
+    #[test]
+    fn ctx_after_request() {
+        let content = "GET {{host}}/api\n";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 1, character: 0 }),
+            CompletionContext::AfterRequest
+        ));
+    }
+
+    #[test]
+    fn ctx_section_bracket() {
+        let content = "GET url\n[";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 1, character: 1 }),
+            CompletionContext::Section
+        ));
+    }
+
+    #[test]
+    fn ctx_in_asserts() {
+        let content = "GET url\nHTTP 200\n[Asserts]\n";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 3, character: 0 }),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn ctx_in_captures() {
+        let content = "GET url\nHTTP 200\n[Captures]\n";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 3, character: 0 }),
+            CompletionContext::InCaptures
+        ));
+    }
+
+    #[test]
+    fn ctx_in_options() {
+        let content = "GET url\n[Options]\n";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 2, character: 0 }),
+            CompletionContext::InOptions
+        ));
+    }
+
+    #[test]
+    fn ctx_after_query() {
+        let content = "GET url\nHTTP 200\n[Asserts]\nstatus ==";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 3, character: 9 }),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn ctx_json_body_start() {
+        let content = "POST url\n{";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 1, character: 1 }),
+            CompletionContext::JsonBodyStart
+        ));
+    }
+
+    #[test]
+    fn ctx_json_body_inside() {
+        // Inside an existing JSON body, non-empty line triggers JsonBody
+        let content = "POST url\n{\n  \"";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 2, character: 3 }),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn ctx_variable_double_brace() {
+        // Double brace NOT at line start (after "GET ")
+        let content = "GET {{";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 0, character: 6 }),
+            CompletionContext::VariableAfterDoubleBrace | CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn ctx_variable_double_brace_in_header() {
+        let content = "GET url\nAuthorization: Bearer {{";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 1, character: 30 }),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn ctx_content_type_value() {
+        let content = "GET url\nContent-Type: ";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 1, character: 14 }),
+            CompletionContext::ContentTypeValue
+        ));
+    }
+
+    #[test]
+    fn ctx_authorization_value() {
+        let content = "GET url\nAuthorization: ";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 1, character: 15 }),
+            CompletionContext::AuthorizationValue
+        ));
+    }
+
+    #[test]
+    fn ctx_cache_control_value() {
+        let content = "GET url\nCache-Control: ";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 1, character: 15 }),
+            CompletionContext::CacheControlValue
+        ));
+    }
+
+    #[test]
+    fn ctx_file_body() {
+        let content = "POST url\nfile,";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 1, character: 5 }),
+            CompletionContext::FileBody
+        ));
+    }
+
+    #[test]
+    fn ctx_xml_body_start() {
+        let content = "POST url\n<";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 1, character: 1 }),
+            CompletionContext::XmlBodyStart
+        ));
+    }
+
+    #[test]
+    fn ctx_in_query_params() {
+        let content = "GET url\n[Query]\n";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 2, character: 0 }),
+            CompletionContext::InQueryParams
+        ));
+    }
+
+    #[test]
+    fn ctx_in_form_params() {
+        let content = "GET url\n[Form]\n";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 2, character: 0 }),
+            CompletionContext::InFormParams
+        ));
+    }
+
+    #[test]
+    fn ctx_in_basic_auth() {
+        let content = "GET url\n[BasicAuth]\n";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 2, character: 0 }),
+            CompletionContext::InBasicAuth
+        ));
+    }
+
+    #[test]
+    fn ctx_in_headers() {
+        let content = "GET url\nX-Custom";
+        assert!(matches!(
+            get_completion_context(content, Position { line: 1, character: 8 }),
+            CompletionContext::InHeaders
+        ));
+    }
+
+    // ========================================================================
+    // 2C. Document Context
+    // ========================================================================
+
+    #[test]
+    fn doc_ctx_empty() {
+        assert!(matches!(get_document_context(&[], 0), DocumentContext::BetweenEntries));
+    }
+
+    #[test]
+    fn doc_ctx_after_request() {
+        let lines = vec!["GET url", ""];
+        assert!(matches!(get_document_context(&lines, 1), DocumentContext::AfterRequestLine));
+    }
+
+    #[test]
+    fn doc_ctx_after_response() {
+        // Empty line after HTTP response with no section -> BetweenEntries
+        // (empty line causes crossed_empty_line=true, triggering new block)
+        let lines = vec!["GET url", "HTTP 200", ""];
+        assert!(matches!(get_document_context(&lines, 2), DocumentContext::BetweenEntries));
+    }
+
+    #[test]
+    fn doc_ctx_after_response_no_blank() {
+        // Non-empty line immediately after HTTP response -> AfterResponseLine
+        let lines = vec!["GET url", "HTTP 200", "[Asserts]"];
+        assert!(matches!(get_document_context(&lines, 1), DocumentContext::AfterResponseLine));
+    }
+
+    #[test]
+    fn doc_ctx_in_asserts() {
+        // Non-empty line inside [Asserts] section (no blank line crossing)
+        let lines = vec!["GET url", "HTTP 200", "[Asserts]", "status == 200"];
+        assert!(matches!(
+            get_document_context(&lines, 3),
+            DocumentContext::InSection(ref s) if s == "[Asserts]"
+        ));
+    }
+
+    #[test]
+    fn doc_ctx_in_captures() {
+        // Non-empty line inside [Captures] section (no blank line crossing)
+        let lines = vec!["GET url", "HTTP 200", "[Captures]", "token: jsonpath"];
+        assert!(matches!(
+            get_document_context(&lines, 3),
+            DocumentContext::InSection(ref s) if s == "[Captures]"
+        ));
+    }
+
+    #[test]
+    fn doc_ctx_between_entries() {
+        let lines = vec!["GET url", "HTTP 200", "", ""];
+        assert!(matches!(get_document_context(&lines, 3), DocumentContext::BetweenEntries));
+    }
+
+    #[test]
+    fn doc_ctx_in_options() {
+        let lines = vec!["GET url", "[Options]", ""];
+        assert!(matches!(
+            get_document_context(&lines, 2),
+            DocumentContext::InSection(ref s) if s == "[Options]"
+        ));
+    }
+
+    #[test]
+    fn doc_ctx_after_headers() {
+        let lines = vec!["GET url", "Content-Type: json", ""];
+        assert!(matches!(get_document_context(&lines, 2), DocumentContext::AfterRequestLine));
+    }
+
+    #[test]
+    fn doc_ctx_multiple_entries() {
+        // Empty line after second response -> BetweenEntries (crossed empty line)
+        let lines = vec!["GET url1", "HTTP 200", "", "GET url2", "HTTP 201", ""];
+        assert!(matches!(get_document_context(&lines, 5), DocumentContext::BetweenEntries));
+    }
+
+    #[test]
+    fn doc_ctx_multiple_entries_no_blank() {
+        // Non-empty content right after second HTTP response -> AfterResponseLine
+        let lines = vec!["GET url1", "HTTP 200", "", "GET url2", "HTTP 201", "[Asserts]"];
+        assert!(matches!(get_document_context(&lines, 4), DocumentContext::AfterResponseLine));
+    }
+
+    #[test]
+    fn doc_ctx_in_query() {
+        let lines = vec!["GET url", "[Query]", ""];
+        assert!(matches!(
+            get_document_context(&lines, 2),
+            DocumentContext::InSection(ref s) if s == "[Query]"
+        ));
+    }
+
+    // ========================================================================
+    // 2D. Body Detection
+    // ========================================================================
+
+    #[test]
+    fn body_not_started_after_method() {
+        let lines = vec!["GET url", ""];
+        assert_eq!(has_body_started(&lines, 1), (false, None));
+    }
+
+    #[test]
+    fn body_started_json() {
+        let lines = vec!["POST url", "{", ""];
+        assert_eq!(has_body_started(&lines, 2), (true, Some("json")));
+    }
+
+    #[test]
+    fn body_started_xml() {
+        let lines = vec!["POST url", "<root>", ""];
+        assert_eq!(has_body_started(&lines, 2), (true, Some("xml")));
+    }
+
+    #[test]
+    fn body_started_file() {
+        let lines = vec!["POST url", "file,path;", ""];
+        assert_eq!(has_body_started(&lines, 2), (true, Some("file")));
+    }
+
+    #[test]
+    fn body_not_started_header_only() {
+        let lines = vec!["POST url", "Content-Type: json", ""];
+        assert_eq!(has_body_started(&lines, 2), (false, None));
+    }
+
+    #[test]
+    fn body_not_started_after_response() {
+        let lines = vec!["POST url", "HTTP 200", ""];
+        assert_eq!(has_body_started(&lines, 2), (false, None));
+    }
+
+    #[test]
+    fn body_started_raw_string() {
+        let lines = vec!["POST url", "```", ""];
+        assert_eq!(has_body_started(&lines, 2), (true, Some("raw")));
+    }
+
+    #[test]
+    fn body_not_started_with_section() {
+        let lines = vec!["POST url", "[Options]", "verbose: true", ""];
+        assert_eq!(has_body_started(&lines, 3), (false, None));
+    }
+
+    // ========================================================================
+    // 2E. JSON Body Detection
+    // ========================================================================
+
+    #[test]
+    fn json_body_inside_braces() {
+        let lines = vec!["POST url", "{", "  \"name\": \"val\"", ""];
+        assert!(is_in_json_body(&lines, 3));
+    }
+
+    #[test]
+    fn json_body_after_close() {
+        let lines = vec!["POST url", "{", "}", ""];
+        assert!(!is_in_json_body(&lines, 3));
+    }
+
+    #[test]
+    fn json_body_nested_object() {
+        let lines = vec!["POST url", "{", "  \"obj\": {", ""];
+        assert!(is_in_json_body(&lines, 3));
+    }
+
+    #[test]
+    fn json_body_before_body() {
+        let lines = vec!["POST url", ""];
+        assert!(!is_in_json_body(&lines, 1));
+    }
+
+    #[test]
+    fn json_body_skip_variables() {
+        let lines = vec!["POST url", "{", "  \"x\": \"{{var}}\"", ""];
+        assert!(is_in_json_body(&lines, 3));
+    }
+
+    #[test]
+    fn json_body_skip_strings() {
+        let lines = vec!["POST url", "{", "  \"x\": \"}\"", ""];
+        assert!(is_in_json_body(&lines, 3));
+    }
+
+    // ========================================================================
+    // 2F. JSON Key Detection
+    // ========================================================================
+
+    #[test]
+    fn json_keys_empty_body() {
+        let lines = vec!["{", ""];
+        assert!(find_defined_json_keys(&lines, 1).is_empty());
+    }
+
+    #[test]
+    fn json_keys_single() {
+        let lines = vec!["{", "  \"name\": \"val\",", ""];
+        assert_eq!(find_defined_json_keys(&lines, 2), vec!["name"]);
+    }
+
+    #[test]
+    fn json_keys_multiple() {
+        let lines = vec!["{", "  \"a\": 1,", "  \"b\": 2,", ""];
+        let keys = find_defined_json_keys(&lines, 3);
+        assert!(keys.contains(&"a".to_string()));
+        assert!(keys.contains(&"b".to_string()));
+    }
+
+    #[test]
+    fn json_keys_nested_excluded() {
+        let lines = vec!["{", "  \"outer\": {", "    \"inner\": 1", "  },", ""];
+        let keys = find_defined_json_keys(&lines, 4);
+        assert!(keys.contains(&"outer".to_string()));
+        assert!(!keys.contains(&"inner".to_string()));
+    }
+
+    #[test]
+    fn json_keys_past_close() {
+        let lines = vec!["{", "  \"a\": 1", "}", ""];
+        assert!(find_defined_json_keys(&lines, 3).is_empty());
+    }
+
+    // ========================================================================
+    // 2G. URL Detection
+    // ========================================================================
+
+    #[test]
+    fn url_detect_simple() {
+        let lines = vec!["GET https://api.com/users", ""];
+        assert_eq!(find_current_entry_url(&lines, 1), Some("https://api.com/users".to_string()));
+    }
+
+    #[test]
+    fn url_detect_with_headers() {
+        let lines = vec!["POST {{host}}/api", "Content-Type: json", ""];
+        assert_eq!(find_current_entry_url(&lines, 2), Some("{{host}}/api".to_string()));
+    }
+
+    #[test]
+    fn url_detect_none_at_start() {
+        let lines = vec!["# comment", ""];
+        assert_eq!(find_current_entry_url(&lines, 1), None);
+    }
+
+    #[test]
+    fn url_detect_skips_response() {
+        let lines = vec!["GET url1", "HTTP 200", "GET url2", ""];
+        assert_eq!(find_current_entry_url(&lines, 3), Some("url2".to_string()));
+    }
+
+    // ========================================================================
+    // 2H. Schema Snippet Generation
+    // ========================================================================
+
+    #[test]
+    fn snippet_string_basic() {
+        let s = make_schema(json!({"type": "string"}));
+        let result = s.generate_snippet(None);
+        assert!(result.contains("${1:}"));
+    }
+
+    #[test]
+    fn snippet_string_email_no_defaults() {
+        let s = make_schema(json!({"type": "string", "format": "email"}));
+        let result = s.generate_snippet(None);
+        assert!(!result.contains("user@example.com"), "No hardcoded defaults without defaults file");
+        assert!(result.contains("${1:}"));
+    }
+
+    #[test]
+    fn snippet_string_uri_no_defaults() {
+        let s = make_schema(json!({"type": "string", "format": "uri"}));
+        let result = s.generate_snippet(None);
+        assert!(!result.contains("https://example.com"), "No hardcoded defaults without defaults file");
+        assert!(result.contains("${1:}"));
+    }
+
+    #[test]
+    fn snippet_integer() {
+        let s = make_schema(json!({"type": "integer"}));
+        let result = s.generate_snippet(None);
+        assert!(result.contains("${1:0}"));
+    }
+
+    #[test]
+    fn snippet_boolean() {
+        let s = make_schema(json!({"type": "boolean"}));
+        let result = s.generate_snippet(None);
+        assert!(result.contains("${1:true}"));
+    }
+
+    #[test]
+    fn snippet_object_simple() {
+        let s = make_schema(json!({"type": "object", "properties": {"name": {"type": "string"}}}));
+        let result = s.generate_snippet(None);
+        assert!(result.contains("\"name\""));
+    }
+
+    #[test]
+    fn snippet_object_required_first() {
+        let s = make_schema(json!({
+            "type": "object",
+            "properties": {"optional": {"type": "string"}, "required_field": {"type": "string"}},
+            "required": ["required_field"]
+        }));
+        let result = s.generate_snippet(None);
+        let req_pos = result.find("required_field").unwrap();
+        let opt_pos = result.find("optional").unwrap();
+        assert!(req_pos < opt_pos, "Required fields should come first");
+    }
+
+    #[test]
+    fn snippet_with_example() {
+        let s = make_schema(json!({"type": "string", "example": "hello"}));
+        let result = s.generate_snippet(None);
+        assert!(result.contains("hello"));
+    }
+
+    #[test]
+    fn snippet_with_default() {
+        let s = make_schema(json!({"type": "boolean", "default": false}));
+        let result = s.generate_snippet(None);
+        assert!(result.contains("false"));
+    }
+
+    #[test]
+    fn snippet_array() {
+        let s = make_schema(json!({"type": "array", "items": {"type": "string"}}));
+        let result = s.generate_snippet(None);
+        assert!(result.contains("["));
+        assert!(result.contains("]"));
+    }
+
+    #[test]
+    fn snippet_nested_object() {
+        let s = make_schema(json!({
+            "type": "object",
+            "properties": {
+                "address": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}}
+                }
+            }
+        }));
+        let result = s.generate_snippet(None);
+        assert!(result.contains("\"address\""));
+        assert!(result.contains("\"city\""));
+    }
+
+    #[test]
+    fn snippet_colon_spacing() {
+        let s = make_schema(json!({"type": "object", "properties": {"name": {"type": "string"}}}));
+        let result = s.generate_snippet(None);
+        assert!(result.contains("\": "), "Should have space after colon");
+    }
+
+    // ========================================================================
+    // 2I. XML Validation
+    // ========================================================================
+
+    #[test]
+    fn xml_valid() {
+        assert!(validate_xml_syntax("<root><child/></root>").is_ok());
+    }
+
+    #[test]
+    fn xml_unclosed_tag() {
+        // quick_xml tolerates unclosed tags at EOF; use a clearly malformed construct instead
+        assert!(validate_xml_syntax("<root><child></root>").is_err());
+    }
+
+    #[test]
+    fn xml_mismatched_tags() {
+        assert!(validate_xml_syntax("<root></child>").is_err());
+    }
+
+    #[test]
+    fn xml_empty_string() {
+        assert!(validate_xml_syntax("").is_ok());
+    }
+
+    // ========================================================================
+    // 2J. Example JSON Generation
+    // ========================================================================
+
+    #[test]
+    fn example_json_simple() {
+        let s = make_schema(json!({"type": "object", "properties": {"title": {"type": "string"}, "userId": {"type": "integer"}}, "required": ["title", "userId"]}));
+        let result = s.generate_example_json(None);
+        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert!(parsed.is_object());
+    }
+
+    #[test]
+    fn example_json_nested() {
+        let s = make_schema(json!({"type": "object", "properties": {"name": {"type": "string"}, "address": {"type": "object", "properties": {"city": {"type": "string"}}}}}));
+        let result = s.generate_example_json(None);
+        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert!(parsed.get("address").unwrap().is_object());
+    }
+
+    #[test]
+    fn example_json_with_defaults() {
+        let s = make_schema(json!({"type": "object", "properties": {"active": {"type": "boolean", "default": false}}}));
+        let result = s.generate_example_json(None);
+        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(parsed.get("active").unwrap(), &serde_json::Value::Bool(false));
+    }
+
+    // ========================================================================
+    // 2K-pre. Type Defaults (lookup_type_default, generate with defaults)
+    // ========================================================================
+
+    #[test]
+    fn type_default_lookup_format_match() {
+        let mut map = serde_json::Map::new();
+        map.insert("string:email".to_string(), serde_json::json!("custom@test.com"));
+        map.insert("string".to_string(), serde_json::json!("fallback"));
+        let result = lookup_type_default(Some(&map), "string", Some("email"));
+        assert_eq!(result, Some(&serde_json::json!("custom@test.com")));
+    }
+
+    #[test]
+    fn type_default_lookup_type_only() {
+        let mut map = serde_json::Map::new();
+        map.insert("string".to_string(), serde_json::json!("plain"));
+        let result = lookup_type_default(Some(&map), "string", None);
+        assert_eq!(result, Some(&serde_json::json!("plain")));
+    }
+
+    #[test]
+    fn type_default_lookup_format_fallback_to_type() {
+        let mut map = serde_json::Map::new();
+        map.insert("string".to_string(), serde_json::json!("fallback"));
+        // No "string:hostname" key, should fall back to "string"
+        let result = lookup_type_default(Some(&map), "string", Some("hostname"));
+        assert_eq!(result, Some(&serde_json::json!("fallback")));
+    }
+
+    #[test]
+    fn type_default_lookup_no_match() {
+        let mut map = serde_json::Map::new();
+        map.insert("integer".to_string(), serde_json::json!(42));
+        let result = lookup_type_default(Some(&map), "string", None);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn type_default_lookup_none_defaults() {
+        let result = lookup_type_default(None, "string", Some("email"));
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn snippet_with_type_defaults_email() {
+        let mut map = serde_json::Map::new();
+        map.insert("string:email".to_string(), serde_json::json!("admin@corp.com"));
+        let s = make_schema(json!({"type": "string", "format": "email"}));
+        let result = s.generate_snippet(Some(&map));
+        assert!(result.contains("admin@corp.com"), "Custom email default should be used");
+    }
+
+    #[test]
+    fn snippet_with_type_defaults_integer() {
+        let mut map = serde_json::Map::new();
+        map.insert("integer".to_string(), serde_json::json!(42));
+        let s = make_schema(json!({"type": "integer"}));
+        let result = s.generate_snippet(Some(&map));
+        assert!(result.contains("42"), "Custom integer default should be used");
+    }
+
+    #[test]
+    fn example_json_with_type_defaults() {
+        let mut map = serde_json::Map::new();
+        map.insert("string:email".to_string(), serde_json::json!("admin@corp.com"));
+        let s = make_schema(json!({"type": "object", "properties": {"email": {"type": "string", "format": "email"}}}));
+        let result = s.generate_example_json(Some(&map));
+        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(parsed.get("email").unwrap(), "admin@corp.com");
+    }
+
+    // ========================================================================
+    // 2K. Static Helper Functions
+    // ========================================================================
+
+    #[test]
+    fn http_method_get() {
+        assert!(is_http_method_line("GET https://example.com"));
+    }
+
+    #[test]
+    fn http_method_post() {
+        assert!(is_http_method_line("POST https://example.com"));
+    }
+
+    #[test]
+    fn not_http_method() {
+        assert!(!is_http_method_line("Content-Type: application/json"));
+    }
+
+    #[test]
+    fn not_method_no_space() {
+        assert!(!is_http_method_line("GETx"));
+    }
+
+    #[test]
+    fn hash_deterministic() {
+        assert_eq!(compute_content_hash("hello"), compute_content_hash("hello"));
+    }
+
+    #[test]
+    fn hash_different() {
+        assert_ne!(compute_content_hash("hello"), compute_content_hash("world"));
+    }
+
+    // ========================================================================
+    // 3. Integration Tests — LSP Autocomplete, Dotenv, and Schema Completion
+    // ========================================================================
+
+    fn pos(line: u32, character: u32) -> Position {
+        Position { line, character }
+    }
+
+    // -- Schema factory functions --
+
+    fn petstore_pet_schema() -> LoadedSchema {
+        make_schema(json!({
+            "type": "object",
+            "x-url": "**/pet",
+            "x-content-type": "application/json",
+            "required": ["name", "photoUrls"],
+            "properties": {
+                "id": { "type": "integer", "format": "int64" },
+                "name": { "type": "string", "example": "doggie" },
+                "category": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "integer" },
+                        "name": { "type": "string" }
+                    }
+                },
+                "photoUrls": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "integer" },
+                            "name": { "type": "string" }
+                        }
+                    }
+                },
+                "status": {
+                    "type": "string",
+                    "enum": ["available", "pending", "sold"]
+                }
+            }
+        }))
+    }
+
+    fn petstore_order_schema() -> LoadedSchema {
+        make_schema(json!({
+            "type": "object",
+            "x-url": "**/store/order",
+            "x-content-type": "application/json",
+            "properties": {
+                "id": { "type": "integer" },
+                "petId": { "type": "integer" },
+                "quantity": { "type": "integer" },
+                "shipDate": { "type": "string", "format": "date-time" },
+                "status": { "type": "string", "enum": ["placed", "approved", "delivered"] },
+                "complete": { "type": "boolean", "default": false }
+            }
+        }))
+    }
+
+    fn petstore_user_schema() -> LoadedSchema {
+        make_schema(json!({
+            "type": "object",
+            "x-url": "**/user",
+            "x-content-type": "application/json",
+            "properties": {
+                "id": { "type": "integer" },
+                "username": { "type": "string" },
+                "firstName": { "type": "string" },
+                "lastName": { "type": "string" },
+                "email": { "type": "string", "format": "email" },
+                "password": { "type": "string" },
+                "phone": { "type": "string" },
+                "userStatus": { "type": "integer" }
+            }
+        }))
+    }
+
+    fn train_booking_schema() -> LoadedSchema {
+        make_schema(json!({
+            "type": "object",
+            "x-url": "**/bookings",
+            "x-content-type": "application/json",
+            "required": ["trip_id", "passenger_name"],
+            "properties": {
+                "trip_id": { "type": "string", "format": "uuid" },
+                "passenger_name": { "type": "string" },
+                "has_bicycle": { "type": "boolean", "default": false },
+                "has_dog": { "type": "boolean", "default": false }
+            }
+        }))
+    }
+
+    fn train_payment_schema() -> LoadedSchema {
+        make_schema(json!({
+            "type": "object",
+            "x-url": "**/bookings/*/payment",
+            "x-content-type": "application/json",
+            "required": ["amount", "currency", "source"],
+            "properties": {
+                "amount": { "type": "number" },
+                "currency": { "type": "string", "enum": ["USD", "EUR", "GBP"] },
+                "source": { "type": "string", "enum": ["card", "bank_account"] },
+                "card_number": { "type": "string" },
+                "exp_month": { "type": "integer", "minimum": 1 },
+                "exp_year": { "type": "integer", "minimum": 2024 },
+                "cvc": { "type": "string" }
+            }
+        }))
+    }
+
+    fn museum_event_schema() -> LoadedSchema {
+        make_schema(json!({
+            "type": "object",
+            "x-url": "**/special-events",
+            "x-content-type": "application/json",
+            "required": ["name", "location", "eventType", "price"],
+            "properties": {
+                "name": { "type": "string", "example": "Mona Lisa Exclusive Viewing" },
+                "location": { "type": "string", "example": "West Wing Gallery" },
+                "eventType": { "type": "string", "enum": ["event", "exhibition", "workshop"] },
+                "price": { "type": "number", "example": 25.0 },
+                "description": { "type": "string" },
+                "dates": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "startDate": { "type": "string", "format": "date-time" },
+                            "endDate": { "type": "string", "format": "date-time" }
+                        }
+                    }
+                }
+            }
+        }))
+    }
+
+    fn museum_ticket_schema() -> LoadedSchema {
+        make_schema(json!({
+            "type": "object",
+            "x-url": "**/tickets",
+            "x-content-type": "application/json",
+            "required": ["ticketType", "ticketDate", "eventId"],
+            "properties": {
+                "ticketType": { "type": "string", "enum": ["general", "member", "student", "senior"] },
+                "ticketDate": { "type": "string", "format": "date" },
+                "email": { "type": "string", "format": "email" },
+                "eventId": { "type": "string", "format": "uuid" },
+                "phone": { "type": "string" }
+            }
+        }))
+    }
+
+    // ========================================================================
+    // 3A. Pass 5 — Edge Cases and Error Scenarios
+    // ========================================================================
+
+    // -- Empty/Minimal Files --
+
+    #[test]
+    fn pass5_completely_empty() {
+        assert!(matches!(
+            get_completion_context("", pos(0, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass5_single_newline() {
+        assert!(matches!(
+            get_completion_context("\n", pos(1, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass5_only_whitespace() {
+        assert!(matches!(
+            get_completion_context("   ", pos(0, 3)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass5_only_comment() {
+        assert!(matches!(
+            get_completion_context("# just a comment", pos(0, 17)),
+            CompletionContext::General
+        ));
+    }
+
+    #[test]
+    fn pass5_multiple_comments() {
+        assert!(matches!(
+            get_completion_context("# one\n# two\n# three\n", pos(3, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    // -- Incomplete Entries --
+
+    #[test]
+    fn pass5_method_no_url() {
+        assert!(matches!(
+            get_completion_context("GET", pos(0, 3)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass5_method_lowercase() {
+        assert!(matches!(
+            get_completion_context("get ", pos(0, 4)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass5_partial_method() {
+        assert!(matches!(
+            get_completion_context("GE", pos(0, 2)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass5_partial_del() {
+        assert!(matches!(
+            get_completion_context("DE", pos(0, 2)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass5_http_only() {
+        assert!(matches!(
+            get_completion_context("HTTP", pos(0, 4)),
+            CompletionContext::HttpVersion
+        ));
+    }
+
+    #[test]
+    fn pass5_http_slash() {
+        assert!(matches!(
+            get_completion_context("HTTP/", pos(0, 5)),
+            CompletionContext::HttpVersion
+        ));
+    }
+
+    #[test]
+    fn pass5_http_space_no_status() {
+        assert!(matches!(
+            get_completion_context("HTTP ", pos(0, 5)),
+            CompletionContext::HttpStatus
+        ));
+    }
+
+    #[test]
+    fn pass5_incomplete_url() {
+        assert!(matches!(
+            get_completion_context("POST https://ex", pos(0, 15)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    // -- Malformed JSON Bodies --
+
+    #[test]
+    fn pass5_unclosed_brace() {
+        let content = "POST url\n{\n  \"key\": 1\n";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 0)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass5_nested_open() {
+        let content = "POST url\n{\n  \"obj\": {\n";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 0)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass5_nested_close_outer_open() {
+        let content = "POST url\n{\n  \"obj\": {\n  },\n";
+        assert!(matches!(
+            get_completion_context(content, pos(4, 0)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass5_array_in_body() {
+        let content = "POST url\n{\n  \"arr\": [\n";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 0)),
+            CompletionContext::General
+        ));
+    }
+
+    #[test]
+    fn pass5_string_with_brace() {
+        let content = "POST url\n{\n  \"x\": \"}\"\n";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 0)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass5_variable_in_body() {
+        let content = "POST url\n{\n  \"x\": \"{{var}}\"\n";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 0)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass5_empty_json_body() {
+        let content = "POST url\n{\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass5_json_then_get() {
+        let content = "POST url\n{\n}\nGET ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 4)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    // -- Body Detection Edge Cases --
+
+    #[test]
+    fn pass5_get_with_body() {
+        let content = "GET url\n{";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 1)),
+            CompletionContext::JsonBodyStart
+        ));
+    }
+
+    #[test]
+    fn pass5_no_body_header_only() {
+        let content = "POST url\nContent-Type: json\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::AfterRequest
+        ));
+    }
+
+    #[test]
+    fn pass5_second_brace_after_close() {
+        // body_started=true and body_type=Some("json") → JsonBody via fallback at line 1430
+        let content = "POST url\n{\n}\n{";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 1)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass5_xml_body_start() {
+        let content = "POST url\n<";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 1)),
+            CompletionContext::XmlBodyStart
+        ));
+    }
+
+    #[test]
+    fn pass5_raw_string_body() {
+        let content = "POST url\n`";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 1)),
+            CompletionContext::RawStringBody
+        ));
+    }
+
+    #[test]
+    fn pass5_file_body() {
+        let content = "POST url\nfile,";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 5)),
+            CompletionContext::FileBody
+        ));
+    }
+
+    #[test]
+    fn pass5_base64_body() {
+        let content = "POST url\nbase64,";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 7)),
+            CompletionContext::FileBody
+        ));
+    }
+
+    #[test]
+    fn pass5_hex_body() {
+        let content = "POST url\nhex,";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 4)),
+            CompletionContext::FileBody
+        ));
+    }
+
+    #[test]
+    fn pass5_brace_after_options_section() {
+        // { after [Options] section: InSection context → JsonBody via is_in_json_body fallback
+        let content = "POST url\n[Options]\nverbose: true\n{";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 1)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass5_double_brace_line_start_after_req() {
+        // {{ at line start: suppressed, falls to General (no completions)
+        let content = "POST url\n{{";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 2)),
+            CompletionContext::General
+        ));
+    }
+
+    #[test]
+    fn pass5_has_body_json() {
+        let lines = vec!["POST url", "{", "  \"key\": 1", ""];
+        assert_eq!(has_body_started(&lines, 3), (true, Some("json")));
+    }
+
+    // -- Multi-Entry Tests --
+
+    #[test]
+    fn pass5_second_entry() {
+        let content = "GET url\nHTTP 200\n\nPOST ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 5)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass5_after_asserts_blank() {
+        let content = "GET url\nHTTP 200\n[Asserts]\nstatus == 200\n\n";
+        assert!(matches!(
+            get_completion_context(content, pos(4, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass5_response_after_request() {
+        let content = "GET url\nHTTP";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 4)),
+            CompletionContext::HttpVersion
+        ));
+    }
+
+    #[test]
+    fn pass5_three_entries() {
+        let content = "GET a\nHTTP 200\n\nPOST b\nHTTP 201\n\nDELETE ";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 7)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass5_url_isolation_entry1() {
+        let lines = vec!["GET url1", "{", "", ""];
+        assert_eq!(find_current_entry_url(&lines, 1), Some("url1".to_string()));
+    }
+
+    #[test]
+    fn pass5_url_isolation_entry2() {
+        let lines = vec!["GET url1", "HTTP 200", "", "POST url2", "{", ""];
+        assert_eq!(find_current_entry_url(&lines, 4), Some("url2".to_string()));
+    }
+
+    #[test]
+    fn pass5_url_isolation_entry3() {
+        let lines = vec!["GET url1", "HTTP 200", "", "POST url2", "HTTP 201", "", "DELETE url3", ""];
+        assert_eq!(find_current_entry_url(&lines, 7), Some("url3".to_string()));
+    }
+
+    // -- Variable Edge Cases --
+
+    #[test]
+    fn pass5_brace_in_header() {
+        let content = "GET url\nAuth: {";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 7)),
+            CompletionContext::VariableAfterSingleBrace
+        ));
+    }
+
+    #[test]
+    fn pass5_double_brace_in_header() {
+        let content = "GET url\nAuth: {{";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 8)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn pass5_brace_mid_url() {
+        // Method check fires before variable check → MethodUrl
+        let content = "GET {{host}}/api/{{";
+        assert!(matches!(
+            get_completion_context(content, pos(0, 19)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass5_brace_at_url_start() {
+        // Method check fires before variable check → MethodUrl
+        let content = "GET {{";
+        assert!(matches!(
+            get_completion_context(content, pos(0, 6)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass5_brace_line_start_standalone() {
+        // {{ at very start: suppressed, falls to General (no completions)
+        let content = "{{";
+        assert!(matches!(
+            get_completion_context(content, pos(0, 2)),
+            CompletionContext::General
+        ));
+    }
+
+    // -- JSON Key & Body Helper Tests --
+
+    #[test]
+    fn pass5_keys_empty_body() {
+        let lines = vec!["{", ""];
+        assert!(find_defined_json_keys(&lines, 1).is_empty());
+    }
+
+    #[test]
+    fn pass5_keys_nested_excluded() {
+        let lines = vec!["{", "  \"outer\": {", "    \"inner\": 1", "  },", ""];
+        let keys = find_defined_json_keys(&lines, 4);
+        assert!(keys.contains(&"outer".to_string()));
+        assert!(!keys.contains(&"inner".to_string()));
+    }
+
+    #[test]
+    fn pass5_keys_after_close() {
+        let lines = vec!["{", "  \"a\": 1", "}", ""];
+        assert!(find_defined_json_keys(&lines, 3).is_empty());
+    }
+
+    #[test]
+    fn pass5_keys_with_variable() {
+        let lines = vec!["{", "  \"id\": {{var}}", ""];
+        let keys = find_defined_json_keys(&lines, 2);
+        assert!(keys.contains(&"id".to_string()));
+    }
+
+    #[test]
+    fn pass5_json_body_multiple_entries() {
+        // Second entry's body independent of first
+        let lines = vec!["POST url1", "{", "}", "", "POST url2", "{", ""];
+        assert!(is_in_json_body(&lines, 6));
+    }
+
+    #[test]
+    fn pass5_json_body_escaped_quote() {
+        // String with \" → tracking correct
+        let lines = vec!["POST url", "{", "  \"x\": \"a\\\"b\"", ""];
+        assert!(is_in_json_body(&lines, 3));
+    }
+
+    // ========================================================================
+    // 3B. Pass 4 — Mixed Workflow: Variables, Headers, Sections
+    // ========================================================================
+
+    // -- Header Value Context Tests --
+
+    #[test]
+    fn pass4_content_type() {
+        let content = "POST url\nContent-Type: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 14)),
+            CompletionContext::ContentTypeValue
+        ));
+    }
+
+    #[test]
+    fn pass4_accept() {
+        let content = "GET url\nAccept: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 8)),
+            CompletionContext::ContentTypeValue
+        ));
+    }
+
+    #[test]
+    fn pass4_accept_encoding() {
+        let content = "GET url\nAccept-Encoding: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 17)),
+            CompletionContext::AcceptEncodingValue
+        ));
+    }
+
+    #[test]
+    fn pass4_cache_control() {
+        let content = "GET url\nCache-Control: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 15)),
+            CompletionContext::CacheControlValue
+        ));
+    }
+
+    #[test]
+    fn pass4_authorization() {
+        let content = "GET url\nAuthorization: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 15)),
+            CompletionContext::AuthorizationValue
+        ));
+    }
+
+    #[test]
+    fn pass4_connection() {
+        let content = "GET url\nConnection: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 12)),
+            CompletionContext::ConnectionValue
+        ));
+    }
+
+    #[test]
+    fn pass4_accept_language() {
+        let content = "GET url\nAccept-Language: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 17)),
+            CompletionContext::AcceptLanguageValue
+        ));
+    }
+
+    #[test]
+    fn pass4_content_disposition() {
+        let content = "GET url\nContent-Disposition: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 21)),
+            CompletionContext::ContentDispositionValue
+        ));
+    }
+
+    #[test]
+    fn pass4_unknown_header() {
+        let content = "GET url\nX-Custom: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 10)),
+            CompletionContext::General
+        ));
+    }
+
+    #[test]
+    fn pass4_content_encoding() {
+        let content = "GET url\nContent-Encoding: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 18)),
+            CompletionContext::AcceptEncodingValue
+        ));
+    }
+
+    #[test]
+    fn pass4_auth_with_bearer_var() {
+        let content = "GET url\nAuthorization: Bearer {{";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 30)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn pass4_accept_typing_value() {
+        let content = "GET url\nAccept: application/";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 20)),
+            CompletionContext::ContentTypeValue
+        ));
+    }
+
+    // -- Section Context Tests --
+
+    #[test]
+    fn pass4_query_section() {
+        let content = "GET url\n[Query]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::InQueryParams
+        ));
+    }
+
+    #[test]
+    fn pass4_query_string_params() {
+        let content = "GET url\n[QueryStringParams]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::InQueryParams
+        ));
+    }
+
+    #[test]
+    fn pass4_form_section() {
+        let content = "POST url\n[Form]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::InFormParams
+        ));
+    }
+
+    #[test]
+    fn pass4_form_params() {
+        let content = "POST url\n[FormParams]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::InFormParams
+        ));
+    }
+
+    #[test]
+    fn pass4_multipart_section() {
+        let content = "POST url\n[Multipart]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::InMultipart
+        ));
+    }
+
+    #[test]
+    fn pass4_multipart_data() {
+        let content = "POST url\n[MultipartFormData]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::InMultipart
+        ));
+    }
+
+    #[test]
+    fn pass4_basicauth_section() {
+        let content = "GET url\n[BasicAuth]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::InBasicAuth
+        ));
+    }
+
+    #[test]
+    fn pass4_cookies_section() {
+        let content = "GET url\n[Cookies]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::InCookies
+        ));
+    }
+
+    #[test]
+    fn pass4_options_section() {
+        let content = "GET url\n[Options]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::InOptions
+        ));
+    }
+
+    #[test]
+    fn pass4_section_bracket_alone() {
+        let content = "POST url\n[";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 1)),
+            CompletionContext::Section
+        ));
+    }
+
+    #[test]
+    fn pass4_section_bracket_after_header() {
+        let content = "POST url\nheader: val\n[";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 1)),
+            CompletionContext::Section
+        ));
+    }
+
+    #[test]
+    fn pass4_multipart_file() {
+        let content = "POST url\n[Multipart]\navatar: file,";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 14)),
+            CompletionContext::FileBody
+        ));
+    }
+
+    #[test]
+    fn pass4_form_var() {
+        let content = "POST url\n[Form]\nemail: {{";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 10)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn pass4_basicauth_var() {
+        let content = "GET url\n[BasicAuth]\nadmin: {{";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 9)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    // -- Multi-Entry URL Isolation Tests --
+
+    #[test]
+    fn pass4_url_from_post_body() {
+        let lines = vec!["POST https://api.com/users", "Content-Type: json", "{", ""];
+        assert_eq!(find_current_entry_url(&lines, 3), Some("https://api.com/users".to_string()));
+    }
+
+    #[test]
+    fn pass4_url_from_get_headers() {
+        let lines = vec!["GET https://api.com/items", "Accept: json", ""];
+        assert_eq!(find_current_entry_url(&lines, 2), Some("https://api.com/items".to_string()));
+    }
+
+    #[test]
+    fn pass4_url_from_put_form() {
+        let lines = vec!["PUT https://api.com/settings", "[Form]", "key: val", ""];
+        assert_eq!(find_current_entry_url(&lines, 3), Some("https://api.com/settings".to_string()));
+    }
+
+    #[test]
+    fn pass4_url_from_multipart() {
+        let lines = vec!["POST https://api.com/upload", "[Multipart]", "file: file,path.txt", ""];
+        assert_eq!(find_current_entry_url(&lines, 3), Some("https://api.com/upload".to_string()));
+    }
+
+    #[test]
+    fn pass4_url_from_basicauth() {
+        let lines = vec!["GET https://api.com/protected", "[BasicAuth]", "admin: secret", ""];
+        assert_eq!(find_current_entry_url(&lines, 3), Some("https://api.com/protected".to_string()));
+    }
+
+    #[test]
+    fn pass4_url_from_cookies() {
+        let lines = vec!["GET https://api.com/session", "[Cookies]", "sid: abc123", ""];
+        assert_eq!(find_current_entry_url(&lines, 3), Some("https://api.com/session".to_string()));
+    }
+
+    #[test]
+    fn pass4_url_skips_response() {
+        let lines = vec!["GET url1", "HTTP 200", "GET url2", ""];
+        assert_eq!(find_current_entry_url(&lines, 3), Some("url2".to_string()));
+    }
+
+    #[test]
+    fn pass4_url_none_at_start() {
+        let lines = vec!["# comment", ""];
+        assert_eq!(find_current_entry_url(&lines, 1), None);
+    }
+
+    // -- Variable Position Tests --
+
+    #[test]
+    fn pass4_var_in_url() {
+        // Method check fires before variable check → MethodUrl
+        let content = "GET {{";
+        assert!(matches!(
+            get_completion_context(content, pos(0, 6)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass4_var_in_header_value() {
+        let content = "GET url\nX-Token: {{";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 12)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn pass4_var_in_query() {
+        let content = "GET url\n[Query]\npage: {{";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 9)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn pass4_var_in_cookie() {
+        let content = "GET url\n[Cookies]\nsid: {{";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 8)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn pass4_var_single_in_url() {
+        // Method check fires before variable check → MethodUrl
+        let content = "GET {";
+        assert!(matches!(
+            get_completion_context(content, pos(0, 5)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass4_var_at_line_start_blocked() {
+        // {{ at line start: variable check blocked, no method match → General
+        let content = "{{host}}";
+        assert!(matches!(
+            get_completion_context(content, pos(0, 8)),
+            CompletionContext::General
+        ));
+    }
+
+    #[test]
+    fn pass4_var_at_line_start_after_request() {
+        // {{ at line start: suppressed, falls to General (no completions)
+        let content = "POST url\n{{";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 2)),
+            CompletionContext::General
+        ));
+    }
+
+    // -- Context Transition Tests --
+
+    #[test]
+    fn pass4_post_header_body_sequence() {
+        // POST → header → empty → body start: correct transitions
+        let content_header = "POST url\nContent-Type: json";
+        assert!(matches!(
+            get_completion_context(content_header, pos(1, 19)),
+            CompletionContext::ContentTypeValue
+        ));
+        let content_empty = "POST url\nContent-Type: json\n";
+        assert!(matches!(
+            get_completion_context(content_empty, pos(2, 0)),
+            CompletionContext::AfterRequest
+        ));
+        let content_body = "POST url\nContent-Type: json\n{";
+        assert!(matches!(
+            get_completion_context(content_body, pos(2, 1)),
+            CompletionContext::JsonBodyStart
+        ));
+    }
+
+    #[test]
+    fn pass4_response_to_section() {
+        // HTTP 200 → [Asserts]: correct transition
+        let content_resp = "GET url\nHTTP 200\n[Asserts]\n";
+        assert!(matches!(
+            get_completion_context(content_resp, pos(3, 0)),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn pass4_captures_to_new_entry() {
+        // [Captures] + content + blank: LineStart
+        let content = "GET url\nHTTP 200\n[Captures]\ntoken: jsonpath \"$.token\"\n\n";
+        assert!(matches!(
+            get_completion_context(content, pos(4, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass4_options_to_asserts() {
+        let content = "GET url\nHTTP 200\n[Options]\nretry: 3\n[Asserts]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 0)),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn pass4_multiple_headers() {
+        // Two headers in sequence: both appropriate value contexts
+        let content1 = "GET url\nContent-Type: json";
+        assert!(matches!(
+            get_completion_context(content1, pos(1, 13)),
+            CompletionContext::ContentTypeValue
+        ));
+        let content2 = "GET url\nContent-Type: json\nAccept: ";
+        assert!(matches!(
+            get_completion_context(content2, pos(2, 8)),
+            CompletionContext::ContentTypeValue
+        ));
+    }
+
+    #[test]
+    fn pass4_three_entry_transitions() {
+        // Three full request/response blocks: correct LineStart between
+        let content = "GET a\nHTTP 200\n\nPOST b\nHTTP 201\n\nDELETE c\nHTTP 204\n\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::LineStart
+        ));
+        assert!(matches!(
+            get_completion_context(content, pos(5, 0)),
+            CompletionContext::LineStart
+        ));
+        assert!(matches!(
+            get_completion_context(content, pos(8, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    // -- Assert/Query Tests --
+
+    #[test]
+    fn pass4_assert_count_filter() {
+        let content = "GET url\nHTTP 200\n[Asserts]\njsonpath \"$.data\" count ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 25)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass4_assert_iscollection() {
+        let content = "GET url\nHTTP 200\n[Asserts]\njsonpath \"$.data\" isCollection";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 30)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass4_assert_isinteger() {
+        let content = "GET url\nHTTP 200\n[Asserts]\njsonpath \"$.total\" isInteger";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 28)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    // ========================================================================
+    // 3C. Pass 1 — Petstore API: Full CRUD Workflow
+    // ========================================================================
+
+    // -- Context Tests --
+
+    #[test]
+    fn pass1_empty_file() {
+        assert!(matches!(
+            get_completion_context("", pos(0, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass1_comment_line() {
+        assert!(matches!(
+            get_completion_context("# Petstore CRUD", pos(0, 15)),
+            CompletionContext::General
+        ));
+    }
+
+    #[test]
+    fn pass1_after_comment() {
+        assert!(matches!(
+            get_completion_context("# Petstore\n", pos(1, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass1_typing_p() {
+        let content = "# Petstore\nP";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 1)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass1_typing_po() {
+        let content = "# Petstore\nPO";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 2)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass1_typing_pos() {
+        let content = "# Petstore\nPOS";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 3)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass1_typing_post() {
+        let content = "# Petstore\nPOST";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 4)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_post_space() {
+        let content = "# Petstore\nPOST ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 5)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_post_single_brace() {
+        // Method check fires before variable check → MethodUrl
+        let content = "# Petstore\nPOST {";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 6)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_post_double_brace() {
+        // Method check fires before variable check → MethodUrl
+        let content = "# Petstore\nPOST {{";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 7)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_post_host_var() {
+        let content = "# Petstore\nPOST {{host}}/v2";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 19)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_post_host_slash() {
+        let content = "# Petstore\nPOST {{host}}/";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 15)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_post_full_url() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 21)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_after_request_line() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::AfterRequest
+        ));
+    }
+
+    #[test]
+    fn pass1_typing_content_type() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 12)),
+            CompletionContext::InHeaders
+        ));
+    }
+
+    #[test]
+    fn pass1_content_type_colon() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: ";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 15)),
+            CompletionContext::ContentTypeValue
+        ));
+    }
+
+    #[test]
+    fn pass1_content_type_value() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 30)),
+            CompletionContext::ContentTypeValue
+        ));
+    }
+
+    #[test]
+    fn pass1_after_header() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 0)),
+            CompletionContext::AfterRequest
+        ));
+    }
+
+    #[test]
+    fn pass1_json_body_open() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n{";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 1)),
+            CompletionContext::JsonBodyStart
+        ));
+    }
+
+    #[test]
+    fn pass1_json_body_newline() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n{\n";
+        assert!(matches!(
+            get_completion_context(content, pos(4, 0)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass1_json_body_first_key() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n{\n  \"";
+        assert!(matches!(
+            get_completion_context(content, pos(4, 3)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass1_json_body_after_first() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n{\n  \"name\": \"doggie\",";
+        assert!(matches!(
+            get_completion_context(content, pos(4, 21)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass1_json_body_second_line() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n{\n  \"name\": \"doggie\",\n  ";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 2)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass1_json_body_status() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n{\n  \"name\": \"doggie\",\n  \"photoUrls\": [],\n  \"status\": \"available\"";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 24)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass1_json_body_close() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n{\n  \"name\": \"doggie\"\n}";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 1)),
+            CompletionContext::General
+        ));
+    }
+
+    #[test]
+    fn pass1_after_body() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n{\n  \"name\": \"doggie\"\n}\n";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 0)),
+            CompletionContext::General
+        ));
+    }
+
+    #[test]
+    fn pass1_http_version() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n{\n  \"name\": \"doggie\"\n}\nHTTP";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 4)),
+            CompletionContext::HttpVersion
+        ));
+    }
+
+    #[test]
+    fn pass1_http_status() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n{\n  \"name\": \"doggie\"\n}\nHTTP ";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 5)),
+            CompletionContext::HttpStatus
+        ));
+    }
+
+    #[test]
+    fn pass1_http_200() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\nContent-Type: application/json\n{\n  \"name\": \"doggie\"\n}\nHTTP 200";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 8)),
+            CompletionContext::HttpStatus
+        ));
+    }
+
+    #[test]
+    fn pass1_after_response() {
+        let content = "# Petstore\nPOST {{host}}/v2/pet\n{\n  \"name\": \"doggie\"\n}\nHTTP 200\n";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass1_section_bracket() {
+        let content = "# Petstore\nPOST url\n{\n}\nHTTP 200\n[";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 1)),
+            CompletionContext::Section
+        ));
+    }
+
+    #[test]
+    fn pass1_captures_section() {
+        let content = "# Petstore\nPOST url\n{\n}\nHTTP 200\n[Captures]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 0)),
+            CompletionContext::InCaptures
+        ));
+    }
+
+    #[test]
+    fn pass1_capture_typing() {
+        let content = "# Petstore\nPOST url\n{\n}\nHTTP 200\n[Captures]\npet_id: ";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 8)),
+            CompletionContext::InCaptures
+        ));
+    }
+
+    #[test]
+    fn pass1_capture_jsonpath() {
+        let content = "# Petstore\nPOST url\n{\n}\nHTTP 200\n[Captures]\npet_id: jsonpath ";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 17)),
+            CompletionContext::InCaptures
+        ));
+    }
+
+    #[test]
+    fn pass1_between_entries() {
+        let content = "# Petstore\nPOST url\n{\n}\nHTTP 200\n[Captures]\npet_id: jsonpath \"$.id\"\n\n";
+        assert!(matches!(
+            get_completion_context(content, pos(7, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass1_get_method() {
+        let content = "POST url\nHTTP 200\n\nGET ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 4)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_get_var_in_url() {
+        // Method check fires before variable check → MethodUrl
+        let content = "POST url\nHTTP 200\n\nGET {{host}}/v2/pet/{{";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 22)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_get_full_url() {
+        let content = "POST url\nHTTP 200\n\nGET {{host}}/v2/pet/{{pet_id}}";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 31)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_asserts_section() {
+        let content = "POST url\nHTTP 200\n\nGET url\nHTTP 200\n[Asserts]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 0)),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn pass1_assert_jsonpath() {
+        // "jsonpath" without trailing space → InAsserts (is_after_query requires extra chars)
+        let content = "POST url\nHTTP 200\n\nGET url\nHTTP 200\n[Asserts]\njsonpath";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 8)),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn pass1_assert_after_query() {
+        let content = "POST url\nHTTP 200\n\nGET url\nHTTP 200\n[Asserts]\njsonpath \"$.name\" ";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 18)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass1_assert_predicate() {
+        let content = "POST url\nHTTP 200\n\nGET url\nHTTP 200\n[Asserts]\njsonpath \"$.name\" == ";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 21)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass1_second_assert() {
+        let content = "POST url\nHTTP 200\n\nGET url\nHTTP 200\n[Asserts]\njsonpath \"$.name\" == \"doggie\"\n";
+        assert!(matches!(
+            get_completion_context(content, pos(7, 0)),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn pass1_put_method() {
+        let content = "GET url\nHTTP 200\n\nPUT ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 4)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_put_body_start() {
+        let content = "GET url\nHTTP 200\n\nPUT url\nContent-Type: json\n{";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 1)),
+            CompletionContext::JsonBodyStart
+        ));
+    }
+
+    #[test]
+    fn pass1_put_body_var() {
+        let content = "GET url\nHTTP 200\n\nPUT url\n{\n  \"id\": {{";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 10)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn pass1_delete_method() {
+        let content = "GET url\nHTTP 200\n\nDELETE ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 7)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass1_delete_url() {
+        let content = "GET url\nHTTP 200\n\nDELETE {{host}}/v2/pet/{{pet_id}}";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 34)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    // -- Schema Tests (Pass 1) --
+
+    #[test]
+    fn pass1_pet_snippet_required_first() {
+        let s = petstore_pet_schema();
+        let snippet = s.generate_snippet(None);
+        let name_pos = snippet.find("\"name\"").unwrap();
+        let photo_pos = snippet.find("\"photoUrls\"").unwrap();
+        let category_pos = snippet.find("\"category\"").unwrap();
+        let tags_pos = snippet.find("\"tags\"").unwrap();
+        assert!(name_pos < category_pos, "required 'name' should come before optional 'category'");
+        assert!(photo_pos < tags_pos, "required 'photoUrls' should come before optional 'tags'");
+    }
+
+    #[test]
+    fn pass1_pet_enum_status() {
+        let s = petstore_pet_schema();
+        let snippet = s.generate_snippet(None);
+        // enum uses first value via value_to_snippet
+        assert!(snippet.contains("available"), "status enum should contain 'available'");
+    }
+
+    #[test]
+    fn pass1_pet_nested_category() {
+        let s = petstore_pet_schema();
+        let snippet = s.generate_snippet(None);
+        assert!(snippet.contains("\"category\""), "snippet should contain category");
+        // category is an object, so it should have nested structure
+        assert!(snippet.contains("\"category\": {"), "category should be nested object");
+    }
+
+    #[test]
+    fn pass1_pet_array_photourls() {
+        let s = petstore_pet_schema();
+        let snippet = s.generate_snippet(None);
+        assert!(snippet.contains("\"photoUrls\": ["), "photoUrls should be array");
+    }
+
+    #[test]
+    fn pass1_defined_keys_filter() {
+        let lines = vec!["{", "  \"name\": \"doggie\",", "  \"photoUrls\": [],", ""];
+        let keys = find_defined_json_keys(&lines, 3);
+        assert!(keys.contains(&"name".to_string()));
+        assert!(keys.contains(&"photoUrls".to_string()));
+    }
+
+    #[test]
+    fn pass1_url_matches_pet() {
+        assert!(url_matches_pattern("{{host}}/v2/pet", "**/pet"));
+    }
+
+    #[test]
+    fn pass1_url_no_match_order() {
+        assert!(!url_matches_pattern("{{host}}/v2/pet", "**/store/order"));
+    }
+
+    // ========================================================================
+    // 3D. Pass 2 — Train Travel API: Payment with Enums
+    // ========================================================================
+
+    // -- Context Tests --
+
+    #[test]
+    fn pass2_comment() {
+        assert!(matches!(
+            get_completion_context("# Book train\n", pos(1, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass2_post_space() {
+        assert!(matches!(
+            get_completion_context("POST ", pos(0, 5)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass2_url_single_brace() {
+        // Method check fires before variable check → MethodUrl
+        assert!(matches!(
+            get_completion_context("POST {", pos(0, 6)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass2_url_double_brace() {
+        // Method check fires before variable check → MethodUrl
+        assert!(matches!(
+            get_completion_context("POST {{", pos(0, 7)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass2_url_complete() {
+        assert!(matches!(
+            get_completion_context("POST {{api_base}}/bookings", pos(0, 26)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass2_after_post() {
+        let content = "POST {{api_base}}/bookings\n";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 0)),
+            CompletionContext::AfterRequest
+        ));
+    }
+
+    #[test]
+    fn pass2_auth_typing() {
+        let content = "POST {{api_base}}/bookings\nAuthorization";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 13)),
+            CompletionContext::InHeaders
+        ));
+    }
+
+    #[test]
+    fn pass2_auth_colon() {
+        let content = "POST {{api_base}}/bookings\nAuthorization: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 15)),
+            CompletionContext::AuthorizationValue
+        ));
+    }
+
+    #[test]
+    fn pass2_auth_bearer_text() {
+        let content = "POST {{api_base}}/bookings\nAuthorization: Bearer ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 22)),
+            CompletionContext::AuthorizationValue
+        ));
+    }
+
+    #[test]
+    fn pass2_auth_var() {
+        let content = "POST {{api_base}}/bookings\nAuthorization: Bearer {{";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 24)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn pass2_after_auth_header() {
+        let content = "POST {{api_base}}/bookings\nAuthorization: Bearer {{token}}\nContent-Type: application/json\n";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 0)),
+            CompletionContext::AfterRequest
+        ));
+    }
+
+    #[test]
+    fn pass2_body_open() {
+        let content = "POST {{api_base}}/bookings\nContent-Type: application/json\n{";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 1)),
+            CompletionContext::JsonBodyStart
+        ));
+    }
+
+    #[test]
+    fn pass2_inside_body() {
+        let content = "POST {{api_base}}/bookings\nContent-Type: application/json\n{\n";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 0)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass2_trip_id_var() {
+        let content = "POST {{api_base}}/bookings\nContent-Type: application/json\n{\n  \"trip_id\": \"{{";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 17)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn pass2_body_boolean() {
+        let content = "POST {{api_base}}/bookings\n{\n  \"trip_id\": \"abc\",\n  \"has_bicycle\": true,";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 24)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass2_body_close() {
+        let content = "POST {{api_base}}/bookings\n{\n  \"trip_id\": \"abc\"\n}";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 1)),
+            CompletionContext::General
+        ));
+    }
+
+    #[test]
+    fn pass2_http_201() {
+        let content = "POST url\n{\n}\nHTTP 201";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 8)),
+            CompletionContext::HttpStatus
+        ));
+    }
+
+    #[test]
+    fn pass2_captures() {
+        let content = "POST url\n{\n}\nHTTP 201\n[Captures]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 0)),
+            CompletionContext::InCaptures
+        ));
+    }
+
+    #[test]
+    fn pass2_capture_booking() {
+        let content = "POST url\n{\n}\nHTTP 201\n[Captures]\nbooking_id: jsonpath ";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 21)),
+            CompletionContext::InCaptures
+        ));
+    }
+
+    #[test]
+    fn pass2_between_entries() {
+        let content = "POST url\n{\n}\nHTTP 201\n[Captures]\nbooking_id: jsonpath \"$.id\"\n\n";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass2_payment_post() {
+        let content = "POST url\nHTTP 201\n\nPOST ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 5)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass2_payment_url_var() {
+        // Method check fires before variable check → MethodUrl
+        let content = "POST url\nHTTP 201\n\nPOST {{api_base}}/bookings/{{";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 31)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass2_payment_full_url() {
+        let content = "POST url\nHTTP 201\n\nPOST {{api_base}}/bookings/{{booking_id}}/payment";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 51)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass2_payment_auth_var() {
+        let content = "POST url\nHTTP 201\n\nPOST {{api_base}}/bookings/{{booking_id}}/payment\nAuthorization: Bearer {{";
+        assert!(matches!(
+            get_completion_context(content, pos(4, 24)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn pass2_payment_body_start() {
+        let content = "POST url\nHTTP 201\n\nPOST payment_url\nContent-Type: json\n{";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 1)),
+            CompletionContext::JsonBodyStart
+        ));
+    }
+
+    #[test]
+    fn pass2_payment_inside() {
+        let content = "POST url\nHTTP 201\n\nPOST payment_url\n{\n";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 0)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass2_payment_amount() {
+        let content = "POST url\nHTTP 201\n\nPOST payment_url\n{\n  \"amount\": 49.99,";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 18)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass2_payment_close() {
+        let content = "POST url\nHTTP 201\n\nPOST payment_url\n{\n  \"amount\": 49.99\n}";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 1)),
+            CompletionContext::General
+        ));
+    }
+
+    #[test]
+    fn pass2_payment_response() {
+        let content = "POST url\nHTTP 201\n\nPOST payment_url\n{\n}\nHTTP";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 4)),
+            CompletionContext::HttpVersion
+        ));
+    }
+
+    #[test]
+    fn pass2_payment_status() {
+        let content = "POST url\nHTTP 201\n\nPOST payment_url\n{\n}\nHTTP 200";
+        assert!(matches!(
+            get_completion_context(content, pos(6, 8)),
+            CompletionContext::HttpStatus
+        ));
+    }
+
+    #[test]
+    fn pass2_payment_asserts() {
+        let content = "POST url\nHTTP 201\n\nPOST payment_url\n{\n}\nHTTP 200\n[Asserts]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(8, 0)),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn pass2_assert_jsonpath_status() {
+        let content = "POST url\nHTTP 201\n\nPOST payment_url\n{\n}\nHTTP 200\n[Asserts]\njsonpath \"$.status\" ";
+        assert!(matches!(
+            get_completion_context(content, pos(8, 20)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    // -- Schema & Helper Tests (Pass 2) --
+
+    #[test]
+    fn pass2_booking_required_first() {
+        let s = train_booking_schema();
+        let snippet = s.generate_snippet(None);
+        let trip_pos = snippet.find("\"trip_id\"").unwrap();
+        let passenger_pos = snippet.find("\"passenger_name\"").unwrap();
+        let bicycle_pos = snippet.find("\"has_bicycle\"").unwrap();
+        let dog_pos = snippet.find("\"has_dog\"").unwrap();
+        assert!(trip_pos < bicycle_pos, "required trip_id before optional has_bicycle");
+        assert!(passenger_pos < dog_pos, "required passenger_name before optional has_dog");
+    }
+
+    #[test]
+    fn pass2_booking_uuid_format() {
+        let s = train_booking_schema();
+        let mut defaults = serde_json::Map::new();
+        defaults.insert("string:uuid".to_string(), serde_json::json!("00000000-0000-0000-0000-000000000000"));
+        let snippet = s.generate_snippet(Some(&defaults));
+        assert!(snippet.contains("00000000-0000-0000-0000-000000000000"), "uuid format should use zero UUID from defaults");
+    }
+
+    #[test]
+    fn pass2_booking_boolean_default() {
+        let s = train_booking_schema();
+        let snippet = s.generate_snippet(None);
+        // has_bicycle has default=false, so snippet should contain false
+        assert!(snippet.contains("false"), "has_bicycle default should be false");
+    }
+
+    #[test]
+    fn pass2_booking_has_dog_default() {
+        let s = train_booking_schema();
+        let snippet = s.generate_snippet(None);
+        // Both has_bicycle and has_dog have default=false
+        let first_false = snippet.find("false").unwrap();
+        let second_false = snippet[first_false + 5..].find("false");
+        assert!(second_false.is_some(), "should have two false values for two boolean defaults");
+    }
+
+    #[test]
+    fn pass2_payment_enum_currency() {
+        let s = train_payment_schema();
+        let snippet = s.generate_snippet(None);
+        // enum uses first value
+        assert!(snippet.contains("USD"), "currency enum should contain USD (first value)");
+    }
+
+    #[test]
+    fn pass2_payment_enum_source() {
+        let s = train_payment_schema();
+        let snippet = s.generate_snippet(None);
+        // enum uses first value
+        assert!(snippet.contains("card"), "source enum should contain 'card' (first value)");
+    }
+
+    #[test]
+    fn pass2_payment_min_year() {
+        let s = train_payment_schema();
+        let snippet = s.generate_snippet(None);
+        assert!(snippet.contains("2024"), "exp_year minimum should use 2024");
+    }
+
+    #[test]
+    fn pass2_payment_min_month() {
+        let s = train_payment_schema();
+        let snippet = s.generate_snippet(None);
+        // exp_month has minimum=1
+        // In the snippet output: ${N:1} for minimum 1
+        assert!(snippet.contains(":1}"), "exp_month minimum should use 1");
+    }
+
+    #[test]
+    fn pass2_payment_number_type() {
+        let s = train_payment_schema();
+        let snippet = s.generate_snippet(None);
+        // amount type=number → uses 0 as default
+        assert!(snippet.contains(":0}"), "amount should use 0 as default for number type");
+    }
+
+    #[test]
+    fn pass2_url_matches_booking() {
+        assert!(url_matches_pattern("{{api_base}}/bookings", "**/bookings"));
+    }
+
+    #[test]
+    fn pass2_url_matches_payment() {
+        assert!(url_matches_pattern("{{api_base}}/bookings/{{id}}/payment", "**/bookings/*/payment"));
+    }
+
+    #[test]
+    fn pass2_url_no_match_wrong() {
+        assert!(!url_matches_pattern("{{api_base}}/trips", "**/bookings"));
+    }
+
+    #[test]
+    fn pass2_find_url_booking() {
+        let lines = vec!["POST {{api_base}}/bookings", "Content-Type: json", "{", ""];
+        assert_eq!(find_current_entry_url(&lines, 3), Some("{{api_base}}/bookings".to_string()));
+    }
+
+    #[test]
+    fn pass2_find_url_payment() {
+        let lines = vec![
+            "POST {{api_base}}/bookings", "HTTP 201", "",
+            "POST {{api_base}}/bookings/{{booking_id}}/payment", "{", ""
+        ];
+        assert_eq!(
+            find_current_entry_url(&lines, 5),
+            Some("{{api_base}}/bookings/{{booking_id}}/payment".to_string())
+        );
+    }
+
+    #[test]
+    fn pass2_defined_keys_payment() {
+        let lines = vec!["{", "  \"amount\": 49.99,", "  \"currency\": \"USD\",", ""];
+        let keys = find_defined_json_keys(&lines, 3);
+        assert!(keys.contains(&"amount".to_string()));
+        assert!(keys.contains(&"currency".to_string()));
+    }
+
+    #[test]
+    fn pass2_body_started_payment() {
+        let lines = vec!["POST payment_url", "{", "  \"amount\": 49.99", ""];
+        assert_eq!(has_body_started(&lines, 3), (true, Some("json")));
+    }
+
+    #[test]
+    fn pass2_json_body_detection() {
+        let lines = vec!["POST payment_url", "{", "  \"amount\": 49.99", ""];
+        assert!(is_in_json_body(&lines, 3));
+    }
+
+    #[test]
+    fn pass2_json_body_after_close() {
+        let lines = vec!["POST payment_url", "{", "  \"amount\": 49.99", "}", ""];
+        assert!(!is_in_json_body(&lines, 4));
+    }
+
+    // ========================================================================
+    // 3E. Pass 3 — Museum API: allOf Composition + Assertions
+    // ========================================================================
+
+    // -- Context Tests --
+
+    #[test]
+    fn pass3_post_events() {
+        let content = "POST {{museum_api}}/special-events";
+        assert!(matches!(
+            get_completion_context(content, pos(0, 34)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass3_after_post() {
+        let content = "POST {{museum_api}}/special-events\n";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 0)),
+            CompletionContext::AfterRequest
+        ));
+    }
+
+    #[test]
+    fn pass3_auth_value() {
+        let content = "POST {{museum_api}}/special-events\nAuthorization: ";
+        assert!(matches!(
+            get_completion_context(content, pos(1, 15)),
+            CompletionContext::AuthorizationValue
+        ));
+    }
+
+    #[test]
+    fn pass3_body_start() {
+        let content = "POST {{museum_api}}/special-events\nContent-Type: json\n{";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 1)),
+            CompletionContext::JsonBodyStart
+        ));
+    }
+
+    #[test]
+    fn pass3_body_name() {
+        let content = "POST {{museum_api}}/special-events\n{\n  \"name\": \"Impressionist Masters\",";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 35)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass3_body_location() {
+        let content = "POST {{museum_api}}/special-events\n{\n  \"name\": \"x\",\n  \"location\": \"West Wing\",";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 25)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass3_body_eventtype() {
+        let content = "POST {{museum_api}}/special-events\n{\n  \"name\": \"x\",\n  \"location\": \"y\",\n  \"eventType\": \"event\",";
+        assert!(matches!(
+            get_completion_context(content, pos(4, 22)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass3_body_price() {
+        let content = "POST {{museum_api}}/special-events\n{\n  \"name\": \"x\",\n  \"location\": \"y\",\n  \"eventType\": \"event\",\n  \"price\": 25.00";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 14)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass3_body_close() {
+        let content = "POST {{museum_api}}/special-events\n{\n  \"name\": \"x\"\n}";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 1)),
+            CompletionContext::General
+        ));
+    }
+
+    #[test]
+    fn pass3_http_201() {
+        let content = "POST url\n{\n}\nHTTP 201";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 8)),
+            CompletionContext::HttpStatus
+        ));
+    }
+
+    #[test]
+    fn pass3_captures() {
+        let content = "POST url\n{\n}\nHTTP 201\n[Captures]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 0)),
+            CompletionContext::InCaptures
+        ));
+    }
+
+    #[test]
+    fn pass3_capture_event_id() {
+        let content = "POST url\n{\n}\nHTTP 201\n[Captures]\nevent_id: jsonpath";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 18)),
+            CompletionContext::InCaptures
+        ));
+    }
+
+    #[test]
+    fn pass3_asserts_section() {
+        let content = "POST url\nHTTP 200\n[Asserts]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 0)),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn pass3_assert_status_query() {
+        // "status" without trailing space → InAsserts (is_after_query requires len > keyword.len())
+        let content = "POST url\nHTTP 200\n[Asserts]\nstatus";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 6)),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn pass3_assert_status_predicate() {
+        let content = "POST url\nHTTP 200\n[Asserts]\nstatus == ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 10)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass3_assert_jsonpath_name() {
+        let content = "POST url\nHTTP 200\n[Asserts]\njsonpath \"$.name\" ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 18)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass3_assert_isnumber() {
+        let content = "POST url\nHTTP 200\n[Asserts]\njsonpath \"$.price\" isNumber";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 27)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass3_assert_header_query() {
+        let content = "POST url\nHTTP 200\n[Asserts]\nheader \"Content-Type\" ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 23)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass3_assert_contains() {
+        let content = "POST url\nHTTP 200\n[Asserts]\nheader \"Content-Type\" contains ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 32)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass3_assert_duration() {
+        // "duration" without trailing space → InAsserts
+        let content = "POST url\nHTTP 200\n[Asserts]\nduration";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 8)),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn pass3_assert_duration_pred() {
+        let content = "POST url\nHTTP 200\n[Asserts]\nduration < ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 11)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass3_between_entries_2() {
+        let content = "POST url\nHTTP 200\n[Asserts]\nstatus == 200\n\n";
+        assert!(matches!(
+            get_completion_context(content, pos(4, 0)),
+            CompletionContext::LineStart
+        ));
+    }
+
+    #[test]
+    fn pass3_ticket_post() {
+        let content = "POST url\nHTTP 201\n\nPOST {{museum_api}}/tickets";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 29)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass3_ticket_body_start() {
+        let content = "POST url\nHTTP 201\n\nPOST {{museum_api}}/tickets\nContent-Type: json\n{";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 1)),
+            CompletionContext::JsonBodyStart
+        ));
+    }
+
+    #[test]
+    fn pass3_ticket_inside() {
+        let content = "POST url\nHTTP 201\n\nPOST {{museum_api}}/tickets\n{\n";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 0)),
+            CompletionContext::JsonBody
+        ));
+    }
+
+    #[test]
+    fn pass3_ticket_var_in_value() {
+        let content = "POST url\nHTTP 201\n\nPOST {{museum_api}}/tickets\n{\n  \"eventId\": \"{{";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 16)),
+            CompletionContext::VariableAfterDoubleBrace
+        ));
+    }
+
+    #[test]
+    fn pass3_ticket_asserts() {
+        let content = "POST url\nHTTP 201\n\nPOST ticket_url\n{\n}\nHTTP 200\n[Asserts]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(8, 0)),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn pass3_assert_exists() {
+        let content = "POST url\nHTTP 200\n[Asserts]\njsonpath \"$.ticketId\" exists";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 28)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass3_assert_isstring() {
+        let content = "POST url\nHTTP 200\n[Asserts]\njsonpath \"$.ticketId\" isString";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 30)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    #[test]
+    fn pass3_get_method() {
+        let content = "POST url\nHTTP 201\n\nGET ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 4)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass3_get_var_url() {
+        // Method check fires before variable check → MethodUrl
+        let content = "POST url\nHTTP 201\n\nGET {{museum_api}}/special-events/{{";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 38)),
+            CompletionContext::MethodUrl
+        ));
+    }
+
+    #[test]
+    fn pass3_get_response() {
+        let content = "POST url\nHTTP 201\n\nGET url\nHTTP 200";
+        assert!(matches!(
+            get_completion_context(content, pos(4, 8)),
+            CompletionContext::HttpStatus
+        ));
+    }
+
+    #[test]
+    fn pass3_options_section() {
+        let content = "GET url\n[Options]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 0)),
+            CompletionContext::InOptions
+        ));
+    }
+
+    #[test]
+    fn pass3_option_retry() {
+        let content = "GET url\n[Options]\nretry: ";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 7)),
+            CompletionContext::InOptions
+        ));
+    }
+
+    #[test]
+    fn pass3_option_interval() {
+        let content = "GET url\n[Options]\nretry-interval: ";
+        assert!(matches!(
+            get_completion_context(content, pos(2, 16)),
+            CompletionContext::InOptions
+        ));
+    }
+
+    #[test]
+    fn pass3_asserts_after_options() {
+        let content = "GET url\nHTTP 200\n[Options]\nretry: 3\n[Asserts]\n";
+        assert!(matches!(
+            get_completion_context(content, pos(5, 0)),
+            CompletionContext::InAsserts
+        ));
+    }
+
+    #[test]
+    fn pass3_final_assert() {
+        let content = "GET url\nHTTP 200\n[Asserts]\njsonpath \"$.name\" ";
+        assert!(matches!(
+            get_completion_context(content, pos(3, 18)),
+            CompletionContext::AfterQuery
+        ));
+    }
+
+    // -- Schema Tests (Pass 3) --
+
+    #[test]
+    fn pass3_event_required_order() {
+        let s = museum_event_schema();
+        let snippet = s.generate_snippet(None);
+        let name_pos = snippet.find("\"name\"").unwrap();
+        let location_pos = snippet.find("\"location\"").unwrap();
+        let event_type_pos = snippet.find("\"eventType\"").unwrap();
+        let price_pos = snippet.find("\"price\"").unwrap();
+        // Optional fields
+        let dates_pos = snippet.find("\"dates\"").unwrap();
+        let desc_pos = snippet.find("\"description\"").unwrap();
+        assert!(name_pos < dates_pos, "required name before optional dates");
+        assert!(location_pos < desc_pos, "required location before optional description");
+        assert!(event_type_pos < dates_pos, "required eventType before optional dates");
+        assert!(price_pos < desc_pos, "required price before optional description");
+    }
+
+    #[test]
+    fn pass3_event_enum_type() {
+        let s = museum_event_schema();
+        let snippet = s.generate_snippet(None);
+        // enum uses first value
+        assert!(snippet.contains("event"), "eventType enum should contain 'event'");
+    }
+
+    #[test]
+    fn pass3_event_example_name() {
+        let s = museum_event_schema();
+        let snippet = s.generate_snippet(None);
+        assert!(snippet.contains("Mona Lisa Exclusive Viewing"), "name example should be in snippet");
+    }
+
+    #[test]
+    fn pass3_event_example_location() {
+        let s = museum_event_schema();
+        let snippet = s.generate_snippet(None);
+        assert!(snippet.contains("West Wing Gallery"), "location example should be in snippet");
+    }
+
+    #[test]
+    fn pass3_event_example_price() {
+        let s = museum_event_schema();
+        let snippet = s.generate_snippet(None);
+        assert!(snippet.contains("25"), "price example (25.0) should be in snippet");
+    }
+
+    #[test]
+    fn pass3_event_nested_dates() {
+        let s = museum_event_schema();
+        let snippet = s.generate_snippet(None);
+        assert!(snippet.contains("\"dates\": ["), "dates should be array");
+        assert!(snippet.contains("\"startDate\""), "dates items should have startDate");
+        assert!(snippet.contains("\"endDate\""), "dates items should have endDate");
+    }
+
+    #[test]
+    fn pass3_ticket_enum_type() {
+        let s = museum_ticket_schema();
+        let snippet = s.generate_snippet(None);
+        // enum uses first value
+        assert!(snippet.contains("general"), "ticketType enum should contain 'general'");
+    }
+
+    #[test]
+    fn pass3_ticket_date_format() {
+        let s = museum_ticket_schema();
+        let mut defaults = serde_json::Map::new();
+        defaults.insert("string:date".to_string(), serde_json::json!("2024-01-01"));
+        let snippet = s.generate_snippet(Some(&defaults));
+        assert!(snippet.contains("2024-01-01"), "ticketDate date format should use 2024-01-01 from defaults");
+    }
+
+    #[test]
+    fn pass3_ticket_email_format() {
+        let s = museum_ticket_schema();
+        let mut defaults = serde_json::Map::new();
+        defaults.insert("string:email".to_string(), serde_json::json!("user@example.com"));
+        let snippet = s.generate_snippet(Some(&defaults));
+        assert!(snippet.contains("user@example.com"), "email format should use user@example.com from defaults");
+    }
+
+    #[test]
+    fn pass3_ticket_uuid_format() {
+        let s = museum_ticket_schema();
+        let mut defaults = serde_json::Map::new();
+        defaults.insert("string:uuid".to_string(), serde_json::json!("00000000-0000-0000-0000-000000000000"));
+        let snippet = s.generate_snippet(Some(&defaults));
+        assert!(snippet.contains("00000000-0000-0000-0000-000000000000"), "uuid format should use zero UUID from defaults");
+    }
+
+    #[test]
+    fn pass3_url_matches_events() {
+        assert!(url_matches_pattern("{{museum_api}}/special-events", "**/special-events"));
+    }
+
+    #[test]
+    fn pass3_url_matches_tickets() {
+        assert!(url_matches_pattern("{{museum_api}}/tickets", "**/tickets"));
+    }
+
+    #[test]
+    fn pass3_keys_event_body() {
+        let lines = vec![
+            "{",
+            "  \"name\": \"x\",",
+            "  \"location\": \"y\",",
+            "  \"eventType\": \"event\",",
+            "  \"price\": 25.00,",
+            ""
+        ];
+        let keys = find_defined_json_keys(&lines, 5);
+        assert!(keys.contains(&"name".to_string()));
+        assert!(keys.contains(&"location".to_string()));
+        assert!(keys.contains(&"eventType".to_string()));
+        assert!(keys.contains(&"price".to_string()));
+        assert_eq!(keys.len(), 4);
+    }
+
+    // ========================================================================
+    // Phase 4: get_json_property_key_at_position tests
+    // ========================================================================
+
+    #[test]
+    fn prop_key_cursor_on_key_name() {
+        let line = r#"  "email": "user@example.com","#;
+        let result = get_json_property_key_at_position(line, 5);
+        assert!(result.is_some());
+        let (name, start, end) = result.unwrap();
+        assert_eq!(name, "email");
+        assert_eq!(start, 2); // opening quote
+        assert_eq!(end, 9); // after closing quote
+    }
+
+    #[test]
+    fn prop_key_cursor_on_opening_quote() {
+        let line = r#"  "name": "value","#;
+        let result = get_json_property_key_at_position(line, 2);
+        assert!(result.is_some());
+        assert_eq!(result.unwrap().0, "name");
+    }
+
+    #[test]
+    fn prop_key_cursor_on_closing_quote() {
+        let line = r#"  "name": "value","#;
+        let result = get_json_property_key_at_position(line, 6);
+        assert!(result.is_some());
+        assert_eq!(result.unwrap().0, "name");
+    }
+
+    #[test]
+    fn prop_key_cursor_on_value_returns_none() {
+        let line = r#"  "name": "value","#;
+        // cursor at position 12 is inside "value"
+        let result = get_json_property_key_at_position(line, 12);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn prop_key_empty_line() {
+        let result = get_json_property_key_at_position("", 0);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn prop_key_string_without_colon() {
+        let line = r#"  "just a string value""#;
+        let result = get_json_property_key_at_position(line, 5);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn prop_key_cursor_on_colon() {
+        let line = r#"  "age": 25,"#;
+        let result = get_json_property_key_at_position(line, 7);
+        assert!(result.is_some());
+        assert_eq!(result.unwrap().0, "age");
+    }
+
+    #[test]
+    fn prop_key_multiple_keys_second() {
+        // Not a realistic JSON line, but tests multi-match
+        let line = r#""a": 1, "b": 2"#;
+        let result = get_json_property_key_at_position(line, 9);
+        assert!(result.is_some());
+        assert_eq!(result.unwrap().0, "b");
+    }
+
+    // ========================================================================
+    // Phase 4: build_schema_property_docs tests
+    // ========================================================================
+
+    #[test]
+    fn docs_basic_string() {
+        let schema = json!({ "type": "string" });
+        let docs = build_schema_property_docs("name", &schema, "users", false);
+        assert!(docs.contains("**\"name\"** — `string`"));
+        assert!(docs.contains("**Required:** no"));
+        assert!(docs.contains("*from users.schema.json*"));
+    }
+
+    #[test]
+    fn docs_with_format() {
+        let schema = json!({ "type": "string", "format": "email" });
+        let docs = build_schema_property_docs("email", &schema, "users", true);
+        assert!(docs.contains("**\"email\"** — `string` (`email`)"));
+        assert!(docs.contains("**Required:** yes"));
+    }
+
+    #[test]
+    fn docs_with_description() {
+        let schema = json!({ "type": "string", "description": "User's email address" });
+        let docs = build_schema_property_docs("email", &schema, "users", false);
+        assert!(docs.contains("User's email address"));
+    }
+
+    #[test]
+    fn docs_with_constraints() {
+        let schema = json!({ "type": "string", "minLength": 1, "maxLength": 255 });
+        let docs = build_schema_property_docs("name", &schema, "users", false);
+        assert!(docs.contains("**Constraints:** minLength: 1, maxLength: 255"));
+    }
+
+    #[test]
+    fn docs_with_enum() {
+        let schema = json!({ "type": "string", "enum": ["admin", "user", "moderator"] });
+        let docs = build_schema_property_docs("role", &schema, "users", false);
+        assert!(docs.contains("**Enum:** `\"admin\"`, `\"user\"`, `\"moderator\"`"));
+    }
+
+    #[test]
+    fn docs_with_example() {
+        let schema = json!({ "type": "string", "format": "email", "example": "user@example.com" });
+        let docs = build_schema_property_docs("email", &schema, "users", true);
+        assert!(docs.contains("**Example:** `\"user@example.com\"`"));
+    }
+
+    #[test]
+    fn docs_with_pattern() {
+        let schema = json!({ "type": "string", "pattern": "^[a-z]+$" });
+        let docs = build_schema_property_docs("slug", &schema, "posts", false);
+        assert!(docs.contains("pattern: `^[a-z]+$`"));
+    }
+
+    #[test]
+    fn docs_array_with_items() {
+        let schema = json!({ "type": "array", "items": { "type": "string", "format": "uri" } });
+        let docs = build_schema_property_docs("links", &schema, "posts", false);
+        assert!(docs.contains("**Items:** `string` (`uri`)"));
+    }
+
+    #[test]
+    fn docs_with_default() {
+        let schema = json!({ "type": "boolean", "default": true });
+        let docs = build_schema_property_docs("active", &schema, "users", false);
+        assert!(docs.contains("**Default:** `true`"));
+    }
+
+    #[test]
+    fn docs_with_min_max() {
+        let schema = json!({ "type": "integer", "minimum": 1, "maximum": 12 });
+        let docs = build_schema_property_docs("month", &schema, "payment", false);
+        assert!(docs.contains("minimum: 1, maximum: 12"));
+    }
+
+    // ========================================================================
+    // Phase 4: build_schema_detail_summary tests
+    // ========================================================================
+
+    #[test]
+    fn detail_basic_type() {
+        let schema = json!({ "type": "string" });
+        let detail = build_schema_detail_summary(&schema, "users");
+        assert!(detail.starts_with("string"));
+        assert!(detail.contains("users"));
+    }
+
+    #[test]
+    fn detail_with_format() {
+        let schema = json!({ "type": "string", "format": "email" });
+        let detail = build_schema_detail_summary(&schema, "users");
+        assert!(detail.contains("string (email)"));
+        assert!(detail.contains("users"));
+    }
+
+    #[test]
+    fn detail_with_enum() {
+        let schema = json!({ "type": "string", "enum": ["a", "b", "c"] });
+        let detail = build_schema_detail_summary(&schema, "payment");
+        assert!(detail.contains("string enum(3)"));
+        assert!(detail.contains("payment"));
+    }
+
+    #[test]
+    fn detail_with_range() {
+        let schema = json!({ "type": "integer", "minimum": 1, "maximum": 12 });
+        let detail = build_schema_detail_summary(&schema, "payment");
+        assert!(detail.contains("integer [1..12]"));
+        assert!(detail.contains("payment"));
+    }
+
+    #[test]
+    fn detail_array_type() {
+        let schema = json!({ "type": "array" });
+        let detail = build_schema_detail_summary(&schema, "posts");
+        assert!(detail.starts_with("array"));
+        assert!(detail.contains("posts"));
+    }
+
+    // ========================================================================
+    // Assertion Hover Tests
+    // ========================================================================
+
+    fn make_entry(asserts: Vec<AssertCacheResult>) -> EntryCacheResult {
+        EntryCacheResult {
+            index: 1,
+            line: 1,
+            end_line: 10,
+            content_hash: String::new(),
+            request: "GET https://example.com/posts".to_string(),
+            success: asserts.iter().all(|a| a.success),
+            status: Some(200),
+            time_ms: 217,
+            asserts,
+            captures: vec![],
+        }
+    }
+
+    #[test]
+    fn assert_section_hover_all_passed() {
+        let entry = make_entry(vec![
+            AssertCacheResult { line: 5, success: true, message: None },
+            AssertCacheResult { line: 7, success: true, message: None },
+            AssertCacheResult { line: 8, success: true, message: None },
+        ]);
+        let file_lines: Vec<&str> = vec![
+            "# comment",              // line 1
+            "",                        // line 2
+            "GET https://example.com", // line 3
+            "HTTP 200",                // line 4
+            "HTTP 200",                // line 5
+            "[Asserts]",               // line 6
+            "jsonpath \"$\" isCollection", // line 7
+            "jsonpath \"$\" count > 0",    // line 8
+            "",                        // line 9
+        ];
+
+        let result = format_assert_section_hover(&entry, &file_lines, "2026-01-28 00:51:11 UTC");
+        assert!(result.is_some());
+        let text = result.unwrap();
+        assert!(text.contains("**Asserts: 3 passed** ✓"));
+        assert!(text.contains("`GET https://example.com/posts`"));
+        assert!(text.contains("HTTP 200"));
+        assert!(text.contains("217ms"));
+        assert!(text.contains("- ✓ `HTTP 200`"));
+        assert!(text.contains("- ✓ `jsonpath \"$\" isCollection`"));
+        assert!(text.contains("- ✓ `jsonpath \"$\" count > 0`"));
+        assert!(text.contains("_Last run: 2026-01-28 00:51:11 UTC_"));
+        // Should NOT contain failure marker
+        assert!(!text.contains("✗"));
+    }
+
+    #[test]
+    fn assert_section_hover_with_failure() {
+        let entry = make_entry(vec![
+            AssertCacheResult { line: 5, success: true, message: None },
+            AssertCacheResult { line: 7, success: true, message: None },
+            AssertCacheResult { line: 8, success: false, message: Some("actual value is 0".to_string()) },
+        ]);
+        let file_lines: Vec<&str> = vec![
+            "", "", "", "",
+            "HTTP 200",
+            "[Asserts]",
+            "jsonpath \"$\" isCollection",
+            "jsonpath \"$\" count > 0",
+            "",
+        ];
+
+        let result = format_assert_section_hover(&entry, &file_lines, "2026-01-28 00:51:11 UTC");
+        let text = result.unwrap();
+        assert!(text.contains("**Asserts: 2 passed, 1 failed** ✗"));
+        assert!(text.contains("- ✗ `jsonpath \"$\" count > 0` — actual value is 0"));
+    }
+
+    #[test]
+    fn assert_section_hover_empty_asserts() {
+        let entry = make_entry(vec![]);
+        let result = format_assert_section_hover(&entry, &[], "2026-01-28");
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn assert_line_hover_passed() {
+        let entry = make_entry(vec![
+            AssertCacheResult { line: 7, success: true, message: None },
+        ]);
+        let result = format_assert_line_hover(&entry, 7);
+        let text = result.unwrap();
+        assert!(text.contains("**Assertion passed** ✓"));
+        assert!(text.contains("`GET https://example.com/posts`"));
+        assert!(text.contains("HTTP 200"));
+        assert!(text.contains("217ms"));
+    }
+
+    #[test]
+    fn assert_line_hover_failed() {
+        let entry = make_entry(vec![
+            AssertCacheResult { line: 8, success: false, message: Some("actual value is 0".to_string()) },
+        ]);
+        let result = format_assert_line_hover(&entry, 8);
+        let text = result.unwrap();
+        assert!(text.contains("**Assertion failed** ✗"));
+        assert!(text.contains("actual value is 0"));
+        assert!(text.contains("`GET https://example.com/posts`"));
+    }
+
+    #[test]
+    fn assert_line_hover_no_match() {
+        let entry = make_entry(vec![
+            AssertCacheResult { line: 7, success: true, message: None },
+        ]);
+        let result = format_assert_line_hover(&entry, 99);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn assert_line_hover_multiple_asserts_same_line() {
+        let entry = make_entry(vec![
+            AssertCacheResult { line: 5, success: true, message: None },
+            AssertCacheResult { line: 5, success: false, message: Some("wrong status".to_string()) },
+        ]);
+        let result = format_assert_line_hover(&entry, 5);
+        let text = result.unwrap();
+        assert!(text.contains("**Assertion passed** ✓"));
+        assert!(text.contains("---"));
+        assert!(text.contains("**Assertion failed** ✗"));
+        assert!(text.contains("wrong status"));
+    }
+}
+
+/// Formats Hurl source in-process with the hurlfmt crate. Returns `None` when the
+/// content does not parse, so a broken file is never rewritten.
+fn format_hurl(content: &str) -> Option<String> {
+    let hurl_file = hurl_core::parser::parse_hurl_file(content).ok()?;
+    Some(hurlfmt::linter::lint_hurl_file(&hurl_file))
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::format_hurl;
+
+    #[test]
+    fn formats_in_process() {
+        let out = format_hurl("GET   https://example.org\nHTTP   200\n").unwrap();
+        assert_eq!(out, "GET https://example.org\nHTTP 200\n");
+    }
+
+    #[test]
+    fn leaves_unparseable_content_alone() {
+        assert!(format_hurl("GET\n{{{").is_none());
+    }
+}

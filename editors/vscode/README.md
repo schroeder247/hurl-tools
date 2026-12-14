@@ -9,27 +9,17 @@ Language support for [Hurl](https://hurl.dev) HTTP testing files.
 - **Hover Information** - Documentation for variables, status codes, queries
 - **Diagnostics** - Real-time error checking and undefined variable warnings
 - **Go to Definition** - Navigate to variable definitions in .env and config files
-- **Formatting** - Format .hurl files using hurlfmt
+- **Formatting** - Format .hurl files (hurlfmt built in)
 - **Debugging** - Step-through debugging with breakpoints
 - **Run Tasks** - Execute .hurl files directly from the editor
 
 ## Requirements
 
-Install the hurl-tools binaries:
+None. The extension ships a `hurl-tools` binary for your platform (Windows, macOS,
+Linux, Alpine) that contains the language server, debug adapter, runner, and
+Hurl 8.1 itself, so you do not need to install `hurl` or `hurlfmt`.
 
-```bash
-# Quick install (Linux/macOS)
-curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash
-
-# Or via Homebrew
-brew tap schroeder247/tap
-brew install hurl-tools
-```
-
-This provides:
-- `hurl-lsp` - Language server for IDE features
-- `hurl-dap` - Debug adapter for step-through debugging
-- `hurl-runner` - Config-aware Hurl executor
+To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary.
 
 ## Usage
 
