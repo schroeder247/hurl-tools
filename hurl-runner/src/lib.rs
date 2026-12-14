@@ -113,6 +113,10 @@ struct RunArgs {
     #[arg(long)]
     at_line: Option<u32>,
 
+    /// Run every entry up to and including the one containing this line (1-indexed)
+    #[arg(long, conflicts_with = "at_line")]
+    to_line: Option<u32>,
+
     /// Cache captured variables to .env.cache for use in subsequent runs
     #[arg(long)]
     cache_captures: bool,
@@ -132,6 +136,11 @@ struct RunArgs {
     /// File containing secret variables
     #[arg(long, value_name = "FILE")]
     secrets_file: Option<PathBuf>,
+
+    /// Print structured results as one JSON document on stdout instead of response
+    /// bodies (used by editors: entries, asserts, captures, timings, bodies)
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -907,11 +916,13 @@ where
         format: "text".to_string(),
         verbose: false,
         at_line: None,
+        to_line: None,
         cache_captures: false,
         cache_file: None,
         no_color: false,
         secret: Vec::new(),
         secrets_file: None,
+        json: false,
     });
     run_hurl(run_args)
 }
@@ -1011,6 +1022,18 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         }
     }
 
+    // Handle --to-line: run from the start through the entry at the given line
+    if let Some(line_number) = args.to_line {
+        if let Some(file) = args.files.first() {
+            let content = fs::read_to_string(file)
+                .with_context(|| format!("Failed to read file for line detection: {}", file.display()))?;
+            if let Some(entry_num) = find_entry_at_line(&content, line_number) {
+                config.run.from_entry = None;
+                config.run.to_entry = Some(entry_num);
+            }
+        }
+    }
+
     // Debug output
     if std::env::var("HURL_RUNNER_DEBUG").is_ok() {
         eprintln!("Loaded env files: {:?}", config.variables.files);
@@ -1030,6 +1053,10 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     let mut hurl_args = build_hurl_args(&config, &args.files);
     hurl_args.push("--report-json".to_string());
     hurl_args.push(report_dir.display().to_string());
+    if args.json {
+        // Structured results replace the last response body on stdout.
+        hurl_args.push("--no-output".to_string());
+    }
 
     if std::env::var("HURL_RUNNER_DEBUG").is_ok() {
         eprintln!("hurl args: {:?}", hurl_args);
@@ -1091,10 +1118,16 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
         }
     }
 
+    let code = hurl_embedded::exit_code_to_i32(exit_code);
+    if args.json {
+        let doc = json_results(&report_dir, code)?;
+        println!("{}", serde_json::to_string(&doc)?);
+    }
+
     // Cleanup temp directory
     let _ = fs::remove_dir_all(&report_dir);
 
-    std::process::exit(hurl_embedded::exit_code_to_i32(exit_code));
+    std::process::exit(code);
 }
 
 // ============================================================================
@@ -1737,5 +1770,105 @@ mod tests {
         let hash1 = compute_content_hash("GET https://example.com\nHTTP 200\n");
         let hash2 = compute_content_hash("POST https://example.com\nHTTP 201\n");
         assert_ne!(hash1, hash2);
+    }
+}
+
+
+// ============================================================================
+// Structured JSON results (`--json`)
+// ============================================================================
+
+/// Version of the `--json` document. Bump when a field changes meaning or is removed.
+const JSON_RESULTS_VERSION: u32 = 1;
+
+/// Builds the `--json` document from Hurl's JSON report in `report_dir`: Hurl's own
+/// schema (entries, calls, asserts, captures, timings, cookies) with each stored
+/// response body inlined as `bodyText` (UTF-8) or `bodyBase64`.
+fn json_results(report_dir: &Path, exit_code: i32) -> Result<Value> {
+    let report_path = report_dir.join("report.json");
+    let mut files = match fs::read_to_string(&report_path) {
+        Ok(content) => serde_json::from_str::<Value>(&content)
+            .with_context(|| format!("Invalid Hurl JSON report: {}", report_path.display()))?,
+        // No report means Hurl stopped before running anything (for example a parse error).
+        Err(_) => Value::Array(Vec::new()),
+    };
+    if let Value::Array(files) = &mut files {
+        for file in files {
+            inline_bodies(file, report_dir);
+        }
+    }
+    Ok(serde_json::json!({
+        "version": JSON_RESULTS_VERSION,
+        "exitCode": exit_code,
+        "files": files,
+    }))
+}
+
+/// Replaces `response.body` paths with the body content in every call of `file`.
+fn inline_bodies(file: &mut Value, report_dir: &Path) {
+    let Some(entries) = file.get_mut("entries").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for call in entries
+        .iter_mut()
+        .filter_map(|e| e.get_mut("calls").and_then(Value::as_array_mut))
+        .flatten()
+    {
+        let Some(response) = call.get_mut("response").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let Some(Value::String(rel)) = response.remove("body") else {
+            continue;
+        };
+        let Ok(bytes) = fs::read(report_dir.join(&rel)) else {
+            continue;
+        };
+        match String::from_utf8(bytes) {
+            Ok(text) => {
+                response.insert("bodyText".into(), Value::String(text));
+            }
+            Err(e) => {
+                use base64::Engine;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(e.as_bytes());
+                response.insert("bodyBase64".into(), Value::String(b64));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod json_results_tests {
+    use super::*;
+
+    #[test]
+    fn inlines_text_and_binary_bodies() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("store")).unwrap();
+        fs::write(dir.path().join("store/a"), "{\"ok\":true}").unwrap();
+        fs::write(dir.path().join("store/b"), [0xff, 0x00]).unwrap();
+        let report = serde_json::json!([{
+            "filename": "t.hurl",
+            "entries": [{"index": 1, "line": 1, "calls": [
+                {"response": {"status": 200, "body": "store/a"}},
+                {"response": {"status": 200, "body": "store/b"}}
+            ]}]
+        }]);
+        fs::write(dir.path().join("report.json"), report.to_string()).unwrap();
+
+        let doc = json_results(dir.path(), 0).unwrap();
+        assert_eq!(doc["version"], 1);
+        assert_eq!(doc["exitCode"], 0);
+        let calls = &doc["files"][0]["entries"][0]["calls"];
+        assert_eq!(calls[0]["response"]["bodyText"], "{\"ok\":true}");
+        assert_eq!(calls[1]["response"]["bodyBase64"], "/wA=");
+        assert!(calls[0]["response"].get("body").is_none());
+    }
+
+    #[test]
+    fn missing_report_gives_empty_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = json_results(dir.path(), 2).unwrap();
+        assert_eq!(doc["files"], serde_json::json!([]));
+        assert_eq!(doc["exitCode"], 2);
     }
 }
