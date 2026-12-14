@@ -38,6 +38,18 @@ describe('Hurl extension', () => {
         }
     });
 
+    it('starts the language server and shows its diagnostics', async function () {
+        this.timeout(30000);
+        const file = vscode.Uri.file(path.resolve(__dirname, '../../src/itest/fixture/lsp/broken.hurl'));
+        await vscode.window.showTextDocument(file);
+        let messages: string[] = [];
+        for (let i = 0; i < 100 && !messages.length; i++) {
+            messages = vscode.languages.getDiagnostics(file).map((d) => d.message);
+            await new Promise((r) => setTimeout(r, 200));
+        }
+        assert.ok(messages.some((m) => m.includes('missing.js')), `diagnostics: ${JSON.stringify(messages)}`);
+    });
+
     it('shows CodeLens above each request', async () => {
         const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', vscode.Uri.file(fixture));
         const sends = lenses.filter((l) => l.command?.command === 'hurl.sendRequest');
