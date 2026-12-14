@@ -177,7 +177,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.114",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -933,6 +933,7 @@ name = "hurl-dap"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hurl-embedded",
  "jsonpath-rust",
  "once_cell",
  "serde",
@@ -942,12 +943,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "hurl-embedded"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "glob",
+ "hurl",
+ "hurl_core",
+ "regex",
+ "tempfile",
+ "terminal_size",
+]
+
+[[package]]
 name = "hurl-lsp"
 version = "0.1.0"
 dependencies = [
  "dashmap 6.1.0",
  "globwalk",
+ "hurl-embedded",
  "hurl_core",
+ "hurlfmt",
  "jsonschema",
  "memchr",
  "once_cell",
@@ -970,6 +986,7 @@ dependencies = [
  "clap",
  "globwalk",
  "hurl",
+ "hurl-embedded",
  "hurl_core",
  "once_cell",
  "openssl",
@@ -987,6 +1004,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "hurl-dap",
+ "hurl-embedded",
+ "hurl-lsp",
+ "hurl-runner",
  "openapiv3",
  "serde",
  "serde_json",
@@ -1004,6 +1025,18 @@ checksum = "dc313545f1a20d90ae8a6cd2cb32633f1e814857b8ecac5b3c466ef7df4ca25f"
 dependencies = [
  "colored",
  "libxml",
+ "regex",
+]
+
+[[package]]
+name = "hurlfmt"
+version = "8.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0bd774b215b681ccb6a2d170a021f37dfba72ed6949ff4bf9e7dcca9d7e5f9c"
+dependencies = [
+ "base64 0.23.1",
+ "clap",
+ "hurl_core",
  "regex",
 ]
 

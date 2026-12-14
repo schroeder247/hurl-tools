@@ -11,6 +11,10 @@ name = "hurl-tools"
 path = "src/main.rs"
 
 [dependencies]
+hurl-embedded = { path = "../hurl-embedded" }
+hurl-lsp = { path = "../hurl-lsp" }
+hurl-dap = { path = "../hurl-dap" }
+hurl-runner = { path = "../hurl-runner" }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
