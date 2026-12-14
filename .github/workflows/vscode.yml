@@ -191,7 +191,7 @@ jobs:
           - { vsce: linux-arm64, os: ubuntu-22.04-arm, arch: aarch64 }
     steps:
       - name: Build dependencies
-        run: dnf install -y clang-devel zlib-devel perl-IPC-Cmd perl-Time-Piece perl-FindBin cmake
+        run: dnf install -y clang-devel zlib-devel perl cmake
 
       - uses: actions/checkout@v4
 
