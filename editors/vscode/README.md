@@ -50,6 +50,8 @@ To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary.
 4. Inspect captured variables and the response (as a JSON tree) in the Variables panel, and
    evaluate JSONPath in the Watch panel
 5. Hook output and failed hook tests appear in the Debug Console
+6. Breakpoints in `.hurl/scripts` stop inside hooks: VS Code's JavaScript debugger attaches to
+   each hook as it runs (turn off with `"debugScripts": false` in the launch configuration)
 
 ### Script hooks
 
@@ -90,6 +92,25 @@ List the secrets a project needs in `.hurl/settings.json`, and use them like any
 Each person runs **Hurl: Set Secret** once; the value is kept in the OS keychain for that
 project, never in the repo, and passed to Hurl as a secret so it is redacted in responses,
 logs and reports. In CI, set `HURL_SECRET_API_KEY` instead.
+
+### Security, privacy and enterprise use
+
+- **No telemetry.** The extension collects and sends nothing; the only network traffic is the
+  requests you run.
+- **Offline.** Everything runs from the bundled `hurl-tools` binary; nothing is downloaded at
+  install or run time.
+- **Workspace Trust.** In Restricted Mode you can edit, complete and lint `.hurl` files, but
+  requests, tests, notebooks, scripts and the debugger only run once the folder is trusted,
+  since a `.hurl` file can send local files to any server. `hurl.server.path` is ignored in
+  untrusted folders.
+- **Proxies and certificates.** Runs use VS Code's `http.proxy` and `http.noProxy` unless
+  `HTTPS_PROXY` / `NO_PROXY` are already set. Use `http.cacert`, `http.cert` and `http.key` in
+  `.hurl/settings.json` for a corporate CA or client certificates (mTLS).
+- **Remote development.** The extension runs where your files are, so Remote - SSH, WSL, Dev
+  Containers and Codespaces install the binary for that machine.
+- **Verifiable releases.** Each GitHub release carries the VSIXs, CycloneDX SBOMs for the
+  binary and the extension, SHA-256 checksums, and signed build provenance:
+  `gh attestation verify hurl-*.vsix -R schroeder247/hurl-tools`.
 
 ### Configuration
 

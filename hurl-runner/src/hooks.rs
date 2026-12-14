@@ -581,6 +581,17 @@ fn merge_file_results(report: &Path, start: usize) -> Result<()> {
 }
 
 /// Reads `KEY=value` lines of dotenv files, later files winning.
+/// Variables Hurl takes from `HURL_VARIABLE_<name>` environment variables, so hooks see
+/// the same values as requests.
+pub fn env_variables() -> BTreeMap<String, Value> {
+    std::env::vars()
+        .filter_map(|(k, v)| {
+            k.strip_prefix("HURL_VARIABLE_")
+                .map(|n| (n.to_string(), Value::String(v)))
+        })
+        .collect()
+}
+
 pub fn read_dotenv_files(files: &[PathBuf]) -> BTreeMap<String, Value> {
     let mut vars = BTreeMap::new();
     for f in files {

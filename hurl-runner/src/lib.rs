@@ -1255,7 +1255,9 @@ fn run_with_hooks(
         host = host.with_timeout(std::time::Duration::from_millis(ms));
     }
 
-    let mut vars = hooks::read_dotenv_files(&config.variables.files);
+    // Lowest precedence first: environment, files, then settings.
+    let mut vars = hooks::env_variables();
+    vars.extend(hooks::read_dotenv_files(&config.variables.files));
     vars.extend(
         config
             .variables
