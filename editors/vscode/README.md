@@ -50,6 +50,8 @@ To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary.
 4. Inspect captured variables and the response (as a JSON tree) in the Variables panel, and
    evaluate JSONPath in the Watch panel
 5. Hook output and failed hook tests appear in the Debug Console
+6. Breakpoints in `.hurl/scripts` stop inside hooks: VS Code's JavaScript debugger attaches to
+   each hook as it runs (turn off with `"debugScripts": false` in the launch configuration)
 
 ### Script hooks
 
