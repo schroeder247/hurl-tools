@@ -16,6 +16,10 @@ across minor versions. Release tags are `vscode-v<version>`.
 - **Hurl: Add CI Workflow...** writes a GitHub Actions workflow, a GitLab CI job or an
   npm `test:api` script that runs a project's requests as tests.
 - **Run Folder...**, **Run All Requests in Workspace** and **Rerun Last Request**.
+- Cache format 3 (`.hurl/cache/`): each request keeps when it ran, the request as
+  sent (URL, headers, query, cookies), the variables it used and where each came
+  from, and what its hooks did (variables set, tests, logs, errors; secrets
+  redacted). Running one request keeps the latest results of the others.
 - Test Explorer: "Hurl API tests", nested by project and folder, tagged `@hurl`; only
   files in Hurl projects once one exists; `hurl.testing.include`, `.exclude` and
   `.onlyInProjects`.

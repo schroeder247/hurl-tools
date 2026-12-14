@@ -29,7 +29,7 @@ use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use smallvec::SmallVec;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1159,13 +1159,23 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
 
     // Process each hurl file's report
     let mut all_captures = Vec::new();
+    let sources = variable_sources(&config, args.profile.as_deref());
     for hurl_file in &args.files {
-        if let Some(mut file_results) = parse_file_report(&report_dir, hurl_file)? {
+        if let Some(mut file_results) = parse_file_report(&report_dir, hurl_file, &sources)? {
             file_results.profile = args.profile.clone();
             // Save assertion and response cache for this file
             let cache_path = cache_path_for(&workspace_root, hurl_file);
             if let Some(parent) = cache_path.parent() {
                 let _ = fs::create_dir_all(parent);
+            }
+
+            // A partial run (one request, or up to a line) keeps the latest results of
+            // the requests that didn't run; readers drop any whose content hash is stale.
+            if let Some(previous) = fs::read_to_string(&cache_path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<HurlFileCache>(&text).ok())
+            {
+                merge_previous_entries(&mut file_results, previous);
             }
 
             let cache_content = serde_json::to_string_pretty(&file_results)?;
@@ -1368,11 +1378,51 @@ struct EntryCacheResult {
     /// Last response of the entry (secrets already redacted by Hurl)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     response: Option<CachedResponse>,
+    /// When the entry's first call started and its last call ended (UTC, from Hurl).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    finished_at: Option<String>,
+    /// The request as sent on the last call: resolved URL, headers, query and cookies
+    /// (secrets redacted by Hurl). Hurl's report has no request body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent: Option<CachedRequest>,
+    /// Variables the entry's text uses and the layer each value came from (no values).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    variables: Vec<VariableUse>,
+    /// What each JavaScript hook of the entry did: variables set, tests, logs, errors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hooks: Vec<Value>,
+}
+
+/// The resolved request of an entry's last call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedRequest {
+    method: String,
+    url: String,
+    #[serde(default)]
+    headers: Vec<CachedHeader>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    query: Vec<CachedHeader>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cookies: Vec<CachedHeader>,
+}
+
+/// A `{{name}}` an entry uses and where its value came from.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct VariableUse {
+    name: String,
+    /// `secret`, `profile <name>`, `settings.json`, a variables file path, `env
+    /// HURL_VARIABLE_<name>`, `capture (request N)`, `hook <script> (request N)`,
+    /// `function`, or `undefined`.
+    source: String,
 }
 
 /// Version of the `.hurl/cache/*.json` format. 2 adds `version`, `hurl_version`,
 /// `profile` and per-entry `response`, and mirrors the source path under `cache/`.
-const CACHE_VERSION: u32 = 2;
+/// 3 adds per-entry `started_at`, `finished_at`, `sent`, `variables` and `hooks`, and a
+/// run of some requests keeps the latest results of the others.
+const CACHE_VERSION: u32 = 3;
 
 /// Bodies above this size are not cached (completion only needs their shape).
 const CACHE_BODY_LIMIT: usize = 1024 * 1024;
@@ -1403,6 +1453,133 @@ fn cached_body(report_dir: &Path, rel: &str) -> Option<Value> {
     }
     let text = String::from_utf8(bytes).ok()?;
     Some(serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)))
+}
+
+/// The request a call of Hurl's JSON report sent.
+fn cached_request(call: &Value) -> Option<CachedRequest> {
+    let req = call.get("request")?;
+    let pairs = |key: &str| -> Vec<CachedHeader> {
+        req.get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|h| {
+                        Some(CachedHeader {
+                            name: h.get("name")?.as_str()?.to_string(),
+                            value: h.get("value")?.as_str()?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some(CachedRequest {
+        method: req.get("method")?.as_str()?.to_string(),
+        url: req.get("url")?.as_str()?.to_string(),
+        headers: pairs("headers"),
+        query: pairs("query_string"),
+        cookies: pairs("cookies"),
+    })
+}
+
+fn record_hook_variables(dynamic: &mut BTreeMap<String, String>, hook: &Value, index: u32) {
+    let script = hook["script"].as_str().unwrap_or("script");
+    for name in hook["vars"].as_object().into_iter().flat_map(|m| m.keys()) {
+        dynamic.insert(name.clone(), format!("hook {script} (request {index})"));
+    }
+}
+
+/// Hurl's built-in functions, usable as `{{newUuid}}`.
+const HURL_FUNCTIONS: &[&str] = &["newUuid", "newDate", "getEnv"];
+
+/// The `{{name}}`s in `lines`, in order of first use, with where each value comes from:
+/// a variable set earlier in the run, else the configured layers, else `undefined`.
+fn variable_uses(
+    lines: &[&str],
+    dynamic: &BTreeMap<String, String>,
+    sources: &BTreeMap<String, String>,
+) -> Vec<VariableUse> {
+    let mut uses: Vec<VariableUse> = Vec::new();
+    for line in lines {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let mut rest = *line;
+        while let Some(open) = rest.find("{{") {
+            let after = &rest[open + 2..];
+            let Some(close) = after.find("}}") else {
+                break;
+            };
+            let expr = after[..close].trim();
+            rest = &after[close + 2..];
+            // `{{name}}`, or `{{name | filter}}` / `{{getEnv "X"}}`: the first word is the name.
+            let name: String = expr
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if name.is_empty() || uses.iter().any(|u| u.name == name) {
+                continue;
+            }
+            let source = if let Some(s) = dynamic.get(&name) {
+                s.clone()
+            } else if let Some(s) = sources.get(&name) {
+                s.clone()
+            } else if HURL_FUNCTIONS.contains(&name.as_str()) {
+                "function".to_string()
+            } else {
+                "undefined".to_string()
+            };
+            uses.push(VariableUse { name, source });
+        }
+    }
+    uses
+}
+
+/// Where each configured variable's value comes from, by name, in Hurl's precedence:
+/// `HURL_VARIABLE_*` environment variables, then variables files in order, then inline
+/// settings (or the active profile), then secrets.
+fn variable_sources(config: &HurlConfig, profile: Option<&str>) -> BTreeMap<String, String> {
+    let mut sources = BTreeMap::new();
+    for (k, _) in std::env::vars() {
+        if let Some(name) = k.strip_prefix("HURL_VARIABLE_") {
+            sources.insert(name.to_string(), format!("env {k}"));
+        }
+    }
+    let root = std::env::current_dir().unwrap_or_default();
+    for file in &config.variables.files {
+        let label = file
+            .strip_prefix(&root)
+            .unwrap_or(file)
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        for name in hooks::read_dotenv_files(std::slice::from_ref(file)).into_keys() {
+            sources.insert(name, label.clone());
+        }
+    }
+    let profile_vars = profile
+        .and_then(|p| config.profiles.get(p))
+        .map(|p| &p.variables);
+    for name in config.variables.inline.keys() {
+        if SPECIAL_VAR_KEYS.contains(&name.as_str()) {
+            continue;
+        }
+        let source = match (profile, profile_vars) {
+            (Some(p), Some(vars)) if vars.contains_key(name) => format!("profile {p}"),
+            _ => "settings.json".to_string(),
+        };
+        sources.insert(name.clone(), source);
+    }
+    for name in config.variables.secrets.keys() {
+        sources.insert(name.clone(), "secret".to_string());
+    }
+    for (k, _) in std::env::vars() {
+        if let Some(name) = k.strip_prefix("HURL_SECRET_") {
+            sources.insert(name.to_string(), "secret".to_string());
+        }
+    }
+    sources
 }
 
 /// Builds the cached response from a call of Hurl's JSON report.
@@ -1489,7 +1666,11 @@ struct CaptureResult {
 }
 
 /// Parses hurl report for a specific file.
-fn parse_file_report(report_dir: &Path, hurl_file: &Path) -> Result<Option<HurlFileCache>> {
+fn parse_file_report(
+    report_dir: &Path,
+    hurl_file: &Path,
+    sources: &BTreeMap<String, String>,
+) -> Result<Option<HurlFileCache>> {
     let entries = fs::read_dir(report_dir)
         .with_context(|| format!("Failed to read report directory: {}", report_dir.display()))?;
 
@@ -1534,6 +1715,7 @@ fn parse_file_report(report_dir: &Path, hurl_file: &Path) -> Result<Option<HurlF
                             &file_result,
                             hurl_file,
                             report_dir,
+                            sources,
                         )?));
                     }
                 }
@@ -1549,6 +1731,7 @@ fn parse_file_result(
     file_result: &Value,
     hurl_file: &Path,
     report_dir: &Path,
+    sources: &BTreeMap<String, String>,
 ) -> Result<HurlFileCache> {
     let success = file_result
         .get("success")
@@ -1566,6 +1749,8 @@ fn parse_file_result(
     let total_lines = file_lines.len() as u32;
 
     let mut entries = Vec::new();
+    // Variables set while the file ran (captures, hooks), by name: where they came from.
+    let mut dynamic: BTreeMap<String, String> = BTreeMap::new();
 
     if let Some(entry_array) = file_result.get("entries").and_then(|e| e.as_array()) {
         // First pass: collect all entry start lines
@@ -1671,6 +1856,22 @@ fn parse_file_result(
 
             let entry_success = asserts.iter().all(|a| a.success);
 
+            let calls = entry.get("calls").and_then(Value::as_array);
+            let started_at = calls
+                .and_then(|c| c.first())
+                .and_then(|c| c["timings"]["begin_call"].as_str())
+                .map(str::to_string);
+            let finished_at = calls
+                .and_then(|c| c.last())
+                .and_then(|c| c["timings"]["end_call"].as_str())
+                .map(str::to_string);
+            let sent = calls.and_then(|c| c.last()).and_then(cached_request);
+            let hooks: Vec<Value> = entry
+                .get("hooks")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+
             // Calculate end_line (start of next entry, or end of file)
             let end_line = entry_lines
                 .get(entry_idx + 1)
@@ -1687,6 +1888,24 @@ fn parse_file_result(
                 String::new()
             };
 
+            // Variables: before hooks run first, then the request, then captures and after hooks.
+            for hook in hooks.iter().filter(|h| h["phase"] == "before") {
+                record_hook_variables(&mut dynamic, hook, index);
+            }
+            let variables = if line > 0 && (line as usize) <= file_lines.len() {
+                let start_idx = (line - 1) as usize;
+                let end_idx = ((end_line - 1) as usize).min(file_lines.len());
+                variable_uses(&file_lines[start_idx..end_idx], &dynamic, sources)
+            } else {
+                Vec::new()
+            };
+            for c in &captures {
+                dynamic.insert(c.name.clone(), format!("capture (request {index})"));
+            }
+            for hook in hooks.iter().filter(|h| h["phase"] == "after") {
+                record_hook_variables(&mut dynamic, hook, index);
+            }
+
             entries.push(EntryCacheResult {
                 index,
                 line,
@@ -1699,6 +1918,11 @@ fn parse_file_result(
                 asserts,
                 captures,
                 response,
+                started_at,
+                finished_at,
+                sent,
+                variables,
+                hooks,
             });
         }
     }
@@ -1713,6 +1937,25 @@ fn parse_file_result(
         time_ms,
         entries,
     })
+}
+
+/// Adds the entries of an earlier cache that this run didn't execute, in file order.
+fn merge_previous_entries(current: &mut HurlFileCache, previous: HurlFileCache) {
+    if previous.version < 2 {
+        return;
+    }
+    let ran: std::collections::HashSet<u32> = current.entries.iter().map(|e| e.index).collect();
+    let kept: Vec<EntryCacheResult> = previous
+        .entries
+        .into_iter()
+        .filter(|e| !ran.contains(&e.index))
+        .collect();
+    if kept.is_empty() {
+        return;
+    }
+    current.entries.extend(kept);
+    current.entries.sort_by_key(|e| e.index);
+    current.success = current.entries.iter().all(|e| e.success);
 }
 
 /// Updates .env.cache file with new captures, merging with existing values.
@@ -2162,6 +2405,98 @@ fn inline_bodies(file: &mut Value, report_dir: &Path) {
 #[cfg(test)]
 mod cache_v2_tests {
     use super::*;
+
+    #[test]
+    fn variable_uses_name_their_layer() {
+        let lines = [
+            "POST {{host}}/users/{{user_id}}",
+            "Authorization: Bearer {{token}}",
+            "# {{commented}}",
+            "X-Id: {{newUuid}}",
+            "X-Who: {{missing}} {{host}}",
+        ];
+        let mut dynamic = BTreeMap::new();
+        dynamic.insert("user_id".to_string(), "capture (request 1)".to_string());
+        let mut sources = BTreeMap::new();
+        sources.insert("host".to_string(), "profile dev".to_string());
+        sources.insert("token".to_string(), "secret".to_string());
+        sources.insert("user_id".to_string(), ".hurl/.env.cache".to_string());
+        let got: Vec<(String, String)> = variable_uses(&lines, &dynamic, &sources)
+            .into_iter()
+            .map(|u| (u.name, u.source))
+            .collect();
+        let want: Vec<(String, String)> = [
+            ("host", "profile dev"),
+            ("user_id", "capture (request 1)"),
+            ("token", "secret"),
+            ("newUuid", "function"),
+            ("missing", "undefined"),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn caches_the_sent_request() {
+        let call = serde_json::json!({"request": {
+            "method": "GET", "url": "https://x/a?b=1",
+            "headers": [{"name": "Accept", "value": "*/*"}],
+            "cookies": [], "query_string": [{"name": "b", "value": "1"}]
+        }});
+        let sent = cached_request(&call).unwrap();
+        assert_eq!(sent.method, "GET");
+        assert_eq!(sent.headers[0].name, "Accept");
+        assert_eq!(sent.query[0].value, "1");
+        assert!(sent.cookies.is_empty());
+    }
+
+    #[test]
+    fn partial_runs_keep_the_other_entries() {
+        let entry = |index: u32, status: u16, success: bool| EntryCacheResult {
+            index,
+            line: index * 10,
+            end_line: index * 10 + 5,
+            content_hash: format!("h{index}"),
+            request: format!("GET /{index}"),
+            success,
+            status: Some(status),
+            time_ms: 1,
+            asserts: vec![],
+            captures: vec![],
+            response: None,
+            started_at: None,
+            finished_at: None,
+            sent: None,
+            variables: vec![],
+            hooks: vec![],
+        };
+        let file = |entries: Vec<EntryCacheResult>| HurlFileCache {
+            version: CACHE_VERSION,
+            hurl_version: String::new(),
+            profile: None,
+            file: "a.hurl".into(),
+            timestamp: String::new(),
+            success: true,
+            time_ms: 1,
+            entries,
+        };
+        let previous = file(vec![
+            entry(1, 200, true),
+            entry(2, 500, false),
+            entry(3, 200, true),
+        ]);
+        let mut current = file(vec![entry(2, 201, true)]);
+        merge_previous_entries(&mut current, previous);
+        let got: Vec<(u32, Option<u16>)> = current
+            .entries
+            .iter()
+            .map(|e| (e.index, e.status))
+            .collect();
+        assert_eq!(got, vec![(1, Some(200)), (2, Some(201)), (3, Some(200))]);
+        assert!(current.success);
+    }
 
     #[test]
     fn cache_path_mirrors_the_source_tree() {
