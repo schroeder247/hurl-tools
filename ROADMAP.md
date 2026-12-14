@@ -71,20 +71,12 @@ cells (a read-only "before" cell above the request and an "after" cell below,
 opening the script on click), so the data flow from step to step is visible.
 Their outputs (variables set, logs, tests) render under the cell.
 
-**Cache work this needs.** The v2 cache (`.hurl/cache/<path>.hurl.json`) already
-keeps the latest result per file and per entry: status, time, asserts,
-captures, response and a content hash, plus the profile; runs, hooks and the LSP
-already read captured variables from `.hurl/.env.cache`. Gaps to close first:
-
-1. Running one request or "run to here" rewrites the file's cache with only the
-   entries that ran, so other steps lose their latest data. Merge by entry
-   instead, keeping entries whose content hash still matches.
-2. Hook data is not cached: variables a hook set, request changes, logs and
-   `test()` results.
-3. Only `METHOD url` of the request is kept, not the resolved request that was
-   sent (URL, headers, body, with secrets redacted).
-4. Timestamps are per file, not per entry; variables used and the layer each
-   came from are not recorded yet.
+**Cache.** The cache (`.hurl/cache/<path>.hurl.json`, format 3) already keeps
+what these views need for each file and each request: the last status, time,
+start and end time, asserts, captures, the request as sent, the response, the
+variables used and where each came from, and what each hook did. Running one
+request keeps the latest results of the others. Hurl's report has no request
+body, so the sent body is not cached yet.
 
 Open questions: whether notebooks and the visual editor share a cell model, and
 how much of `[Options]` to expose as forms versus a raw block.

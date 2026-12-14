@@ -163,6 +163,8 @@ pub struct EntryOutcome {
     pub failures: Vec<(u32, String)>,
     /// Console output of the hooks: (script, level, message), secrets redacted.
     pub logs: Vec<(String, String, String)>,
+    /// One record per hook call, as cached under `hooks` (see [`hook_record`]).
+    pub hooks: Vec<Value>,
 }
 
 impl EntryOutcome {
@@ -234,6 +236,7 @@ impl EntryRunner {
         let mut failures: Vec<(u32, String)> = Vec::new();
         let mut logs: Vec<(String, String, String)> = Vec::new();
         let mut before_threw = false;
+        let mut hooks: Vec<Value> = Vec::new();
 
         for b in &entry.before {
             match call(
@@ -246,6 +249,7 @@ impl EntryRunner {
                 &mut logs,
             ) {
                 Ok(out) => {
+                    hooks.push(hook_record(Phase::Before, b, Ok(&out), &self.run.secrets));
                     absorb(&mut self.vars, &mut self.dynamic, out.vars);
                     failures.extend(
                         out.tests
@@ -255,6 +259,7 @@ impl EntryRunner {
                     );
                 }
                 Err(e) => {
+                    hooks.push(hook_record(Phase::Before, b, Err(&e), &self.run.secrets));
                     before_threw = true;
                     failures.push((b.line, format!("{}: {e:#}", b.script)));
                 }
@@ -262,14 +267,16 @@ impl EntryRunner {
         }
         if before_threw {
             // The request would run with missing variables: record the failure instead.
-            let entry_json = record_hook_only_failure(&self.report, &self.file, &entry, &failures)?;
+            record_hook_only_failure(&self.report, &self.file, &entry, &failures)?;
+            let entry_json = attach_hooks_to_last(&self.report, &hooks)?;
             return Ok(EntryOutcome {
                 exit_code: 3,
-                report_entry: Some(entry_json),
+                report_entry: entry_json,
                 response: None,
                 captures: vec![],
                 failures,
                 logs,
+                hooks,
             });
         }
 
@@ -347,6 +354,7 @@ impl EntryRunner {
                     &mut logs,
                 ) {
                     Ok(out) => {
+                        hooks.push(hook_record(Phase::After, b, Ok(&out), &self.run.secrets));
                         absorb(&mut self.vars, &mut self.dynamic, out.vars);
                         failures.extend(
                             out.tests
@@ -355,18 +363,17 @@ impl EntryRunner {
                                 .map(|t| (b.line, test_message(&b.script, t))),
                         );
                     }
-                    Err(e) => failures.push((b.line, format!("{}: {e:#}", b.script))),
+                    Err(e) => {
+                        hooks.push(hook_record(Phase::After, b, Err(&e), &self.run.secrets));
+                        failures.push((b.line, format!("{}: {e:#}", b.script)))
+                    }
                 }
             }
         }
         if !failures.is_empty() {
             add_failures_to_last(&self.report, &failures)?;
         }
-        let report_entry = read_report(&self.report)
-            .last()
-            .and_then(|f| f["entries"].as_array())
-            .and_then(|e| e.first())
-            .cloned();
+        let report_entry = attach_hooks_to_last(&self.report, &hooks)?;
 
         let hook_code = if failures.is_empty() { 0 } else { 4 };
         Ok(EntryOutcome {
@@ -376,6 +383,7 @@ impl EntryRunner {
             captures,
             failures,
             logs,
+            hooks,
         })
     }
 
@@ -507,6 +515,93 @@ fn response_info(entry: &Value, report_dir: &Path) -> Option<ResponseInfo> {
         headers,
         body,
     })
+}
+
+/// What one hook call did, for the cache: phase, script, the binding's line, variables
+/// it set, its tests, console output and any error. Secret values are replaced by `***`.
+fn hook_record(
+    phase: Phase,
+    binding: &Binding,
+    out: std::result::Result<&hurl_script::HookOutput, &anyhow::Error>,
+    secrets: &BTreeMap<String, String>,
+) -> Value {
+    let redact = |text: &str| redact_secrets(text, secrets);
+    let phase = match phase {
+        Phase::Before => "before",
+        Phase::After => "after",
+    };
+    let mut record = serde_json::json!({
+        "phase": phase,
+        "script": binding.script,
+        "line": binding.line,
+    });
+    match out {
+        Ok(out) => {
+            record["vars"] = Value::Object(
+                out.vars
+                    .iter()
+                    .map(|(k, v)| (k.clone(), redact_value(v, secrets)))
+                    .collect(),
+            );
+            record["tests"] = out
+                .tests
+                .iter()
+                .map(|t| serde_json::json!({"name": redact(&t.name), "passed": t.passed, "message": t.message.as_deref().map(redact)}))
+                .collect();
+            record["logs"] = out
+                .logs
+                .iter()
+                .map(|l| serde_json::json!({"level": l.level, "message": redact(&l.message)}))
+                .collect();
+        }
+        Err(e) => record["error"] = Value::String(redact(&format!("{e:#}"))),
+    }
+    record
+}
+
+fn redact_secrets(text: &str, secrets: &BTreeMap<String, String>) -> String {
+    secrets
+        .values()
+        .filter(|v| !v.is_empty())
+        .fold(text.to_string(), |acc, secret| {
+            acc.replace(secret.as_str(), "***")
+        })
+}
+
+fn redact_value(value: &Value, secrets: &BTreeMap<String, String>) -> Value {
+    match value {
+        Value::String(s) => Value::String(redact_secrets(s, secrets)),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|v| redact_value(v, secrets)).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), redact_value(v, secrets)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Stores the hook records on the last entry of the report under `hooks`, and returns
+/// that entry.
+fn attach_hooks_to_last(report: &Path, hooks: &[Value]) -> Result<Option<Value>> {
+    let mut files = read_report(report);
+    let entry = files
+        .last_mut()
+        .and_then(|f| f["entries"].as_array_mut())
+        .and_then(|e| e.last_mut());
+    let Some(entry) = entry else {
+        return Ok(None);
+    };
+    if !hooks.is_empty() {
+        entry["hooks"] = Value::Array(hooks.to_vec());
+    }
+    let entry = entry.clone();
+    if !hooks.is_empty() {
+        write_report(report, &files)?;
+    }
+    Ok(Some(entry))
 }
 
 /// Adds hook failures as failed asserts on the last entry of the report.
@@ -682,6 +777,35 @@ mod tests {
         assert!(!has_hooks(
             &entry_hooks("GET http://x\n", &ScriptsConfig::default()).unwrap()
         ));
+    }
+
+    #[test]
+    fn hook_records_redact_secrets() {
+        let binding = Binding {
+            script: "auth.js".into(),
+            line: 3,
+        };
+        let mut vars = BTreeMap::new();
+        vars.insert("token".to_string(), Value::String("Bearer s3cr3t".into()));
+        let out = hurl_script::HookOutput {
+            vars,
+            tests: vec![],
+            logs: vec![hurl_script::LogLine {
+                level: "log".into(),
+                message: "got s3cr3t".into(),
+            }],
+        };
+        let mut secrets = BTreeMap::new();
+        secrets.insert("API_KEY".to_string(), "s3cr3t".to_string());
+        let record = hook_record(Phase::Before, &binding, Ok(&out), &secrets);
+        assert_eq!(record["phase"], "before");
+        assert_eq!(record["script"], "auth.js");
+        assert_eq!(record["vars"]["token"], "Bearer ***");
+        assert_eq!(record["logs"][0]["message"], "got ***");
+
+        let err = anyhow::anyhow!("boom s3cr3t");
+        let record = hook_record(Phase::After, &binding, Err(&err), &secrets);
+        assert_eq!(record["error"], "boom ***");
     }
 
     #[test]
