@@ -155,7 +155,11 @@ describe('Hurl extension', () => {
             const top = trace.stackFrames[0];
             assert.ok(String(top.source?.path).endsWith('sign.js'), JSON.stringify(top.source));
             assert.strictEqual(top.line, 2);
-            await js.customRequest('continue', { threadId });
+            try {
+                await js.customRequest('continue', { threadId });
+            } catch (e) {
+                throw new Error(`continue failed: ${e}\n${log.join('\n')}`);
+            }
             await stage('the step over the request to finish', stepped);
         } finally {
             tracker.dispose();
