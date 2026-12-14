@@ -3,6 +3,7 @@ import * as http from 'http';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { HurlExtensionApi } from '../extension';
+import { eventually } from './helpers';
 
 /** End-to-end: real VS Code, the real hurl-tools binary, a local HTTP server. */
 describe('Hurl extension', () => {
@@ -99,6 +100,52 @@ describe('Hurl extension', () => {
         const nb = vscode.window.activeNotebookEditor?.notebook;
         assert.strictEqual(nb?.notebookType, 'hurl-notebook');
         assert.strictEqual(nb?.cellCount, 2);
+    });
+
+    it('runs notebook cells and shows the response', async function () {
+        this.timeout(60000);
+        const nb = vscode.window.activeNotebookEditor!.notebook;
+        await vscode.commands.executeCommand('notebook.selectKernel', { id: 'hurl-notebook-runner', extension: 'schroeder247.hurl' });
+        await vscode.commands.executeCommand('notebook.execute', nb.uri);
+        const text = (i: number) =>
+            nb.cellAt(i).outputs.flatMap((o) => o.items.map((it) => Buffer.from(it.data).toString('utf8'))).join('\n');
+        await eventually('both cells to finish', () =>
+            nb.cellAt(0).executionSummary?.success !== undefined && nb.cellAt(1).executionSummary?.success !== undefined ? true : undefined
+        );
+        assert.match(text(0), /\*\*200\*\*/, text(0));
+        assert.match(text(0), /hi/);
+        // The second cell uses the first cell's capture.
+        assert.strictEqual(nb.cellAt(1).executionSummary?.success, true, text(1));
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    });
+
+    it('sends requests through VS Code\'s http.proxy, except for http.noProxy hosts', async function () {
+        this.timeout(60000);
+        const seen: string[] = [];
+        const proxy = http.createServer((req, res) => {
+            seen.push(req.url ?? '');
+            res.end('via-proxy');
+        });
+        await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
+        const http_ = vscode.workspace.getConfiguration('http');
+        try {
+            await http_.update('proxy', `http://127.0.0.1:${(proxy.address() as { port: number }).port}`, vscode.ConfigurationTarget.Global);
+            const viaProxy = path.resolve(__dirname, '../../src/itest/fixture/proxy.hurl');
+            await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(viaProxy), 1);
+            let run = api.lastRun()!;
+            assert.strictEqual(run.files[0]?.entries[0]?.calls[0]?.response.bodyText, 'via-proxy', run.stderr);
+            assert.deepStrictEqual(seen, ['http://hurl-proxy.test/ping']);
+
+            await http_.update('noProxy', ['127.0.0.1'], vscode.ConfigurationTarget.Global);
+            await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(fixture), 1);
+            run = api.lastRun()!;
+            assert.strictEqual(run.files[0]?.entries[0]?.calls[0]?.response.bodyText, 'hi', run.stderr);
+            assert.strictEqual(seen.length, 1, `the proxy saw ${JSON.stringify(seen)}`);
+        } finally {
+            await http_.update('proxy', undefined, vscode.ConfigurationTarget.Global);
+            await http_.update('noProxy', undefined, vscode.ConfigurationTarget.Global);
+            proxy.close();
+        }
     });
     it('stops at a breakpoint in a JavaScript hook while debugging', async function () {
         this.timeout(120000);
