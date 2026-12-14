@@ -38,7 +38,7 @@ pub fn list_profiles() -> Result<()> {
         println!();
     }
 
-    println!("\nUsage: hurl-runner --profile <name> <file.hurl>");
+    println!("\nUsage: hurl-tools run --profile <name> <file.hurl>");
 
     Ok(())
 }

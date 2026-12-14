@@ -160,6 +160,51 @@ jobs:
           # 3 = runtime error (connection refused): Hurl parsed and ran the file.
           test "$code" -eq 3
 
+      # Remote-SSH hosts, WSL distros, Dev Containers and Codespaces run this binary on
+      # their own Linux. Images below the glibc floor are reported, not failed on.
+      - name: Linux distributions (Remote, WSL, containers)
+        if: matrix.vsce == 'linux-x64'
+        shell: bash
+        run: |
+          set -u
+          printf 'GET http://localhost:1/\n' > smoke.hurl
+          cat > check.sh <<'SH'
+          bin=$1
+          "$bin" --version >/dev/null || exit 10
+          "$bin" hurl smoke.hurl >/dev/null 2>&1; code=$?
+          test "$code" -eq 3 || exit 11
+          SH
+          echo "| Image | C library | Result |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          # image  required(1)/report-only(0)
+          while read -r image required; do
+            [ -z "$image" ] && continue
+            libc=$(docker run --rm "$image" sh -c 'ldd --version 2>&1 | head -1' 2>/dev/null | tr -d '|' | cut -c1-60)
+            if docker run --rm -v "$PWD:/w" -w /w "$image" sh /w/check.sh /w/editors/vscode/bin/hurl-tools > out.txt 2>&1; then
+              result=pass
+            else
+              result="FAIL: $(tail -1 out.txt | tr -d '|' | cut -c1-120)"
+              [ "$required" = 1 ] && failed=1
+            fi
+            echo "$image: $result"
+            echo "| \`$image\` | $libc | $result |" >> "$GITHUB_STEP_SUMMARY"
+          done <<'LIST'
+          ubuntu:24.04 1
+          ubuntu:22.04 1
+          debian:12 1
+          fedora:41 1
+          mcr.microsoft.com/devcontainers/base:ubuntu-22.04 1
+          mcr.microsoft.com/devcontainers/base:bookworm 1
+          mcr.microsoft.com/devcontainers/base:focal 0
+          ubuntu:20.04 0
+          debian:11 0
+          rockylinux:9 0
+          rockylinux:8 0
+          amazonlinux:2023 0
+          LIST
+          exit $failed
+
       # The shipped binary, inside real VS Code, on each OS family.
       - name: Integration tests with the packaged binary
         if: matrix.itest
