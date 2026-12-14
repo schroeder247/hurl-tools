@@ -21,6 +21,7 @@ Language support for [Hurl](https://hurl.dev) HTTP testing files.
 - **Profiles** - Pick a profile from `.hurl/settings.json` in the status bar; each project remembers its own
 - **Secrets** - Projects list the secret names they need; each person stores values in the OS keychain with **Hurl: Set Secret**, and Hurl redacts them in all output
 - **Projects anywhere** - **Hurl: New Project** sets up `.hurl/` at a repo's root or in a subfolder of an existing repo; multi-root workspaces and several projects per repo work
+- **Script hooks** - Run JavaScript before or after a request with `# @before sign.js` / `# @after check.js`; scripts get typed IntelliSense for your project's variables and secrets, and run sandboxed on V8
 - **Get Started** walkthrough - **Hurl: Get Started** tours the main workflows
 
 ## Requirements
@@ -45,8 +46,38 @@ To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary.
 
 1. Set breakpoints on HTTP entry lines (GET, POST, etc.)
 2. Press F5 or use Run > Start Debugging
-3. Step through requests with F10
-4. Inspect captured variables in the Variables panel
+3. Step through requests with F10; captures, cookies and hook variables carry to the next request
+4. Inspect captured variables and the response (as a JSON tree) in the Variables panel, and
+   evaluate JSONPath in the Watch panel
+5. Hook output and failed hook tests appear in the Debug Console
+
+### Script hooks
+
+Put scripts in `.hurl/scripts/` and bind them to a request with a comment above it:
+
+```hurl
+# @before sign.js
+# @after check.js
+POST {{host}}/orders
+```
+
+```js
+// .hurl/scripts/sign.js
+export function before({ request, vars, secrets }) {
+  vars.set("signature", sign(request.url, secrets.get("API_KEY")));
+}
+
+// .hurl/scripts/check.js
+export function after({ response, test, expect }) {
+  test("created", () => expect(response.status).toBe(201));
+}
+```
+
+Variables a hook sets are available to later requests as `{{signature}}`. Failed `test()`s are
+reported on the hook's line like a failed assert. **Hurl: Add Script Hook** (right-click a
+request) creates both the comment and the script. Hooks for every request go in settings:
+`"scripts": { "before": ["auth.js"], "timeoutMs": 5000 }`. Scripts run in a sandbox: they can
+import only other files in `.hurl/scripts/`, and have no file system or network access.
 
 ### Secrets
 
@@ -62,7 +93,8 @@ logs and reports. In CI, set `HURL_SECRET_API_KEY` instead.
 
 ### Configuration
 
-Create `hurl.settings.json` in your project root:
+Project settings live in `.hurl/settings.json` (created by **Hurl: New Project**, validated
+with IntelliSense from a published schema):
 
 ```json
 {
@@ -81,9 +113,8 @@ Create `hurl.settings.json` in your project root:
 
 ### Extension Settings
 
-- `hurl.lsp.path` - Path to hurl-lsp (default: searches PATH)
-- `hurl.dap.path` - Path to hurl-dap (default: searches PATH)
-- `hurl.runner.path` - Path to hurl-runner (default: searches PATH)
+- `hurl.server.path` - A `hurl-tools` binary to use instead of the bundled one
+- `hurl.codeLens.enabled` - Show Send, Run to Here, Debug and Copy as cURL above each request
 - `hurl.trace.server` - LSP tracing level (off, messages, verbose)
 
 ## Snippets
