@@ -32,18 +32,17 @@
 //! - SmallVec for breakpoints and entries (typically <16 items)
 //! - Fast path HTTP method detection via first-byte check
 
-
 use anyhow::{Context, Result};
+use hurl_runner::hooks::{self, EntryHooks, EntryRunner, ScriptedRun, ScriptsConfig};
 use jsonpath_rust::JsonPathQuery;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use smallvec::SmallVec;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use hurl_runner::hooks::{self, EntryHooks, EntryRunner, ScriptedRun, ScriptsConfig};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -63,10 +62,7 @@ const HTTP_METHODS: &[&str] = &[
 ];
 
 /// Environment file patterns to discover relative to workspace root.
-const ENV_PATTERNS: &[&str] = &[
-    ".hurl/.env",
-    ".hurl/.env.local",
-];
+const ENV_PATTERNS: &[&str] = &[".hurl/.env", ".hurl/.env.local"];
 
 /// Config file name relative to workspace root.
 const CONFIG_FILE: &str = ".hurl/settings.json";
@@ -219,18 +215,24 @@ impl Event {
 
     /// Creates a "stopped" event.
     fn stopped(reason: &'static str, thread_id: i64) -> Self {
-        Self::new("stopped", Some(serde_json::json!({
-            "reason": reason,
-            "threadId": thread_id
-        })))
+        Self::new(
+            "stopped",
+            Some(serde_json::json!({
+                "reason": reason,
+                "threadId": thread_id
+            })),
+        )
     }
 
     /// Creates an "output" event for the Debug Console.
     fn output(category: &'static str, text: String) -> Self {
-        Self::new("output", Some(serde_json::json!({
-            "category": category,
-            "output": text
-        })))
+        Self::new(
+            "output",
+            Some(serde_json::json!({
+                "category": category,
+                "output": text
+            })),
+        )
     }
 
     /// Creates a "terminated" event.
@@ -354,7 +356,11 @@ impl HurlDebugSession {
             }
         }
 
-        eprintln!("Parsed {} entries from {}", self.entries.len(), path.display());
+        eprintln!(
+            "Parsed {} entries from {}",
+            self.entries.len(),
+            path.display()
+        );
         Ok(())
     }
 
@@ -378,7 +384,9 @@ impl HurlDebugSession {
         let root = if let Some(ws) = workspace_root {
             PathBuf::from(ws)
         } else if let Some(ref fp) = self.file_path {
-            fp.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf()
+            fp.parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .to_path_buf()
         } else {
             std::env::current_dir().unwrap_or_default()
         };
@@ -432,7 +440,10 @@ impl HurlDebugSession {
                             if let Some(file_str) = file_val.as_str() {
                                 let file_path = root.join(file_str);
                                 if file_path.exists() && !self.env_files.contains(&file_path) {
-                                    eprintln!("Found settings variable file: {}", file_path.display());
+                                    eprintln!(
+                                        "Found settings variable file: {}",
+                                        file_path.display()
+                                    );
                                     self.env_files.push(file_path);
                                 }
                             }
@@ -458,14 +469,12 @@ impl HurlDebugSession {
 
                     // Apply profile if specified
                     if let Some(profile_name) = profile {
-                        if let Some(profile_cfg) = settings
-                            .get("profiles")
-                            .and_then(|p| p.get(profile_name))
+                        if let Some(profile_cfg) =
+                            settings.get("profiles").and_then(|p| p.get(profile_name))
                         {
                             eprintln!("Applying profile: {}", profile_name);
-                            if let Some(vars) = profile_cfg
-                                .get("variables")
-                                .and_then(|v| v.as_object())
+                            if let Some(vars) =
+                                profile_cfg.get("variables").and_then(|v| v.as_object())
                             {
                                 for (key, val) in vars {
                                     let val_str = match val {
@@ -478,7 +487,10 @@ impl HurlDebugSession {
                                 }
                             }
                         } else {
-                            eprintln!("Warning: profile '{}' not found in settings.json", profile_name);
+                            eprintln!(
+                                "Warning: profile '{}' not found in settings.json",
+                                profile_name
+                            );
                         }
                     }
                 }
@@ -591,10 +603,17 @@ impl HurlDebugSession {
         if entry_index >= self.entries.len() {
             return false;
         }
-        eprintln!("Executing entry {} of {}", entry_index + 1, self.entries.len());
+        eprintln!(
+            "Executing entry {} of {}",
+            entry_index + 1,
+            self.entries.len()
+        );
         self.reset_var_refs();
 
-        let outcome = match self.runner().and_then(|r| r.run_entry(entry_index as u32 + 1, false)) {
+        let outcome = match self
+            .runner()
+            .and_then(|r| r.run_entry(entry_index as u32 + 1, false))
+        {
             Ok(o) => o,
             Err(e) => {
                 events.push(Event::output("stderr", format!("{e:#}\n")));
@@ -603,7 +622,11 @@ impl HurlDebugSession {
         };
 
         for (script, level, message) in &outcome.logs {
-            let category = if level == "error" || level == "warn" { "stderr" } else { "console" };
+            let category = if level == "error" || level == "warn" {
+                "stderr"
+            } else {
+                "console"
+            };
             events.push(Event::output(category, format!("[{script}] {message}\n")));
         }
         if let Some(entry) = &outcome.report_entry {
@@ -618,7 +641,11 @@ impl HurlDebugSession {
         if outcome.stops_file() {
             events.push(Event::output(
                 "stderr",
-                format!("Request {} failed (exit code {}); see the Hurl output above.\n", entry_index + 1, outcome.exit_code),
+                format!(
+                    "Request {} failed (exit code {}); see the Hurl output above.\n",
+                    entry_index + 1,
+                    outcome.exit_code
+                ),
             ));
         }
 
@@ -673,7 +700,9 @@ impl HurlDebugSession {
     fn current_entry_name(&self) -> String {
         if self.current_entry < self.entries.len() {
             let line_num = self.entries[self.current_entry] as usize;
-            self.content.lines().nth(line_num)
+            self.content
+                .lines()
+                .nth(line_num)
                 .map(|l| l.trim().to_string())
                 .unwrap_or_else(|| format!("Entry {}", self.current_entry + 1))
         } else {
@@ -695,8 +724,10 @@ impl Drop for HurlDebugSession {
 /// Uses first-byte check as fast path before full string comparison.
 #[inline]
 fn is_http_method_line(trimmed: &str) -> bool {
-    matches!(trimmed.as_bytes().first(), Some(b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T'))
-        && HTTP_METHODS.iter().any(|m| trimmed.starts_with(m))
+    matches!(
+        trimmed.as_bytes().first(),
+        Some(b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T')
+    ) && HTTP_METHODS.iter().any(|m| trimmed.starts_with(m))
 }
 
 // ============================================================================
@@ -764,9 +795,7 @@ impl HurlDebugAdapter {
     fn handle_launch(&mut self, request: &Request, events: &mut SmallVec<[Event; 4]>) -> Response {
         let args = request.arguments.as_ref();
 
-        let program = args
-            .and_then(|a| a.get("program"))
-            .and_then(|p| p.as_str());
+        let program = args.and_then(|a| a.get("program")).and_then(|p| p.as_str());
 
         match program {
             Some(path) => {
@@ -777,14 +806,10 @@ impl HurlDebugAdapter {
                 }
 
                 // Extract workspace root from launch config (cwd field)
-                let workspace_root = args
-                    .and_then(|a| a.get("cwd"))
-                    .and_then(|c| c.as_str());
+                let workspace_root = args.and_then(|a| a.get("cwd")).and_then(|c| c.as_str());
 
                 // Extract profile from launch config
-                let profile = args
-                    .and_then(|a| a.get("profile"))
-                    .and_then(|p| p.as_str());
+                let profile = args.and_then(|a| a.get("profile")).and_then(|p| p.as_str());
 
                 // Extract inline variables from launch config
                 let launch_variables = args
@@ -792,11 +817,8 @@ impl HurlDebugAdapter {
                     .and_then(|v| v.as_object());
 
                 // Load workspace variables (.env files, settings.json, profile, launch vars)
-                self.session.load_workspace_variables(
-                    workspace_root,
-                    profile,
-                    launch_variables,
-                );
+                self.session
+                    .load_workspace_variables(workspace_root, profile, launch_variables);
 
                 self.session.launched = true;
                 events.push(Event::initialized());
@@ -828,13 +850,20 @@ impl HurlDebugAdapter {
             }
         }
 
-        Response::success(request.seq, Some(serde_json::json!({
-            "breakpoints": breakpoints
-        })))
+        Response::success(
+            request.seq,
+            Some(serde_json::json!({
+                "breakpoints": breakpoints
+            })),
+        )
     }
 
     /// Handles the configurationDone request.
-    fn handle_configuration_done(&self, request: &Request, events: &mut SmallVec<[Event; 4]>) -> Response {
+    fn handle_configuration_done(
+        &self,
+        request: &Request,
+        events: &mut SmallVec<[Event; 4]>,
+    ) -> Response {
         events.push(Event::stopped("entry", 1));
         Response::success(request.seq, None)
     }
@@ -874,10 +903,13 @@ impl HurlDebugAdapter {
             })
         };
 
-        Response::success(request.seq, Some(serde_json::json!({
-            "stackFrames": [frame],
-            "totalFrames": 1
-        })))
+        Response::success(
+            request.seq,
+            Some(serde_json::json!({
+                "stackFrames": [frame],
+                "totalFrames": 1
+            })),
+        )
     }
 
     /// Handles the scopes request.
@@ -901,7 +933,9 @@ impl HurlDebugAdapter {
     fn handle_variables(&mut self, request: &Request) -> Response {
         let mut variables = Vec::new();
 
-        let reference = request.arguments.as_ref()
+        let reference = request
+            .arguments
+            .as_ref()
             .and_then(|a| a.get("variablesReference"))
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
@@ -965,7 +999,10 @@ impl HurlDebugAdapter {
             4 => {
                 // Response body root (JSON tree)
                 // Clone body_json to avoid borrow conflict with &mut self in json_to_variables
-                let body_json = self.session.last_response.as_ref()
+                let body_json = self
+                    .session
+                    .last_response
+                    .as_ref()
                     .and_then(|r| r.body_json.clone());
 
                 if let Some(json) = body_json {
@@ -1017,9 +1054,12 @@ impl HurlDebugAdapter {
             _ => {}
         }
 
-        Response::success(request.seq, Some(serde_json::json!({
-            "variables": variables
-        })))
+        Response::success(
+            request.seq,
+            Some(serde_json::json!({
+                "variables": variables
+            })),
+        )
     }
 
     /// Converts a JSON value to DAP variables.
@@ -1098,12 +1138,16 @@ impl HurlDebugAdapter {
     /// Evaluates JSONPath expressions against the current response body.
     /// Use in Watch expressions like: `$.data.users[0].name`
     fn handle_evaluate(&self, request: &Request) -> Response {
-        let expression = request.arguments.as_ref()
+        let expression = request
+            .arguments
+            .as_ref()
             .and_then(|a| a.get("expression"))
             .and_then(|e| e.as_str())
             .unwrap_or("");
 
-        let context = request.arguments.as_ref()
+        let context = request
+            .arguments
+            .as_ref()
             .and_then(|a| a.get("context"))
             .and_then(|c| c.as_str())
             .unwrap_or("watch");
@@ -1114,15 +1158,21 @@ impl HurlDebugAdapter {
         if !expression.starts_with('$') {
             // Check if it's a captured variable name
             if let Some(value) = self.session.variables.get(expression) {
-                return Response::success(request.seq, Some(serde_json::json!({
-                    "result": value,
-                    "variablesReference": 0
-                })));
+                return Response::success(
+                    request.seq,
+                    Some(serde_json::json!({
+                        "result": value,
+                        "variablesReference": 0
+                    })),
+                );
             }
-            return Response::error(request.seq, format!(
-                "Unknown variable '{}'. Use $ prefix for JSONPath (e.g., $.data.name)",
-                expression
-            ));
+            return Response::error(
+                request.seq,
+                format!(
+                    "Unknown variable '{}'. Use $ prefix for JSONPath (e.g., $.data.name)",
+                    expression
+                ),
+            );
         }
 
         // Evaluate JSONPath against response body
@@ -1142,23 +1192,28 @@ impl HurlDebugAdapter {
                         // Single result, show directly
                         format_json_value(&arr[0])
                     }
-                    Value::Array(arr) if arr.is_empty() => {
-                        "(no match)".to_string()
-                    }
-                    _ => format_json_value(&result)
+                    Value::Array(arr) if arr.is_empty() => "(no match)".to_string(),
+                    _ => format_json_value(&result),
                 };
 
-                Response::success(request.seq, Some(serde_json::json!({
-                    "result": display,
-                    "variablesReference": 0
-                })))
+                Response::success(
+                    request.seq,
+                    Some(serde_json::json!({
+                        "result": display,
+                        "variablesReference": 0
+                    })),
+                )
             }
             Err(e) => Response::error(request.seq, format!("JSONPath error: {}", e)),
         }
     }
 
     /// Handles the continue request.
-    fn handle_continue(&mut self, request: &Request, events: &mut SmallVec<[Event; 4]>) -> Response {
+    fn handle_continue(
+        &mut self,
+        request: &Request,
+        events: &mut SmallVec<[Event; 4]>,
+    ) -> Response {
         loop {
             if self.session.current_entry >= self.session.entries.len() {
                 self.session.terminated = true;
@@ -1173,17 +1228,20 @@ impl HurlDebugAdapter {
                 self.session.current_entry = self.session.entries.len();
             }
 
-            if self.session.current_entry < self.session.entries.len() {
-                if self.session.has_breakpoint_at(self.session.current_entry) {
-                    events.push(Event::stopped("breakpoint", 1));
-                    break;
-                }
+            if self.session.current_entry < self.session.entries.len()
+                && self.session.has_breakpoint_at(self.session.current_entry)
+            {
+                events.push(Event::stopped("breakpoint", 1));
+                break;
             }
         }
 
-        Response::success(request.seq, Some(serde_json::json!({
-            "allThreadsContinued": true
-        })))
+        Response::success(
+            request.seq,
+            Some(serde_json::json!({
+                "allThreadsContinued": true
+            })),
+        )
     }
 
     /// Handles the next (step) request.
@@ -1217,7 +1275,11 @@ impl HurlDebugAdapter {
 
     /// Handles the terminate request: end the session (the adapter advertises
     /// supportsTerminateRequest).
-    fn handle_terminate(&mut self, request: &Request, events: &mut SmallVec<[Event; 4]>) -> Response {
+    fn handle_terminate(
+        &mut self,
+        request: &Request,
+        events: &mut SmallVec<[Event; 4]>,
+    ) -> Response {
         self.session.terminated = true;
         self.session.cleanup();
         events.push(Event::terminated());
@@ -1225,7 +1287,11 @@ impl HurlDebugAdapter {
     }
 
     /// Handles the disconnect request.
-    fn handle_disconnect(&mut self, request: &Request, events: &mut SmallVec<[Event; 4]>) -> Response {
+    fn handle_disconnect(
+        &mut self,
+        request: &Request,
+        events: &mut SmallVec<[Event; 4]>,
+    ) -> Response {
         self.session.terminated = true;
         self.session.cleanup();
         events.push(Event::terminated());
@@ -1373,8 +1439,8 @@ pub fn main() -> Result<()> {
         eprintln!("Received: {}", body_str);
 
         // Parse and handle request
-        let request: Request = serde_json::from_str(&body_str)
-            .context("Failed to parse request")?;
+        let request: Request =
+            serde_json::from_str(&body_str).context("Failed to parse request")?;
 
         let (response, events) = adapter.handle_request(request);
 
