@@ -3,31 +3,76 @@ import * as os from 'os';
 import * as path from 'path';
 import { runTests } from '@vscode/test-electron';
 
-/** Launches VS Code with the extension and runs the integration suite. */
+/** One VS Code launch: a workspace, the suite that runs in it, and how it is opened. */
+interface Scenario {
+    name: string;
+    /** A folder or a .code-workspace file, relative to src/itest. */
+    workspace: string;
+    /** Compiled suite file in out/itest. */
+    suite: string;
+    /** False opens the workspace in Restricted Mode. */
+    trusted: boolean;
+}
+
+const SCENARIOS: Scenario[] = [
+    { name: 'single folder', workspace: 'fixture', suite: 'extension.itest.js', trusted: true },
+    { name: 'multi-root: embedded and standalone projects', workspace: 'multiroot/multi.code-workspace', suite: 'multiroot.itest.js', trusted: true },
+    { name: 'Restricted Mode', workspace: 'restricted', suite: 'restricted.itest.js', trusted: false }
+];
+
+/** Launches VS Code once per scenario with the extension and runs that scenario's suite. */
 async function main(): Promise<void> {
     const extensionDevelopmentPath = path.resolve(__dirname, '../..');
     const extensionTestsPath = path.resolve(__dirname, './suite');
-    const workspace = path.resolve(extensionDevelopmentPath, 'src/itest/fixture');
+    const only = process.env.HURL_ITEST_SCENARIO;
+    const failed: string[] = [];
 
-    // A fresh profile whose settings point at the hurl-tools under test, so the extension
-    // uses it from the moment it activates (the fixture folder activates it at startup).
-    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hurl-itest-'));
-    const settings: Record<string, unknown> = {
-        'workbench.startupEditor': 'none',
-        'chat.disableAIFeatures': true,
-        'extensions.autoUpdate': false
-    };
-    if (process.env.HURL_TOOLS_PATH) {
-        settings['hurl.server.path'] = process.env.HURL_TOOLS_PATH;
+    for (const scenario of SCENARIOS) {
+        if (only && !scenario.suite.startsWith(only)) {
+            continue;
+        }
+        console.log(`\n=== Scenario: ${scenario.name} ===`);
+        const workspace = path.resolve(extensionDevelopmentPath, 'src/itest', scenario.workspace);
+
+        // A fresh profile whose settings point at the hurl-tools under test, so the
+        // extension uses it from the moment it activates.
+        const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hurl-itest-'));
+        const settings: Record<string, unknown> = {
+            'workbench.startupEditor': 'none',
+            'chat.disableAIFeatures': true,
+            'extensions.autoUpdate': false
+        };
+        if (!scenario.trusted) {
+            settings['security.workspace.trust.enabled'] = true;
+            settings['security.workspace.trust.startupPrompt'] = 'never';
+            settings['security.workspace.trust.banner'] = 'never';
+            settings['security.workspace.trust.untrustedFiles'] = 'open';
+        }
+        if (process.env.HURL_TOOLS_PATH) {
+            settings['hurl.server.path'] = process.env.HURL_TOOLS_PATH;
+        }
+        fs.mkdirSync(path.join(userDataDir, 'User'), { recursive: true });
+        fs.writeFileSync(path.join(userDataDir, 'User', 'settings.json'), JSON.stringify(settings, null, 2));
+
+        const launchArgs = [workspace, '--disable-extensions', '--user-data-dir', userDataDir];
+        if (scenario.trusted) {
+            launchArgs.push('--disable-workspace-trust');
+        }
+        try {
+            await runTests({
+                extensionDevelopmentPath,
+                extensionTestsPath,
+                extensionTestsEnv: { HURL_ITEST_SUITE: scenario.suite },
+                launchArgs
+            });
+        } catch (err) {
+            console.error(`Scenario failed: ${scenario.name}`, err);
+            failed.push(scenario.name);
+        }
     }
-    fs.mkdirSync(path.join(userDataDir, 'User'), { recursive: true });
-    fs.writeFileSync(path.join(userDataDir, 'User', 'settings.json'), JSON.stringify(settings, null, 2));
-
-    await runTests({
-        extensionDevelopmentPath,
-        extensionTestsPath,
-        launchArgs: [workspace, '--disable-extensions', '--disable-workspace-trust', '--user-data-dir', userDataDir]
-    });
+    if (failed.length) {
+        throw new Error(`Failed scenarios: ${failed.join(', ')}`);
+    }
 }
 
 main().catch((err) => {

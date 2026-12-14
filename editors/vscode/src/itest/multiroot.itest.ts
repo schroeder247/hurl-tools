@@ -1,0 +1,86 @@
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import type { HurlExtensionApi } from '../extension';
+import { EchoServer, eventually, startEchoServer } from './helpers';
+
+/**
+ * A multi-root workspace with two kinds of project: one embedded in an app's repo
+ * (`monorepo/api-tests/.hurl`, variables from `.env`) and one that is its own folder
+ * (`standalone/.hurl`, variables from `settings.json`). Each file must resolve its own
+ * project, wherever it sits.
+ */
+describe('Hurl in a multi-root workspace', () => {
+    const root = path.resolve(__dirname, '../../src/itest/multiroot');
+    const embedded = path.join(root, 'monorepo/api-tests/users/list.hurl');
+    const standalone = path.join(root, 'standalone/health.hurl');
+    let server: EchoServer;
+    let api: HurlExtensionApi;
+
+    before(async () => {
+        server = await startEchoServer();
+        process.env.HURL_VARIABLE_host = server.url;
+        for (const p of ['monorepo/api-tests/.hurl/.env.cache', 'standalone/.hurl/.env.cache']) {
+            fs.rmSync(path.join(root, p), { force: true });
+        }
+        api = (await vscode.extensions.getExtension('schroeder247.hurl')!.activate()) as HurlExtensionApi;
+    });
+
+    after(() => server.close());
+
+    it('opens both folders', () => {
+        assert.deepStrictEqual(vscode.workspace.workspaceFolders?.map((f) => f.name), ['monorepo', 'standalone']);
+    });
+
+    it('runs a file nested in an app repo with its project .env', async () => {
+        await vscode.window.showTextDocument(vscode.Uri.file(embedded));
+        await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(embedded), 1);
+        const run = api.lastRun()!;
+        const call = run.files[0]?.entries[0]?.calls[0];
+        assert.strictEqual(call?.response.bodyText, 'embedded', run.stderr);
+        // Captures are cached in the project's own .hurl/, not the repo root.
+        const cache = path.join(root, 'monorepo/api-tests/.hurl/.env.cache');
+        assert.ok(fs.existsSync(cache), 'monorepo/api-tests/.hurl/.env.cache exists');
+        assert.match(fs.readFileSync(cache, 'utf8'), /who="?embedded/);
+        assert.ok(!fs.existsSync(path.join(root, 'monorepo/.hurl')), 'nothing written at the repo root');
+    });
+
+    it('runs a file in a standalone project with its settings.json variables', async () => {
+        await vscode.window.showTextDocument(vscode.Uri.file(standalone));
+        await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(standalone), 1);
+        const run = api.lastRun()!;
+        assert.strictEqual(run.files[0]?.entries[0]?.calls[0]?.response.bodyText, 'standalone', run.stderr);
+    });
+
+    it('shows language server diagnostics in both folders', async function () {
+        this.timeout(60000);
+        for (const [file, script] of [
+            ['monorepo/api-tests/broken.hurl', 'missing-in-monorepo.js'],
+            ['standalone/broken.hurl', 'missing-in-standalone.js']
+        ]) {
+            const uri = vscode.Uri.file(path.join(root, file));
+            await vscode.window.showTextDocument(uri);
+            await eventually(`diagnostics in ${file}`, () =>
+                vscode.languages.getDiagnostics(uri).some((d) => d.message.includes(script)) ? true : undefined
+            );
+        }
+    });
+
+    it('shows CodeLens in both folders', async () => {
+        for (const file of [embedded, standalone]) {
+            const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', vscode.Uri.file(file));
+            assert.ok(lenses.some((l) => l.command?.command === 'hurl.sendRequest'), file);
+        }
+    });
+
+    it('runs every project from Test Explorer', async function () {
+        this.timeout(90000);
+        server.hits.length = 0;
+        await vscode.commands.executeCommand('testing.runAll');
+        await eventually('requests from both projects', () =>
+            server.hits.includes('/echo/embedded') && server.hits.includes('/echo/standalone') ? true : undefined,
+            60000
+        );
+    });
+});
