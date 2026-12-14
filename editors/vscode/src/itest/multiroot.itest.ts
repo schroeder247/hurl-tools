@@ -77,6 +77,9 @@ describe('Hurl in a multi-root workspace', () => {
     it('runs every project from Test Explorer', async function () {
         this.timeout(90000);
         server.hits.length = 0;
+        // Opening the Testing view discovers the tests, as it does for a user.
+        await vscode.commands.executeCommand('workbench.view.testing.focus');
+        await new Promise((r) => setTimeout(r, 3000));
         await vscode.commands.executeCommand('testing.runAll');
         await eventually('requests from both projects', () =>
             server.hits.includes('/echo/embedded') && server.hits.includes('/echo/standalone') ? true : undefined,
