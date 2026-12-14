@@ -222,6 +222,15 @@ fn js_debugger(url: String) -> std::thread::JoinHandle<(u64, String)> {
 
 #[test]
 fn hooks_can_be_debugged_as_child_sessions() {
+    debug_hook(false);
+}
+
+#[test]
+fn hooks_can_be_announced_with_an_event() {
+    debug_hook(true);
+}
+
+fn debug_hook(as_event: bool) {
     let port = serve();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -258,7 +267,12 @@ fn hooks_can_be_debugged_as_child_sessions() {
         json!({"adapterID": "hurl", "supportsStartDebuggingRequest": true}),
         &mut events,
     );
-    c.request("launch", json!({"program": file, "cwd": root}), &mut events);
+    let mode = if as_event { "event" } else { "request" };
+    c.request(
+        "launch",
+        json!({"program": file, "cwd": root, "scriptDebugging": mode}),
+        &mut events,
+    );
     c.request("configurationDone", json!({}), &mut events);
 
     // Stepping over the request first asks the client to debug its hook.
@@ -266,7 +280,15 @@ fn hooks_can_be_debugged_as_child_sessions() {
     let mut debugger = None;
     loop {
         let msg = c.read();
-        if msg["type"] == "request" && msg["command"] == "startDebugging" {
+        if as_event && msg["type"] == "event" && msg["event"] == "hurlScriptDebug" {
+            assert_eq!(msg["body"]["name"], "sign.js before()");
+            debugger = Some(js_debugger(
+                msg["body"]["websocketAddress"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            ));
+        } else if !as_event && msg["type"] == "request" && msg["command"] == "startDebugging" {
             let config = &msg["arguments"]["configuration"];
             assert_eq!(msg["arguments"]["request"], "attach");
             assert_eq!(config["type"], "pwa-node");

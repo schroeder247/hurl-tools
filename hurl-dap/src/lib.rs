@@ -293,6 +293,10 @@ struct HurlDebugSession {
     client_starts_debugging: bool,
     /// Launch option `debugScripts` (default true): let a JavaScript debugger attach to hooks.
     debug_scripts: bool,
+    /// Launch option `scriptDebugging: "event"`: announce hooks with a `hurlScriptDebug`
+    /// event for the client to attach a JavaScript debugger itself (VS Code starts child
+    /// sessions with the parent's adapter type, so `startDebugging` cannot name js-debug).
+    script_debug_events: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -328,6 +332,7 @@ impl HurlDebugSession {
             report_dir: None,
             client_starts_debugging: false,
             debug_scripts: true,
+            script_debug_events: false,
         }
     }
 
@@ -575,9 +580,12 @@ impl HurlDebugSession {
             if let Some(ms) = self.scripts.timeout_ms {
                 host = host.with_timeout(std::time::Duration::from_millis(ms));
             }
-            if self.client_starts_debugging && self.debug_scripts {
+            if self.debug_scripts && (self.script_debug_events || self.client_starts_debugging) {
+                let events = self.script_debug_events;
                 host = host.with_debugging(hurl_script::Debugging {
-                    on_wait: std::sync::Arc::new(request_script_debugging),
+                    on_wait: std::sync::Arc::new(move |t: &hurl_script::DebugTarget| {
+                        request_script_debugging(t, events)
+                    }),
                     attach_timeout: std::time::Duration::from_secs(15),
                 });
             }
@@ -820,6 +828,10 @@ impl HurlDebugAdapter {
                     .and_then(|a| a.get("variables"))
                     .and_then(|v| v.as_object());
 
+                self.session.script_debug_events = args
+                    .and_then(|a| a.get("scriptDebugging"))
+                    .and_then(Value::as_str)
+                    == Some("event");
                 self.session.debug_scripts = args
                     .and_then(|a| a.get("debugScripts"))
                     .and_then(Value::as_bool)
@@ -1283,29 +1295,41 @@ fn prefix(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// Asks the client to attach its JavaScript debugger to a hook that is about to run, as a
-/// child session (DAP `startDebugging`). VS Code's js-debug speaks the inspector protocol
-/// that V8 serves at `ws_url`. Runs on the adapter's thread, between its own messages.
-fn request_script_debugging(target: &hurl_script::DebugTarget) {
-    let request = serde_json::json!({
-        "seq": next_event_seq(),
-        "type": "request",
-        "command": "startDebugging",
-        "arguments": {
-            "request": "attach",
-            "configuration": {
-                "type": "pwa-node",
+/// Asks the client to attach a JavaScript debugger to a hook that is about to run. V8
+/// serves the inspector protocol at `ws_url`. With `as_event`, sends a `hurlScriptDebug`
+/// event (the VS Code extension starts js-debug as a child session); otherwise sends DAP's
+/// `startDebugging` request for clients that honor the configuration's type. Runs on the
+/// adapter's thread, between its own messages.
+fn request_script_debugging(target: &hurl_script::DebugTarget, as_event: bool) {
+    let name = format!("{} {}()", target.script, target.phase.as_str());
+    let message = if as_event {
+        serde_json::json!({
+            "seq": next_event_seq(),
+            "type": "event",
+            "event": "hurlScriptDebug",
+            "body": { "name": name, "websocketAddress": target.ws_url }
+        })
+    } else {
+        serde_json::json!({
+            "seq": next_event_seq(),
+            "type": "request",
+            "command": "startDebugging",
+            "arguments": {
                 "request": "attach",
-                "name": format!("{} {}()", target.script, target.phase.as_str()),
-                "websocketAddress": target.ws_url,
-                "continueOnAttach": true,
+                "configuration": {
+                    "type": "pwa-node",
+                    "request": "attach",
+                    "name": name,
+                    "websocketAddress": target.ws_url,
+                    "continueOnAttach": true,
+                }
             }
-        }
-    });
+        })
+    };
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut buf = Vec::new();
-    if let Err(e) = send_message(&mut out, &mut buf, &request) {
+    if let Err(e) = send_message(&mut out, &mut buf, &message) {
         eprintln!("Could not ask the client to debug {}: {e}", target.script);
     }
 }
