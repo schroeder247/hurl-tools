@@ -21,8 +21,8 @@ interface HurlRequest {
     readonly url: string;
 }
 
-/** The response an `after` hook sees. */
-interface HurlResponse {
+/** The response an `after` hook sees. `B` is the JSON body's type, when known. */
+interface HurlResponse<B = any> {
     readonly status: number;
     readonly headers: {
         /** A header's value by name, ignoring case. */
@@ -32,8 +32,32 @@ interface HurlResponse {
     /** The body as text ("" for binary bodies). */
     text(): string;
     /** The body parsed as JSON. */
-    json<T = any>(): T;
+    json<T = B>(): T;
 }
+
+/**
+ * Another request of the same file and its latest data: from this run if it already ran,
+ * else from the last run cached in .hurl/cache/. Reach it as `steps[1]` (1-based) or, with
+ * a `# @name login` comment above the request, as `steps.login`.
+ */
+interface HurlStep<B = any> {
+    readonly index: number;
+    readonly line: number;
+    /** From `# @name <name>` above the request. */
+    readonly name?: string;
+    readonly method: string;
+    /** The URL as written, with {{variables}} not yet replaced. */
+    readonly url: string;
+    /** The request's captures, by name. */
+    readonly captures: Readonly<Record<string, unknown>>;
+    /** Undefined if the request has not run yet. */
+    readonly response?: HurlResponse<B>;
+    /** True when the data comes from an earlier run's cache. */
+    readonly fromCache: boolean;
+}
+
+/** Steps by 1-based index and by `# @name`; names seen in cached runs are typed. */
+type HurlSteps = HurlProjectSteps & { readonly [indexOrName: string | number]: HurlStep | undefined };
 
 /** Variables: Hurl's own (env files, settings, captures) plus those hooks set. */
 interface HurlVariables {
@@ -67,6 +91,8 @@ interface HurlExpectation {
 
 interface HurlContext {
     request: HurlRequest;
+    /** The file's other requests and their latest responses and captures. */
+    steps: HurlSteps;
     vars: HurlVariables;
     secrets: HurlSecrets;
     /** The active profile from .hurl/settings.json, if any. */

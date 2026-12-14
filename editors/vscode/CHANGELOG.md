@@ -20,6 +20,11 @@ across minor versions. Release tags are `vscode-v<version>`.
   sent (URL, headers, query, cookies), the variables it used and where each came
   from, and what its hooks did (variables set, tests, logs, errors; secrets
   redacted). Running one request keeps the latest results of the others.
+- Hooks get `steps`: the file's other requests by position or `# @name`, with their latest
+  response and captures from this run or the cache. Generated types make
+  `steps.<name>.response.json()` complete from the cached body.
+- `xpath "/...` and `header "...` in asserts and captures complete from the cached response,
+  like `jsonpath`.
 - Test Explorer: "Hurl API tests", nested by project and folder, tagged `@hurl`; only
   files in Hurl projects once one exists; `hurl.testing.include`, `.exclude` and
   `.onlyInProjects`.

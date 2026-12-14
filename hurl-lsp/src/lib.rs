@@ -1132,6 +1132,14 @@ struct EntryCacheResult {
 struct CachedResponse {
     #[serde(default)]
     body: Option<serde_json::Value>,
+    #[serde(default)]
+    headers: Vec<CachedHeader>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CachedHeader {
+    name: String,
+    value: String,
 }
 
 /// Result of a single assertion from cache.
@@ -2557,6 +2565,140 @@ fn jsonpath_prefix(text_before_cursor: &str) -> Option<&str> {
     (path.starts_with('$') && !path.contains('"')).then_some(path)
 }
 
+/// The XPath typed so far when the cursor is inside `xpath "/...`.
+fn xpath_prefix(text_before_cursor: &str) -> Option<&str> {
+    let start = text_before_cursor.rfind("xpath \"")? + "xpath \"".len();
+    let path = &text_before_cursor[start..];
+    (path.starts_with('/') && !path.contains('"')).then_some(path)
+}
+
+/// The header name typed so far when the cursor is inside `header "...` of an assert
+/// or capture.
+fn header_prefix(text_before_cursor: &str) -> Option<&str> {
+    let trimmed = text_before_cursor.trim_start();
+    let start = trimmed.rfind("header \"")? + "header \"".len();
+    let name = &trimmed[start..];
+    (!name.contains('"')).then_some(name)
+}
+
+/// An element of a cached XML or HTML body: its name and children.
+#[derive(Debug, Default)]
+struct XmlNode {
+    name: String,
+    children: Vec<XmlNode>,
+}
+
+/// The element tree of `xml`, under a nameless document node. Stops at the first error.
+fn xml_tree(xml: &str) -> XmlNode {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().check_end_names = false;
+    let mut stack = vec![XmlNode::default()];
+    let mut seen = 0;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                stack.push(XmlNode {
+                    name,
+                    children: Vec::new(),
+                });
+            }
+            Ok(Event::Empty(e)) => {
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                if let Some(parent) = stack.last_mut() {
+                    parent.children.push(XmlNode {
+                        name,
+                        children: Vec::new(),
+                    });
+                }
+            }
+            Ok(Event::End(_)) if stack.len() > 1 => {
+                let done = stack.pop().unwrap_or_default();
+                if let Some(parent) = stack.last_mut() {
+                    parent.children.push(done);
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        seen += 1;
+        if seen > 100_000 {
+            break;
+        }
+    }
+    while stack.len() > 1 {
+        let done = stack.pop().unwrap_or_default();
+        if let Some(parent) = stack.last_mut() {
+            parent.children.push(done);
+        }
+    }
+    stack.pop().unwrap_or_default()
+}
+
+/// Element names to complete at the end of a typed XPath, from the cached body's elements.
+/// Follows simple absolute paths (`/a/b[1]/c`); after `//` offers every element name.
+fn xpath_completions(xml: &str, typed: &str) -> Vec<CompletionItem> {
+    let tree = xml_tree(xml);
+    let (path, partial) = typed.rsplit_once('/').unwrap_or(("", typed));
+    let mut names: Vec<String> = Vec::new();
+    if typed.contains("//") {
+        fn all(node: &XmlNode, out: &mut Vec<String>) {
+            for c in &node.children {
+                out.push(c.name.clone());
+                all(c, out);
+            }
+        }
+        all(&tree, &mut names);
+    } else {
+        let mut level: Vec<&XmlNode> = vec![&tree];
+        for seg in path.split('/').filter(|s| !s.is_empty()) {
+            let name = seg.split('[').next().unwrap_or(seg);
+            level = level
+                .iter()
+                .flat_map(|n| n.children.iter())
+                .filter(|c| name == "*" || c.name == name)
+                .collect();
+        }
+        names = level
+            .iter()
+            .flat_map(|n| n.children.iter().map(|c| c.name.clone()))
+            .collect();
+    }
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .filter(|n| n.starts_with(partial))
+        .map(|n| CompletionItem {
+            label: n,
+            kind: Some(CompletionItemKind::FIELD),
+            documentation: Some(Documentation::String(
+                "From the last response of this request".to_string(),
+            )),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// Header names of the cached response that start with `typed`.
+fn header_completions(headers: &[CachedHeader], typed: &str) -> Vec<CompletionItem> {
+    let mut seen = std::collections::HashSet::new();
+    headers
+        .iter()
+        .filter(|h| h.name.to_lowercase().starts_with(&typed.to_lowercase()))
+        .filter(|h| seen.insert(h.name.to_lowercase()))
+        .map(|h| CompletionItem {
+            label: h.name.clone(),
+            kind: Some(CompletionItemKind::FIELD),
+            detail: Some(h.value.clone()),
+            documentation: Some(Documentation::String(
+                "From the last response of this request".to_string(),
+            )),
+            ..Default::default()
+        })
+        .collect()
+}
+
 /// One step of a JSONPath as typed in an assert or capture.
 #[derive(Debug, PartialEq)]
 enum PathStep {
@@ -3849,7 +3991,15 @@ impl HurlLanguageServer {
     ) -> Option<Vec<CompletionItem>> {
         let line = content.lines().nth(position.line as usize)?;
         let before: String = line.chars().take(position.character as usize).collect();
-        let typed = jsonpath_prefix(&before)?;
+        enum Query<'a> {
+            JsonPath(&'a str),
+            XPath(&'a str),
+            Header(&'a str),
+        }
+        let query = jsonpath_prefix(&before)
+            .map(Query::JsonPath)
+            .or_else(|| xpath_prefix(&before).map(Query::XPath))
+            .or_else(|| header_prefix(&before).map(Query::Header))?;
         let root = self.get_workspace_root(uri)?;
         let cache = load_valid_cache(uri, &root)?;
         let line1 = position.line + 1;
@@ -3857,8 +4007,12 @@ impl HurlLanguageServer {
             .entries
             .iter()
             .find(|e| e.line <= line1 && (e.end_line == 0 || line1 < e.end_line))?;
-        let body = entry.response.as_ref()?.body.as_ref()?;
-        let items = jsonpath_completions(body, typed);
+        let response = entry.response.as_ref()?;
+        let items = match query {
+            Query::JsonPath(typed) => jsonpath_completions(response.body.as_ref()?, typed),
+            Query::XPath(typed) => xpath_completions(response.body.as_ref()?.as_str()?, typed),
+            Query::Header(typed) => header_completions(&response.headers, typed),
+        };
         (!items.is_empty()).then_some(items)
     }
 
@@ -5950,7 +6104,8 @@ impl LanguageServer for HurlLanguageServer {
             }
         }
 
-        // Inside `jsonpath "$...`: complete keys from this request's last cached response.
+        // Inside `jsonpath "$...`, `xpath "/...` or `header "...`: complete from this
+        // request's last cached response.
         if let Some(items) = self.cached_jsonpath_completions(uri, &content, position) {
             return Ok(Some(CompletionResponse::Array(items)));
         }
@@ -7959,6 +8114,36 @@ mod tests {
             .cached_jsonpath_completions(&uri, src, Position::new(3, 11))
             .unwrap();
         assert_eq!(items[0].label, "total");
+    }
+
+    #[test]
+    fn completes_xpath_and_headers_from_a_v3_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".hurl/cache")).unwrap();
+        let src = "GET http://x/feed\nHTTP 200\n[Asserts]\nxpath \"/rss/channel/\nheader \"Con\nxpath \"//ti\n";
+        std::fs::write(root.join("feed.hurl"), src).unwrap();
+        let cache = json!({"version": 3, "file": "feed.hurl", "timestamp": "t", "success": true, "time_ms": 1,
+            "entries": [{"index": 1, "line": 1, "end_line": 0, "request": "GET http://x/feed", "success": true,
+                "status": 200, "time_ms": 1, "asserts": [], "captures": [], "name": "feed",
+                "started_at": "2026-12-14T00:00:00Z", "variables": [{"name": "host", "source": ".hurl/.env"}],
+                "response": {"headers": [{"name": "Content-Type", "value": "application/rss+xml"}],
+                    "body": "<rss><channel><title>T</title><item><title>A</title></item><link/></channel></rss>"}}]});
+        std::fs::write(root.join(".hurl/cache/feed.hurl.json"), cache.to_string()).unwrap();
+        let uri = Url::from_file_path(root.join("feed.hurl")).unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let labels = |line: u32, ch: u32| -> Vec<String> {
+            service
+                .inner()
+                .cached_jsonpath_completions(&uri, src, Position::new(line, ch))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|i| i.label)
+                .collect()
+        };
+        assert_eq!(labels(3, 20), vec!["item", "link", "title"]);
+        assert_eq!(labels(4, 11), vec!["Content-Type"]);
+        assert_eq!(labels(5, 11), vec!["title"]);
     }
 
     // ========================================================================

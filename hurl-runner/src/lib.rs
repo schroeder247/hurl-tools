@@ -1393,6 +1393,9 @@ struct EntryCacheResult {
     /// What each JavaScript hook of the entry did: variables set, tests, logs, errors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hooks: Vec<Value>,
+    /// The request's `# @name`, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 /// The resolved request of an entry's last call.
@@ -1488,6 +1491,22 @@ fn record_hook_variables(dynamic: &mut BTreeMap<String, String>, hook: &Value, i
     for name in hook["vars"].as_object().into_iter().flat_map(|m| m.keys()) {
         dynamic.insert(name.clone(), format!("hook {script} (request {index})"));
     }
+}
+
+/// The `# @name <name>` in the comment block right above the request at 1-based `line`.
+fn entry_name(lines: &[&str], line: u32) -> Option<String> {
+    let mut l = (line as usize).checked_sub(1)?;
+    while l > 0 {
+        let above = lines.get(l - 1)?.trim();
+        if !above.starts_with('#') {
+            break;
+        }
+        if let Some(n) = above.trim_start_matches('#').trim().strip_prefix("@name ") {
+            return Some(n.trim().to_string()).filter(|n| !n.is_empty());
+        }
+        l -= 1;
+    }
+    None
 }
 
 /// Hurl's built-in functions, usable as `{{newUuid}}`.
@@ -1923,6 +1942,7 @@ fn parse_file_result(
                 sent,
                 variables,
                 hooks,
+                name: entry_name(&file_lines, line),
             });
         }
     }
@@ -2471,6 +2491,7 @@ mod cache_v2_tests {
             sent: None,
             variables: vec![],
             hooks: vec![],
+            name: None,
         };
         let file = |entries: Vec<EntryCacheResult>| HurlFileCache {
             version: CACHE_VERSION,
