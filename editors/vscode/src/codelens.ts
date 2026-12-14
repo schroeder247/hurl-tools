@@ -73,7 +73,10 @@ export class ResultDecorations implements vscode.Disposable {
     }
 
     private update(editor: vscode.TextEditor): void {
-        if (editor.document.languageId !== 'hurl') {
+        // Only .hurl files: notebook cells (vscode-notebook-cell) start at line 0 each,
+        // so file line numbers would put one cell's result on another. Cells show their
+        // own output instead.
+        if (editor.document.languageId !== 'hurl' || editor.document.uri.scheme !== 'file') {
             return;
         }
         const results = this.store.forFile(editor.document.uri.fsPath);

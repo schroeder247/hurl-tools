@@ -1089,6 +1089,7 @@ struct HurlFileCache {
     #[allow(dead_code)]
     success: bool,
     /// Total execution time in ms
+    #[allow(dead_code)]
     time_ms: u64,
     /// Results for each entry
     entries: Vec<EntryCacheResult>,
@@ -1172,25 +1173,7 @@ fn compute_content_hash(content: &str) -> String {
 
 /// Load cache file for a hurl URI, validate content hashes, return only valid entries.
 fn load_valid_cache(uri: &Url, workspace_root: &Path) -> Option<HurlFileCache> {
-    let file_name = uri
-        .to_file_path()
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))?;
-
-    // Format 2 mirrors the source path under .hurl/cache/; format 1 used the file name only.
-    let mirrored = uri.to_file_path().ok().and_then(|p| {
-        let rel = p.strip_prefix(workspace_root).ok()?.to_path_buf();
-        let mut name = rel.into_os_string();
-        name.push(".json");
-        Some(workspace_root.join(".hurl/cache").join(name))
-    });
-    let legacy = workspace_root
-        .join(".hurl/cache")
-        .join(format!("{}.json", file_name));
-    let cache_content = mirrored
-        .and_then(|p| fs::read_to_string(p).ok())
-        .or_else(|| fs::read_to_string(&legacy).ok())?;
-    let mut cache: HurlFileCache = serde_json::from_str(&cache_content).ok()?;
+    let mut cache = load_cache(uri, workspace_root)?;
 
     let file_path = uri.to_file_path().ok()?;
     let file_content = match fs::read_to_string(&file_path) {
@@ -1217,6 +1200,43 @@ fn load_valid_cache(uri: &Url, workspace_root: &Path) -> Option<HurlFileCache> {
     });
 
     Some(cache)
+}
+
+/// The cache of `uri` as written, including entries edited since they ran.
+fn load_cache(uri: &Url, workspace_root: &Path) -> Option<HurlFileCache> {
+    let file_name = uri
+        .to_file_path()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))?;
+
+    // Format 2 mirrors the source path under .hurl/cache/; format 1 used the file name only.
+    let mirrored = uri.to_file_path().ok().and_then(|p| {
+        let rel = p.strip_prefix(workspace_root).ok()?.to_path_buf();
+        let mut name = rel.into_os_string();
+        name.push(".json");
+        Some(workspace_root.join(".hurl/cache").join(name))
+    });
+    let legacy = workspace_root
+        .join(".hurl/cache")
+        .join(format!("{}.json", file_name));
+    let cache_content = mirrored
+        .and_then(|p| fs::read_to_string(p).ok())
+        .or_else(|| fs::read_to_string(&legacy).ok())?;
+    serde_json::from_str(&cache_content).ok()
+}
+
+/// 1-based index of the request that contains 0-based `line` in `content`.
+fn entry_index_at(content: &str, line: u32) -> Option<u32> {
+    let mut index = 0;
+    for (i, l) in content.lines().enumerate() {
+        if i as u32 > line {
+            break;
+        }
+        if is_http_method_line(l.trim_start()) {
+            index += 1;
+        }
+    }
+    (index > 0).then_some(index)
 }
 
 /// Format hover text for an `[Asserts]` section header.
@@ -2840,6 +2860,10 @@ struct HurlLanguageServer {
     profiles: DashMap<String, Vec<String>>,
     /// JSON schemas indexed by workspace root
     schemas: DashMap<String, SchemaCache>,
+    /// Whether to report failed asserts from `.hurl/cache/` as diagnostics. Clients that
+    /// report run results themselves (the VS Code extension) turn it off with the
+    /// `runDiagnostics: false` initialization option, so a failure shows once.
+    cache_diagnostics: std::sync::atomic::AtomicBool,
 }
 
 impl HurlLanguageServer {
@@ -2850,6 +2874,7 @@ impl HurlLanguageServer {
             documents: DashMap::new(),
             profiles: DashMap::new(),
             schemas: DashMap::new(),
+            cache_diagnostics: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -4000,20 +4025,30 @@ impl HurlLanguageServer {
             .map(Query::JsonPath)
             .or_else(|| xpath_prefix(&before).map(Query::XPath))
             .or_else(|| header_prefix(&before).map(Query::Header))?;
-        let root = self.get_workspace_root(uri)?;
-        let cache = load_valid_cache(uri, &root)?;
-        let line1 = position.line + 1;
-        let entry = cache
-            .entries
-            .iter()
-            .find(|e| e.line <= line1 && (e.end_line == 0 || line1 < e.end_line))?;
-        let response = entry.response.as_ref()?;
-        let items = match query {
-            Query::JsonPath(typed) => jsonpath_completions(response.body.as_ref()?, typed),
-            Query::XPath(typed) => xpath_completions(response.body.as_ref()?.as_str()?, typed),
-            Query::Header(typed) => header_completions(&response.headers, typed),
+        // Inside `xpath "` or `header "` nothing else fits, so say so rather than fall
+        // back to keywords; a JSONPath falls back to the generic path completions.
+        let fallback = match query {
+            Query::JsonPath(_) => None,
+            _ => Some(Vec::new()),
         };
-        (!items.is_empty()).then_some(items)
+        let items = (|| {
+            let root = self.get_workspace_root(uri)?;
+            // The request is usually being edited while completing, so its cached hash no
+            // longer matches: find it by position in the file instead of by line and hash.
+            let cache = load_cache(uri, &root)?;
+            let index = entry_index_at(content, position.line)?;
+            let entry = cache.entries.iter().find(|e| e.index == index)?;
+            let response = entry.response.as_ref()?;
+            Some(match query {
+                Query::JsonPath(typed) => jsonpath_completions(response.body.as_ref()?, typed),
+                Query::XPath(typed) => xpath_completions(response.body.as_ref()?.as_str()?, typed),
+                Query::Header(typed) => header_completions(&response.headers, typed),
+            })
+        })();
+        match items {
+            Some(items) if !items.is_empty() => Some(items),
+            _ => fallback,
+        }
     }
 
     async fn get_variables(&self, uri: &Url) -> HashMap<String, VariableInfo> {
@@ -4080,7 +4115,12 @@ impl HurlLanguageServer {
                 content,
                 &workspace_root.join(script_hooks::SCRIPTS_DIR),
             );
-            diagnostics.extend(self.get_assertion_diagnostics(uri, &workspace_root));
+            if self
+                .cache_diagnostics
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                diagnostics.extend(self.get_assertion_diagnostics(uri, &workspace_root));
+            }
             diagnostics.extend(script_hooks::diagnostics(
                 content,
                 &workspace_root.join(script_hooks::SCRIPTS_DIR),
@@ -4475,13 +4515,9 @@ impl HurlLanguageServer {
             None => return diagnostics,
         };
 
-        let mut valid_passed = 0usize;
-        let mut valid_failed = 0usize;
-
         for entry in &cache.entries {
             for assert in &entry.asserts {
                 if !assert.success {
-                    valid_failed += 1;
                     let line = assert.line.saturating_sub(1); // Convert to 0-indexed
                     let message = assert.message.as_deref().unwrap_or("Assertion failed");
                     diagnostics.push(Diagnostic {
@@ -4501,43 +4537,11 @@ impl HurlLanguageServer {
                         code_description: None,
                         data: None,
                     });
-                } else {
-                    valid_passed += 1;
                 }
             }
         }
 
-        // Use validated counts for summary
-        let failed_count = valid_failed;
-        let passed_count = valid_passed;
-
-        // Only show summary diagnostic when there are failures
-        if failed_count > 0 {
-            diagnostics.push(Diagnostic {
-                range: Range {
-                    start: Position {
-                        line: 0,
-                        character: 0,
-                    },
-                    end: Position {
-                        line: 0,
-                        character: 1,
-                    },
-                },
-                severity: Some(DiagnosticSeverity::WARNING),
-                code: Some(NumberOrString::String("hurl-test-summary".to_string())),
-                source: Some("hurl".to_string()),
-                message: format!(
-                    "Last run: {} passed, {} failed ({}ms) - {}",
-                    passed_count, failed_count, cache.time_ms, cache.timestamp
-                ),
-                related_information: None,
-                tags: None,
-                code_description: None,
-                data: None,
-            });
-        }
-        // Don't show info diagnostic for passed tests - keeps the view clean
+        // A run's summary is not a problem: the client shows it in its status bar and log.
 
         diagnostics
     }
@@ -5146,6 +5150,15 @@ impl HurlLanguageServer {
 impl LanguageServer for HurlLanguageServer {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
         log("LSP initialize called");
+        if let Some(false) = params
+            .initialization_options
+            .as_ref()
+            .and_then(|o| o.get("runDiagnostics"))
+            .and_then(|v| v.as_bool())
+        {
+            self.cache_diagnostics
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
 
         if let Some(folders) = params.workspace_folders {
             for folder in folders {
@@ -8144,6 +8157,34 @@ mod tests {
         assert_eq!(labels(3, 20), vec!["item", "link", "title"]);
         assert_eq!(labels(4, 11), vec!["Content-Type"]);
         assert_eq!(labels(5, 11), vec!["title"]);
+        // An edited request (stale content hash) still completes from its last response.
+        let edited =
+            "GET http://x/one\nHTTP 200\n\nGET http://x/feed\nHTTP 200\n[Asserts]\nheader \"\"\n";
+        std::fs::write(root.join("feed.hurl"), edited).unwrap();
+        let stale = json!({"version": 3, "file": "feed.hurl", "timestamp": "t", "success": true, "time_ms": 1,
+            "entries": [
+                {"index": 1, "line": 1, "end_line": 3, "content_hash": "old", "request": "GET http://x/one", "success": true,
+                 "status": 200, "time_ms": 1, "asserts": [], "captures": [], "response": {"headers": [{"name": "X-One", "value": "1"}]}},
+                {"index": 2, "line": 3, "end_line": 6, "content_hash": "old", "request": "GET http://x/feed", "success": true,
+                 "status": 200, "time_ms": 1, "asserts": [], "captures": [], "response": {"headers": [{"name": "ETag", "value": "w/1"}]}}]});
+        std::fs::write(root.join(".hurl/cache/feed.hurl.json"), stale.to_string()).unwrap();
+        let items: Vec<String> = service
+            .inner()
+            .cached_jsonpath_completions(&uri, edited, Position::new(6, 8))
+            .unwrap()
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(items, vec!["ETag"]);
+        // No cached response: nothing rather than keywords.
+        std::fs::remove_file(root.join(".hurl/cache/feed.hurl.json")).unwrap();
+        assert_eq!(
+            service
+                .inner()
+                .cached_jsonpath_completions(&uri, edited, Position::new(6, 8))
+                .map(|v| v.len()),
+            Some(0)
+        );
     }
 
     // ========================================================================

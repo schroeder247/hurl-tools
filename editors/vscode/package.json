@@ -48,7 +48,8 @@
   "activationEvents": [
     "onLanguage:hurl",
     "workspaceContains:**/*.hurl",
-    "workspaceContains:**/.hurl/*"
+    "workspaceContains:**/.hurl/*",
+    "onDebugDynamicConfigurations:hurl"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -104,12 +105,6 @@
         "language": "hurl-log",
         "scopeName": "source.hurl-log",
         "path": "./syntaxes/hurl-log.tmLanguage.json"
-      }
-    ],
-    "snippets": [
-      {
-        "language": "hurl",
-        "path": "./snippets/hurl.json"
       }
     ],
     "configuration": {
@@ -265,7 +260,7 @@
       },
       {
         "command": "hurl.debugToHere",
-        "title": "Debug File",
+        "title": "Debug Requests up to Here",
         "category": "Hurl",
         "icon": "$(debug-alt)"
       },
@@ -708,6 +703,10 @@
         {
           "command": "hurl.addCi",
           "when": "hurl.hasProject"
+        },
+        {
+          "command": "hurl.showPipeline",
+          "when": "editorLangId == hurl"
         }
       ],
       "editor/title/run": [
@@ -980,7 +979,7 @@
         },
         {
           "command": "hurl.runFolder",
-          "when": "view == hurl.requests && viewItem == hurlProject",
+          "when": "view == hurl.requests && viewItem =~ /^hurl(Project|Folder)$/",
           "group": "inline@1"
         },
         {
@@ -1156,7 +1155,7 @@
               },
               "profile": {
                 "type": "string",
-                "description": "Profile name from hurl.settings.json"
+                "description": "Profile name from .hurl/settings.json"
               },
               "variables": {
                 "type": "object",
@@ -1173,6 +1172,15 @@
                 "type": "boolean",
                 "description": "Allow insecure SSL connections",
                 "default": false
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "Pause before the first request."
+              },
+              "stopAtLine": {
+                "type": "number",
+                "description": "Pause once before the request that contains this 1-based line (used by Debug Requests up to Here)."
               }
             }
           }

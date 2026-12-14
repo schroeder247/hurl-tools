@@ -1,5 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { registerSnippets } from './snippets';
 import { HurlCodeLensProvider, ResultDecorations } from './codelens';
 import { buildPipeline, entryAtLine, hurlLiteral, parseEntries, pipelineToMermaid, sectionInsertion } from './model';
 import { NOTEBOOK_TYPE, registerNotebook } from './notebook';
@@ -69,6 +70,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         tests,
         new ResultDecorations(store),
         vscode.languages.registerCodeLensProvider({ language: 'hurl', scheme: 'file' }, lenses),
+        registerSnippets(context.extensionPath),
         ...registerNotebook(tool, store, profile),
         scriptTypes,
         store.onDidChange((file) => scriptTypes.refreshFor(file)),
@@ -297,15 +299,19 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         }
     });
 
+    // Runs the earlier requests and pauses before this one (a whole file from the Explorer
+    // or Requests view runs to its breakpoints).
     reg('hurl.debugToHere', async (uri?: vscode.Uri, line1?: number) => {
         const file = nodeFile(uri);
-        if (file && !requestArgs(uri)) {
+        const wholeFile = !!file && !requestArgs(uri);
+        if (wholeFile) {
             [uri, line1] = [file, 1];
         }
         const t = target(uri, line1);
         if (t) {
             await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(vscode.Uri.file(t.file)), {
-                type: 'hurl', request: 'launch', name: `Debug ${path.basename(t.file)}`, program: t.file, profile: profile(t.file)
+                type: 'hurl', request: 'launch', name: `Debug ${path.basename(t.file)}`, program: t.file, profile: profile(t.file),
+                ...(wholeFile ? {} : { stopAtLine: t.line1 })
             });
         }
     });

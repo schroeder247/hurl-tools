@@ -101,11 +101,13 @@ POST {{host}}/orders
 
 ```js
 // .hurl/scripts/sign.js
+/** @param {HurlBeforeContext} ctx */
 export function before({ request, vars, secrets }) {
   vars.set("signature", sign(request.url, secrets.get("API_KEY")));
 }
 
 // .hurl/scripts/check.js
+/** @param {HurlAfterContext} ctx */
 export function after({ response, test, expect }) {
   test("created", () => expect(response.status).toBe(201));
 }
@@ -132,12 +134,14 @@ GET {{host}}/me
 
 ```js
 // .hurl/scripts/use-token.js
+/** @param {HurlBeforeContext} ctx */
 export function before({ steps, vars }) {
   vars.set("token", steps.login.response.json().token);
 }
 ```
 
-After a run, `steps.login.response.json()` is typed from the cached body, so `.token` completes
+The `@param` line types the hook's context; without it VS Code shows a hint with an
+**Add Hurl types** quick fix. After a run, `steps.login.response.json()` is typed from the cached body, so `.token` completes
 and a wrong type is flagged. In `.hurl` files, `jsonpath "$.`, `xpath "/` and `header "` in
 asserts and captures complete from the request's last cached response.
 

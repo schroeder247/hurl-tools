@@ -269,6 +269,10 @@ struct HurlDebugSession {
     current_entry: usize,
     /// Breakpoint line numbers stored in SmallVec.
     breakpoints: SmallVec<[u32; 16]>,
+    /// Launch option `stopOnEntry` (default false): pause before the first request.
+    stop_on_entry: bool,
+    /// Launch option `stopAtLine` (1-based): pause once before the request containing it.
+    stop_at_line: Option<u32>,
     variables: HashMap<String, String>,
     last_response: Option<ResponseInfo>,
     launched: bool,
@@ -318,6 +322,8 @@ impl HurlDebugSession {
             entries: SmallVec::new(),
             current_entry: 0,
             breakpoints: SmallVec::new(),
+            stop_on_entry: false,
+            stop_at_line: None,
             variables: HashMap::new(),
             last_response: None,
             launched: false,
@@ -556,7 +562,11 @@ impl HurlDebugSession {
             let file = self.file_path.clone().context("No file loaded")?;
             let entries = match self.entry_hooks.clone() {
                 Some(e) => e,
-                None => anyhow::bail!("{} does not parse; run it to see the error", file.display()),
+                None => anyhow::bail!(
+                    "{} does not parse: {}",
+                    file.display(),
+                    hooks::parse_error(&self.content).unwrap_or_else(|| "unknown error".into())
+                ),
             };
             let report_dir = std::env::temp_dir().join(format!(
                 "hurl-dap-{}-{}",
@@ -705,14 +715,45 @@ impl HurlDebugSession {
         stop
     }
 
-    /// Checks if a breakpoint is set at the given entry index.
-    #[inline]
+    /// The 0-based lines that belong to the request at `entry_index`: from the comment
+    /// block above it (`# @before` hooks, notes) up to the next request's comment block.
+    fn entry_span(&self, entry_index: usize) -> std::ops::Range<u32> {
+        let lines: Vec<&str> = self.content.lines().collect();
+        let start_of = |method_line: u32| {
+            let mut l = method_line;
+            while l > 0
+                && lines
+                    .get(l as usize - 1)
+                    .is_some_and(|t| t.trim_start().starts_with('#'))
+            {
+                l -= 1;
+            }
+            l
+        };
+        let start = if entry_index == 0 {
+            0
+        } else {
+            start_of(self.entries[entry_index])
+        };
+        let end = self
+            .entries
+            .get(entry_index + 1)
+            .map(|&m| start_of(m))
+            .unwrap_or(u32::MAX);
+        start..end
+    }
+
+    /// Whether to pause before the request at `entry_index`: a breakpoint anywhere in it
+    /// (its hook comments and asserts included), or the launch's `stopAtLine`.
     fn has_breakpoint_at(&self, entry_index: usize) -> bool {
         if entry_index >= self.entries.len() {
             return false;
         }
-        let line = self.entries[entry_index];
-        self.breakpoints.contains(&line)
+        let span = self.entry_span(entry_index);
+        self.breakpoints.iter().any(|l| span.contains(l))
+            || self
+                .stop_at_line
+                .is_some_and(|l| span.contains(&l.saturating_sub(1)))
     }
 
     /// Returns the current line number (1-indexed for DAP).
@@ -859,6 +900,14 @@ impl HurlDebugAdapter {
                     .and_then(|a| a.get("debugScripts"))
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
+                self.session.stop_on_entry = args
+                    .and_then(|a| a.get("stopOnEntry"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.session.stop_at_line = args
+                    .and_then(|a| a.get("stopAtLine"))
+                    .and_then(Value::as_u64)
+                    .map(|l| l as u32);
 
                 // Load workspace variables (.env files, settings.json, profile, launch vars)
                 self.session
@@ -904,12 +953,46 @@ impl HurlDebugAdapter {
 
     /// Handles the configurationDone request.
     fn handle_configuration_done(
-        &self,
+        &mut self,
         request: &Request,
         events: &mut SmallVec<[Event; 4]>,
     ) -> Response {
-        events.push(Event::stopped("entry", 1));
+        if self.session.stop_on_entry {
+            events.push(Event::stopped("entry", 1));
+        } else {
+            self.run_until_stop(events, false);
+        }
         Response::success(request.seq, None)
+    }
+
+    /// Runs requests until one has a breakpoint (paused before it) or the file ends.
+    /// `resume` runs the current request even if it has one: the session is paused there.
+    fn run_until_stop(&mut self, events: &mut SmallVec<[Event; 4]>, mut resume: bool) {
+        loop {
+            if self.session.current_entry >= self.session.entries.len() {
+                self.session.terminated = true;
+                events.push(Event::terminated());
+                break;
+            }
+            if !resume && self.session.has_breakpoint_at(self.session.current_entry) {
+                if self.session.stop_at_line.is_some_and(|l| {
+                    self.session
+                        .entry_span(self.session.current_entry)
+                        .contains(&l.saturating_sub(1))
+                }) {
+                    self.session.stop_at_line = None;
+                }
+                events.push(Event::stopped("breakpoint", 1));
+                break;
+            }
+            resume = false;
+            let entry_idx = self.session.current_entry;
+            let stop = self.session.execute_entry(entry_idx, events);
+            self.session.current_entry += 1;
+            if stop {
+                self.session.current_entry = self.session.entries.len();
+            }
+        }
     }
 
     /// Handles the threads request.
@@ -1258,27 +1341,7 @@ impl HurlDebugAdapter {
         request: &Request,
         events: &mut SmallVec<[Event; 4]>,
     ) -> Response {
-        loop {
-            if self.session.current_entry >= self.session.entries.len() {
-                self.session.terminated = true;
-                events.push(Event::terminated());
-                break;
-            }
-
-            let entry_idx = self.session.current_entry;
-            let stop = self.session.execute_entry(entry_idx, events);
-            self.session.current_entry += 1;
-            if stop {
-                self.session.current_entry = self.session.entries.len();
-            }
-
-            if self.session.current_entry < self.session.entries.len()
-                && self.session.has_breakpoint_at(self.session.current_entry)
-            {
-                events.push(Event::stopped("breakpoint", 1));
-                break;
-            }
-        }
+        self.run_until_stop(events, true);
 
         Response::success(
             request.seq,

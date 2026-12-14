@@ -81,7 +81,8 @@ type VarNode =
     | { type: 'profiles'; root: string }
     | { type: 'profile'; root: string; name: string }
     | { type: 'layer'; layer: Layer }
-    | { type: 'var'; layer: Layer; name: string; value: string };
+    | { type: 'var'; layer: Layer; name: string; value: string }
+    | { type: 'empty'; layer: Layer };
 
 function settingsFile(root: string): string {
     return path.join(root, '.hurl', 'settings.json');
@@ -125,7 +126,9 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
             return readSettings(node.root).profiles.map((name) => ({ type: 'profile', root: node.root, name }));
         }
         if (node.type === 'layer') {
-            return this.variables(node.layer);
+            const vars = await this.variables(node.layer);
+            // An empty layer says how to fill it instead of looking broken.
+            return vars.length || node.layer.kind === 'cache' ? vars : [{ type: 'empty', layer: node.layer }];
         }
         return [];
     }
@@ -192,7 +195,7 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
                 const labels: Record<Layer['kind'], [string, string, string]> = {
                     settings: [l.kind === 'settings' && l.profile ? `Profile "${l.profile}"` : 'Shared variables', 'settings.json', 'symbol-variable'],
                     env: [l.kind === 'env' ? l.file : '.env', l.kind === 'env' && /local/.test(l.file) ? 'only on this machine' : 'environment file', 'file'],
-                    secrets: ['Secrets', 'OS keychain, never in the repo', 'key'],
+                    secrets: ['Secrets', 'OS keychain', 'key'],
                     cache: ['Captured values', '.env.cache, from the last runs', 'history']
                 };
                 const [label, description, icon] = labels[l.kind];
@@ -200,6 +203,16 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
                 item.description = description;
                 item.iconPath = new vscode.ThemeIcon(icon);
                 item.contextValue = `hurlLayer.${l.kind}`;
+                return item;
+            }
+            case 'empty': {
+                const item = new vscode.TreeItem(node.layer.kind === 'secrets' ? 'No secrets yet' : 'No variables yet');
+                item.description = 'click to add';
+                item.iconPath = new vscode.ThemeIcon('add');
+                item.tooltip = node.layer.kind === 'secrets'
+                    ? 'Secrets are kept in the OS keychain, never in the repo. Click to add one.'
+                    : 'Click to add a variable here, or right-click the group above.';
+                item.command = { command: 'hurl.var.add', title: 'Add Variable', arguments: [{ type: 'layer', layer: node.layer }] };
                 return item;
             }
             case 'var': {
@@ -477,6 +490,8 @@ export class ScriptsView implements vscode.TreeDataProvider<ScriptNode>, vscode.
         }
         if (node.type === 'script') {
             const item = new vscode.TreeItem(vscode.Uri.file(node.file), vscode.TreeItemCollapsibleState.Collapsed);
+            // Expandable items with a resourceUri get a folder icon unless told otherwise.
+            item.iconPath = vscode.ThemeIcon.File;
             item.contextValue = 'hurlScript';
             item.command = { command: 'vscode.open', title: 'Open', arguments: [vscode.Uri.file(node.file)] };
             return item;
@@ -705,8 +720,10 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         }
         if (node.type === 'cacheFile') {
             const item = new vscode.TreeItem(path.basename(node.source), vscode.TreeItemCollapsibleState.Collapsed);
-            item.description = vscode.workspace.asRelativePath(path.dirname(node.source), true);
+            const dir = vscode.workspace.asRelativePath(path.dirname(node.source), false);
+            item.description = dir && dir !== path.dirname(node.source) ? dir : undefined;
             item.resourceUri = vscode.Uri.file(node.source);
+            item.iconPath = vscode.ThemeIcon.File;
             item.contextValue = 'hurlCacheFile';
             return item;
         }
