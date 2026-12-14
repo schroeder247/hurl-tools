@@ -144,27 +144,77 @@ pub struct ScriptedRun<'a> {
     pub quiet: bool,
 }
 
-/// Runs `file` request by request with its hooks. Returns Hurl's exit code for the file
-/// (4 when a hook test fails, 3 when a hook throws).
-pub fn run_file(run: &ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result<i32> {
-    let report = run.report_dir.join("report.json");
-    let before_count = read_report(&report).len();
-    let jar = run.report_dir.join(format!("cookies-{}.txt", before_count));
-    let from = run.from_entry.unwrap_or(1).max(1);
-    let to = run
-        .to_entry
-        .unwrap_or(entries.len() as u32)
-        .min(entries.len() as u32);
+/// The outcome of one request run by an [`EntryRunner`].
+#[derive(Debug, Clone)]
+pub struct EntryOutcome {
+    /// Hurl's exit code for the request, combined with hook results (4: a hook test failed,
+    /// 3: a before hook threw and the request did not run).
+    pub exit_code: i32,
+    /// The request's entry in Hurl's JSON report, with hook failures added as asserts.
+    pub report_entry: Option<Value>,
+    pub response: Option<ResponseInfo>,
+    /// Captures of this request.
+    pub captures: Vec<(String, Value)>,
+    /// Hook failures: (line of the binding, message).
+    pub failures: Vec<(u32, String)>,
+}
 
-    let mut vars = run.vars.clone();
-    // Variables passed to Hurl on top of its own sources: captures and hook variables.
-    let mut dynamic: BTreeMap<String, Value> = BTreeMap::new();
-    let mut code = 0;
-    let file_name = file.display().to_string();
+impl EntryOutcome {
+    /// Hurl stops a file at a runtime error; later requests should not run.
+    pub fn stops_file(&self) -> bool {
+        self.exit_code != 0 && self.exit_code != 4
+    }
+}
 
-    for entry in entries.iter().filter(|e| e.index >= from && e.index <= to) {
+/// Runs the requests of one file one at a time, with hooks, carrying captures, hook
+/// variables and cookies from one request to the next. hurl-runner uses it for files with
+/// hooks, and the debug adapter uses it to step through any file.
+pub struct EntryRunner<'a> {
+    run: &'a ScriptedRun<'a>,
+    file: PathBuf,
+    entries: Vec<EntryHooks>,
+    report: PathBuf,
+    jar: PathBuf,
+    start: usize,
+    vars: BTreeMap<String, Value>,
+    dynamic: BTreeMap<String, Value>,
+}
+
+impl<'a> EntryRunner<'a> {
+    pub fn new(run: &'a ScriptedRun<'a>, file: &Path, entries: Vec<EntryHooks>) -> Self {
+        let report = run.report_dir.join("report.json");
+        let start = read_report(&report).len();
+        Self {
+            run,
+            file: file.to_path_buf(),
+            entries,
+            jar: run.report_dir.join(format!("cookies-{start}.txt")),
+            report,
+            start,
+            vars: run.vars.clone(),
+            dynamic: BTreeMap::new(),
+        }
+    }
+
+    pub fn entries(&self) -> &[EntryHooks] {
+        &self.entries
+    }
+
+    /// Variables a hook or the next request would see now.
+    pub fn variables(&self) -> &BTreeMap<String, Value> {
+        &self.vars
+    }
+
+    /// Runs the request with 1-based `index`; `last` controls whether its body is printed.
+    pub fn run_entry(&mut self, index: u32, last: bool) -> Result<EntryOutcome> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.index == index)
+            .cloned()
+            .with_context(|| format!("no request {index} in {}", self.file.display()))?;
         let request = RequestInfo {
-            file: file_name.clone(),
+            file: self.file.display().to_string(),
             index: entry.index,
             line: entry.line,
             method: entry.method.clone(),
@@ -174,15 +224,10 @@ pub fn run_file(run: &ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Resul
         let mut before_threw = false;
 
         for b in &entry.before {
-            match call(run, b, Phase::Before, &request, None, &vars) {
+            match call(self.run, b, Phase::Before, &request, None, &self.vars) {
                 Ok(out) => {
-                    absorb(&mut vars, &mut dynamic, out.vars);
-                    failures.extend(
-                        out.tests
-                            .iter()
-                            .filter(|t| !t.passed)
-                            .map(|t| (b.line, test_message(&b.script, t))),
-                    );
+                    absorb(&mut self.vars, &mut self.dynamic, out.vars);
+                    failures.extend(out.tests.iter().filter(|t| !t.passed).map(|t| (b.line, test_message(&b.script, t))));
                 }
                 Err(e) => {
                     before_threw = true;
@@ -191,84 +236,88 @@ pub fn run_file(run: &ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Resul
             }
         }
         if before_threw {
-            // A before hook threw: the request would run with missing variables.
-            record_hook_only_failure(&report, file, entry, &failures)?;
-            return Ok(3);
+            // The request would run with missing variables: record the failure instead.
+            let entry_json = record_hook_only_failure(&self.report, &self.file, &entry, &failures)?;
+            return Ok(EntryOutcome { exit_code: 3, report_entry: Some(entry_json), response: None, captures: vec![], failures });
         }
 
-        let mut args = run.base_args.clone();
-        args.extend(["--report-json".into(), run.report_dir.display().to_string()]);
-        if jar.exists() {
-            args.extend(["--cookie".into(), jar.display().to_string()]);
+        let mut args = self.run.base_args.clone();
+        args.extend(["--report-json".into(), self.run.report_dir.display().to_string()]);
+        if self.jar.exists() {
+            args.extend(["--cookie".into(), self.jar.display().to_string()]);
         }
-        args.extend(["--cookie-jar".into(), jar.display().to_string()]);
-        args.extend([
-            "--from-entry".into(),
-            entry.index.to_string(),
-            "--to-entry".into(),
-            entry.index.to_string(),
-        ]);
-        for (name, value) in &dynamic {
-            args.extend([
-                "--variable".into(),
-                format!("{name}={}", variable_text(value)),
-            ]);
+        args.extend(["--cookie-jar".into(), self.jar.display().to_string()]);
+        args.extend(["--from-entry".into(), index.to_string(), "--to-entry".into(), index.to_string()]);
+        for (name, value) in &self.dynamic {
+            args.extend(["--variable".into(), format!("{name}={}", variable_text(value))]);
         }
-        if run.quiet || entry.index != to {
+        if self.run.quiet || !last {
             args.push("--no-output".into());
         }
-        args.push(file.display().to_string());
+        args.push(self.file.display().to_string());
         let entry_code = hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
-            std::iter::once(std::ffi::OsString::from("hurl"))
-                .chain(args.iter().map(std::ffi::OsString::from)),
+            std::iter::once(std::ffi::OsString::from("hurl")).chain(args.iter().map(std::ffi::OsString::from)),
         ));
 
-        let results = read_report(&report);
-        let result_entry = results
-            .last()
-            .and_then(|f| f["entries"].as_array())
-            .and_then(|e| e.first())
-            .cloned();
+        let results = read_report(&self.report);
+        let result_entry = results.last().and_then(|f| f["entries"].as_array()).and_then(|e| e.first()).cloned();
+        let mut captures = Vec::new();
         if let Some(ref r) = result_entry {
             for c in r["captures"].as_array().into_iter().flatten() {
                 if let (Some(name), Some(value)) = (c["name"].as_str(), c.get("value")) {
-                    vars.insert(name.to_string(), value.clone());
-                    dynamic.insert(name.to_string(), value.clone());
+                    self.vars.insert(name.to_string(), value.clone());
+                    self.dynamic.insert(name.to_string(), value.clone());
+                    captures.push((name.to_string(), value.clone()));
                 }
             }
         }
 
+        let response = result_entry.as_ref().and_then(|r| response_info(r, self.run.report_dir));
         if entry_code == 0 || entry_code == 4 {
-            let response = result_entry
-                .as_ref()
-                .and_then(|r| response_info(r, run.report_dir));
             for b in &entry.after {
-                match call(run, b, Phase::After, &request, response.clone(), &vars) {
+                match call(self.run, b, Phase::After, &request, response.clone(), &self.vars) {
                     Ok(out) => {
-                        absorb(&mut vars, &mut dynamic, out.vars);
-                        failures.extend(
-                            out.tests
-                                .iter()
-                                .filter(|t| !t.passed)
-                                .map(|t| (b.line, test_message(&b.script, t))),
-                        );
+                        absorb(&mut self.vars, &mut self.dynamic, out.vars);
+                        failures.extend(out.tests.iter().filter(|t| !t.passed).map(|t| (b.line, test_message(&b.script, t))));
                     }
                     Err(e) => failures.push((b.line, format!("{}: {e:#}", b.script))),
                 }
             }
         }
         if !failures.is_empty() {
-            add_failures_to_last(&report, &failures)?;
+            add_failures_to_last(&self.report, &failures)?;
         }
+        let report_entry = read_report(&self.report)
+            .last()
+            .and_then(|f| f["entries"].as_array())
+            .and_then(|e| e.first())
+            .cloned();
 
         let hook_code = if failures.is_empty() { 0 } else { 4 };
-        code = worst(code, worst(entry_code, hook_code));
-        if entry_code != 0 && entry_code != 4 {
-            break; // Hurl stops a file at a runtime error.
-        }
+        Ok(EntryOutcome { exit_code: worst(entry_code, hook_code), report_entry, response, captures, failures })
     }
 
-    merge_file_results(&report, before_count)?;
+    /// Merges the per-request results into one result for the file in the report.
+    pub fn finish(self) -> Result<()> {
+        merge_file_results(&self.report, self.start)
+    }
+}
+
+/// Runs `file` request by request with its hooks. Returns Hurl's exit code for the file
+/// (4 when a hook test fails, 3 when a hook throws).
+pub fn run_file(run: &ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result<i32> {
+    let from = run.from_entry.unwrap_or(1).max(1);
+    let to = run.to_entry.unwrap_or(entries.len() as u32).min(entries.len() as u32);
+    let mut runner = EntryRunner::new(run, file, entries.to_vec());
+    let mut code = 0;
+    for index in from..=to {
+        let outcome = runner.run_entry(index, index == to)?;
+        code = worst(code, outcome.exit_code);
+        if outcome.stops_file() {
+            break;
+        }
+    }
+    runner.finish()?;
     Ok(code)
 }
 
@@ -390,25 +439,22 @@ fn add_failures_to_last(report: &Path, failures: &[(u32, String)]) -> Result<()>
 }
 
 /// Records a request that did not run because its `before` hook failed.
-fn record_hook_only_failure(
-    report: &Path,
-    file: &Path,
-    entry: &EntryHooks,
-    failures: &[(u32, String)],
-) -> Result<()> {
+fn record_hook_only_failure(report: &Path, file: &Path, entry: &EntryHooks, failures: &[(u32, String)]) -> Result<Value> {
     let mut files = read_report(report);
     let asserts: Vec<Value> = failures
         .iter()
         .map(|(line, message)| serde_json::json!({"line": line, "success": false, "message": message}))
         .collect();
+    let entry_json = serde_json::json!({"index": entry.index, "line": entry.line, "calls": [], "captures": [], "asserts": asserts, "time": 0});
     files.push(serde_json::json!({
         "filename": file.display().to_string(),
-        "entries": [{"index": entry.index, "line": entry.line, "calls": [], "captures": [], "asserts": asserts, "time": 0}],
+        "entries": [entry_json.clone()],
         "success": false,
         "time": 0,
         "cookies": [],
     }));
-    write_report(report, &files)
+    write_report(report, &files)?;
+    Ok(entry_json)
 }
 
 /// Merges the per-request results written since `start` into one result for the file.
