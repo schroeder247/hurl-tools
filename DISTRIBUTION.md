@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/script
 
 Or with custom options:
 ```bash
-HURL_TOOLS_VERSION=0.1.0 HURL_TOOLS_INSTALL_DIR=/usr/local/bin ./install.sh
+HURL_TOOLS_VERSION=1.0.0 HURL_TOOLS_INSTALL_DIR=/usr/local/bin ./install.sh
 ```
 
 ### Homebrew (macOS/Linux)
@@ -44,8 +44,8 @@ paru -S hurl-tools
 
 ```bash
 # Download the .deb from releases
-wget https://github.com/schroeder247/hurl-tools/releases/download/v0.1.0/hurl-tools_0.1.0_amd64.deb
-sudo dpkg -i hurl-tools_0.1.0_amd64.deb
+wget https://github.com/schroeder247/hurl-tools/releases/download/v1.0.0/hurl-tools_1.0.0_amd64.deb
+sudo dpkg -i hurl-tools_1.0.0_amd64.deb
 ```
 
 ### Windows
@@ -130,8 +130,8 @@ version = "X.Y.Z"
 ### 2. Create Tag
 
 ```bash
-git tag -a v0.1.0 -m "Release v0.1.0"
-git push origin v0.1.0
+git tag -a v1.0.0 -m "Release v1.0.0"
+git push origin v1.0.0
 ```
 
 ### 3. GitHub Actions
@@ -208,10 +208,10 @@ Each release includes `.sha256` files for verification:
 
 ```bash
 # Linux/macOS
-sha256sum -c hurl-tools-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c hurl-tools-1.0.0-x86_64-unknown-linux-gnu.tar.gz.sha256
 
 # Windows (PowerShell)
-Get-FileHash .\hurl-tools-0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-FileHash .\hurl-tools-1.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 ```
 
 ### Signatures (optional)

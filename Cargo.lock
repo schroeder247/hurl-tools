@@ -1242,7 +1242,7 @@ dependencies = [
 
 [[package]]
 name = "hurl-dap"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "hurl-embedded",
@@ -1260,7 +1260,7 @@ dependencies = [
 
 [[package]]
 name = "hurl-embedded"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "glob",
@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "hurl-lsp"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "dashmap 6.1.0",
  "globwalk",
@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "hurl-runner"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1317,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "hurl-script"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "deno_core",
@@ -1331,7 +1331,7 @@ dependencies = [
 
 [[package]]
 name = "hurl-tools-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",

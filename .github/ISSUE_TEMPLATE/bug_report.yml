@@ -32,7 +32,7 @@ body:
     attributes:
       label: Versions
       description: Extension version, `hurl-tools --version`, editor version and OS.
-      placeholder: "extension 0.1.0, hurl-tools 0.1.0, VS Code 1.96, macOS 15"
+      placeholder: "extension 1.0.0, hurl-tools 1.0.0, VS Code 1.96, macOS 15"
     validations:
       required: true
   - type: textarea

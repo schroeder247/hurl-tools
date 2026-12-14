@@ -8,6 +8,10 @@ across minor versions. Release tags are `vscode-v<version>`.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-14
+
+First stable release.
+
 ### Added
 - One self-contained `hurl-tools` binary per platform (Windows, macOS, Linux, Alpine)
   with the language server, debug adapter, runner and Hurl 8.1 built in.

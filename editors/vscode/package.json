@@ -2,7 +2,7 @@
   "name": "hurl",
   "displayName": "Hurl",
   "description": "Language support for Hurl HTTP testing files",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "publisher": "schroeder247",
   "license": "Apache-2.0",
   "repository": {
