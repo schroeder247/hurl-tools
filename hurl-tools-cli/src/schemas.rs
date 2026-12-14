@@ -73,7 +73,9 @@ pub fn pull_schemas(from: &str, output: &Path) -> Result<()> {
             // Extract JSON schema from request body
             let json_content = request_body.content.get("application/json");
             let content_entry = json_content.or_else(|| {
-                request_body.content.iter()
+                request_body
+                    .content
+                    .iter()
                     .find(|(k, _)| k.contains("json"))
                     .map(|(_, v)| v)
             });
@@ -102,12 +104,11 @@ pub fn pull_schemas(from: &str, output: &Path) -> Result<()> {
             let mut output_schema = serde_json::Map::new();
             output_schema.insert(
                 "$schema".to_string(),
-                serde_json::Value::String("https://json-schema.org/draft/2020-12/schema".to_string()),
+                serde_json::Value::String(
+                    "https://json-schema.org/draft/2020-12/schema".to_string(),
+                ),
             );
-            output_schema.insert(
-                "x-url".to_string(),
-                serde_json::Value::String(url_pattern),
-            );
+            output_schema.insert("x-url".to_string(), serde_json::Value::String(url_pattern));
             output_schema.insert(
                 "x-content-type".to_string(),
                 serde_json::Value::String("application/json".to_string()),
@@ -142,7 +143,8 @@ pub fn pull_schemas(from: &str, output: &Path) -> Result<()> {
     }
 
     // Update or create the master schema registry
-    let registry_path = output.parent()
+    let registry_path = output
+        .parent()
         .unwrap_or(Path::new("."))
         .join("schemas.json");
 
@@ -155,16 +157,21 @@ pub fn pull_schemas(from: &str, output: &Path) -> Result<()> {
     };
 
     // Merge new defs into existing registry
-    let registry_obj = registry.as_object_mut()
+    let registry_obj = registry
+        .as_object_mut()
         .ok_or_else(|| anyhow::anyhow!("Schema registry is not a JSON object"))?;
-    registry_obj.entry("$schema")
-        .or_insert_with(|| serde_json::Value::String("https://json-schema.org/draft/2020-12/schema".to_string()));
-    registry_obj.entry("title")
+    registry_obj.entry("$schema").or_insert_with(|| {
+        serde_json::Value::String("https://json-schema.org/draft/2020-12/schema".to_string())
+    });
+    registry_obj
+        .entry("title")
         .or_insert_with(|| serde_json::Value::String("Hurl Schema Registry".to_string()));
-    registry_obj.entry("description")
-        .or_insert_with(|| serde_json::Value::String("Master index of all schemas for this project".to_string()));
+    registry_obj.entry("description").or_insert_with(|| {
+        serde_json::Value::String("Master index of all schemas for this project".to_string())
+    });
 
-    let defs = registry_obj.entry("$defs")
+    let defs = registry_obj
+        .entry("$defs")
         .or_insert_with(|| serde_json::json!({}));
 
     if let serde_json::Value::Object(defs_map) = defs {
@@ -195,7 +202,8 @@ pub fn list_schemas() -> Result<()> {
     let mut found = false;
     for entry in fs::read_dir(schemas_dir)?.flatten() {
         let path = entry.path();
-        let filename = path.file_name()
+        let filename = path
+            .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
 
@@ -209,10 +217,12 @@ pub fn list_schemas() -> Result<()> {
 
             if let Ok(content) = fs::read_to_string(&path) {
                 if let Ok(schema) = serde_json::from_str::<serde_json::Value>(&content) {
-                    let url = schema.get("x-url")
+                    let url = schema
+                        .get("x-url")
                         .and_then(|u| u.as_str())
                         .unwrap_or("(no x-url)");
-                    let content_type = schema.get("x-content-type")
+                    let content_type = schema
+                        .get("x-content-type")
                         .and_then(|c| c.as_str())
                         .unwrap_or("application/json");
                     println!("  {} -> {} [{}]", name, url, content_type);
@@ -238,13 +248,16 @@ pub fn list_schemas() -> Result<()> {
 /// `/api/v1/posts/{postId}/comments` → `**/api/v1/posts/*/comments`
 fn path_to_url_pattern(path: &str) -> String {
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    let pattern_segments: Vec<String> = segments.iter().map(|s| {
-        if s.starts_with('{') && s.ends_with('}') {
-            "*".to_string()
-        } else {
-            s.to_string()
-        }
-    }).collect();
+    let pattern_segments: Vec<String> = segments
+        .iter()
+        .map(|s| {
+            if s.starts_with('{') && s.ends_with('}') {
+                "*".to_string()
+            } else {
+                s.to_string()
+            }
+        })
+        .collect();
 
     format!("**/{}", pattern_segments.join("/"))
 }
@@ -260,7 +273,7 @@ fn derive_schema_name(path: &str, method: &str, operation_id: &Option<String>) -
         for (i, &ch) in chars.iter().enumerate() {
             if ch.is_uppercase() && i > 0 {
                 let prev_upper = chars[i - 1].is_uppercase();
-                let next_lower = chars.get(i + 1).map_or(false, |c| c.is_lowercase());
+                let next_lower = chars.get(i + 1).is_some_and(|c| c.is_lowercase());
                 // Insert hyphen before: lowercase->uppercase, or end of uppercase run before lowercase
                 if !prev_upper || next_lower {
                     result.push('-');
@@ -272,7 +285,8 @@ fn derive_schema_name(path: &str, method: &str, operation_id: &Option<String>) -
     }
 
     // Build from path: /api/v1/users/{id} → users
-    let segments: Vec<&str> = path.split('/')
+    let segments: Vec<&str> = path
+        .split('/')
         .filter(|s| !s.is_empty() && !s.starts_with('{'))
         .collect();
 
@@ -303,8 +317,7 @@ fn resolve_schema_to_json(spec: &OpenAPI, schema_ref: &ReferenceOr<Schema>) -> s
 /// Resolve a $ref string like "#/components/schemas/User" to a Schema.
 fn resolve_schema_ref<'a>(spec: &'a OpenAPI, reference: &str) -> Option<&'a Schema> {
     let prefix = "#/components/schemas/";
-    if reference.starts_with(prefix) {
-        let name = &reference[prefix.len()..];
+    if let Some(name) = reference.strip_prefix(prefix) {
         if let Some(ReferenceOr::Item(schema)) = spec.components.as_ref()?.schemas.get(name) {
             return Some(schema);
         }
@@ -313,10 +326,12 @@ fn resolve_schema_ref<'a>(spec: &'a OpenAPI, reference: &str) -> Option<&'a Sche
 }
 
 /// Resolve a request body $ref.
-fn resolve_request_body_ref<'a>(spec: &'a OpenAPI, reference: &str) -> Option<&'a openapiv3::RequestBody> {
+fn resolve_request_body_ref<'a>(
+    spec: &'a OpenAPI,
+    reference: &str,
+) -> Option<&'a openapiv3::RequestBody> {
     let prefix = "#/components/requestBodies/";
-    if reference.starts_with(prefix) {
-        let name = &reference[prefix.len()..];
+    if let Some(name) = reference.strip_prefix(prefix) {
         if let Some(ReferenceOr::Item(body)) = spec.components.as_ref()?.request_bodies.get(name) {
             return Some(body);
         }
@@ -330,12 +345,18 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
 
     // Add description if present
     if let Some(ref desc) = schema.schema_data.description {
-        result.insert("description".to_string(), serde_json::Value::String(desc.clone()));
+        result.insert(
+            "description".to_string(),
+            serde_json::Value::String(desc.clone()),
+        );
     }
 
     // Add title if present
     if let Some(ref title) = schema.schema_data.title {
-        result.insert("title".to_string(), serde_json::Value::String(title.clone()));
+        result.insert(
+            "title".to_string(),
+            serde_json::Value::String(title.clone()),
+        );
     }
 
     // Add example if present
@@ -350,7 +371,10 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
 
     match &schema.schema_kind {
         SchemaKind::Type(Type::Object(obj)) => {
-            result.insert("type".to_string(), serde_json::Value::String("object".to_string()));
+            result.insert(
+                "type".to_string(),
+                serde_json::Value::String("object".to_string()),
+            );
 
             if !obj.properties.is_empty() {
                 let mut props = serde_json::Map::new();
@@ -367,7 +391,9 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
             }
 
             if !obj.required.is_empty() {
-                let required: Vec<serde_json::Value> = obj.required.iter()
+                let required: Vec<serde_json::Value> = obj
+                    .required
+                    .iter()
                     .map(|s| serde_json::Value::String(s.clone()))
                     .collect();
                 result.insert("required".to_string(), serde_json::Value::Array(required));
@@ -376,7 +402,10 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
             if let Some(ref additional) = obj.additional_properties {
                 match additional {
                     openapiv3::AdditionalProperties::Any(b) => {
-                        result.insert("additionalProperties".to_string(), serde_json::Value::Bool(*b));
+                        result.insert(
+                            "additionalProperties".to_string(),
+                            serde_json::Value::Bool(*b),
+                        );
                     }
                     openapiv3::AdditionalProperties::Schema(s) => {
                         let additional_json = resolve_schema_to_json(spec, s);
@@ -388,7 +417,10 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
             }
         }
         SchemaKind::Type(Type::Array(arr)) => {
-            result.insert("type".to_string(), serde_json::Value::String("array".to_string()));
+            result.insert(
+                "type".to_string(),
+                serde_json::Value::String("array".to_string()),
+            );
             if let Some(ref items) = arr.items {
                 let unboxed = items.clone().unbox();
                 let items_json = resolve_schema_to_json(spec, &unboxed);
@@ -404,7 +436,10 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
             }
         }
         SchemaKind::Type(Type::String(s)) => {
-            result.insert("type".to_string(), serde_json::Value::String("string".to_string()));
+            result.insert(
+                "type".to_string(),
+                serde_json::Value::String("string".to_string()),
+            );
             match &s.format {
                 openapiv3::VariantOrUnknownOrEmpty::Item(format) => {
                     let format_str = match format {
@@ -414,10 +449,16 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
                         openapiv3::StringFormat::Byte => "byte",
                         openapiv3::StringFormat::Binary => "binary",
                     };
-                    result.insert("format".to_string(), serde_json::Value::String(format_str.to_string()));
+                    result.insert(
+                        "format".to_string(),
+                        serde_json::Value::String(format_str.to_string()),
+                    );
                 }
                 openapiv3::VariantOrUnknownOrEmpty::Unknown(format) => {
-                    result.insert("format".to_string(), serde_json::Value::String(format.clone()));
+                    result.insert(
+                        "format".to_string(),
+                        serde_json::Value::String(format.clone()),
+                    );
                 }
                 openapiv3::VariantOrUnknownOrEmpty::Empty => {}
             }
@@ -428,10 +469,15 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
                 result.insert("maxLength".to_string(), serde_json::json!(max));
             }
             if let Some(ref pattern) = s.pattern {
-                result.insert("pattern".to_string(), serde_json::Value::String(pattern.clone()));
+                result.insert(
+                    "pattern".to_string(),
+                    serde_json::Value::String(pattern.clone()),
+                );
             }
             if !s.enumeration.is_empty() {
-                let values: Vec<serde_json::Value> = s.enumeration.iter()
+                let values: Vec<serde_json::Value> = s
+                    .enumeration
+                    .iter()
                     .filter_map(|v| v.as_ref().map(|s| serde_json::Value::String(s.clone())))
                     .collect();
                 if !values.is_empty() {
@@ -440,7 +486,10 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
             }
         }
         SchemaKind::Type(Type::Number(n)) => {
-            result.insert("type".to_string(), serde_json::Value::String("number".to_string()));
+            result.insert(
+                "type".to_string(),
+                serde_json::Value::String("number".to_string()),
+            );
             if let Some(min) = n.minimum {
                 result.insert("minimum".to_string(), serde_json::json!(min));
             }
@@ -449,7 +498,10 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
             }
         }
         SchemaKind::Type(Type::Integer(i)) => {
-            result.insert("type".to_string(), serde_json::Value::String("integer".to_string()));
+            result.insert(
+                "type".to_string(),
+                serde_json::Value::String("integer".to_string()),
+            );
             if let Some(min) = i.minimum {
                 result.insert("minimum".to_string(), serde_json::json!(min));
             }
@@ -457,7 +509,9 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
                 result.insert("maximum".to_string(), serde_json::json!(max));
             }
             if !i.enumeration.is_empty() {
-                let values: Vec<serde_json::Value> = i.enumeration.iter()
+                let values: Vec<serde_json::Value> = i
+                    .enumeration
+                    .iter()
                     .filter_map(|v| v.map(|n| serde_json::json!(n)))
                     .collect();
                 if !values.is_empty() {
@@ -466,10 +520,14 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
             }
         }
         SchemaKind::Type(Type::Boolean(_)) => {
-            result.insert("type".to_string(), serde_json::Value::String("boolean".to_string()));
+            result.insert(
+                "type".to_string(),
+                serde_json::Value::String("boolean".to_string()),
+            );
         }
         SchemaKind::OneOf { one_of } => {
-            let variants: Vec<serde_json::Value> = one_of.iter()
+            let variants: Vec<serde_json::Value> = one_of
+                .iter()
                 .map(|s| resolve_schema_to_json(spec, s))
                 .filter(|v| !v.is_null())
                 .collect();
@@ -478,7 +536,8 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
             }
         }
         SchemaKind::AnyOf { any_of } => {
-            let variants: Vec<serde_json::Value> = any_of.iter()
+            let variants: Vec<serde_json::Value> = any_of
+                .iter()
                 .map(|s| resolve_schema_to_json(spec, s))
                 .filter(|v| !v.is_null())
                 .collect();
@@ -507,12 +566,21 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
                 }
             }
 
-            result.insert("type".to_string(), serde_json::Value::String("object".to_string()));
+            result.insert(
+                "type".to_string(),
+                serde_json::Value::String("object".to_string()),
+            );
             if !merged_props.is_empty() {
-                result.insert("properties".to_string(), serde_json::Value::Object(merged_props));
+                result.insert(
+                    "properties".to_string(),
+                    serde_json::Value::Object(merged_props),
+                );
             }
             if !merged_required.is_empty() {
-                result.insert("required".to_string(), serde_json::Value::Array(merged_required));
+                result.insert(
+                    "required".to_string(),
+                    serde_json::Value::Array(merged_required),
+                );
             }
         }
         SchemaKind::Not { .. } => {
@@ -627,10 +695,7 @@ mod tests {
 
     #[test]
     fn derive_schema_name_put_without_op_id() {
-        assert_eq!(
-            derive_schema_name("/users/{id}", "put", &None),
-            "put-users"
-        );
+        assert_eq!(derive_schema_name("/users/{id}", "put", &None), "put-users");
     }
 
     #[test]
@@ -951,6 +1016,9 @@ mod tests {
         fs::write(&spec_path, serde_json::to_string_pretty(&spec).unwrap()).unwrap();
 
         let result = pull_schemas(spec_path.to_str().unwrap(), &output_dir);
-        assert!(result.is_ok(), "Should succeed without error for GET-only spec");
+        assert!(
+            result.is_ok(),
+            "Should succeed without error for GET-only spec"
+        );
     }
 }
