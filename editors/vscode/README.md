@@ -18,7 +18,10 @@ Language support for [Hurl](https://hurl.dev) HTTP testing files.
 - **Right-click actions** - Add an assert or capture from any JSON value in the response, copy its JSONPath, run a folder from the Explorer
 - **Pipeline view** - A graph of each file's requests and how captures flow between them, exportable as Mermaid
 - **Notebooks** - Open a .hurl file as a notebook with each request as a runnable cell; it saves back as plain Hurl
-- **Profiles** - Pick a profile from `.hurl/settings.json` in the status bar
+- **Profiles** - Pick a profile from `.hurl/settings.json` in the status bar; each project remembers its own
+- **Secrets** - Projects list the secret names they need; each person stores values in the OS keychain with **Hurl: Set Secret**, and Hurl redacts them in all output
+- **Projects anywhere** - **Hurl: New Project** sets up `.hurl/` at a repo's root or in a subfolder of an existing repo; multi-root workspaces and several projects per repo work
+- **Get Started** walkthrough - **Hurl: Get Started** tours the main workflows
 
 ## Requirements
 
@@ -44,6 +47,18 @@ To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary.
 2. Press F5 or use Run > Start Debugging
 3. Step through requests with F10
 4. Inspect captured variables in the Variables panel
+
+### Secrets
+
+List the secrets a project needs in `.hurl/settings.json`, and use them like any variable:
+
+```json
+{ "variables": { "requiredSecrets": ["API_KEY"] } }
+```
+
+Each person runs **Hurl: Set Secret** once; the value is kept in the OS keychain for that
+project, never in the repo, and passed to Hurl as a secret so it is redacted in responses,
+logs and reports. In CI, set `HURL_SECRET_API_KEY` instead.
 
 ### Configuration
 

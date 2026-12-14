@@ -1,22 +1,14 @@
-import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { readSettings } from './project';
 import { projectRoot } from './run';
 
-const KEY = 'hurl.activeProfile';
-
-/** Reads profile names from `.hurl/settings.json` (or the older `hurl.settings.json`). */
+/** Profile names from the project's settings. */
 export function readProfiles(root: string): string[] {
-    for (const candidate of [path.join(root, '.hurl', 'settings.json'), path.join(root, 'hurl.settings.json')]) {
-        try {
-            const json = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { profiles?: Record<string, unknown> };
-            return Object.keys(json.profiles ?? {});
-        } catch {
-            // Missing or invalid: try the next location.
-        }
-    }
-    return [];
+    return readSettings(root).profiles;
 }
+
+const KEY = 'hurl.activeProfile';
 
 /** Status bar picker for the active profile; runs, tests and notebooks use it. */
 export class ProfilePicker implements vscode.Disposable {
@@ -33,8 +25,19 @@ export class ProfilePicker implements vscode.Disposable {
         this.update();
     }
 
+    /** The active profile of the current editor's project. */
     get active(): string | undefined {
-        return this.state.get<string>(KEY) || undefined;
+        const root = this.root();
+        return root ? this.forRoot(root) : undefined;
+    }
+
+    /** Each project (each folder with a .hurl/ directory) keeps its own profile. */
+    forRoot(root: string): string | undefined {
+        return this.state.get<string>(`${KEY}:${root}`) || undefined;
+    }
+
+    forFile(file: string): string | undefined {
+        return this.forRoot(projectRoot(file));
     }
 
     private root(): string | undefined {
@@ -74,11 +77,14 @@ export class ProfilePicker implements vscode.Disposable {
         if (choice.value === '__open__') {
             if (root) {
                 const file = vscode.Uri.file(path.join(root, '.hurl', 'settings.json'));
-                await vscode.window.showTextDocument(file).then(undefined, () => vscode.window.showInformationMessage('Run "Hurl: Initialize Project" to create .hurl/settings.json.'));
+                await vscode.window.showTextDocument(file).then(undefined, () => vscode.window.showInformationMessage('Run "Hurl: New Project" to create .hurl/settings.json.'));
             }
             return;
         }
-        await this.state.update(KEY, choice.value);
+        if (!root) {
+            return;
+        }
+        await this.state.update(`${KEY}:${root}`, choice.value);
         this.update();
     }
 

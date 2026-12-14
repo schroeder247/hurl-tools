@@ -62,8 +62,8 @@ static ENV_PATTERNS: &[&str] = &[
 static CONFIG_FILE: &str = ".hurl/settings.json";
 
 /// Special variable keys that should not be passed as --variable.
-static SPECIAL_VAR_KEYS: Lazy<[&str; 4]> = Lazy::new(|| {
-    ["files", "secrets", "secrets_file", "secretsFile"]
+static SPECIAL_VAR_KEYS: Lazy<[&str; 6]> = Lazy::new(|| {
+    ["files", "secrets", "secrets_file", "secretsFile", "required_secrets", "requiredSecrets"]
 });
 
 // ============================================================================
@@ -321,6 +321,19 @@ struct VariablesConfig {
     secrets: HashMap<String, String>,
     #[serde(alias = "secrets_file")]
     secrets_file: Option<PathBuf>,
+    /// Secret names each user provides outside the repo (`HURL_SECRET_<name>`).
+    #[serde(default, alias = "required_secrets")]
+    required_secrets: Vec<String>,
+}
+
+/// Required secrets with no value from `--secret`, settings or `HURL_SECRET_<name>`.
+fn missing_required_secrets(variables: &VariablesConfig, env_has: impl Fn(&str) -> bool) -> Vec<String> {
+    variables
+        .required_secrets
+        .iter()
+        .filter(|n| !variables.secrets.contains_key(*n) && !env_has(&format!("HURL_SECRET_{n}")))
+        .cloned()
+        .collect()
 }
 
 /// Report output configuration.
@@ -417,7 +430,7 @@ fn toml_to_json(toml: toml::Value) -> serde_json::Value {
         toml::Value::Table(table) => {
             let mut map = serde_json::Map::new();
 
-            if table.contains_key("files") || table.contains_key("secrets") || table.contains_key("secrets_file") {
+            if SPECIAL_VAR_KEYS.iter().any(|k| table.contains_key(*k)) {
                 let mut inline_vars = serde_json::Map::new();
                 let special_keys = *SPECIAL_VAR_KEYS;
 
@@ -977,6 +990,17 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
     // Override secrets_file from CLI
     if args.secrets_file.is_some() {
         config.variables.secrets_file = args.secrets_file.clone();
+    }
+
+    // A secrets file can supply anything, so only warn without one.
+    if config.variables.secrets_file.is_none() {
+        let missing = missing_required_secrets(&config.variables, |k| std::env::var_os(k).is_some());
+        if !missing.is_empty() {
+            eprintln!(
+                "warning: required secrets not set: {}. Set them in the editor (Hurl: Set Secret) or as HURL_SECRET_<name>.",
+                missing.join(", ")
+            );
+        }
     }
 
     // Resolve glob patterns from config when no explicit files given on CLI
@@ -1833,6 +1857,26 @@ fn inline_bodies(file: &mut Value, report_dir: &Path) {
                 response.insert("bodyBase64".into(), Value::String(b64));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod required_secret_tests {
+    use super::*;
+
+    #[test]
+    fn reports_only_unset_required_secrets() {
+        let mut v = VariablesConfig::default();
+        v.required_secrets = vec!["a".into(), "b".into(), "c".into()];
+        v.secrets.insert("a".into(), "x".into());
+        let missing = missing_required_secrets(&v, |k| k == "HURL_SECRET_b");
+        assert_eq!(missing, vec!["c".to_string()]);
+    }
+
+    #[test]
+    fn parses_required_secrets_from_json() {
+        let v: VariablesConfig = serde_json::from_str(r#"{"requiredSecrets":["token"]}"#).unwrap();
+        assert_eq!(v.required_secrets, vec!["token".to_string()]);
     }
 }
 

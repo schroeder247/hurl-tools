@@ -523,6 +523,9 @@ struct HurlConfigVariables {
     #[serde(alias = "secrets_file", alias = "secretsFile")]
     #[serde(default)]
     secrets_file: Option<PathBuf>,
+    /// Names of secrets each user provides (editor keychain or `HURL_SECRET_<name>`).
+    #[serde(default, alias = "required_secrets")]
+    required_secrets: Vec<String>,
 }
 
 /// Profile-specific configuration.
@@ -1957,6 +1960,20 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
 // Language Server
 // ============================================================================
 
+/// Maps a process environment variable to the Hurl variable it defines, as Hurl does:
+/// `HURL_VARIABLE_x` and `HURL_SECRET_x` define `x` (a secret's value is masked); other
+/// `HURL_x` names define `x`, except Hurl's own option variables.
+fn system_variable(key: &str, value: String) -> Option<(String, String)> {
+    if let Some(name) = key.strip_prefix("HURL_SECRET_") {
+        return (!name.is_empty()).then(|| (name.to_string(), "<secret>".to_string()));
+    }
+    if let Some(name) = key.strip_prefix("HURL_VARIABLE_") {
+        return (!name.is_empty()).then(|| (name.to_string(), value));
+    }
+    let name = key.strip_prefix("HURL_")?;
+    (!name.is_empty()).then(|| (name.to_string(), value))
+}
+
 #[derive(Debug)]
 struct HurlLanguageServer {
     client: Client,
@@ -2355,7 +2372,7 @@ impl HurlLanguageServer {
         // 0. Load from system environment - only HURL_ prefixed variables
         // Strip the HURL_ prefix so HURL_HOST becomes HOST
         for (key, value) in std::env::vars() {
-            if let Some(var_name) = key.strip_prefix("HURL_") {
+            if let Some((var_name, value)) = system_variable(&key, value) {
                 let loc = VariableLocation {
                     uri: Url::parse("env://system").unwrap_or_else(|_| Url::parse("file:///").unwrap()),
                     line: 0,
@@ -2364,7 +2381,7 @@ impl HurlLanguageServer {
                     source: VariableSource::System,
                     file_name: "system".to_string(),
                 };
-                add_var(&mut vars, var_name.to_string(), loc);
+                add_var(&mut vars, var_name, loc);
             }
         }
 
@@ -2566,6 +2583,24 @@ impl HurlLanguageServer {
                 file_name: "settings.json".to_string(),
             };
             vars.entry(key.clone()).or_insert_with(VariableInfo::new).add_source(loc);
+        }
+
+        // Secrets each user stores outside the repo: only their names are in settings.json.
+        for name in &config.variables.required_secrets {
+            let search_key = format!("\"{}\"", name);
+            let line_num = lines
+                .iter()
+                .position(|l| l.contains(&search_key))
+                .unwrap_or(0) as u32;
+            let loc = VariableLocation {
+                uri: config_uri.clone(),
+                line: line_num,
+                column: 0,
+                value: "<secret>".to_string(),
+                source: VariableSource::HurlConfigSecret,
+                file_name: "settings.json".to_string(),
+            };
+            vars.entry(name.clone()).or_insert_with(VariableInfo::new).add_source(loc);
         }
 
         // Load secrets from secrets_file (if specified)
@@ -6583,6 +6618,34 @@ mod tests {
             schema_json: json,
             path: PathBuf::from("test.schema.json"),
         }
+    }
+
+    // ========================================================================
+    // Project secrets
+    // ========================================================================
+
+    #[test]
+    fn system_variable_maps_hurl_prefixes() {
+        assert_eq!(system_variable("HURL_SECRET_token", "s3cret".into()), Some(("token".into(), "<secret>".into())));
+        assert_eq!(system_variable("HURL_VARIABLE_host", "h".into()), Some(("host".into(), "h".into())));
+        assert_eq!(system_variable("HURL_HOST", "h".into()), Some(("HOST".into(), "h".into())));
+        assert_eq!(system_variable("HURL_SECRET_", "x".into()), None);
+        assert_eq!(system_variable("PATH", "x".into()), None);
+    }
+
+    #[test]
+    fn required_secrets_are_defined_and_masked() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".hurl")).unwrap();
+        std::fs::write(
+            tmp.path().join(".hurl/settings.json"),
+            r#"{ "variables": { "requiredSecrets": ["api_key"] } }"#,
+        )
+        .unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let vars = service.inner().load_all_variables(tmp.path());
+        let info = vars.get("api_key").expect("api_key defined");
+        assert!(info.sources.iter().all(|l| l.value == "<secret>"));
     }
 
     // ========================================================================

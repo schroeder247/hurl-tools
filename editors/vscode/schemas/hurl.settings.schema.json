@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://github.com/yourusername/zed-hurl-runner/hurl.settings.schema.json",
+  "$id": "https://github.com/schroeder247/hurl-tools/settings.schema.json",
   "title": "Hurl Runner Settings",
   "description": "Configuration schema for hurl-runner. All options mirror the hurl CLI.",
   "type": "object",
@@ -315,6 +315,13 @@
         "secretsFile": {
           "type": "string",
           "description": "Path to secrets file"
+        },
+        "requiredSecrets": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" },
+          "uniqueItems": true,
+          "description": "Names of secrets this project needs. Values never go in the repo: each user sets them with 'Hurl: Set Secret' (kept in the OS keychain) or as HURL_SECRET_<name> environment variables. Hurl redacts them in all output.",
+          "examples": [["API_KEY"]]
         }
       },
       "additionalProperties": false

@@ -18,7 +18,7 @@ export class HurlTestController implements vscode.Disposable {
     constructor(
         private readonly tool: () => ToolCommand,
         private readonly store: ResultStore,
-        private readonly profile: () => string | undefined
+        private readonly profile: (file: string) => string | undefined
     ) {
         const c = vscode.tests.createTestController('hurl', 'Hurl');
         this.controller = c;
@@ -134,7 +134,7 @@ export class HurlTestController implements vscode.Disposable {
                 await doc?.save();
                 result = await runHurl(this.tool(), file.uri!.fsPath, {
                     toLine: wanted === 'all' ? undefined : lastLine,
-                    profile: this.profile()
+                    profile: this.profile(file.uri!.fsPath)
                 }, token);
             } catch (e) {
                 const msg = new vscode.TestMessage(`Could not start hurl-tools: ${e instanceof Error ? e.message : e}`);
@@ -209,7 +209,7 @@ export class HurlTestController implements vscode.Disposable {
                 request: 'launch',
                 name: `Debug ${path.basename(file.uri!.fsPath)}`,
                 program: file.uri!.fsPath,
-                profile: this.profile()
+                profile: this.profile(file.uri!.fsPath)
             });
             break; // One debug session at a time.
         }

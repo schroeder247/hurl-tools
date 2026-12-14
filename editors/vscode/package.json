@@ -27,9 +27,10 @@
     "rest"
   ],
   "activationEvents": [
-    "onLanguage:hurl",
     "onLanguage:dotenv",
-    "workspaceContains:**/*.hurl"
+    "onLanguage:hurl",
+    "workspaceContains:**/*.hurl",
+    "workspaceContains:**/.hurl/settings.json"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -218,7 +219,7 @@
       },
       {
         "command": "hurl.initProject",
-        "title": "Initialize Hurl Project...",
+        "title": "New Project...",
         "category": "Hurl"
       },
       {
@@ -254,6 +255,22 @@
       {
         "command": "hurl.testing.showResponse",
         "title": "Show Response",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.setSecret",
+        "title": "Set Secret...",
+        "category": "Hurl",
+        "icon": "$(key)"
+      },
+      {
+        "command": "hurl.removeSecret",
+        "title": "Remove Secret...",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.gettingStarted",
+        "title": "Get Started",
         "category": "Hurl"
       }
     ],
@@ -595,7 +612,10 @@
     ],
     "jsonValidation": [
       {
-        "fileMatch": "hurl.settings.json",
+        "fileMatch": [
+          "hurl.settings.json",
+          "**/.hurl/settings.json"
+        ],
         "url": "./schemas/hurl.settings.schema.json"
       }
     ],
@@ -615,6 +635,93 @@
           }
         ],
         "priority": "option"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "gettingStarted",
+        "title": "Get Started with Hurl",
+        "description": "Write HTTP requests as plain text, send them, test them and share them with your repo.",
+        "when": "true",
+        "steps": [
+          {
+            "id": "project",
+            "title": "Create or add a Hurl project",
+            "description": "Hurl keeps its settings in a .hurl folder. Put it at the root of a new API project, or in a subfolder of a repo you already have.\n[Create Hurl Project](command:hurl.initProject)",
+            "media": {
+              "markdown": "walkthrough/project.md"
+            },
+            "completionEvents": [
+              "onCommand:hurl.initProject"
+            ]
+          },
+          {
+            "id": "send",
+            "title": "Send a request",
+            "description": "Click Send above any request, or put the cursor in it and press Ctrl+Enter (Cmd+Enter on Mac). Captures from earlier requests are reused.\n[Send Request](command:hurl.sendRequest)",
+            "media": {
+              "markdown": "walkthrough/send.md"
+            },
+            "completionEvents": [
+              "onCommand:hurl.sendRequest"
+            ]
+          },
+          {
+            "id": "response",
+            "title": "Explore the response",
+            "description": "Responses open in tabs: Body, Headers, Cookies, Timings, Asserts, Captures and cURL. Right-click any JSON value to add an assert or capture it.\n[Show Last Response](command:hurl.showResponse)",
+            "media": {
+              "markdown": "walkthrough/response.md"
+            },
+            "completionEvents": [
+              "onCommand:hurl.showResponse"
+            ]
+          },
+          {
+            "id": "tests",
+            "title": "Run requests as tests",
+            "description": "Every .hurl file and request is a test in the Testing view, so you can run a folder, a file or one request, and failures point at the assert.\n[Open Testing](command:workbench.view.testing.focus)",
+            "media": {
+              "markdown": "walkthrough/tests.md"
+            },
+            "completionEvents": [
+              "onView:workbench.view.testing"
+            ]
+          },
+          {
+            "id": "profiles",
+            "title": "Switch environments",
+            "description": "Define profiles such as dev and staging in .hurl/settings.json, then pick one from the status bar. Each project remembers its own.\n[Select Profile](command:hurl.selectProfile)",
+            "media": {
+              "markdown": "walkthrough/profiles.md"
+            },
+            "completionEvents": [
+              "onCommand:hurl.selectProfile"
+            ]
+          },
+          {
+            "id": "secrets",
+            "title": "Keep secrets out of git",
+            "description": "List the secret names your project needs under variables.requiredSecrets. Each person stores the values in their OS keychain, and Hurl redacts them in all output.\n[Set Secret](command:hurl.setSecret)",
+            "media": {
+              "markdown": "walkthrough/secrets.md"
+            },
+            "completionEvents": [
+              "onCommand:hurl.setSecret"
+            ]
+          },
+          {
+            "id": "pipeline",
+            "title": "See the pipeline, or open as a notebook",
+            "description": "See how requests feed each other through captures, or open a file as a notebook with each request as a runnable cell.\n[Show Pipeline](command:hurl.showPipeline)\n[Open as Notebook](command:hurl.openAsNotebook)",
+            "media": {
+              "markdown": "walkthrough/pipeline.md"
+            },
+            "completionEvents": [
+              "onCommand:hurl.showPipeline"
+            ]
+          }
+        ]
       }
     ]
   },
