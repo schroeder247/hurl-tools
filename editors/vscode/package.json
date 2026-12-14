@@ -12,6 +12,25 @@
   "engines": {
     "vscode": "^1.85.0"
   },
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Editing, IntelliSense, diagnostics and formatting work in Restricted Mode. Running requests, tests, notebooks, scripts and the debugger needs a trusted folder, because a .hurl file can send local files to any server.",
+      "restrictedConfigurations": [
+        "hurl.server.path",
+        "hurl.lsp.path",
+        "hurl.dap.path",
+        "hurl.runner.path"
+      ]
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Hurl runs files from disk with a native binary."
+    }
+  },
   "categories": [
     "Programming Languages",
     "Linters",

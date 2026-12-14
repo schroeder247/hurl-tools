@@ -146,3 +146,30 @@ export function hookTemplate(phase: 'before' | 'after'): string {
             ''
         ].join('\n');
 }
+
+/** Proxy settings that VS Code users configure once (`http.proxy`, `http.noProxy`). */
+export interface ProxySettings {
+    proxy?: string;
+    noProxy?: string[];
+}
+
+/**
+ * Environment that makes Hurl (libcurl) use VS Code's proxy. Variables already set in
+ * the environment win, so a proxy configured for the whole machine is not overridden.
+ */
+export function proxyEnvFrom(settings: ProxySettings, env: NodeJS.ProcessEnv): Record<string, string> {
+    const out: Record<string, string> = {};
+    const has = (name: string) => Boolean(env[name] || env[name.toLowerCase()]);
+    const proxy = settings.proxy?.trim();
+    if (proxy && !has('HTTPS_PROXY') && !has('HTTP_PROXY') && !has('ALL_PROXY')) {
+        out.HTTPS_PROXY = proxy;
+        out.HTTP_PROXY = proxy;
+        // libcurl reads only the lowercase http_proxy, for security reasons.
+        out.http_proxy = proxy;
+    }
+    const noProxy = (settings.noProxy ?? []).map((h) => h.trim()).filter(Boolean);
+    if (noProxy.length && !has('NO_PROXY')) {
+        out.NO_PROXY = noProxy.join(',');
+    }
+    return out;
+}
