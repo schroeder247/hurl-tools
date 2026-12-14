@@ -1438,7 +1438,12 @@ fn cached_response(call: &Value, report_dir: &Path) -> Option<CachedResponse> {
 /// Where the cache for `hurl_file` lives: its path relative to the project root,
 /// mirrored under `.hurl/cache/`, so files with the same name in different folders differ.
 fn cache_path_for(root: &Path, hurl_file: &Path) -> PathBuf {
-    let abs = |p: &Path| p.canonicalize().unwrap_or_else(|_| root.join(p));
+    // Relative paths are relative to the project root. Canonicalize both sides so a
+    // symlinked folder (macOS /var -> /private/var) still strips.
+    let abs = |p: &Path| {
+        let joined = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+        joined.canonicalize().unwrap_or(joined)
+    };
     let file = abs(hurl_file);
     let rel = file
         .strip_prefix(abs(root))
