@@ -15,10 +15,7 @@ describe('Hurl extension', () => {
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
         const port = (server.address() as { port: number }).port;
 
-        const config = vscode.workspace.getConfiguration('hurl');
-        if (process.env.HURL_TOOLS_PATH) {
-            await config.update('server.path', process.env.HURL_TOOLS_PATH, vscode.ConfigurationTarget.Global);
-        }
+        // runTest.ts sets hurl.server.path in the test profile from HURL_TOOLS_PATH.
         // Pass {{host}} through Hurl's own HURL_VARIABLE_ environment variables.
         process.env.HURL_VARIABLE_host = `http://127.0.0.1:${port}`;
 

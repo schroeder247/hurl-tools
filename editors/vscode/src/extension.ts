@@ -32,8 +32,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     // Editor workflows first, so they work even if the language server fails to start.
     const store = registerWorkflows(context, () => tool('run'), outputChannel);
 
-    // Start LSP
-    await startLanguageServer(context);
+    // Start the language server without blocking activation: commands, tests and
+    // CodeLens work without it, and a failure only shows a notification.
+    void startLanguageServer(context);
 
     // Register commands
     context.subscriptions.push(
