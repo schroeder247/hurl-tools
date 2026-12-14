@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { entryAtLine, parseEntries } from './model';
-import { hookTemplate, JSCONFIG, parseDotenv, projectTypes, readSettings } from './project';
+import { collectSteps, hookTemplate, JSCONFIG, parseDotenv, projectTypes, readSettings } from './project';
 import { projectRoot } from './run';
 
 /** Variables a hook can read: env files, settings (base and every profile) and cached captures. */
@@ -96,7 +96,7 @@ export class ScriptTypes implements vscode.Disposable {
         }
         const api = fs.readFileSync(path.join(this.extensionPath, 'types', 'hurl.d.ts'), 'utf8');
         writeIfChanged(path.join(dir, 'types', 'hurl.d.ts'), api);
-        writeIfChanged(path.join(dir, 'types', 'project.d.ts'), projectTypes(collectVariables(root), readSettings(root).requiredSecrets));
+        writeIfChanged(path.join(dir, 'types', 'project.d.ts'), projectTypes(collectVariables(root), readSettings(root).requiredSecrets, collectSteps(root)));
     }
 
     /** Refreshes the project of a file that just ran. */

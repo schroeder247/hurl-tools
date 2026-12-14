@@ -31,6 +31,7 @@ fn input(phase: Phase) -> HookInput {
         vars: BTreeMap::from([("host".to_string(), json!("http://x"))]),
         secrets: BTreeMap::from([("token".to_string(), "s3cret".to_string())]),
         profile: Some("dev".into()),
+        steps: vec![],
     }
 }
 
@@ -174,4 +175,43 @@ fn missing_phase_function_is_reported() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("no exported before()"), "{err}");
+}
+
+#[test]
+fn hooks_read_earlier_steps_by_name_and_index() {
+    let tmp = project(&[(
+        "use.js",
+        r#"
+        export function before({ steps, vars }) {
+            vars.set("token", steps["login"].response.json().token);
+            vars.set("user", steps[1].captures.user_id);
+            vars.set("type", steps.login.response.headers.get("content-type"));
+            vars.set("cached", steps.login.fromCache);
+            vars.set("missing", steps[9] === undefined);
+        }"#,
+    )]);
+    let mut i = input(Phase::Before);
+    i.steps = vec![hurl_script::StepInfo {
+        index: 1,
+        line: 1,
+        name: Some("login".into()),
+        method: "POST".into(),
+        url: "{{host}}/login".into(),
+        captures: BTreeMap::from([("user_id".to_string(), json!(42))]),
+        response: Some(hurl_script::ResponseInfo {
+            status: 200,
+            headers: vec![hurl_script::Header {
+                name: "Content-Type".into(),
+                value: "application/json".into(),
+            }],
+            body: Some(r#"{"token":"abc"}"#.into()),
+        }),
+        from_cache: true,
+    }];
+    let out = host(&tmp).run(Path::new("use.js"), &i).unwrap();
+    assert_eq!(out.vars["token"], json!("abc"));
+    assert_eq!(out.vars["user"], json!(42));
+    assert_eq!(out.vars["type"], json!("application/json"));
+    assert_eq!(out.vars["cached"], json!(true));
+    assert_eq!(out.vars["missing"], json!(true));
 }

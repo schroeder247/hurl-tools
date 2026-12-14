@@ -117,6 +117,30 @@ request) creates both the comment and the script. Hooks for every request go in 
 `"scripts": { "before": ["auth.js"], "timeoutMs": 5000 }`. Scripts run in a sandbox: they can
 import only other files in `.hurl/scripts/`, and have no file system or network access.
 
+Hooks can read the file's other requests through `steps`, by position (`steps[1]`) or by a
+`# @name` comment. Each step has its latest response and captures: from this run if it already
+ran, otherwise from the last run cached in `.hurl/cache/` (`step.fromCache` says which), so
+running one request on its own still sees what earlier ones returned:
+
+```hurl
+# @name login
+POST {{host}}/login
+
+# @before use-token.js
+GET {{host}}/me
+```
+
+```js
+// .hurl/scripts/use-token.js
+export function before({ steps, vars }) {
+  vars.set("token", steps.login.response.json().token);
+}
+```
+
+After a run, `steps.login.response.json()` is typed from the cached body, so `.token` completes
+and a wrong type is flagged. In `.hurl` files, `jsonpath "$.`, `xpath "/` and `header "` in
+asserts and captures complete from the request's last cached response.
+
 ### Secrets
 
 List the secrets a project needs in `.hurl/settings.json`, and use them like any variable:
