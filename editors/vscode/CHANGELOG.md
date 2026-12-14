@@ -9,6 +9,13 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Hurl** view in the Activity Bar: every request in the workspace, grouped by project,
+  with its last status and time; send a request or run a file from it.
+- **Hurl** output channel logs each request and response (headers, bodies, asserts,
+  captures), colorized; `hurl.log.level` and `hurl.log.showOnRun` control it. Test
+  Explorer shows the same log in Test Results.
+- Failed asserts and run errors appear in the Problems panel on the exact line.
+- The Testing view explains Restricted Mode and offers to trust the folder.
 - One self-contained `hurl-tools` binary per platform (Windows, macOS, Linux, Alpine)
   with the language server, debug adapter, runner and Hurl 8.1 built in.
 - CodeLens (Send, Run to Here, Debug, Copy as cURL) with inline status and timing.
@@ -37,5 +44,11 @@ across minor versions. Release tags are `vscode-v<version>`.
 - Releases include CycloneDX SBOMs, SHA-256 checksums and signed build provenance.
 
 ### Changed
+- **Run All Requests in File** (editor title ▷, Ctrl/Cmd+Alt+Enter) runs inside the
+  editor: results are recorded, the response viewer opens on the first failure or last
+  response, and a summary shows. **Run File in Terminal (Verbose)** keeps Hurl's own
+  output.
+- Clearer command names, all under the **Hurl** category in the Command Palette.
+- Language server messages moved to the **Hurl Language Server** output channel.
 - Settings live in `.hurl/settings.json`; `hurl.server.path` replaces the separate
   `hurl.lsp.path`, `hurl.dap.path` and `hurl.runner.path` settings, which are deprecated.

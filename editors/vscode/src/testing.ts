@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { entryLabel, parseEntries } from './model';
+import { formatRun } from './logFormat';
 import { firstError, HurlEntryResult, ResultStore, runHurl, RunResult } from './run';
 import { ToolCommand } from './server';
 
@@ -143,9 +144,8 @@ export class HurlTestController implements vscode.Disposable {
                 continue;
             }
             this.store.record(result);
-            if (result.stderr.trim()) {
-                run.appendOutput(result.stderr.replace(/\r?\n/g, '\r\n'), undefined, file);
-            }
+            // The same request and response log as the Hurl output channel, in Test Results.
+            run.appendOutput(formatRun(result, path.basename(file.uri!.fsPath)).replace(/\r?\n/g, '\r\n'), undefined, file);
             this.report(run, file, targets, result);
         }
         run.end();

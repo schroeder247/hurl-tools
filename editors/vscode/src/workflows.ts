@@ -6,12 +6,17 @@ import { NOTEBOOK_TYPE, registerNotebook } from './notebook';
 import { PipelinePanel } from './pipeline';
 import { ProfilePicker } from './profiles';
 import { ResponsePanel } from './response';
-import { ResultStore, RunOptions, runHurl, setRunEnvironment } from './run';
+import { projectRoot, ResultStore, RunOptions, runHurl, setRunEnvironment } from './run';
 import { ProjectSecrets } from './secrets';
 import { ScriptTypes } from './scripts';
 import { newProject } from './newProject';
 import { ToolCommand } from './server';
 import { HurlTestController } from './testing';
+import { RequestLog } from './log';
+import { summarize } from './logFormat';
+import { readProfiles } from './profiles';
+import { RunDiagnostics } from './problems';
+import { nodeFile, RequestsView, requestArgs } from './views';
 
 /** Context passed by `webview/context` menu items on a JSON value in the response viewer. */
 interface JsonValueContext {
@@ -40,6 +45,16 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     const tests = new HurlTestController(tool, store, profile);
     const lenses = new HurlCodeLensProvider(store);
     const scriptTypes = new ScriptTypes(context.extensionPath);
+    const log = new RequestLog();
+    const requestsView = new RequestsView(store);
+
+    /** Opens the log after a run, as `hurl.log.showOnRun` asks. */
+    const revealLog = (failed: boolean) => {
+        const when = vscode.workspace.getConfiguration('hurl.log').get<string>('showOnRun', 'onFailure');
+        if (when === 'always' || (when === 'onFailure' && failed)) {
+            log.show();
+        }
+    };
 
     context.subscriptions.push(
         store,
@@ -51,11 +66,20 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         ...registerNotebook(tool, store, profile),
         scriptTypes,
         store.onDidChange((file) => scriptTypes.refreshFor(file)),
-        store.onDidChange((file) => ResponsePanel.refresh(file, (line) => store.get(file, line)))
+        store.onDidChange((file) => ResponsePanel.refresh(file, (line) => store.get(file, line))),
+        log,
+        store.onDidRecord((r) => log.append(r)),
+        new RunDiagnostics(store),
+        requestsView,
+        vscode.window.createTreeView('hurl.requests', { treeDataProvider: requestsView, showCollapseAll: true })
     );
 
     /** Resolves a command's target: explicit (from CodeLens) or the active editor's cursor. */
     const target = (uri?: vscode.Uri, line1?: number): { file: string; line1: number } | undefined => {
+        const fromView = requestArgs(uri);
+        if (fromView) {
+            [uri, line1] = fromView;
+        }
         if (uri instanceof vscode.Uri && typeof line1 === 'number') {
             return { file: uri.fsPath, line1 };
         }
@@ -80,25 +104,72 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             async (_p, token) => {
                 const result = await runHurl(tool(), file, { ...opts, profile: profile(file) }, token);
                 store.record(result);
-                if (result.stderr.trim()) {
-                    output.appendLine(`--- ${path.basename(file)}:${line1} (${new Date().toLocaleTimeString()})`);
-                    output.appendLine(result.stderr.trimEnd());
-                }
                 const entry = result.files[0]?.entries.find((e) => e.line === line1);
+                revealLog(!entry || summarize(result).failed > 0);
                 if (entry) {
                     ResponsePanel.show({ file, line: line1, result: entry });
                 } else {
-                    const choice = await vscode.window.showErrorMessage(
-                        `Hurl could not run line ${line1}: ${result.stderr.split('\n').find((l) => l.startsWith('error:'))?.slice(7).trim() ?? 'see the Hurl output'}`,
-                        'Show Output'
-                    );
-                    if (choice) {
-                        output.show(true);
-                    }
+                    void failedToRun(`Hurl could not run line ${line1}`, result.stderr);
                 }
                 return entry;
             }
         );
+    };
+
+    /** Explains a run that produced no result, with a way to the log. */
+    const failedToRun = async (what: string, stderr: string) => {
+        const reason = stderr.split('\n').find((l) => l.startsWith('error:'))?.slice(7).trim();
+        const choice = await vscode.window.showErrorMessage(`${what}${reason ? `: ${reason}` : '.'}`, 'Show Log');
+        if (choice) {
+            log.show();
+        }
+    };
+
+    /** Runs every request in `file` and reports the outcome. */
+    const runFile = async (file: string, explicitProfile?: string) => {
+        const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file);
+        await doc?.save();
+        const name = path.basename(file);
+        const result = await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: `Running ${name}`, cancellable: true },
+            (_p, token) => runHurl(tool(), file, { profile: explicitProfile ?? profile(file) }, token)
+        );
+        store.record(result);
+        const entries = result.files[0]?.entries ?? [];
+        const { requests, failed, time } = summarize(result);
+        revealLog(requests === 0 || failed > 0);
+        if (requests === 0) {
+            void failedToRun(`${name} did not run`, result.stderr);
+            return;
+        }
+        // Show the first failure, or else the last response.
+        const shown = entries.find((e) => e.calls.length === 0 || e.asserts.some((a) => !a.success)) ?? entries[entries.length - 1];
+        if (vscode.workspace.getConfiguration('hurl.response').get<boolean>('showAfterRun', true)) {
+            ResponsePanel.show({ file, line: shown.line, result: shown });
+        }
+        const message = `${name}: ${requests} request${requests === 1 ? '' : 's'}, ${failed ? `${failed} failed` : 'all passed'} (${time} ms)`;
+        if (!failed) {
+            vscode.window.setStatusBarMessage(`$(pass) ${message}`, 5000);
+            return;
+        }
+        // Not awaited: the command finishes with the run, not when the message closes.
+        void vscode.window.showErrorMessage(message, 'Show Problems', 'Show Log').then((pick) => {
+            if (pick === 'Show Problems') {
+                void vscode.commands.executeCommand('workbench.actions.view.problems');
+            } else if (pick === 'Show Log') {
+                log.show();
+            }
+        });
+    };
+
+    /** The .hurl file a command targets: a view item, an explorer file, or the active editor. */
+    const fileTarget = (arg?: unknown): string | undefined => {
+        const uri = nodeFile(arg) ?? (arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri);
+        if (!uri || !uri.fsPath.endsWith('.hurl')) {
+            void vscode.window.showWarningMessage('Open a .hurl file first.');
+            return undefined;
+        }
+        return uri.fsPath;
     };
 
     const insertIntoEntry = async (section: 'Asserts' | 'Captures', line: (status?: number) => string) => {
@@ -142,6 +213,32 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         }
     });
 
+    reg('hurl.runFile', async (arg?: unknown) => {
+        const file = fileTarget(arg);
+        if (file) {
+            await runFile(file);
+        }
+    });
+
+    reg('hurl.runFileWithProfile', async (arg?: unknown) => {
+        const file = fileTarget(arg);
+        if (!file) {
+            return;
+        }
+        const names = readProfiles(projectRoot(file));
+        if (!names.length) {
+            void vscode.window.showInformationMessage('This project has no profiles. Add them under "profiles" in .hurl/settings.json.');
+            return;
+        }
+        const picked = await vscode.window.showQuickPick(names, { title: `Run ${path.basename(file)} with profile` });
+        if (picked) {
+            await runFile(file, picked);
+        }
+    });
+
+    reg('hurl.showLog', () => log.show());
+    reg('hurl.refreshRequests', () => requestsView.refresh(true));
+
     reg('hurl.runToHere', async (uri?: vscode.Uri, line1?: number) => {
         const t = target(uri, line1);
         if (t) {
@@ -150,6 +247,10 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     });
 
     reg('hurl.debugToHere', async (uri?: vscode.Uri, line1?: number) => {
+        const file = nodeFile(uri);
+        if (file && !requestArgs(uri)) {
+            [uri, line1] = [file, 1];
+        }
         const t = target(uri, line1);
         if (t) {
             await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(vscode.Uri.file(t.file)), {
@@ -181,6 +282,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     });
 
     reg('hurl.showPipeline', (uri?: vscode.Uri) => {
+        uri = nodeFile(uri) ?? uri;
         const doc = uri instanceof vscode.Uri
             ? vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString())
             : vscode.window.activeTextEditor?.document;
@@ -203,6 +305,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     });
 
     reg('hurl.openAsNotebook', async (uri?: vscode.Uri) => {
+        uri = nodeFile(uri) ?? uri;
         const target = uri ?? vscode.window.activeTextEditor?.document.uri;
         if (target) {
             await vscode.commands.executeCommand('vscode.openWith', target, NOTEBOOK_TYPE);
