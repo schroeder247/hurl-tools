@@ -31,6 +31,7 @@ jobs:
   integration-tests:
     name: Extension integration tests (VS Code)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: System libraries
@@ -49,7 +50,7 @@ jobs:
           HURL_TOOLS_PATH: ${{ github.workspace }}/target/debug/hurl-tools
         run: |
           npm ci
-          xvfb-run -a npm run test:integration
+          timeout 10m xvfb-run -a npm run test:integration
 
   package:
     name: VSIX ${{ matrix.vsce }}
