@@ -89,44 +89,62 @@ describe('Hurl extension', () => {
         assert.strictEqual(nb?.cellCount, 2);
     });
     it('stops at a breakpoint in a JavaScript hook while debugging', async function () {
-        this.timeout(90000);
+        this.timeout(120000);
         const file = path.resolve(__dirname, '../../src/itest/fixture/hooked/hooks.hurl');
         const script = path.resolve(__dirname, '../../src/itest/fixture/hooked/.hurl/scripts/sign.js');
         vscode.debug.addBreakpoints([
             new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(script), new vscode.Position(1, 0)))
         ]);
 
-        // Watch every debug session: the Hurl session stops on entry, the JavaScript
-        // debugger's session stops at the breakpoint in the hook.
+        // A log of every debug adapter message, printed if a stage times out.
+        const log: string[] = [];
+        const note = (s: string) => log.push(`${new Date().toISOString()} ${s}`.slice(0, 600));
+        const stage = <T>(name: string, p: PromiseLike<T>, ms = 30000) =>
+            Promise.race([
+                Promise.resolve(p),
+                new Promise<T>((_, reject) =>
+                    setTimeout(() => reject(new Error(`timed out waiting for: ${name}\n${log.join('\n')}`)), ms)
+                )
+            ]);
+
+        // The Hurl session stops on entry; the JavaScript debugger's session stops at the
+        // breakpoint in the hook.
         let onHurlStop: (s: vscode.DebugSession) => void = () => undefined;
         let onScriptStop: (s: vscode.DebugSession, threadId: number) => void = () => undefined;
         const hurlStopped = new Promise<vscode.DebugSession>((r) => (onHurlStop = r));
         const scriptStopped = new Promise<[vscode.DebugSession, number]>((r) => (onScriptStop = (s, t) => r([s, t])));
         const tracker = vscode.debug.registerDebugAdapterTrackerFactory('*', {
-            createDebugAdapterTracker: (session) => ({
-                onDidSendMessage: (m: { type?: string; event?: string; body?: { threadId?: number } }) => {
-                    if (m.type === 'event' && m.event === 'stopped') {
-                        if (session.type === 'hurl') {
-                            onHurlStop(session);
-                        } else {
-                            onScriptStop(session, m.body?.threadId ?? 0);
+            createDebugAdapterTracker: (session) => {
+                note(`session ${session.type} "${session.name}" started`);
+                return {
+                    onWillReceiveMessage: (m: unknown) => note(`${session.type} <- ${JSON.stringify(m)}`),
+                    onDidSendMessage: (m: { type?: string; event?: string; body?: { threadId?: number } }) => {
+                        note(`${session.type} -> ${JSON.stringify(m)}`);
+                        if (m.type === 'event' && m.event === 'stopped') {
+                            if (session.type === 'hurl') {
+                                onHurlStop(session);
+                            } else {
+                                onScriptStop(session, m.body?.threadId ?? 0);
+                            }
                         }
-                    }
-                }
-            })
+                    },
+                    onError: (e: Error) => note(`${session.type} error ${e.message}`),
+                    onExit: (code: number | undefined) => note(`${session.type} exited ${code}`)
+                };
+            }
         });
         try {
             assert.ok(await vscode.debug.startDebugging(undefined, { type: 'hurl', request: 'launch', name: 'hook test', program: file }));
-            const hurl = await hurlStopped;
+            const hurl = await stage('the Hurl session to stop on entry', hurlStopped);
             const stepped = hurl.customRequest('next', { threadId: 1 });
 
-            const [js, threadId] = await scriptStopped;
+            const [js, threadId] = await stage('the JavaScript debugger to stop in the hook', scriptStopped, 60000);
             const trace = await js.customRequest('stackTrace', { threadId });
             const top = trace.stackFrames[0];
             assert.ok(String(top.source?.path).endsWith('sign.js'), JSON.stringify(top.source));
             assert.strictEqual(top.line, 2);
             await js.customRequest('continue', { threadId });
-            await stepped;
+            await stage('the step over the request to finish', stepped);
         } finally {
             tracker.dispose();
             vscode.debug.removeBreakpoints(vscode.debug.breakpoints);
