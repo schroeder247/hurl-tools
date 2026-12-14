@@ -8,12 +8,18 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "v8")]
 use std::rc::Rc;
+#[cfg(feature = "v8")]
 use std::sync::mpsc;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+#[cfg(feature = "v8")]
+use anyhow::anyhow;
+use anyhow::{bail, Context, Result};
+#[cfg(feature = "v8")]
 use deno_core::error::ModuleLoaderError;
+#[cfg(feature = "v8")]
 use deno_core::{
     resolve_import, FsModuleLoader, JsRuntime, ModuleLoadOptions, ModuleLoadReferrer,
     ModuleLoadResponse, ModuleLoader, ModuleResolveResponse, ModuleSpecifier, PollEventLoopOptions,
@@ -22,6 +28,7 @@ use deno_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(feature = "v8")]
 const PRELUDE: &str = include_str!("js/prelude.js");
 
 /// Default limit for one hook call.
@@ -168,15 +175,27 @@ impl ScriptHost {
     pub fn run(&self, script: &Path, input: &HookInput) -> Result<HookOutput> {
         let script = self.resolve_script(&script.to_string_lossy())?;
         let root = self.scripts_dir.canonicalize()?;
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .context("starting the script runtime")?;
-        let mut output = rt.block_on(self.run_async(&root, &script, input))?;
-        redact(&mut output, &input.secrets);
-        Ok(output)
+        #[cfg(feature = "v8")]
+        {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("starting the script runtime")?;
+            let mut output = rt.block_on(self.run_async(&root, &script, input))?;
+            redact(&mut output, &input.secrets);
+            Ok(output)
+        }
+        #[cfg(not(feature = "v8"))]
+        {
+            let _ = input;
+            bail!(
+                "cannot run {}: this build of hurl-tools has no JavaScript engine",
+                display_name(&root, &script)
+            )
+        }
     }
 
+    #[cfg(feature = "v8")]
     async fn run_async(&self, root: &Path, script: &Path, input: &HookInput) -> Result<HookOutput> {
         let mut runtime = JsRuntime::new(RuntimeOptions {
             module_loader: Some(Rc::new(SandboxLoader {
@@ -213,6 +232,7 @@ impl ScriptHost {
         result
     }
 
+    #[cfg(feature = "v8")]
     async fn evaluate(
         &self,
         runtime: &mut JsRuntime,
@@ -263,7 +283,12 @@ fn display_name(root: &Path, script: &Path) -> String {
         .to_string()
 }
 
+/// Whether this build can run hooks (the `v8` feature). Builds for platforms without a
+/// prebuilt V8 leave it out; hooks then fail with a clear error.
+pub const ENGINE_AVAILABLE: bool = cfg!(feature = "v8");
+
 /// Replaces secret values in console output and test messages with `***`.
+#[cfg_attr(not(feature = "v8"), allow(dead_code))]
 fn redact(output: &mut HookOutput, secrets: &BTreeMap<String, String>) {
     let values: Vec<&str> = secrets
         .values()
@@ -289,10 +314,12 @@ fn redact(output: &mut HookOutput, secrets: &BTreeMap<String, String>) {
 }
 
 /// Loads modules only from the scripts folder.
+#[cfg(feature = "v8")]
 struct SandboxLoader {
     root: PathBuf,
 }
 
+#[cfg(feature = "v8")]
 impl ModuleLoader for SandboxLoader {
     fn resolve(
         &self,
@@ -328,6 +355,7 @@ impl ModuleLoader for SandboxLoader {
 }
 
 /// Resolves `.` and `..` without touching the file system (the file may not exist yet).
+#[cfg(feature = "v8")]
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {

@@ -36,7 +36,11 @@ pub struct Directive {
 /// Parses a `# @before name.js` / `# @after name.js` comment.
 pub fn parse_directive(line: &str) -> Option<Directive> {
     let caps = DIRECTIVE.captures(line)?;
-    let phase = if &caps[2] == "before" { "before" } else { "after" };
+    let phase = if &caps[2] == "before" {
+        "before"
+    } else {
+        "after"
+    };
     let name = caps.get(4)?;
     let start = line[..name.start()].chars().count() as u32;
     Some(Directive {
@@ -60,12 +64,15 @@ pub fn resolve(scripts_dir: &Path, name: &str) -> Option<PathBuf> {
 /// The scripts in the folder, as names relative to it (`/`-separated), sorted.
 pub fn list_scripts(scripts_dir: &Path) -> Vec<String> {
     fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let path = e.path();
             if path.is_dir() {
-                if depth < 4 && name != "types" && name != "node_modules" && !name.starts_with('.') {
+                if depth < 4 && name != "types" && name != "node_modules" && !name.starts_with('.')
+                {
                     walk(&path, &format!("{prefix}{name}/"), depth + 1, out);
                 }
             } else if name.ends_with(".js") || name.ends_with(".mjs") {
@@ -183,11 +190,16 @@ pub fn definition(line: &str, col: u32, scripts_dir: &Path) -> Option<Location> 
 pub fn diagnostics(content: &str, scripts_dir: &Path) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (i, line) in content.lines().enumerate() {
-        let Some(d) = parse_directive(line) else { continue };
+        let Some(d) = parse_directive(line) else {
+            continue;
+        };
         if d.name.is_empty() {
             continue;
         }
-        let range = Range::new(Position::new(i as u32, d.start), Position::new(i as u32, d.end));
+        let range = Range::new(
+            Position::new(i as u32, d.start),
+            Position::new(i as u32, d.end),
+        );
         match resolve(scripts_dir, &d.name) {
             None => out.push(Diagnostic {
                 range,
@@ -240,9 +252,18 @@ mod tests {
 
     #[test]
     fn finds_exports() {
-        assert_eq!(export_line("// x\nexport async function after() {}", "after"), Some(1));
-        assert_eq!(export_line("export const before = () => {}", "before"), Some(0));
-        assert_eq!(export_line("function b() {}\nexport { b as before }", "before"), Some(1));
+        assert_eq!(
+            export_line("// x\nexport async function after() {}", "after"),
+            Some(1)
+        );
+        assert_eq!(
+            export_line("export const before = () => {}", "before"),
+            Some(0)
+        );
+        assert_eq!(
+            export_line("function b() {}\nexport { b as before }", "before"),
+            Some(1)
+        );
         assert_eq!(export_line("export function before() {}", "after"), None);
     }
 
@@ -282,7 +303,10 @@ mod tests {
 
     #[test]
     fn goes_to_the_hook_function() {
-        let dir = scripts(&[("check.js", "import x from './x.js';\n\nexport function after() {}")]);
+        let dir = scripts(&[(
+            "check.js",
+            "import x from './x.js';\n\nexport function after() {}",
+        )]);
         let loc = definition("# @after ./check.js", 12, dir.path()).unwrap();
         assert_eq!(loc.range.start.line, 2);
         assert!(definition("# @after ../escape.js", 12, dir.path()).is_none());

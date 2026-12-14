@@ -13,8 +13,8 @@ path = "src/main.rs"
 [dependencies]
 hurl-embedded = { path = "../hurl-embedded" }
 hurl-lsp = { path = "../hurl-lsp" }
-hurl-dap = { path = "../hurl-dap" }
-hurl-runner = { path = "../hurl-runner" }
+hurl-dap = { path = "../hurl-dap", default-features = false }
+hurl-runner = { path = "../hurl-runner", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
@@ -29,6 +29,9 @@ serde_yaml.workspace = true
 curl = { version = "0.4", optional = true, default-features = false }
 
 [features]
+# JavaScript hooks (# @before / # @after) on an embedded V8.
+default = ["scripts"]
+scripts = ["hurl-runner/scripts", "hurl-dap/scripts"]
 static-curl = ["curl/static-curl", "curl/http2", "curl/ssl"]
 # Linux only: also build OpenSSL from source and link it statically. Windows uses
 # Schannel and macOS uses the system libcurl, so neither needs it.

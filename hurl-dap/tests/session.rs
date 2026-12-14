@@ -1,3 +1,4 @@
+#![cfg(feature = "scripts")]
 //! Drives the debug adapter binary over stdio against a local server.
 
 use serde_json::{json, Value};
@@ -37,7 +38,9 @@ struct Client {
 impl Client {
     fn send(&mut self, command: &str, arguments: Value) -> i64 {
         self.seq += 1;
-        let msg = json!({"seq": self.seq, "type": "request", "command": command, "arguments": arguments}).to_string();
+        let msg =
+            json!({"seq": self.seq, "type": "request", "command": command, "arguments": arguments})
+                .to_string();
         write!(self.stdin, "Content-Length: {}\r\n\r\n{}", msg.len(), msg).unwrap();
         self.stdin.flush().unwrap();
         self.seq
@@ -47,7 +50,10 @@ impl Client {
         let mut len = 0;
         loop {
             let mut line = String::new();
-            assert!(self.stdout.read_line(&mut line).unwrap() > 0, "adapter closed stdout");
+            assert!(
+                self.stdout.read_line(&mut line).unwrap() > 0,
+                "adapter closed stdout"
+            );
             let line = line.trim();
             if line.is_empty() {
                 break;
@@ -74,8 +80,15 @@ impl Client {
     }
 
     fn variables(&mut self, reference: i64, events: &mut Vec<Value>) -> Vec<Value> {
-        let r = self.request("variables", json!({"variablesReference": reference}), events);
-        r["body"]["variables"].as_array().cloned().unwrap_or_default()
+        let r = self.request(
+            "variables",
+            json!({"variablesReference": reference}),
+            events,
+        );
+        r["body"]["variables"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -118,11 +131,7 @@ fn steps_carry_captures_cookies_and_hooks() {
     };
     let mut events = Vec::new();
     c.request("initialize", json!({"adapterID": "hurl"}), &mut events);
-    let r = c.request(
-        "launch",
-        json!({"program": file, "cwd": root}),
-        &mut events,
-    );
+    let r = c.request("launch", json!({"program": file, "cwd": root}), &mut events);
     assert_eq!(r["success"], true, "{r}");
     c.request("configurationDone", json!({}), &mut events);
 
@@ -130,7 +139,9 @@ fn steps_carry_captures_cookies_and_hooks() {
     c.request("next", json!({"threadId": 1}), &mut events);
     let captured = c.variables(1, &mut events);
     assert!(
-        captured.iter().any(|v| v["name"] == "token" && v["value"] == "abc"),
+        captured
+            .iter()
+            .any(|v| v["name"] == "token" && v["value"] == "abc"),
         "{captured:?}"
     );
 
@@ -153,7 +164,10 @@ fn steps_carry_captures_cookies_and_hooks() {
         .map(|e| e["body"]["output"].as_str().unwrap_or_default().to_string())
         .collect();
     assert!(output.contains("[sign.js] signed"), "{output}");
-    assert!(output.contains("check.js: test 'status' failed"), "{output}");
+    assert!(
+        output.contains("check.js: test 'status' failed"),
+        "{output}"
+    );
     assert!(!events.iter().any(|e| e["event"] == "terminated"));
 
     // A step past the end ends the session.
