@@ -760,6 +760,7 @@ impl HurlDebugAdapter {
             "stepOut" => self.handle_continue(&request, &mut events),
             "pause" => self.handle_pause(&request, &mut events),
             "disconnect" => self.handle_disconnect(&request, &mut events),
+            "terminate" => self.handle_terminate(&request, &mut events),
             _ => Response::error(request.seq, format!("Unknown command: {}", request.command)),
         };
 
@@ -1245,6 +1246,15 @@ impl HurlDebugAdapter {
     /// Handles the pause request.
     fn handle_pause(&self, request: &Request, events: &mut SmallVec<[Event; 4]>) -> Response {
         events.push(Event::stopped("pause", 1));
+        Response::success(request.seq, None)
+    }
+
+    /// Handles the terminate request: end the session (the adapter advertises
+    /// supportsTerminateRequest).
+    fn handle_terminate(&mut self, request: &Request, events: &mut SmallVec<[Event; 4]>) -> Response {
+        self.session.terminated = true;
+        self.session.cleanup();
+        events.push(Event::terminated());
         Response::success(request.seq, None)
     }
 
