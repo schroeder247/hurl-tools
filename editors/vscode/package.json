@@ -761,6 +761,13 @@
           }
         ]
       }
+    ],
+    "viewsWelcome": [
+      {
+        "view": "workbench.view.testing",
+        "contents": "Hurl requests and tests do not run in Restricted Mode, because a .hurl file can send local files to any server.\n[Trust this Folder](command:workbench.trust.manage)",
+        "when": "!isWorkspaceTrusted"
+      }
     ]
   },
   "scripts": {
@@ -782,7 +789,7 @@
     "@types/vscode": "^1.85.0",
     "@typescript-eslint/eslint-plugin": "^6.13.0",
     "@typescript-eslint/parser": "^6.13.0",
-    "@vscode/test-electron": "^2.5.2",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^2.22.0",
     "esbuild": "^0.25.12",
     "eslint": "^8.54.0",

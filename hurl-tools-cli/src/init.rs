@@ -35,7 +35,7 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     if !env_path.exists() {
         let env_content = format!(
             "# Hurl Environment Variables\n\
-             # These variables are automatically loaded by hurl-runner\n\n\
+             # These variables are automatically loaded by hurl-tools run\n\n\
              host={}\n",
             base_url
         );
@@ -126,7 +126,7 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
         if !example_path.exists() {
             let example_content = r#"# JSONPlaceholder API Tests
 # https://jsonplaceholder.typicode.com
-# Run with: hurl-runner example.hurl
+# Run with: hurl-tools run example.hurl
 
 # ===== List Posts =====
 
@@ -221,7 +221,7 @@ jsonpath "$.address.city" isString
     println!("\nNext steps:");
     println!("  1. Edit .hurl/.env to set your API base URL");
     println!("  2. Create .hurl test files");
-    println!("  3. Run tests with: hurl-runner *.hurl");
+    println!("  3. Run tests with: hurl-tools run *.hurl");
     if !examples {
         println!("\nTip: Use --examples to create a sample test file");
     }
