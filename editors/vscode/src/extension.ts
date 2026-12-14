@@ -4,6 +4,7 @@ import { describeSource, resolveTool, ToolCommand } from './server';
 import { readProfiles } from './profiles';
 import { projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
+import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 import {
     LanguageClient,
     LanguageClientOptions,
@@ -216,7 +217,7 @@ async function formatHurlFile(): Promise<void> {
 
 /** Only the extension's additions (secrets), so a task does not copy the whole environment. */
 async function secretEnvFor(root: string): Promise<Record<string, string>> {
-    return workflows ? workflows.secrets.env(root) : {};
+    return { ...proxyEnv(), ...(workflows ? await workflows.secrets.env(root) : {}) };
 }
 
 class HurlDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
@@ -224,6 +225,9 @@ class HurlDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
         session: vscode.DebugSession,
         _executable: vscode.DebugAdapterExecutable | undefined
     ): Promise<vscode.DebugAdapterDescriptor> {
+        if (!(await ensureTrusted())) {
+            throw new Error(RESTRICTED_MESSAGE);
+        }
         const dap = tool('dap');
         outputChannel.appendLine(`Starting debug adapter from ${describeSource(dap)}`);
         const program = typeof session.configuration.program === 'string' ? session.configuration.program : undefined;
