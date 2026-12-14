@@ -2,85 +2,156 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { entryLabel, parseEntries } from './model';
 import { formatRun } from './logFormat';
-import { firstError, HurlEntryResult, ResultStore, runHurl, RunResult } from './run';
+import { findHurlFiles } from './discovery';
+import { firstError, HurlEntryResult, projectRoot, ResultStore, runHurl, RunResult } from './run';
 import { ToolCommand } from './server';
 
-const FILE_GLOB = '**/*.hurl';
-const EXCLUDE = '{**/node_modules/**,**/.git/**,**/target/**}';
+/** What a test item stands for. Files and entries are the runnable units. */
+type Kind = 'project' | 'folder' | 'file' | 'entry';
+const TAG = new vscode.TestTag('hurl');
 
 /**
- * Test Explorer integration: every .hurl file is a test, every entry in it a child test.
- * Run, Debug and per-profile run profiles; failed asserts show inline at their line.
+ * Test Explorer integration, as "Hurl API tests": each Hurl project, its folders, its
+ * .hurl files and every request in them. Items are tagged `hurl`, so `@hurl` filters
+ * them from (or `!@hurl` hides them among) the app's own tests. Failed asserts show
+ * inline at their line.
  */
 export class HurlTestController implements vscode.Disposable {
     readonly controller: vscode.TestController;
     private readonly disposables: vscode.Disposable[] = [];
+    private readonly kinds = new WeakMap<vscode.TestItem, Kind>();
+    /** File items by URI string, wherever they sit in the tree. */
+    private readonly files = new Map<string, vscode.TestItem>();
+    private discovered: Promise<void> | undefined;
+    private timer: NodeJS.Timeout | undefined;
 
     constructor(
         private readonly tool: () => ToolCommand,
         private readonly store: ResultStore,
         private readonly profile: (file: string) => string | undefined
     ) {
-        const c = vscode.tests.createTestController('hurl', 'Hurl');
+        const c = vscode.tests.createTestController('hurl', 'Hurl API tests');
         this.controller = c;
 
         c.resolveHandler = async (item) => {
             if (!item) {
-                await this.discoverWorkspace();
-            } else {
-                await this.refreshFile(item.uri!);
+                await this.ensureDiscovered();
             }
         };
-        c.refreshHandler = () => this.discoverWorkspace();
+        c.refreshHandler = () => this.rediscover();
 
-        c.createRunProfile('Run', vscode.TestRunProfileKind.Run, (req, token) => this.run(req, token), true);
-        c.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, (req) => this.debug(req), true);
+        c.createRunProfile('Run', vscode.TestRunProfileKind.Run, (req, token) => this.run(req, token), true, TAG);
+        c.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, (req) => this.debug(req), true, TAG);
 
-        const watcher = vscode.workspace.createFileSystemWatcher(FILE_GLOB);
-        watcher.onDidCreate((uri) => this.refreshFile(uri));
-        watcher.onDidChange((uri) => this.refreshFile(uri));
-        watcher.onDidDelete((uri) => c.items.delete(uri.toString()));
+        const watcher = vscode.workspace.createFileSystemWatcher('**/{*.hurl,.hurl}');
         this.disposables.push(
             watcher,
+            watcher.onDidCreate(() => this.rediscoverSoon()),
+            watcher.onDidDelete(() => this.rediscoverSoon()),
+            watcher.onDidChange((uri) => void this.refreshFile(uri)),
+            vscode.workspace.onDidChangeWorkspaceFolders(() => this.rediscoverSoon()),
+            vscode.workspace.onDidChangeConfiguration((e) => {
+                if (e.affectsConfiguration('hurl.testing') || e.affectsConfiguration('files.exclude') || e.affectsConfiguration('search.exclude')) {
+                    this.rediscoverSoon();
+                }
+            }),
             vscode.workspace.onDidChangeTextDocument((e) => {
-                if (e.document.languageId === 'hurl' && e.document.uri.scheme === 'file') {
-                    this.updateFromText(e.document.uri, e.document.getText());
+                const item = this.files.get(e.document.uri.toString());
+                if (item) {
+                    this.updateFromText(item, e.document.getText());
                 }
             })
         );
     }
 
-    private async discoverWorkspace(): Promise<void> {
-        const files = await vscode.workspace.findFiles(FILE_GLOB, EXCLUDE);
-        await Promise.all(files.map((f) => this.refreshFile(f)));
+    /** Finds the tests once; commands that use them (Run Folder) wait for it. */
+    ensureDiscovered(): Promise<void> {
+        this.discovered ??= this.discover();
+        return this.discovered;
     }
 
-    private async refreshFile(uri: vscode.Uri): Promise<void> {
-        if (/[\\/](node_modules|\.git|target)[\\/]/.test(uri.fsPath)) {
+    private rediscover(): Promise<void> {
+        this.discovered = this.discover();
+        return this.discovered;
+    }
+
+    private rediscoverSoon(): void {
+        if (!this.discovered) {
+            return; // Not discovered yet: the first discovery will see the change.
+        }
+        clearTimeout(this.timer);
+        this.timer = setTimeout(() => void this.rediscover(), 300);
+    }
+
+    private async discover(): Promise<void> {
+        const uris = await findHurlFiles();
+        this.controller.items.replace([]);
+        this.files.clear();
+        await Promise.all(uris.map(async (uri) => {
+            const item = this.fileItem(uri);
+            await this.refreshFile(uri, item);
+        }));
+    }
+
+    private async refreshFile(uri: vscode.Uri, item = this.files.get(uri.toString())): Promise<void> {
+        if (!item) {
             return;
         }
         const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
         const text = open ? open.getText() : Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
-        this.updateFromText(uri, text);
+        this.updateFromText(item, text);
     }
 
+    private make(id: string, label: string, uri: vscode.Uri | undefined, kind: Kind): vscode.TestItem {
+        const item = this.controller.createTestItem(id, label, uri);
+        item.tags = [TAG];
+        this.kinds.set(item, kind);
+        return item;
+    }
+
+    /** The file's item, under its project and folder items, creating what is missing. */
     private fileItem(uri: vscode.Uri): vscode.TestItem {
-        const id = uri.toString();
-        let item = this.controller.items.get(id);
+        const existing = this.files.get(uri.toString());
+        if (existing) {
+            return existing;
+        }
+        const root = projectRoot(uri.fsPath);
+        const folder = vscode.workspace.getWorkspaceFolder(uri);
+        const projectName = folder && folder.uri.fsPath === root ? folder.name : path.basename(root);
+        let parent = this.child(this.controller.items, `project:${root}`, () => {
+            const p = this.make(`project:${root}`, projectName, vscode.Uri.file(root), 'project');
+            const rel = folder ? path.relative(folder.uri.fsPath, root) : '';
+            p.description = rel && !rel.startsWith('..') ? rel : undefined;
+            return p;
+        });
+        const dirs = path.relative(root, path.dirname(uri.fsPath)).split(path.sep).filter((d) => d && d !== '.');
+        let dir = root;
+        for (const d of dirs) {
+            dir = path.join(dir, d);
+            const id = `folder:${dir}`;
+            const at = dir;
+            parent = this.child(parent.children, id, () => this.make(id, d, vscode.Uri.file(at), 'folder'));
+        }
+        const file = this.make(uri.toString(), path.basename(uri.fsPath), uri, 'file');
+        parent.children.add(file);
+        this.files.set(uri.toString(), file);
+        return file;
+    }
+
+    private child(collection: vscode.TestItemCollection, id: string, create: () => vscode.TestItem): vscode.TestItem {
+        let item = collection.get(id);
         if (!item) {
-            const rel = vscode.workspace.asRelativePath(uri, true);
-            item = this.controller.createTestItem(id, path.basename(uri.fsPath), uri);
-            item.description = path.dirname(rel) === '.' ? undefined : path.dirname(rel);
-            this.controller.items.add(item);
+            item = create();
+            collection.add(item);
         }
         return item;
     }
 
-    private updateFromText(uri: vscode.Uri, text: string): void {
-        const file = this.fileItem(uri);
+    private updateFromText(file: vscode.TestItem, text: string): void {
+        const uri = file.uri!;
         const children: vscode.TestItem[] = [];
         for (const e of parseEntries(text)) {
-            const child = this.controller.createTestItem(`${uri.toString()}#${e.index}`, `${e.index}. ${entryLabel(e)}`, uri);
+            const child = this.make(`${uri.toString()}#${e.index}`, `${e.index}. ${entryLabel(e)}`, uri, 'entry');
             child.range = new vscode.Range(e.line, 0, e.endLine, 0);
             child.sortText = String(e.index).padStart(5, '0');
             children.push(child);
@@ -88,28 +159,42 @@ export class HurlTestController implements vscode.Disposable {
         file.children.replace(children);
     }
 
+    /** File items at or below `folder` (a directory path). */
+    async filesUnder(folder: string): Promise<vscode.TestItem[]> {
+        await this.ensureDiscovered();
+        return [...this.files.values()].filter((i) => i.uri!.fsPath.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep));
+    }
+
+    /** Every file item. */
+    async allFiles(): Promise<vscode.TestItem[]> {
+        await this.ensureDiscovered();
+        return [...this.files.values()];
+    }
+
     /** Groups requested tests by file: whole files run fully, single entries run up to the last one asked for. */
     private plan(request: vscode.TestRunRequest): Map<vscode.TestItem, vscode.TestItem[] | 'all'> {
         const plan = new Map<vscode.TestItem, vscode.TestItem[] | 'all'>();
-        const roots: vscode.TestItem[] = [];
-        if (request.include) {
-            roots.push(...request.include);
-        } else {
-            this.controller.items.forEach((i) => roots.push(i));
-        }
         const excluded = new Set(request.exclude ?? []);
-        for (const item of roots) {
+        const visit = (item: vscode.TestItem) => {
             if (excluded.has(item)) {
-                continue;
+                return;
             }
-            if (!item.parent) {
+            const kind = this.kinds.get(item);
+            if (kind === 'project' || kind === 'folder') {
+                item.children.forEach(visit);
+            } else if (kind === 'file') {
                 plan.set(item, 'all');
-            } else {
+            } else if (kind === 'entry' && item.parent) {
                 const current = plan.get(item.parent);
                 if (current !== 'all') {
                     plan.set(item.parent, [...(current ?? []), item]);
                 }
             }
+        };
+        if (request.include) {
+            request.include.forEach(visit);
+        } else {
+            this.controller.items.forEach(visit);
         }
         return plan;
     }
@@ -216,6 +301,7 @@ export class HurlTestController implements vscode.Disposable {
     }
 
     dispose(): void {
+        clearTimeout(this.timer);
         this.disposables.forEach((d) => d.dispose());
         this.controller.dispose();
     }
