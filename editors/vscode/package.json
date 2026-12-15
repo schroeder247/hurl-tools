@@ -341,8 +341,18 @@
         "category": "Hurl"
       },
       {
+        "command": "hurl.response.copyXPath",
+        "title": "Copy XPath",
+        "category": "Hurl"
+      },
+      {
         "command": "hurl.response.copyValue",
         "title": "Copy Value",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.response.saveBody",
+        "title": "Save Response Body As...",
         "category": "Hurl"
       },
       {
@@ -547,8 +557,16 @@
           "when": "false"
         },
         {
+          "command": "hurl.response.copyXPath",
+          "when": "false"
+        },
+        {
           "command": "hurl.response.copyValue",
           "when": "false"
+        },
+        {
+          "command": "hurl.response.saveBody",
+          "when": "activeWebviewPanelId == 'hurl.response'"
         },
         {
           "command": "hurl.testing.copyAsCurl",
@@ -860,12 +878,12 @@
       "webview/context": [
         {
           "command": "hurl.response.addAssert",
-          "when": "webviewId == 'hurl.response' && webviewSection == 'jsonValue'",
+          "when": "webviewId == 'hurl.response' && webviewSection =~ /^(json|xml)Value$/",
           "group": "1_hurl@1"
         },
         {
           "command": "hurl.response.captureValue",
-          "when": "webviewId == 'hurl.response' && webviewSection == 'jsonValue'",
+          "when": "webviewId == 'hurl.response' && webviewSection =~ /^(json|xml)Value$/",
           "group": "1_hurl@2"
         },
         {
@@ -874,9 +892,19 @@
           "group": "2_copy@1"
         },
         {
+          "command": "hurl.response.copyXPath",
+          "when": "webviewId == 'hurl.response' && webviewSection == 'xmlValue'",
+          "group": "2_copy@1"
+        },
+        {
           "command": "hurl.response.copyValue",
-          "when": "webviewId == 'hurl.response' && webviewSection == 'jsonValue'",
+          "when": "webviewId == 'hurl.response' && webviewSection =~ /^(json|xml)Value$/",
           "group": "2_copy@2"
+        },
+        {
+          "command": "hurl.response.saveBody",
+          "when": "webviewId == 'hurl.response'",
+          "group": "3_body@1"
         }
       ],
       "view/title": [

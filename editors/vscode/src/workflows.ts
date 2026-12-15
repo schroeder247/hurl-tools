@@ -3,11 +3,12 @@ import * as vscode from 'vscode';
 import { registerSnippets } from './snippets';
 import { registerQuickFixes } from './quickFixes';
 import { HurlCodeLensProvider, ResultDecorations } from './codelens';
-import { buildPipeline, entryAtLine, hurlLiteral, parseEntries, pipelineToMermaid, sectionInsertion } from './model';
+import { buildPipeline, entryAtLine, parseEntries, pipelineToMermaid, sectionInsertion } from './model';
 import { NOTEBOOK_TYPE, registerNotebook } from './notebook';
 import { PipelinePanel } from './pipeline';
 import { ProfilePicker } from './profiles';
 import { ResponsePanel } from './response';
+import { contextValue, responseAssert, responseQuery, ResponseValueContext, suggestedCaptureName } from './responseQuery';
 import { projectRoot, ResultStore, RunOptions, runHurl, setRunEnvironment } from './run';
 import { ProjectSecrets } from './secrets';
 import { ScriptTypes } from './scripts';
@@ -24,13 +25,6 @@ import { ApiSync } from './sync';
 import { RESTRICTED_MESSAGE } from './trust';
 import { readText, ResponsesView, ScriptsView, VariablesView } from './sidebar';
 import { nodeFile, RequestsView, requestArgs } from './views';
-
-/** Context passed by `webview/context` menu items on a JSON value in the response viewer. */
-interface JsonValueContext {
-    jsonPath?: string;
-    /** The value, JSON-encoded. */
-    value?: string;
-}
 
 /**
  * Registers the editor workflows: Test Explorer, CodeLens, response viewer, pipeline view,
@@ -256,14 +250,6 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         ed.revealRange(new vscode.Range(added, added), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
     };
 
-    const valueOf = (c?: JsonValueContext): unknown => {
-        try {
-            return c?.value !== undefined ? JSON.parse(c.value) : undefined;
-        } catch {
-            return c?.value;
-        }
-    };
-
     const reg = (id: string, fn: (...args: any[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
 
     reg('hurl.sendRequest', async (uri?: vscode.Uri, line1?: number) => {
@@ -436,28 +422,30 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     reg('hurl.gettingStarted', () =>
         vscode.commands.executeCommand('workbench.action.openWalkthrough', `${context.extension.id}#gettingStarted`, false));
 
-    reg('hurl.response.addAssert', (c?: JsonValueContext) =>
-        insertIntoEntry('Asserts', () => `jsonpath "${c?.jsonPath ?? '$'}" == ${hurlLiteral(valueOf(c))}`));
+    reg('hurl.response.addAssert', (c?: ResponseValueContext) => insertIntoEntry('Asserts', () => responseAssert(c)));
 
-    reg('hurl.response.captureValue', async (c?: JsonValueContext) => {
-        const suggested = (c?.jsonPath ?? 'value').split(/[.[\]'"]+/).filter(Boolean).pop()?.replace(/[^A-Za-z0-9_]/g, '_') ?? 'value';
-        const name = await vscode.window.showInputBox({ title: 'Capture as variable', value: /^\d/.test(suggested) ? `value_${suggested}` : suggested, validateInput: (v) => (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(v) ? undefined : 'Use letters, digits, - and _') });
+    reg('hurl.response.captureValue', async (c?: ResponseValueContext) => {
+        const name = await vscode.window.showInputBox({ title: 'Capture as variable', value: suggestedCaptureName(c), validateInput: (v) => (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(v) ? undefined : 'Use letters, digits, - and _') });
         if (name) {
-            await insertIntoEntry('Captures', () => `${name}: jsonpath "${c?.jsonPath ?? '$'}"`);
+            await insertIntoEntry('Captures', () => `${name}: ${responseQuery(c)}`);
         }
     });
 
-    reg('hurl.response.copyJsonPath', async (c?: JsonValueContext) => {
-        if (c?.jsonPath) {
-            await vscode.env.clipboard.writeText(c.jsonPath);
-            vscode.window.setStatusBarMessage(`Copied ${c.jsonPath}`, 2000);
+    const copyPath = async (p?: string) => {
+        if (p) {
+            await vscode.env.clipboard.writeText(p);
+            vscode.window.setStatusBarMessage(`Copied ${p}`, 2000);
         }
-    });
+    };
+    reg('hurl.response.copyJsonPath', (c?: ResponseValueContext) => copyPath(c?.jsonPath));
+    reg('hurl.response.copyXPath', (c?: ResponseValueContext) => copyPath(c?.xpath));
 
-    reg('hurl.response.copyValue', async (c?: JsonValueContext) => {
-        const v = valueOf(c);
+    reg('hurl.response.copyValue', async (c?: ResponseValueContext) => {
+        const v = contextValue(c);
         await vscode.env.clipboard.writeText(typeof v === 'string' ? v : JSON.stringify(v, null, 2));
     });
+
+    reg('hurl.response.saveBody', () => ResponsePanel.current()?.saveBody());
 
     reg('hurl.testing.copyAsCurl', async (item?: vscode.TestItem) => {
         if (item?.uri && item.range) {

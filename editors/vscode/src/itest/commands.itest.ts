@@ -183,6 +183,24 @@ describe('Every Hurl command', function () {
                 assert.strictEqual(await clip(), '$.id');
             }
         }],
+        ['hurl.response.copyXPath', {
+            how: 'response viewer context menu on an XML attribute',
+            run: async () => {
+                await exec('hurl.response.copyXPath', { xpath: '/order/@id', value: '"42"' });
+                assert.strictEqual(await clip(), '/order/@id');
+            }
+        }],
+        ['hurl.response.saveBody', {
+            how: 'response viewer context menu, saves to body.json',
+            run: async () => {
+                await open('api.hurl', 2);
+                await exec('hurl.showResponse');
+                await eventually('the response tab', () => webview('hurl.response'));
+                prompts.answer([uri('body.json')]);
+                await exec('hurl.response.saveBody');
+                await eventually('the saved body', () => read('body.json') || undefined);
+            }
+        }],
         ['hurl.response.copyValue', {
             how: 'response viewer context menu on "name"',
             run: async () => {
