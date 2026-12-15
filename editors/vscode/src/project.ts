@@ -213,8 +213,22 @@ export function parseDotenv(text: string): Record<string, string> {
     return out;
 }
 
+/** The phases a `# @<phase> script.js` comment can bind. */
+export type HookPhase = 'before' | 'after' | 'onError';
+
 /** Hook template for a new script. */
-export function hookTemplate(phase: 'before' | 'after'): string {
+export function hookTemplate(phase: HookPhase): string {
+    if (phase === 'onError') {
+        return [
+            '/** Runs when the request fails. Return "retry", "skip", "continue" or "abort". */',
+            '/** @param {HurlErrorContext} ctx */',
+            'export function onError({ event }) {',
+            '    if (event.status === 503 && event.attempt <= event.maxRetries) return "retry";',
+            '    return "continue";',
+            '}',
+            ''
+        ].join('\n');
+    }
     return phase === 'before'
         ? [
             '/** Runs before the request is sent. Set variables the request uses with vars.set(). */',
@@ -238,7 +252,7 @@ export function hookTemplate(phase: 'before' | 'after'): string {
 export interface UntypedHook {
     /** 0-based line of the `export function` declaration. */
     line: number;
-    phase: 'before' | 'after';
+    phase: HookPhase;
     /** Leading whitespace of the declaration, for the inserted comment. */
     indent: string;
 }
@@ -248,7 +262,7 @@ export function untypedHooks(text: string): UntypedHook[] {
     const lines = text.split(/\r?\n/);
     const out: UntypedHook[] = [];
     lines.forEach((l, i) => {
-        const m = /^(\s*)export\s+(?:async\s+)?function\s*\*?\s*(before|after)\s*\(/.exec(l);
+        const m = /^(\s*)export\s+(?:async\s+)?function\s*\*?\s*(before|after|onError)\s*\(/.exec(l);
         if (!m) {
             return;
         }
@@ -259,16 +273,17 @@ export function untypedHooks(text: string): UntypedHook[] {
             doc = lines[j] + '\n' + doc;
             j--;
         }
-        if (!/@param\s*\{\s*Hurl(Before|After)?Context\s*\}/.test(doc) && !/@type\s*\{/.test(doc)) {
-            out.push({ line: i, phase: m[2] as 'before' | 'after', indent: m[1] });
+        if (!/@param\s*\{\s*Hurl(Before|After|Error)?Context\s*\}/.test(doc) && !/@type\s*\{/.test(doc)) {
+            out.push({ line: i, phase: m[2] as HookPhase, indent: m[1] });
         }
     });
     return out;
 }
 
 /** The JSDoc line that types a hook's context. */
-export function hookTypeComment(phase: 'before' | 'after'): string {
-    return `/** @param {${phase === 'before' ? 'HurlBeforeContext' : 'HurlAfterContext'}} ctx */`;
+export function hookTypeComment(phase: HookPhase): string {
+    const type = { before: 'HurlBeforeContext', after: 'HurlAfterContext', onError: 'HurlErrorContext' }[phase];
+    return `/** @param {${type}} ctx */`;
 }
 
 /** Proxy settings that VS Code users configure once (`http.proxy`, `http.noProxy`). */

@@ -36,6 +36,8 @@ export interface HurlEntryResult {
     asserts: HurlAssert[];
     time: number;
     curl_cmd: string;
+    /** Why the request was not sent or counts as skipped: a hook's `skip()`/`hurl.stop()` or an onError handler's `skip`. */
+    skipped?: string;
 }
 export interface HurlFileResult {
     filename: string;

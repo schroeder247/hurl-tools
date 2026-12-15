@@ -408,7 +408,7 @@
     },
     "scripts": {
       "type": "object",
-      "description": "JavaScript hooks in .hurl/scripts that run for every request. Bind a hook to one request with a `# @before name.js` or `# @after name.js` comment above it.",
+      "description": "JavaScript hooks in .hurl/scripts that run for every request. Bind a hook to one request with a `# @before name.js`, `# @after name.js` or `# @onError name.js` comment above it.",
       "additionalProperties": false,
       "properties": {
         "before": {
@@ -426,6 +426,23 @@
           "minimum": 1,
           "default": 5000,
           "description": "Time limit for one hook call, in milliseconds."
+        },
+        "onError": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Scripts whose exported onError() runs when any request fails. It returns \"retry\", \"skip\", \"continue\" or \"abort\". Bind one to a request with `# @onError name.js`."
+        },
+        "maxRetries": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 2,
+          "description": "How many times onError handlers may run one request again."
+        },
+        "maxDepth": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 16,
+          "description": "How deep hurl.run() calls may nest, so a file that runs itself stops."
         }
       }
     },
