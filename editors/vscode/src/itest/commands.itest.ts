@@ -74,6 +74,11 @@ describe('Every Hurl command', function () {
     const historyNode = (file: string, pinned = false) => ({ type: 'historyRun', root: ws(), file, source: f('api.hurl'), pinned });
     const pins = () => (JSON.parse(read('.hurl/history/pins.json') || '{"pinned":[]}') as { pinned: string[] }).pinned;
     const active = () => vscode.window.activeTextEditor?.document;
+    /** How the quick pick labels a recorded run. */
+    const historyStamp = (file: string) => {
+        const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)(\d{3})Z/.exec(path.basename(file))!;
+        return new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z`).toLocaleString();
+    };
 
     const cases: [string, Case][] = [
         // Running requests
@@ -300,6 +305,11 @@ describe('Every Hurl command', function () {
                 await exec('hurl.responses.openInEditor', { type: 'entry', file: f('api.hurl'), entry: run.files[0].entries[0], run });
                 const doc = await eventually('a read-only response editor', () => (active()?.uri.scheme === 'hurl-response' ? active() : undefined));
                 assert.strictEqual(doc.languageId, 'json');
+                // From the Command Palette: the request under the cursor.
+                await closeAll();
+                await open('api.hurl', 2);
+                await exec('hurl.responses.openInEditor');
+                await eventually('the response from the palette', () => (active()?.uri.scheme === 'hurl-response' ? active() : undefined));
             }
         }],
         ['hurl.responses.compareWith', {
@@ -353,10 +363,20 @@ describe('Every Hurl command', function () {
             }
         }],
         ['hurl.responses.unpin', {
-            how: 'Responses view, unpin it',
+            how: 'Responses view, unpin it; then pin and unpin from the Command Palette',
             run: async () => {
                 const first = historyRuns()[0];
                 await exec('hurl.responses.unpin', historyNode(first, true));
+                assert.deepStrictEqual(pins(), []);
+                // A run whose label (to the second) no other run shares.
+                const labels = historyRuns().map(historyStamp);
+                const unique = historyRuns().find((r) => labels.filter((l) => l === historyStamp(r)).length === 1)!;
+                await open('api.hurl', 2);
+                prompts.answer(historyStamp(unique));
+                await exec('hurl.responses.pin');
+                assert.deepStrictEqual(pins(), ['api.hurl/' + path.basename(unique)]);
+                prompts.answer(historyStamp(unique));
+                await exec('hurl.responses.unpin');
                 assert.deepStrictEqual(pins(), []);
             }
         }],
