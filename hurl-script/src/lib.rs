@@ -175,7 +175,7 @@ fn root_path() -> String {
 pub struct ProjectInfo {
     /// The folder that holds `.hurl/`.
     pub root: String,
-    /// The folder of the `.hurl/` scope that applies to the file (the root for now).
+    /// Where the project sits in its workspace, like `apis/pets` ("." at the top).
     pub scope: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
@@ -183,6 +183,9 @@ pub struct ProjectInfo {
     pub variables: BTreeMap<String, Value>,
     /// Where each variable comes from, such as `.env.local` or `profile dev`.
     pub sources: BTreeMap<String, String>,
+    /// For `workspace`: each level above the project, the top first (`{root, variables}`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<Value>,
 }
 
 /// The run a hook belongs to.

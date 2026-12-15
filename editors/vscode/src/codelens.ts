@@ -53,6 +53,10 @@ export class ResultDecorations implements vscode.Disposable {
     private readonly fail = vscode.window.createTextEditorDecorationType({
         after: { margin: '0 0 0 2em', color: new vscode.ThemeColor('testing.iconFailed') }
     });
+    private readonly skipped = vscode.window.createTextEditorDecorationType({
+        after: { margin: '0 0 0 2em', color: new vscode.ThemeColor('testing.iconSkipped') }
+    });
+    private skippedDecos: vscode.DecorationOptions[] = [];
     private readonly subs: vscode.Disposable[] = [];
 
     constructor(private readonly store: ResultStore) {
@@ -81,26 +85,34 @@ export class ResultDecorations implements vscode.Disposable {
         }
         const results = this.store.forFile(editor.document.uri.fsPath);
         const ok: vscode.DecorationOptions[] = [];
+        this.skippedDecos = [];
         const ko: vscode.DecorationOptions[] = [];
         for (const e of parseEntries(editor.document.getText())) {
             const r = results?.get(e.line + 1);
             if (!r) {
                 continue;
             }
+            const line = editor.document.lineAt(e.line);
+            if (r.skipped) {
+                // Skipped by a hook: neither passed nor failed.
+                this.skippedDecos.push({ range: new vscode.Range(e.line, line.text.length, e.line, line.text.length), renderOptions: { after: { contentText: `skipped · ${r.skipped}` } } });
+                continue;
+            }
             const status = r.calls.at(-1)?.response.status;
             const failed = r.asserts.filter((a) => !a.success).length;
             const text = `${status ?? 'error'} · ${r.time} ms${failed ? ` · ${failed} failed` : ''}`;
-            const line = editor.document.lineAt(e.line);
             const deco = { range: new vscode.Range(e.line, line.text.length, e.line, line.text.length), renderOptions: { after: { contentText: text } } };
             (failed || !status ? ko : ok).push(deco);
         }
         editor.setDecorations(this.pass, ok);
         editor.setDecorations(this.fail, ko);
+        editor.setDecorations(this.skipped, this.skippedDecos);
     }
 
     dispose(): void {
         this.subs.forEach((s) => s.dispose());
         this.pass.dispose();
+        this.skipped.dispose();
         this.fail.dispose();
     }
 }

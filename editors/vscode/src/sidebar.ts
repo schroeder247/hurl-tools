@@ -12,7 +12,7 @@ import { ProfilePicker } from './profiles';
 import { hurlColumn, ResponsePanel } from './response';
 import { openResponseInEditor, ResponseDocs, responseDocs } from './responseDocs';
 import { runForDiff } from './responseText';
-import { HurlEntryResult, projectRoot, ResultStore, RunResult } from './run';
+import { entryFailed, HurlEntryResult, projectRoot, ResultStore, RunResult } from './run';
 import { ProjectSecrets } from './secrets';
 
 /** Every Hurl project (folder with a `.hurl/` directory) in the workspace. */
@@ -749,7 +749,7 @@ function fromCache(e: CacheEntry, body = e.response?.body): HurlEntryResult {
 }
 
 function failed(e: HurlEntryResult): boolean {
-    return e.calls.length === 0 || e.asserts.some((a) => !a.success);
+    return entryFailed(e);
 }
 
 /** When a history run was recorded, from its file name (`20261215T010203123Z.json`). */

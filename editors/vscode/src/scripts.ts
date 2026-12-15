@@ -10,11 +10,16 @@ import { projectRoot } from './run';
  * captures, from the workspace level down to this project's, the nearest winning.
  */
 export function collectVariables(root: string): Record<string, unknown> {
+    return Object.assign(collectWorkspaceVariables(root), levelVariables(root));
+}
+
+/** What a project inherits from the levels above it, the nearest winning (`workspace.variables`). */
+export function collectWorkspaceVariables(root: string): Record<string, unknown> {
     const vars: Record<string, unknown> = {};
     for (const level of inheritedLevels(root)) {
         Object.assign(vars, levelVariables(level));
     }
-    return Object.assign(vars, levelVariables(root));
+    return vars;
 }
 
 /** The variables of one level's `.hurl/`. */
@@ -159,7 +164,7 @@ export class ScriptTypes implements vscode.Disposable {
         ignoreTypes(root);
         const api = fs.readFileSync(path.join(this.extensionPath, 'types', 'hurl.d.ts'), 'utf8');
         writeIfChanged(path.join(dir, 'types', 'hurl.d.ts'), api);
-        writeIfChanged(path.join(dir, 'types', 'project.d.ts'), projectTypes(collectVariables(root), readSettings(root).requiredSecrets, collectSteps(root)));
+        writeIfChanged(path.join(dir, 'types', 'project.d.ts'), projectTypes(collectVariables(root), readSettings(root).requiredSecrets, collectSteps(root), collectWorkspaceVariables(root)));
     }
 
     /** Refreshes the project of a file that just ran. */

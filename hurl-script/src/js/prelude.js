@@ -314,8 +314,9 @@
             root: ws.root,
             variables: Object.freeze({ ...(ws.variables ?? {}) }),
             sources: Object.freeze({ ...(ws.sources ?? {}) }),
+            levels: Object.freeze((ws.levels ?? []).map((l) => Object.freeze({ root: l.root, variables: Object.freeze({ ...l.variables }) }))),
           }
-        : { root: project.root, variables, sources: projectApi.sources },
+        : { root: project.root, variables, sources: projectApi.sources, levels: Object.freeze([]) },
     );
 
     const jar = (input.cookies ?? []).map((c) => ({ ...c }));

@@ -59,6 +59,11 @@
         "path": "./snippets/hurl.json"
       }
     ],
+    "configurationDefaults": {
+      "[hurl]": {
+        "editor.tabCompletion": "onlySnippets"
+      }
+    },
     "languages": [
       {
         "id": "json",
