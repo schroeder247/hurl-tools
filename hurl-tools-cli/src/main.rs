@@ -12,6 +12,7 @@ mod config;
 mod init;
 mod profiles;
 mod schemas;
+mod sync;
 
 use anyhow::Result;
 use clap::Parser;
@@ -70,6 +71,39 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<std::ffi::OsString>,
     },
+    /// Generate and refresh .hurl requests from OpenAPI or Swagger descriptions.
+    ///
+    /// Syncs the sources under "sync.sources" in .hurl/settings.json, or the one given with
+    /// --from. Requests you edited are kept; changes are reported instead.
+    Sync {
+        /// An OpenAPI 3.x or Swagger 2.0 file or http(s) URL, JSON or YAML
+        #[arg(long)]
+        from: Option<String>,
+        /// Name for the --from source (default: from the file name)
+        #[arg(long, requires = "from")]
+        name: Option<String>,
+        /// Save the --from source in .hurl/settings.json for later syncs
+        #[arg(long, requires = "from")]
+        save: bool,
+        /// Change nothing; exit 1 if a sync would change requests (for CI)
+        #[arg(long)]
+        check: bool,
+        /// Change nothing; print what a sync would do
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the plan as JSON (with file contents)
+        #[arg(long)]
+        json: bool,
+        /// Project folder (default: the nearest folder with .hurl/)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Keep your version of a request that changed upstream (repeatable)
+        #[arg(long, value_name = "REQUEST")]
+        accept: Vec<String>,
+        /// Skip URL and command sources; check only local files
+        #[arg(long)]
+        offline: bool,
+    },
     /// Manage JSON schemas for body validation
     Schemas {
         #[command(subcommand)]
@@ -117,6 +151,30 @@ fn main() -> Result<()> {
                 std::iter::once(std::ffi::OsString::from("hurl")).chain(args),
             );
             std::process::exit(hurl_embedded::exit_code_to_i32(code));
+        }
+        Command::Sync {
+            from,
+            name,
+            save,
+            check,
+            dry_run,
+            json,
+            root,
+            accept,
+            offline,
+        } => {
+            let code = sync::run(sync::Options {
+                root,
+                from,
+                name,
+                save,
+                check,
+                dry_run,
+                json,
+                accept,
+                offline,
+            })?;
+            std::process::exit(code);
         }
         Command::Schemas { action } => match action {
             SchemasCommand::Pull { from, output } => schemas::pull_schemas(&from, &output),

@@ -9,6 +9,16 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **API sync from OpenAPI 3 and Swagger 2.** **Hurl: Pull from OpenAPI/Swagger...** turns a
+  description file or URL into one request per operation (path, query, headers, auth, an
+  example body, and asserts from the response schema), plus request and response schemas
+  and an operation index (`.hurl/schemas/operations.json`). **Hurl: Sync API Schemas**
+  refreshes them through the Refactor Preview. Edited requests are kept; upstream changes
+  and removed operations show in Problems with quick fixes. Sources live under
+  `sync.sources` in `.hurl/settings.json`; `hurl.sync.enabled` turns it off.
+- `hurl-tools sync` (`--from`, `--save`, `--check`, `--dry-run --json`, `--accept`,
+  `--offline`) for terminals and CI; `.hurl/sync.lock` records what it wrote.
+- Response viewer: **Unpin** returns a pinned response to the reusable preview tab.
 - **Hurl** sidebar: Requests; Variables & Profiles (add, edit, rename and delete
   variables in settings.json, `.env` files and the keychain; add, switch, rename and
   delete profiles); Scripts (create, attach to a request); Responses (this session and
@@ -79,6 +89,17 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
+- The language server no longer hangs when many files are saved at once (for example by
+  an API sync), which stopped diagnostics, Outline and formatting until a restart.
+- Outline and breadcrumbs no longer fail with "Request textDocument/documentSymbol failed"
+  while typing (a request's symbol range now always contains its selection).
+- A new line after `[Asserts]` or another section header is no longer indented, and a blank
+  line under a section header completes that section's keywords (`jsonpath`, `status`, ...).
+- Responses, the pipeline and response diffs share one editor group beside the editor
+  instead of opening a new column each.
+- Compare no longer shows a status-line difference between a cached and a new response.
+- Restricted Mode: a blocked run shows one notice instead of two, and the Testing view
+  says that runs need a trusted folder.
 - Debugging no longer stops at the first request unless `stopOnEntry` is set; it runs to
   the first breakpoint, and a breakpoint anywhere in a request (its comments and hooks
   included) stops there. F5 with no launch.json debugs the open `.hurl` file.

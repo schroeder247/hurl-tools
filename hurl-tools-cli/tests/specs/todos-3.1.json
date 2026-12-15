@@ -1,0 +1,63 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Todos", "version": "2.0.0" },
+  "servers": [{ "url": "https://todos.example.com" }],
+  "components": {
+    "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer", "bearerFormat": "JWT" } },
+    "parameters": {
+      "TodoId": { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+    },
+    "schemas": {
+      "Todo": {
+        "type": "object",
+        "required": ["id", "title", "done"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid", "readOnly": true },
+          "title": { "type": "string", "examples": ["Buy milk"] },
+          "done": { "type": "boolean" },
+          "due": { "type": ["string", "null"], "format": "date" },
+          "subtasks": { "type": "array", "items": { "$ref": "#/components/schemas/Todo" } }
+        }
+      },
+      "NewTodo": {
+        "type": "object",
+        "required": ["title"],
+        "properties": { "title": { "type": "string", "examples": ["Buy milk"] }, "due": { "type": ["string", "null"], "format": "date" } }
+      }
+    }
+  },
+  "security": [{ "bearer": [] }],
+  "paths": {
+    "/todos": {
+      "get": {
+        "operationId": "listTodos",
+        "parameters": [
+          { "name": "done", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "X-Tenant", "in": "header", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Todo" } } } } } }
+      },
+      "post": {
+        "operationId": "createTodo",
+        "requestBody": { "required": true, "content": { "application/json": {
+          "schema": { "$ref": "#/components/schemas/NewTodo" },
+          "examples": { "milk": { "value": { "title": "Buy milk", "due": "2025-01-31" } } }
+        } } },
+        "responses": { "201": { "description": "created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Todo" } } } } }
+      }
+    },
+    "/todos/{id}": {
+      "parameters": [{ "$ref": "#/components/parameters/TodoId" }],
+      "get": {
+        "operationId": "getTodo",
+        "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Todo" } } } }, "404": { "description": "missing" } }
+      },
+      "patch": {
+        "operationId": "updateTodo",
+        "deprecated": true,
+        "requestBody": { "content": { "application/merge-patch+json": { "schema": { "$ref": "#/components/schemas/NewTodo" } } } },
+        "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Todo" } } } } }
+      }
+    }
+  }
+}

@@ -9,7 +9,7 @@ import {
     renameSettingsVariable, requireSecret, setDotenv, unrequireSecret, setSettingsVariable, settingsVariables, typedValue
 } from './projectEdit';
 import { ProfilePicker } from './profiles';
-import { ResponsePanel } from './response';
+import { hurlColumn, ResponsePanel } from './response';
 import { HurlEntryResult, projectRoot, ResultStore, RunResult } from './run';
 import { ProjectSecrets } from './secrets';
 
@@ -649,7 +649,8 @@ class ResponseDocs implements vscode.TextDocumentContentProvider {
         } catch {
             // Not JSON.
         }
-        const head = res ? [`${res.http_version} ${res.status}`.trim(), ...res.headers.map((h) => `${h.name}: ${h.value}`), ''] : ['(no response)', ''];
+        // The cache keeps no HTTP version, so the status line leaves it out on both sides.
+        const head = res ? [`HTTP ${res.status}`, ...res.headers.map((h) => `${h.name}: ${h.value}`), ''] : ['(no response)', ''];
         const id = String(this.next++);
         this.docs.set(id, [...head, body].join('\n'));
         return vscode.Uri.from({ scheme: ResponseDocs.scheme, path: `/${title}`, query: id });
@@ -792,7 +793,8 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         await vscode.commands.executeCommand('vscode.diff',
             this.docs.add(`${name} (${previous.when})`, previous.entry),
             this.docs.add(`${name} (latest)`, node.entry),
-            `${name}: previous ↔ this response`);
+            `${name}: previous ↔ this response`,
+            { viewColumn: hurlColumn(), preview: true });
     }
 
     clearSession(): void {

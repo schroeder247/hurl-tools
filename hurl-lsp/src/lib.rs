@@ -1773,6 +1773,57 @@ fn is_http_method_line(trimmed: &str) -> bool {
 }
 
 /// Simple glob-style pattern matching for URLs
+/// One symbol per request: its range runs from the method line to the last non-blank line
+/// before the next request, and its selection range is the method line. The selection is
+/// always inside the range, as VS Code requires.
+fn document_symbols(content: &str) -> Vec<DocumentSymbol> {
+    let lines: Vec<&str> = content.lines().collect();
+    let width = |l: usize| lines.get(l).map_or(0, |s| s.encode_utf16().count() as u32);
+    let starts: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| {
+            let t = l.trim_start();
+            is_http_method_line(t)
+                && HTTP_METHODS.iter().any(|m| {
+                    t.strip_prefix(m)
+                        .is_some_and(|rest| rest.starts_with([' ', '\t']))
+                })
+        })
+        .map(|(i, _)| i)
+        .collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(k, &start)| {
+            let next = starts.get(k + 1).copied().unwrap_or(lines.len());
+            let mut end = next.saturating_sub(1).max(start);
+            while end > start && lines[end].trim().is_empty() {
+                end -= 1;
+            }
+            let trimmed = lines[start].trim();
+            let method = trimmed.split_whitespace().next().unwrap_or("").to_string();
+            #[allow(deprecated)]
+            DocumentSymbol {
+                name: trimmed.to_string(),
+                detail: Some(method),
+                kind: SymbolKind::FUNCTION,
+                tags: None,
+                deprecated: None,
+                range: Range {
+                    start: Position::new(start as u32, 0),
+                    end: Position::new(end as u32, width(end)),
+                },
+                selection_range: Range {
+                    start: Position::new(start as u32, 0),
+                    end: Position::new(start as u32, width(start)),
+                },
+                children: None,
+            }
+        })
+        .collect()
+}
+
 fn url_matches_pattern(url: &str, pattern: &str) -> bool {
     // Extract path from URL for matching
     let path = url.split('?').next().unwrap_or(url);
@@ -1894,9 +1945,15 @@ fn get_document_context(lines: &[&str], from_line: usize) -> DocumentContext {
     let max_line = lines.len() - 1;
     let start_line = from_line.min(max_line);
 
-    // Check if current line is empty (indicating potential new block)
+    // A blank line after a block's content may start a new request, but the first line
+    // under a section header (`[Asserts]` just typed) belongs to that section.
     let current_line = lines.get(start_line).map(|l| l.trim()).unwrap_or("");
-    if current_line.is_empty() {
+    let header_above = (0..start_line)
+        .rev()
+        .map(|i| lines[i].trim())
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .is_some_and(|l| l.starts_with('[') && l.ends_with(']'));
+    if current_line.is_empty() && !(header_above && from_line <= max_line) {
         crossed_empty_line = true;
     }
 
@@ -4961,92 +5018,7 @@ impl HurlLanguageServer {
     // ========================================================================
 
     fn get_document_symbols(&self, content: &str) -> Vec<DocumentSymbol> {
-        let mut symbols = Vec::new();
-        let mut current_entry_start: Option<(u32, String, String)> = None;
-
-        for (line_num, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-
-            // Check for HTTP method (start of new entry)
-            for method in HTTP_METHODS {
-                if trimmed.starts_with(method) {
-                    // Close previous entry
-                    if let Some((start_line, name, detail)) = current_entry_start.take() {
-                        #[allow(deprecated)]
-                        symbols.push(DocumentSymbol {
-                            name,
-                            detail: Some(detail),
-                            kind: SymbolKind::FUNCTION,
-                            tags: None,
-                            deprecated: None,
-                            range: Range {
-                                start: Position {
-                                    line: start_line,
-                                    character: 0,
-                                },
-                                end: Position {
-                                    line: line_num.saturating_sub(1) as u32,
-                                    character: 0,
-                                },
-                            },
-                            selection_range: Range {
-                                start: Position {
-                                    line: start_line,
-                                    character: 0,
-                                },
-                                end: Position {
-                                    line: start_line,
-                                    character: trimmed.len() as u32,
-                                },
-                            },
-                            children: None,
-                        });
-                    }
-
-                    // Start new entry
-                    let url = trimmed.strip_prefix(method).unwrap_or(trimmed).trim();
-                    let name = format!("{} {}", method, url);
-                    current_entry_start = Some((line_num as u32, name, method.to_string()));
-                    break;
-                }
-            }
-        }
-
-        // Close last entry
-        if let Some((start_line, name, detail)) = current_entry_start.take() {
-            let line_count = content.lines().count() as u32;
-            #[allow(deprecated)]
-            symbols.push(DocumentSymbol {
-                name,
-                detail: Some(detail),
-                kind: SymbolKind::FUNCTION,
-                tags: None,
-                deprecated: None,
-                range: Range {
-                    start: Position {
-                        line: start_line,
-                        character: 0,
-                    },
-                    end: Position {
-                        line: line_count.saturating_sub(1),
-                        character: 0,
-                    },
-                },
-                selection_range: Range {
-                    start: Position {
-                        line: start_line,
-                        character: 0,
-                    },
-                    end: Position {
-                        line: start_line,
-                        character: 50,
-                    },
-                },
-                children: None,
-            });
-        }
-
-        symbols
+        document_symbols(content)
     }
 
     // ========================================================================
@@ -5502,7 +5474,11 @@ impl LanguageServer for HurlLanguageServer {
             self.reload_schemas(path).await;
         }
 
-        if let Some(content) = self.documents.get(&uri.to_string()) {
+        // Clone before awaiting: a map guard held across `.await` blocks every handler that
+        // writes the same shard (didOpen/didChange), and tower-lsp polls all handlers on one
+        // task, so the server would hang. Saving many files at once (an API sync) did that.
+        let content = self.documents.get(&uri.to_string()).map(|c| c.clone());
+        if let Some(content) = content {
             self.publish_diagnostics(&uri, &content).await;
         }
     }
@@ -8286,6 +8262,174 @@ mod tests {
             .cached_jsonpath_completions(&uri, src, Position::new(3, 11))
             .unwrap();
         assert_eq!(items[0].label, "total");
+    }
+
+    /// Saves and edits of many files at once (an API sync applying its changes) must not
+    /// hang the server: run it over an in-memory pipe, as VS Code drives it.
+    #[test]
+    fn saving_while_other_documents_change_does_not_hang() {
+        // A deadlocked runtime never fires its own timeouts: watch it from another thread.
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(saves_and_edits_over_a_pipe());
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the server hung on many saves and edits at once");
+    }
+
+    async fn saves_and_edits_over_a_pipe() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".hurl")).unwrap();
+        let (client_end, server_end) = tokio::io::duplex(1 << 20);
+        let (server_read, server_write) = tokio::io::split(server_end);
+        let (mut client_read, mut client_write) = tokio::io::split(client_end);
+        let (service, socket) = LspService::new(HurlLanguageServer::new);
+        tokio::spawn(Server::new(server_read, server_write, socket).serve(service));
+
+        // Read everything the server sends; answer its requests; note answer ids.
+        let (answered_tx, mut answered_rx) = tokio::sync::mpsc::unbounded_channel::<i64>();
+        let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = match client_read.read(&mut chunk).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
+                buf.extend_from_slice(&chunk[..n]);
+                while let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    if buf.len() < end + 4 + len {
+                        break;
+                    }
+                    let msg: serde_json::Value =
+                        serde_json::from_slice(&buf[end + 4..end + 4 + len]).unwrap();
+                    buf.drain(..end + 4 + len);
+                    match (msg.get("id").and_then(|v| v.as_i64()), msg.get("method")) {
+                        (Some(id), Some(_)) => {
+                            let _ =
+                                reply_tx.send(json!({"jsonrpc": "2.0", "id": id, "result": null}));
+                        }
+                        (Some(id), None) => {
+                            let _ = answered_tx.send(id);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        tokio::spawn(async move {
+            loop {
+                let msg = tokio::select! {
+                    Some(m) = out_rx.recv() => m,
+                    Some(m) = reply_rx.recv() => m,
+                    else => return,
+                };
+                let body = msg.to_string();
+                let frame = format!("Content-Length: {}\r\n\r\n{body}", body.len());
+                if client_write.write_all(frame.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let root = Url::from_directory_path(tmp.path()).unwrap();
+        let send = |m: serde_json::Value| out_tx.send(m).unwrap();
+        send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"rootUri": root, "capabilities": {}, "workspaceFolders": [{"uri": root, "name": "t"}]}}));
+        send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+        let uris: Vec<Url> = (0..60)
+            .map(|i| Url::from_file_path(tmp.path().join(format!("gen{i}.hurl"))).unwrap())
+            .collect();
+        for u in &uris {
+            send(json!({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": u, "languageId": "hurl", "version": 1, "text": ""}}}));
+        }
+        for u in &uris {
+            send(json!({"jsonrpc": "2.0", "method": "textDocument/didChange",
+                "params": {"textDocument": {"uri": u, "version": 2}, "contentChanges": [{"text": "GET {{host}}/x/{{id}}\nHTTP 200\n"}]}}));
+            send(
+                json!({"jsonrpc": "2.0", "method": "textDocument/didSave", "params": {"textDocument": {"uri": u}}}),
+            );
+        }
+        send(
+            json!({"jsonrpc": "2.0", "id": 99, "method": "textDocument/documentSymbol",
+            "params": {"textDocument": {"uri": uris[0]}}}),
+        );
+        let answered = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while let Some(id) = answered_rx.recv().await {
+                if id == 99 {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert_eq!(
+            answered,
+            Ok(true),
+            "the server still answers after many saves and edits"
+        );
+    }
+
+    #[test]
+    fn a_blank_line_under_asserts_completes_queries() {
+        for (src, line) in [
+            ("GET http://a\nHTTP 200\n[Asserts]\n", 3),
+            ("GET http://a\nHTTP 200\n[Asserts]\n\n", 3),
+            ("GET http://a\nHTTP 200\n[Asserts]\nstatus == 200\n", 4),
+        ] {
+            assert!(
+                matches!(
+                    get_completion_context(src, Position::new(line, 0)),
+                    CompletionContext::InAsserts
+                ),
+                "{src:?} line {line}"
+            );
+        }
+        assert!(matches!(
+            get_completion_context("GET http://a\nHTTP 200\n[Captures]\n", Position::new(3, 0)),
+            CompletionContext::InCaptures
+        ));
+    }
+
+    #[test]
+    fn document_symbol_selection_is_inside_its_range() {
+        for src in [
+            "GET http://a\n",
+            "GET http://a",
+            "GET http://a/very/long/url/that/is/longer/than/the/next/line\nHTTP 200\n\nPOST http://b\n",
+            "# c\nGET http://a\n\n\n",
+            "GET http://a\nHTTP 200\n[Asserts]\njsonpath \"$.GETTER\" exists\nPUT http://b\n{\n}\n",
+        ] {
+            let syms = document_symbols(src);
+            assert!(!syms.is_empty(), "{src:?}");
+            for s in &syms {
+                let (r, sel) = (s.range, s.selection_range);
+                assert!(sel.start >= r.start && sel.end <= r.end, "{src:?}: {sel:?} not in {r:?}");
+            }
+        }
+        assert_eq!(
+            document_symbols(
+                "GET http://a\nHTTP 200\n[Asserts]\njsonpath \"$.GETTER\" exists\nPUT http://b\n"
+            )
+            .len(),
+            2
+        );
     }
 
     #[tokio::test]
