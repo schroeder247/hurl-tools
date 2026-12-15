@@ -953,7 +953,7 @@ const SNIPPETS: &[(&str, &str, &str, &str)] = &[
     ("capture-json", "Capture JSONPath", "[Captures]\n${1:variable}: jsonpath \"${2:\\$.data.id}\"\n", "Capture value using JSONPath"),
     ("capture-header", "Capture Header", "[Captures]\n${1:variable}: header \"${2:Location}\"\n", "Capture response header value"),
     ("capture-cookie", "Capture Cookie", "[Captures]\n${1:session}: cookie \"${2:session_id}\"\n", "Capture cookie value"),
-    ("capture-regex", "Capture Regex", "[Captures]\n${1:variable}: body regex \"${2:id=(\\d+)}\"\n", "Capture value using regex"),
+    ("capture-regex", "Capture Regex", "[Captures]\n${1:variable}: body regex /${2:id=(\\\\d+)}/\n", "Capture value using regex"),
     ("capture-xpath", "Capture XPath", "[Captures]\n${1:variable}: xpath \"${2://div[@id='content']}\"\n", "Capture value using XPath"),
     // Asserts
     ("assert-status", "Assert Status", "[Asserts]\nstatus == ${1:200}\n", "Assert HTTP status code"),
@@ -964,7 +964,7 @@ const SNIPPETS: &[(&str, &str, &str, &str)] = &[
     ("assert-count", "Assert Count", "[Asserts]\njsonpath \"${1:\\$.items}\" count == ${2:10}\n", "Assert array length"),
     ("assert-exists", "Assert Exists", "[Asserts]\njsonpath \"${1:\\$.id}\" exists\n", "Assert value exists"),
     ("assert-type", "Assert Type", "[Asserts]\njsonpath \"${1:\\$.id}\" isInteger\n", "Assert value type"),
-    ("assert-regex", "Assert Regex Match", "[Asserts]\nbody matches \"${1:^\\\\d{4}-\\\\d{2}-\\\\d{2}$}\"\n", "Assert body matches regex pattern"),
+    ("assert-regex", "Assert Regex Match", "[Asserts]\nbody matches /${1:^\\\\d{4\\}-\\\\d{2\\}-\\\\d{2\\}\\$}/\n", "Assert body matches regex pattern"),
     ("assert-xpath", "Assert XPath", "[Asserts]\nxpath \"${1://title}\" == \"${2:Expected Title}\"\n", "Assert HTML/XML with XPath"),
     // Options
     ("options-retry", "Retry Options", "[Options]\nretry: ${1:3}\nretry-interval: ${2:1000}\n", "Configure retry behavior"),
@@ -6913,6 +6913,19 @@ impl LanguageServer for HurlLanguageServer {
             }
 
             CompletionContext::InAsserts => {
+                // An assert line starts with a query; predicates and filters follow it.
+                let typed = content
+                    .lines()
+                    .nth(position.line as usize)
+                    .map(|l| {
+                        let cut = l
+                            .char_indices()
+                            .nth(position.character as usize)
+                            .map_or(l.len(), |(i, _)| i);
+                        l[..cut].trim_start().to_string()
+                    })
+                    .unwrap_or_default();
+                let at_start = !typed.contains(char::is_whitespace);
                 // Queries
                 for (query, desc, example) in QUERIES {
                     items.push(CompletionItem {
@@ -6920,27 +6933,35 @@ impl LanguageServer for HurlLanguageServer {
                         kind: Some(CompletionItemKind::FUNCTION),
                         detail: Some(desc.to_string()),
                         documentation: Some(Documentation::String(format!("Example: {}", example))),
+                        sort_text: Some(format!("0{}", query)),
                         ..Default::default()
                     });
                 }
-                // Predicates
-                for (pred, desc) in PREDICATES {
-                    items.push(CompletionItem {
-                        label: pred.to_string(),
-                        kind: Some(CompletionItemKind::OPERATOR),
-                        detail: Some(desc.to_string()),
-                        ..Default::default()
-                    });
-                }
-                // Filters
-                for (filter, desc, example) in FILTERS {
-                    items.push(CompletionItem {
-                        label: filter.to_string(),
-                        kind: Some(CompletionItemKind::METHOD),
-                        detail: Some(format!("Filter: {}", desc)),
-                        documentation: Some(Documentation::String(format!("Example: {}", example))),
-                        ..Default::default()
-                    });
+                if !at_start {
+                    // Predicates
+                    for (pred, desc) in PREDICATES {
+                        items.push(CompletionItem {
+                            label: pred.to_string(),
+                            kind: Some(CompletionItemKind::OPERATOR),
+                            detail: Some(desc.to_string()),
+                            sort_text: Some(format!("1{}", pred)),
+                            ..Default::default()
+                        });
+                    }
+                    // Filters
+                    for (filter, desc, example) in FILTERS {
+                        items.push(CompletionItem {
+                            label: filter.to_string(),
+                            kind: Some(CompletionItemKind::METHOD),
+                            detail: Some(format!("Filter: {}", desc)),
+                            documentation: Some(Documentation::String(format!(
+                                "Example: {}",
+                                example
+                            ))),
+                            sort_text: Some(format!("2{}", filter)),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
 
@@ -8648,6 +8669,108 @@ mod tests {
     }
 
     #[test]
+    fn every_snippet_expands_to_valid_hurl() {
+        /// Expands a snippet body with each placeholder's default text.
+        fn expand(s: &str) -> String {
+            fn go(c: &[char], i: &mut usize, out: &mut String, stop: Option<char>) {
+                while *i < c.len() {
+                    let ch = c[*i];
+                    if Some(ch) == stop {
+                        *i += 1;
+                        return;
+                    }
+                    if ch == '\\' && matches!(c.get(*i + 1), Some('$' | '}' | '\\')) {
+                        out.push(c[*i + 1]);
+                        *i += 2;
+                    } else if ch == '$' && c.get(*i + 1) == Some(&'{') {
+                        *i += 2;
+                        while *i < c.len() && c[*i].is_ascii_digit() {
+                            *i += 1;
+                        }
+                        match c.get(*i) {
+                            Some(':') => {
+                                *i += 1;
+                                go(c, i, out, Some('}'));
+                            }
+                            Some('|') => {
+                                *i += 1;
+                                let mut first = String::new();
+                                while c[*i] != ',' && c[*i] != '|' {
+                                    first.push(c[*i]);
+                                    *i += 1;
+                                }
+                                out.push_str(&first);
+                                while c[*i] != '}' {
+                                    *i += 1;
+                                }
+                                *i += 1;
+                            }
+                            _ => *i += 1,
+                        }
+                    } else if ch == '$' && c.get(*i + 1).is_some_and(|d| d.is_ascii_digit()) {
+                        *i += 1;
+                        while *i < c.len() && c[*i].is_ascii_digit() {
+                            *i += 1;
+                        }
+                    } else {
+                        out.push(ch);
+                        *i += 1;
+                    }
+                }
+            }
+            let c: Vec<char> = s.chars().collect();
+            let mut out = String::new();
+            go(&c, &mut 0, &mut out, None);
+            out
+        }
+        let parses = |text: &str| {
+            let text = if text.ends_with('\n') {
+                text.to_string()
+            } else {
+                format!("{text}\n")
+            };
+            [
+                text.clone(),
+                format!("GET http://x\n{text}"),
+                format!("GET http://x\nHTTP 200\n{text}"),
+                format!("GET http://x\n{text}HTTP 200\n"),
+                format!("POST http://x\n[Multipart]\n{text}"),
+            ]
+            .iter()
+            .any(|t| parser::parse_hurl_file(t).is_ok())
+        };
+        let mut bodies: Vec<(String, String)> = SNIPPETS
+            .iter()
+            .map(|(name, _, body, _)| (format!("lsp {name}"), body.to_string()))
+            .collect();
+        let vscode: serde_json::Value =
+            serde_json::from_str(include_str!("../../editors/vscode/snippets/hurl.json")).unwrap();
+        for (name, def) in vscode.as_object().unwrap() {
+            let body = match &def["body"] {
+                serde_json::Value::Array(lines) => lines
+                    .iter()
+                    .map(|l| l.as_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                serde_json::Value::String(line) => line.clone(),
+                _ => continue,
+            };
+            bodies.push((format!("vscode {name}"), body));
+        }
+        let broken: Vec<String> = bodies
+            .iter()
+            .filter(|(_, body)| !parses(&expand(body)))
+            .map(|(name, body)| format!("{name}:\n{}", expand(body)))
+            .collect();
+        assert!(
+            broken.is_empty(),
+            "snippets that don't parse:\n{}",
+            broken.join("\n---\n")
+        );
+        assert!(bodies.len() >= 80, "found {} snippets", bodies.len());
+    }
+
+    #[test]
     fn accepting_a_variable_writes_one_pair_of_braces() {
         let apply = |line: &str, col: u32| {
             let mut items = vec![CompletionItem {
@@ -8682,6 +8805,10 @@ mod tests {
         );
         assert_eq!(apply("GET {{a}}/{{", 12), "GET {{a}}/{{host}}");
         assert_eq!(apply("é {{", 4), "é {{host}}");
+        // Picking another variable inside an existing one replaces it whole.
+        assert_eq!(apply("GET {{user}}/anything", 10), "GET {{host}}/anything");
+        assert_eq!(apply("GET {{user}}/anything", 6), "GET {{host}}/anything");
+        assert_eq!(apply("GET {{user}}/anything", 8), "GET {{host}}/anything");
     }
 
     #[test]

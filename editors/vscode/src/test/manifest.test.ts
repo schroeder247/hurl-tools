@@ -83,3 +83,12 @@ describe('package.json commands', () => {
         }
     });
 });
+
+describe('snippets', () => {
+    it('are contributed, so Tab completion expands them', () => {
+        const snippets: { language: string; path: string }[] = pkg.contributes.snippets;
+        const hurl = snippets.find((s) => s.language === 'hurl');
+        assert.ok(hurl, 'contributes.snippets has hurl');
+        assert.ok(fs.existsSync(path.resolve(__dirname, '../..', hurl.path)), hurl.path);
+    });
+});
