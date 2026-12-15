@@ -154,9 +154,11 @@ export function calledFiles(flow: DataFlow, file: string, root: string): CalledF
                         name,
                         file: resolved,
                         project: resolved ? otherProject(resolved, root) : undefined,
-                        steps: text ? parseEntries(text).map((e) => ({ index: e.index, label: entryLabel(e), line: e.line })) : [],
+                        steps: text ? parseEntries(text).map((e) => ({ index: e.index, label: entryLabel(e), line: e.line, captures: e.captures })) : [],
+                        captures: [],
                         callers: []
                     };
+                    c.captures = [...new Set(c.steps.flatMap((x) => x.captures))];
                     out.set(name, c);
                 }
                 const at = scriptPath(file, root, h.script);
@@ -168,7 +170,8 @@ export function calledFiles(flow: DataFlow, file: string, root: string): CalledF
                     script: h.script,
                     loop: inLoop(body, name),
                     scriptFile: at,
-                    scriptLine: i < 0 ? undefined : body.slice(0, i).split('\n').length - 1
+                    scriptLine: i < 0 ? undefined : body.slice(0, i).split('\n').length - 1,
+                    writes: h.writes
                 });
             }
         }

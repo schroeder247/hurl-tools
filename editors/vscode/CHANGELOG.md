@@ -9,6 +9,7 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Quieter pipeline graph.** At rest it shows the requests, the trunks between them, and folded levels and called files with counts. Hovering lights up a value's whole path, clicking a stub pins it, and a toolbar turns layers on and off.
 - **Grouped pipeline graph.** The pipeline draws the workspace levels, the project and the
   file as nested boxes. Each box holds the values it defines, and values flow in their level's
   colour. Files called with `hurl.run` get a box beside the file, with a loop mark. Also:

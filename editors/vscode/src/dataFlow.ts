@@ -36,6 +36,10 @@ export interface FlowHook {
     reads: string[];
     /** Files it calls with `hurl.run("login.hurl")`. */
     runs: string[];
+    /** Cookies it sets with `cookies.set("name", ...)`. */
+    cookies: string[];
+    /** Variables it saves to `.env` with `vars.persist("name", ...)`. */
+    persists: string[];
 }
 
 export interface FlowNode {
@@ -89,8 +93,10 @@ export interface CalledFile {
     file?: string;
     /** The project it belongs to, when that is not the caller's. */
     project?: string;
-    steps: { index: number; label: string; line: number }[];
-    callers: { entry: number; phase: FlowHook['phase']; script: string; loop: boolean; scriptFile?: string; scriptLine?: number }[];
+    steps: { index: number; label: string; line: number; captures: string[] }[];
+    /** What its requests capture: the calling hook gets them back. */
+    captures: string[];
+    callers: { entry: number; phase: FlowHook['phase']; script: string; loop: boolean; scriptFile?: string; scriptLine?: number; writes: string[] }[];
 }
 
 /** What a run of the file left behind, per 1-based request line. */
@@ -104,7 +110,7 @@ const SECTION = /^\s*\[([A-Za-z]+)\]\s*$/;
 const KEY = /^\s*([A-Za-z_][\w.-]*)\s*:/;
 
 /** Variables a hook script sets and reads, and the files it runs with `hurl.run`. */
-export function scriptUse(text: string): { writes: string[]; reads: string[]; runs: string[] } {
+export function scriptUse(text: string): { writes: string[]; reads: string[]; runs: string[]; cookies: string[]; persists: string[] } {
     const all = (...res: RegExp[]) => [...new Set(res.flatMap((re) => [...text.matchAll(re)].map((m) => m[1])))];
     const writes = all(
         /\bvars\.(?:set|persist)\(\s*["'`]([\w.-]+)["'`]/g,
@@ -119,7 +125,9 @@ export function scriptUse(text: string): { writes: string[]; reads: string[]; ru
     return {
         writes,
         reads: [...reads, ...all(/\bsteps\.([A-Za-z_]\w*)/g).map((s) => `steps.${s}`)],
-        runs: all(/\bhurl\.run\(\s*["'`]([^"'`]+)["'`]/g)
+        runs: all(/\bhurl\.run\(\s*["'`]([^"'`]+)["'`]/g),
+        cookies: all(/\bcookies\.set\(\s*["'`]([^"'`;=\s]+)["'`]/g),
+        persists: all(/\bvars\.persist\(\s*["'`]([\w.-]+)["'`]/g)
     };
 }
 
@@ -204,6 +212,10 @@ export function buildDataFlow(
 
         // Before hooks run first: what they read comes from earlier steps, what they set the request can use.
         for (const h of hooks.filter((x) => x.phase === 'before')) {
+            h.cookies.forEach((c) => {
+                sent.add(c);
+                set.add(c);
+            });
             h.reads.filter((v) => !v.startsWith('steps.')).forEach((v) => use(e.index, v));
             h.writes.forEach((v) => producer.set(v, { entry: e.index, kind: 'hook', line: h.line }));
         }
@@ -216,6 +228,7 @@ export function buildDataFlow(
         }
         e.captures.forEach((v) => producer.set(v, { entry: e.index, kind: 'capture', line: captureLine.get(v) ?? e.line }));
         for (const h of hooks.filter((x) => x.phase === 'after')) {
+            h.cookies.forEach((c) => set.add(c));
             h.reads.filter((v) => !v.startsWith('steps.')).forEach((v) => use(e.index, v));
             h.writes.forEach((v) => producer.set(v, { entry: e.index, kind: 'hook', line: h.line }));
         }

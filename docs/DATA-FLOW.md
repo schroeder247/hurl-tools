@@ -61,17 +61,20 @@ flowchart LR
 
 ## In the pipeline view
 
-- **Nested boxes** are the workspace levels and the project, outermost first. Each box holds the values it defines as chips, labelled with where they are (`.env`, `settings`, `profile dev`, `secret`), and the next level in. The project's box holds the file. Values flow from their box to each request that reads them, in that level's colour. A dashed amber chip means **not defined** anywhere, and ⇅ means another level defines the value too (the tooltip says which one wins). The ▾ on a box folds it.
-- **The profile chip** in the header switches the project's profile, and the graph follows it.
-- **Blue edges** are captured values, **green edges** are values set by a script hook, and **dotted orange edges** are cookies that one response set and a later request sent. **Dashed grey edges** are `hurl.run` calls into the called file's box, which lists its steps; ↻ marks a call made in a loop.
-- **Each request** shows what it reads and sets, the cookies it receives (←) and sends (→), and its hooks. Its tooltip shows the captured values from the last run.
-- **Hover** over anything to light up its lineage and dim the rest. **Click** to open what defines it:
-  - a box opens that level's `.hurl/settings.json` (or reveals its `.hurl/` folder);
-  - a step or edge opens its line;
-  - a value opens its `.env` or settings line at its level, and a secret opens the Variables view;
-  - a `hurl.run` edge opens the call in the hook script.
-- **Right-click** for **Open in Editor** and **Reveal in Explorer**.
-- **Copy as Mermaid** exports the same graph, with the levels and the file as nested subgraphs.
+The graph is quiet at rest and shows detail when you ask for it.
+
+- **Requests** run top to bottom. Values passed between them run down **trunks on the right**, one per producing request, with a dot where each consumer peels off.
+- **Sources** come from the workspace levels and the project, drawn as nested boxes. Each level starts folded to one count chip (`5 values · 1 not defined ▸`); click it to list the values. Each level has **one trunk on the left**, with a stub at each request that reads from it. Levels the file takes nothing from are left out.
+- **Called files** (`hurl.run`) sit beside the file, folded to a step count. The call goes out to the file and its captures come back to the hook that called it (`×n name → names`). ↻ marks a loop.
+- **Hover** over a request, a value, a stub or an edge to light up its whole path in colour and dim the rest. The labels above each request show what comes in from sources (left) and from earlier requests (right). **Click a stub** to pin a path; press Escape to let go.
+- **Toolbar:**
+  - **Data flow**, **Calls** and **Sources** turn each layer on or off.
+  - The level menu shows one level's sources.
+  - **Labels** shows every label.
+  - **File** / **Workspace** switches between the file alone and the nested boxes.
+  - **Profile** switches the project's profile.
+- **Click** anything to open what defines it. A box opens that level's `settings.json`, a value opens its `.env` or settings line, a secret opens the Variables view, and a call opens the `hurl.run` line. **Right-click** for **Open in Editor** and **Reveal in Explorer**.
+- Hooks that set cookies (`cookies.set`) or save values (`vars.persist`, shown as `saves x → .env`) count too.
 
 Cookies and captured values come from the last run (the cache). Everything else comes from the text, so the graph updates as you type.
 
