@@ -684,12 +684,13 @@ describe('Every Hurl command', function () {
                         vscode.languages.getDiagnostics(uri('.hurl/.env')).find((d) => d.code === 'env-duplicate' && d.source === 'Hurl config'));
                     const doc = await vscode.workspace.openTextDocument(uri('.hurl/settings.json'));
                     await vscode.window.showTextDocument(doc);
+                    // An editor opened earlier can still show the old text for a moment.
+                    await eventually('the editor to show the typo', () => doc.getText().includes('"htpp"') || undefined);
                     const typo = await eventually('the unknown setting, with a suggestion', () =>
                         vscode.languages.getDiagnostics(doc.uri).find((d) => d.source === 'Hurl config' && /did you mean "http"/.test(d.message)));
-                    const actions = await exec<vscode.CodeAction[]>('vscode.executeCodeActionProvider', doc.uri, typo.range);
-                    const change = actions.find((a) => a.title === 'Change to "http"');
-                    assert.ok(change?.edit, JSON.stringify(actions.map((a) => a.title)));
-                    await vscode.workspace.applyEdit(change.edit);
+                    const change = await eventuallyAsync('the "Change to" quick fix', async () =>
+                        (await exec<vscode.CodeAction[]>('vscode.executeCodeActionProvider', doc.uri, typo.range)).find((a) => a.title === 'Change to "http"' && a.edit));
+                    await vscode.workspace.applyEdit(change.edit!);
                     assert.match(doc.getText(), /"http": \{ "insecure": true \}/);
                     await doc.save();
                     await eventually('the problem to clear', () =>
