@@ -953,7 +953,7 @@ const SNIPPETS: &[(&str, &str, &str, &str)] = &[
     ("capture-json", "Capture JSONPath", "[Captures]\n${1:variable}: jsonpath \"${2:\\$.data.id}\"\n", "Capture value using JSONPath"),
     ("capture-header", "Capture Header", "[Captures]\n${1:variable}: header \"${2:Location}\"\n", "Capture response header value"),
     ("capture-cookie", "Capture Cookie", "[Captures]\n${1:session}: cookie \"${2:session_id}\"\n", "Capture cookie value"),
-    ("capture-regex", "Capture Regex", "[Captures]\n${1:variable}: body regex \"${2:id=(\\d+)}\"\n", "Capture value using regex"),
+    ("capture-regex", "Capture Regex", "[Captures]\n${1:variable}: body regex /${2:id=(\\\\d+)}/\n", "Capture value using regex"),
     ("capture-xpath", "Capture XPath", "[Captures]\n${1:variable}: xpath \"${2://div[@id='content']}\"\n", "Capture value using XPath"),
     // Asserts
     ("assert-status", "Assert Status", "[Asserts]\nstatus == ${1:200}\n", "Assert HTTP status code"),
@@ -964,7 +964,7 @@ const SNIPPETS: &[(&str, &str, &str, &str)] = &[
     ("assert-count", "Assert Count", "[Asserts]\njsonpath \"${1:\\$.items}\" count == ${2:10}\n", "Assert array length"),
     ("assert-exists", "Assert Exists", "[Asserts]\njsonpath \"${1:\\$.id}\" exists\n", "Assert value exists"),
     ("assert-type", "Assert Type", "[Asserts]\njsonpath \"${1:\\$.id}\" isInteger\n", "Assert value type"),
-    ("assert-regex", "Assert Regex Match", "[Asserts]\nbody matches \"${1:^\\\\d{4}-\\\\d{2}-\\\\d{2}$}\"\n", "Assert body matches regex pattern"),
+    ("assert-regex", "Assert Regex Match", "[Asserts]\nbody matches /${1:^\\\\d{4\\}-\\\\d{2\\}-\\\\d{2\\}\\$}/\n", "Assert body matches regex pattern"),
     ("assert-xpath", "Assert XPath", "[Asserts]\nxpath \"${1://title}\" == \"${2:Expected Title}\"\n", "Assert HTML/XML with XPath"),
     // Options
     ("options-retry", "Retry Options", "[Options]\nretry: ${1:3}\nretry-interval: ${2:1000}\n", "Configure retry behavior"),
@@ -1822,6 +1822,198 @@ fn document_symbols(content: &str) -> Vec<DocumentSymbol> {
             }
         })
         .collect()
+}
+
+/// Makes accepting a `{{variable}}` completion write exactly one `{{name}}`: the edit
+/// replaces what was typed from the `{{` (or the partial name) up to the cursor, plus a
+/// closing `}}` the editor auto-inserted after it. Without this, accepting `{{host}}`
+/// after typing `{{ho` gave `{{{{host}}`, and after an auto-closed `{{}}` gave
+/// `{{host}}}}`.
+/// End of the edit for the whole-body JSON snippet: the cursor, or the end of
+/// the line when all that follows the cursor is the `}` the editor auto-closed.
+fn json_body_start_end(line: &str, position: Position) -> Position {
+    let units: Vec<u16> = line.encode_utf16().collect();
+    let cursor = (position.character as usize).min(units.len());
+    let after = String::from_utf16_lossy(&units[cursor..]);
+    if after.trim() == "}" {
+        Position {
+            line: position.line,
+            character: units.len() as u32,
+        }
+    } else {
+        position
+    }
+}
+
+/// Makes accepting an item replace what was typed for it, as the editor would
+/// otherwise replace only its own idea of a word (which stops at `-`, `/`, `[`
+/// and `"`): `Content-Ty` becomes `Content-Type: `, not `Content-Content-Type: `.
+/// Also takes in the `]` or `"` the editor auto-closed right after the edit.
+/// Files a `file,` body or multipart part can use, relative to `root`: any file
+/// three levels deep at most, nearest first, leaving out hidden folders, build
+/// output and .hurl files.
+fn body_file_candidates(root: &Path) -> Vec<String> {
+    const SKIP: &[&str] = &["node_modules", "target", "dist", "build", "out"];
+    let mut found: Vec<(usize, String)> = Vec::new();
+    let mut dirs = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if depth < 2 && !SKIP.contains(&name.as_str()) {
+                    dirs.push((path, depth + 1));
+                }
+            } else if !name.ends_with(".hurl") {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    found.push((depth, rel));
+                }
+            }
+        }
+    }
+    found.sort();
+    found.into_iter().take(100).map(|(_, p)| p).collect()
+}
+
+fn fix_typed_prefixes(line: &str, position: Position, items: &mut [CompletionItem]) {
+    let units: Vec<u16> = line.encode_utf16().collect();
+    let cursor = (position.character as usize).min(units.len());
+    let before = String::from_utf16_lossy(&units[..cursor]);
+    for item in items.iter_mut() {
+        let (range, new_text) = match &item.text_edit {
+            Some(CompletionTextEdit::Edit(e))
+                if e.range.start.line == position.line && e.range.end.line == position.line =>
+            {
+                (e.range, e.new_text.clone())
+            }
+            Some(_) => continue,
+            None => (
+                Range::new(position, position),
+                item.insert_text
+                    .clone()
+                    .unwrap_or_else(|| item.label.clone()),
+            ),
+        };
+        if new_text.contains('\n') {
+            // Multi-line snippets set their own ranges.
+            if item.text_edit.is_none() {
+                continue;
+            }
+        }
+        let lower = new_text.to_lowercase();
+        // The longest text before the cursor that the item starts with.
+        let typed = before
+            .char_indices()
+            .map(|(i, _)| &before[i..])
+            .find(|t| {
+                !t.trim_start().is_empty()
+                    && t == &t.trim_start()
+                    && lower.starts_with(&t.to_lowercase())
+            })
+            .unwrap_or("");
+        let typed_start = (cursor - typed.encode_utf16().count()) as u32;
+        let mut start = range.start.character.min(position.character);
+        let had_edit = item.text_edit.is_some();
+        // Without an edit, the editor already replaces a plain word.
+        let past_word = typed.chars().any(|c| !(c.is_alphanumeric() || c == '_'));
+        if typed_start < start && (had_edit || past_word) {
+            start = typed_start;
+        } else if !had_edit {
+            // The editor's own word range is right for this one.
+            continue;
+        }
+        let end = range.end.character as usize;
+        let mut end_col = range.end.character;
+        if let Some(close) = new_text
+            .chars()
+            .last()
+            .filter(|c| matches!(c, ']' | '"' | ')'))
+        {
+            let next = units.get(end).and_then(|u| char::from_u32(*u as u32));
+            if next == Some(close) && end >= cursor {
+                end_col += 1;
+            }
+        }
+        if start == range.start.character && end_col == range.end.character && had_edit {
+            continue;
+        }
+        if item.filter_text.is_none() {
+            item.filter_text = Some(new_text.clone());
+        }
+        item.text_edit = Some(CompletionTextEdit::Edit(TextEdit {
+            range: Range::new(
+                Position::new(position.line, start),
+                Position::new(position.line, end_col),
+            ),
+            new_text,
+        }));
+    }
+}
+
+fn fix_variable_edits(line: &str, position: Position, items: &mut [CompletionItem]) {
+    let units: Vec<u16> = line.encode_utf16().collect();
+    let cursor = (position.character as usize).min(units.len());
+    let text = |a: usize, b: usize| String::from_utf16_lossy(&units[a..b]);
+    let before = text(0, cursor);
+    let after = text(cursor, units.len());
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.';
+    let open = before
+        .rfind("{{")
+        .filter(|&i| !before[i..].contains("}}"))
+        .map(|i| before[..i].encode_utf16().count());
+    let start = open.unwrap_or_else(|| {
+        let word = before
+            .chars()
+            .rev()
+            .take_while(|c| is_ident(*c))
+            .collect::<String>();
+        cursor - word.encode_utf16().count()
+    });
+    let rest_ident: String = after.chars().take_while(|c| is_ident(*c)).collect();
+    let end = if open.is_some() && after[rest_ident.len()..].starts_with("}}") {
+        cursor + rest_ident.encode_utf16().count() + 2
+    } else {
+        cursor
+    };
+    let range = Range::new(
+        Position::new(position.line, start as u32),
+        Position::new(position.line, end as u32),
+    );
+    for item in items.iter_mut() {
+        if !matches!(
+            item.kind,
+            Some(CompletionItemKind::VARIABLE) | Some(CompletionItemKind::FUNCTION)
+        ) {
+            continue;
+        }
+        let new_text = match &item.text_edit {
+            Some(CompletionTextEdit::Edit(e)) => e.new_text.clone(),
+            Some(CompletionTextEdit::InsertAndReplace(e)) => e.new_text.clone(),
+            None => item
+                .insert_text
+                .clone()
+                .unwrap_or_else(|| item.label.clone()),
+        };
+        if !(new_text.starts_with("{{") && new_text.ends_with("}}")) {
+            continue;
+        }
+        item.text_edit = Some(CompletionTextEdit::Edit(TextEdit {
+            range,
+            new_text: new_text.clone(),
+        }));
+        item.insert_text = None;
+        item.filter_text = Some(new_text);
+    }
 }
 
 fn url_matches_pattern(url: &str, pattern: &str) -> bool {
@@ -2864,6 +3056,76 @@ fn json_preview(value: &serde_json::Value) -> String {
 }
 
 /// Completion items for the keys under the typed path, from the entry's last response body.
+/// A JSON value with the shape a schema describes: each object property, one item
+/// per array, and a sample scalar of each type. Local `$ref`s, `allOf` and the first
+/// `oneOf`/`anyOf` branch are followed.
+fn schema_skeleton(
+    schema: &serde_json::Value,
+    root: &serde_json::Value,
+    depth: usize,
+) -> serde_json::Value {
+    use serde_json::{json, Map, Value};
+    if depth > 10 {
+        return Value::Null;
+    }
+    if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
+        if let Some(target) = r.strip_prefix('#').and_then(|p| root.pointer(p)) {
+            return schema_skeleton(target, root, depth + 1);
+        }
+        return Value::Null;
+    }
+    if let Some(all) = schema.get("allOf").and_then(Value::as_array) {
+        let mut merged = Map::new();
+        for part in all {
+            if let Value::Object(m) = schema_skeleton(part, root, depth + 1) {
+                merged.extend(m);
+            }
+        }
+        if let Value::Object(m) = schema_skeleton(
+            &json!({"properties": schema.get("properties").cloned().unwrap_or(Value::Null)}),
+            root,
+            depth + 1,
+        ) {
+            merged.extend(m);
+        }
+        return Value::Object(merged);
+    }
+    for key in ["oneOf", "anyOf"] {
+        if let Some(first) = schema
+            .get(key)
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+        {
+            return schema_skeleton(first, root, depth + 1);
+        }
+    }
+    let ty = schema.get("type").and_then(|t| match t {
+        Value::String(s) => Some(s.as_str()),
+        Value::Array(a) => a.iter().filter_map(Value::as_str).find(|s| *s != "null"),
+        _ => None,
+    });
+    match ty {
+        Some("array") => Value::Array(vec![schema_skeleton(
+            schema.get("items").unwrap_or(&Value::Null),
+            root,
+            depth + 1,
+        )]),
+        Some("string") => Value::String(String::new()),
+        Some("integer") | Some("number") => json!(0),
+        Some("boolean") => Value::Bool(true),
+        _ => match schema.get("properties").and_then(Value::as_object) {
+            Some(props) => Value::Object(
+                props
+                    .iter()
+                    .map(|(k, v)| (k.clone(), schema_skeleton(v, root, depth + 1)))
+                    .collect(),
+            ),
+            None if ty == Some("object") => Value::Object(Map::new()),
+            None => Value::Null,
+        },
+    }
+}
+
 fn jsonpath_completions(body: &serde_json::Value, typed: &str) -> Vec<CompletionItem> {
     let Some((steps, _partial)) = parse_typed_jsonpath(typed) else {
         return Vec::new();
@@ -2996,6 +3258,30 @@ impl HurlLanguageServer {
         let response_dir = schemas_dir.join("response");
         if response_dir.exists() {
             self.load_schemas_from_dir(&response_dir, &mut cache.response_schemas);
+        }
+
+        // Schemas written by `hurl-tools sync`: `<source>.<op>.request.schema.json` for
+        // request bodies, `<source>.<op>.<status>.schema.json` for responses.
+        let generated_dir = schemas_dir.join("generated");
+        if let Ok(entries) = fs::read_dir(&generated_dir) {
+            let mut files: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            files.sort();
+            for path in files {
+                let name = path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if !name.ends_with(".schema.json") {
+                    continue;
+                }
+                if let Some(pair) = self.load_schema_with_metadata(&path) {
+                    if name.ends_with(".request.schema.json") {
+                        cache.request_schemas.push(pair);
+                    } else {
+                        cache.response_schemas.push(pair);
+                    }
+                }
+            }
         }
 
         // Also check for a mapping file: .hurl/schemas/mappings.json
@@ -4246,8 +4532,80 @@ impl HurlLanguageServer {
         })();
         match items {
             Some(items) if !items.is_empty() => Some(items),
-            _ => fallback,
+            _ => match query {
+                // Before a run: the shape the API description gives this response.
+                Query::JsonPath(typed) => self
+                    .schema_jsonpath_completions(uri, content, position, typed)
+                    .filter(|items| !items.is_empty())
+                    .or(fallback),
+                _ => fallback,
+            },
         }
+    }
+
+    /// JSONPath key completion from the response schema matching the entry at `position`
+    /// (by URL, method and the status in its `HTTP` line).
+    fn schema_jsonpath_completions(
+        &self,
+        uri: &Url,
+        content: &str,
+        position: Position,
+        typed: &str,
+    ) -> Option<Vec<CompletionItem>> {
+        let root = self.get_workspace_root(uri)?;
+        let lines: Vec<&str> = content.lines().collect();
+        let at = position.line as usize;
+        let url = self.find_current_entry_url(&lines, at)?;
+        let method = find_current_entry_method(&lines, at);
+        let status = lines[..=at.min(lines.len().saturating_sub(1))]
+            .iter()
+            .rev()
+            .take_while(|l| !is_http_method_line(l.trim_start()))
+            .find_map(|l| {
+                let rest = l.trim_start().strip_prefix("HTTP")?;
+                let rest =
+                    rest.trim_start_matches(|c: char| c == '/' || c == '.' || c.is_ascii_digit());
+                rest.split_whitespace().next().map(str::to_string)
+            });
+        let root_key = root.to_string_lossy().to_string();
+        let schemas = self
+            .schemas
+            .entry(root_key)
+            .or_insert_with(|| self.load_schemas(&root));
+        let candidates: Vec<&(SchemaMapping, LoadedSchema)> = schemas
+            .response_schemas
+            .iter()
+            .filter(|(_, s)| {
+                match (
+                    &status,
+                    s.schema_json.get("x-status").and_then(|v| v.as_str()),
+                ) {
+                    (Some(want), Some(have)) => want == have || want == "*",
+                    _ => true,
+                }
+            })
+            .collect();
+        let schema = candidates.iter().find_map(|pair| {
+            self.find_schema(
+                std::slice::from_ref(*pair),
+                &url,
+                Some("application/json"),
+                method.as_deref(),
+            )
+        })?;
+        let skeleton = schema_skeleton(&schema.schema_json, &schema.schema_json, 0);
+        let mut items = jsonpath_completions(&skeleton, typed);
+        for item in &mut items {
+            item.documentation = Some(Documentation::String(format!(
+                "From the response schema {}",
+                schema
+                    .path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            )));
+        }
+        Some(items)
     }
 
     async fn get_variables(&self, uri: &Url) -> HashMap<String, VariableInfo> {
@@ -6541,11 +6899,21 @@ impl LanguageServer for HurlLanguageServer {
 
             CompletionContext::Section => {
                 let start_col = position.character.saturating_sub(1);
+                // Under a status line, `[Asserts]` is what people want: it stays selected
+                // over snippets that also match the typed letters.
+                let above: Vec<&str> = content.lines().take(position.line as usize).collect();
+                let in_response = above
+                    .iter()
+                    .rev()
+                    .take_while(|l| !is_http_method_line(l.trim()))
+                    .any(|l| l.trim_start().starts_with("HTTP"));
                 for (section, desc) in REQUEST_SECTIONS.iter().chain(RESPONSE_SECTIONS.iter()) {
                     items.push(CompletionItem {
                         label: section.to_string(),
                         kind: Some(CompletionItemKind::MODULE),
                         detail: Some(desc.to_string()),
+                        sort_text: Some(format!("0{section}")),
+                        preselect: (in_response && *section == "[Asserts]").then_some(true),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                             range: Range {
                                 start: Position {
@@ -6733,6 +7101,19 @@ impl LanguageServer for HurlLanguageServer {
             }
 
             CompletionContext::InAsserts => {
+                // An assert line starts with a query; predicates and filters follow it.
+                let typed = content
+                    .lines()
+                    .nth(position.line as usize)
+                    .map(|l| {
+                        let cut = l
+                            .char_indices()
+                            .nth(position.character as usize)
+                            .map_or(l.len(), |(i, _)| i);
+                        l[..cut].trim_start().to_string()
+                    })
+                    .unwrap_or_default();
+                let at_start = !typed.contains(char::is_whitespace);
                 // Queries
                 for (query, desc, example) in QUERIES {
                     items.push(CompletionItem {
@@ -6740,27 +7121,35 @@ impl LanguageServer for HurlLanguageServer {
                         kind: Some(CompletionItemKind::FUNCTION),
                         detail: Some(desc.to_string()),
                         documentation: Some(Documentation::String(format!("Example: {}", example))),
+                        sort_text: Some(format!("0{}", query)),
                         ..Default::default()
                     });
                 }
-                // Predicates
-                for (pred, desc) in PREDICATES {
-                    items.push(CompletionItem {
-                        label: pred.to_string(),
-                        kind: Some(CompletionItemKind::OPERATOR),
-                        detail: Some(desc.to_string()),
-                        ..Default::default()
-                    });
-                }
-                // Filters
-                for (filter, desc, example) in FILTERS {
-                    items.push(CompletionItem {
-                        label: filter.to_string(),
-                        kind: Some(CompletionItemKind::METHOD),
-                        detail: Some(format!("Filter: {}", desc)),
-                        documentation: Some(Documentation::String(format!("Example: {}", example))),
-                        ..Default::default()
-                    });
+                if !at_start {
+                    // Predicates
+                    for (pred, desc) in PREDICATES {
+                        items.push(CompletionItem {
+                            label: pred.to_string(),
+                            kind: Some(CompletionItemKind::OPERATOR),
+                            detail: Some(desc.to_string()),
+                            sort_text: Some(format!("1{}", pred)),
+                            ..Default::default()
+                        });
+                    }
+                    // Filters
+                    for (filter, desc, example) in FILTERS {
+                        items.push(CompletionItem {
+                            label: filter.to_string(),
+                            kind: Some(CompletionItemKind::METHOD),
+                            detail: Some(format!("Filter: {}", desc)),
+                            documentation: Some(Documentation::String(format!(
+                                "Example: {}",
+                                example
+                            ))),
+                            sort_text: Some(format!("2{}", filter)),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
 
@@ -7126,58 +7515,35 @@ impl LanguageServer for HurlLanguageServer {
                 // Show files that can be used as body content, relative to where Hurl
                 // resolves them.
                 if let Some(workspace_root) = self.file_root_for(uri) {
-                    // Common file patterns for body content
-                    let patterns = [
-                        "*.json",
-                        "*.xml",
-                        "*.txt",
-                        "*.html",
-                        "*.csv",
-                        "*.bin",
-                        "*.dat",
-                        "fixtures/*",
-                        "data/*",
-                        "testdata/*",
-                    ];
-
-                    for pattern in patterns {
-                        if let Ok(walker) =
-                            GlobWalkerBuilder::from_patterns(&workspace_root, &[pattern])
-                                .max_depth(3)
-                                .build()
-                        {
-                            for entry in walker.filter_map(|e| e.ok()).take(20) {
-                                if let Ok(rel_path) = entry.path().strip_prefix(&workspace_root) {
-                                    let path_str = rel_path.display().to_string();
-                                    items.push(CompletionItem {
-                                        label: path_str.clone(),
-                                        kind: Some(CompletionItemKind::FILE),
-                                        detail: Some("File body".to_string()),
-                                        insert_text: Some(format!("{};", path_str)),
-                                        ..Default::default()
-                                    });
-                                }
-                            }
-                        }
+                    for path_str in body_file_candidates(&workspace_root) {
+                        items.push(CompletionItem {
+                            label: path_str.clone(),
+                            kind: Some(CompletionItemKind::FILE),
+                            detail: Some("File body".to_string()),
+                            insert_text: Some(format!("{};", path_str)),
+                            ..Default::default()
+                        });
                     }
                 }
 
-                // Also show common file type suggestions
-                let suggestions = [
-                    ("data.json", "JSON file body"),
-                    ("request.xml", "XML file body"),
-                    ("payload.bin", "Binary file body"),
-                    ("body.txt", "Text file body"),
-                ];
+                // With no files to offer, show the syntax with example names.
+                if items.is_empty() {
+                    let suggestions = [
+                        ("data.json", "JSON file body"),
+                        ("request.xml", "XML file body"),
+                        ("payload.bin", "Binary file body"),
+                        ("body.txt", "Text file body"),
+                    ];
 
-                for (name, desc) in suggestions {
-                    items.push(CompletionItem {
-                        label: name.to_string(),
-                        kind: Some(CompletionItemKind::FILE),
-                        detail: Some(desc.to_string()),
-                        insert_text: Some(format!("{};", name)),
-                        ..Default::default()
-                    });
+                    for (name, desc) in suggestions {
+                        items.push(CompletionItem {
+                            label: name.to_string(),
+                            kind: Some(CompletionItemKind::FILE),
+                            detail: Some(desc.to_string()),
+                            insert_text: Some(format!("{};", name)),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
 
@@ -7811,14 +8177,21 @@ impl LanguageServer for HurlLanguageServer {
                                 )),
                                 insert_text: Some(snippet),
                                 insert_text_format: Some(InsertTextFormat::SNIPPET),
-                                // Replace the `{` the user typed
+                                // Replace the `{` the user typed, and the `}` the
+                                // editor auto-closed after it
                                 text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                                     range: Range {
                                         start: Position {
                                             line: position.line,
                                             character: 0,
                                         },
-                                        end: position,
+                                        end: json_body_start_end(
+                                            lines
+                                                .get(position.line as usize)
+                                                .copied()
+                                                .unwrap_or(""),
+                                            position,
+                                        ),
                                     },
                                     new_text: schema.generate_snippet(type_defaults_ref),
                                 })),
@@ -8000,6 +8373,10 @@ impl LanguageServer for HurlLanguageServer {
 
         if items.is_empty() {
             return Ok(None);
+        }
+        if let Some(line) = content.lines().nth(position.line as usize) {
+            fix_variable_edits(line, position, &mut items);
+            fix_typed_prefixes(line, position, &mut items);
         }
 
         Ok(Some(CompletionResponse::Array(items)))
@@ -8387,6 +8764,260 @@ mod tests {
     }
 
     #[test]
+    fn json_body_snippet_swallows_the_auto_closed_brace() {
+        let p = Position {
+            line: 3,
+            character: 1,
+        };
+        assert_eq!(json_body_start_end("{}", p).character, 2);
+        assert_eq!(json_body_start_end("{ } ", p).character, 4);
+        assert_eq!(json_body_start_end("{", p).character, 1);
+        assert_eq!(json_body_start_end("{\"a\": 1}", p).character, 1);
+    }
+
+    #[test]
+    fn accepting_replaces_what_was_typed_and_the_auto_closed_bracket() {
+        let apply = |line: &str, col: u32, item: CompletionItem| {
+            let mut items = vec![item];
+            fix_typed_prefixes(line, Position::new(0, col), &mut items);
+            let units: Vec<u16> = line.encode_utf16().collect();
+            match &items[0].text_edit {
+                Some(CompletionTextEdit::Edit(e)) => format!(
+                    "{}{}{}",
+                    String::from_utf16_lossy(&units[..e.range.start.character as usize]),
+                    e.new_text,
+                    String::from_utf16_lossy(&units[e.range.end.character as usize..])
+                ),
+                _ => "word".into(),
+            }
+        };
+        let plain = |label: &str, insert: Option<&str>| CompletionItem {
+            label: label.into(),
+            insert_text: insert.map(Into::into),
+            ..Default::default()
+        };
+        let edit = |from: u32, to: u32, text: &str| CompletionItem {
+            label: text.into(),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                range: Range::new(Position::new(0, from), Position::new(0, to)),
+                new_text: text.into(),
+            })),
+            ..Default::default()
+        };
+        let header = || plain("Content-Type", Some("Content-Type: "));
+        assert_eq!(apply("Content-Ty", 10, header()), "Content-Type: ");
+        assert_eq!(apply("content-ty", 10, header()), "Content-Type: ");
+        // A plain word, or a fuzzy one, is left to the editor.
+        assert_eq!(apply("Cont", 4, header()), "word");
+        assert_eq!(apply("cnt", 3, header()), "word");
+        assert_eq!(
+            apply(
+                "Content-Type: application/js",
+                28,
+                plain("application/json", None)
+            ),
+            "Content-Type: application/json"
+        );
+        assert_eq!(apply("[]", 1, edit(0, 1, "[Asserts]")), "[Asserts]");
+        assert_eq!(apply("[As]", 3, edit(2, 3, "[Asserts]")), "[Asserts]");
+        assert_eq!(apply("[As", 3, edit(2, 3, "[Asserts]")), "[Asserts]");
+        assert_eq!(
+            apply("  \"na", 5, edit(5, 5, "\"name\": \"${1:Rex}\"")),
+            "  \"name\": \"${1:Rex}\""
+        );
+        assert_eq!(
+            apply("  \"na\"", 5, edit(5, 6, "\"name\": \"$1\"")),
+            "  \"name\": \"$1\""
+        );
+        // A JSONPath key inside a quoted query keeps the quotes around it.
+        assert_eq!(apply("jsonpath \"$.na\"", 14, plain("name", None)), "word");
+    }
+
+    #[test]
+    fn every_snippet_expands_to_valid_hurl() {
+        /// Expands a snippet body with each placeholder's default text.
+        fn expand(s: &str) -> String {
+            fn go(c: &[char], i: &mut usize, out: &mut String, stop: Option<char>) {
+                while *i < c.len() {
+                    let ch = c[*i];
+                    if Some(ch) == stop {
+                        *i += 1;
+                        return;
+                    }
+                    if ch == '\\' && matches!(c.get(*i + 1), Some('$' | '}' | '\\')) {
+                        out.push(c[*i + 1]);
+                        *i += 2;
+                    } else if ch == '$' && c.get(*i + 1) == Some(&'{') {
+                        *i += 2;
+                        while *i < c.len() && c[*i].is_ascii_digit() {
+                            *i += 1;
+                        }
+                        match c.get(*i) {
+                            Some(':') => {
+                                *i += 1;
+                                go(c, i, out, Some('}'));
+                            }
+                            Some('|') => {
+                                *i += 1;
+                                let mut first = String::new();
+                                while c[*i] != ',' && c[*i] != '|' {
+                                    first.push(c[*i]);
+                                    *i += 1;
+                                }
+                                out.push_str(&first);
+                                while c[*i] != '}' {
+                                    *i += 1;
+                                }
+                                *i += 1;
+                            }
+                            _ => *i += 1,
+                        }
+                    } else if ch == '$' && c.get(*i + 1).is_some_and(|d| d.is_ascii_digit()) {
+                        *i += 1;
+                        while *i < c.len() && c[*i].is_ascii_digit() {
+                            *i += 1;
+                        }
+                    } else {
+                        out.push(ch);
+                        *i += 1;
+                    }
+                }
+            }
+            let c: Vec<char> = s.chars().collect();
+            let mut out = String::new();
+            go(&c, &mut 0, &mut out, None);
+            out
+        }
+        let parses = |text: &str| {
+            let text = if text.ends_with('\n') {
+                text.to_string()
+            } else {
+                format!("{text}\n")
+            };
+            [
+                text.clone(),
+                format!("GET http://x\n{text}"),
+                format!("GET http://x\nHTTP 200\n{text}"),
+                format!("GET http://x\n{text}HTTP 200\n"),
+                format!("POST http://x\n[Multipart]\n{text}"),
+            ]
+            .iter()
+            .any(|t| parser::parse_hurl_file(t).is_ok())
+        };
+        let mut bodies: Vec<(String, String)> = SNIPPETS
+            .iter()
+            .map(|(name, _, body, _)| (format!("lsp {name}"), body.to_string()))
+            .collect();
+        let vscode: serde_json::Value =
+            serde_json::from_str(include_str!("../../editors/vscode/snippets/hurl.json")).unwrap();
+        for (name, def) in vscode.as_object().unwrap() {
+            let body = match &def["body"] {
+                serde_json::Value::Array(lines) => lines
+                    .iter()
+                    .map(|l| l.as_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                serde_json::Value::String(line) => line.clone(),
+                _ => continue,
+            };
+            bodies.push((format!("vscode {name}"), body));
+        }
+        let broken: Vec<String> = bodies
+            .iter()
+            .filter(|(_, body)| !parses(&expand(body)))
+            .map(|(name, body)| format!("{name}:\n{}", expand(body)))
+            .collect();
+        assert!(
+            broken.is_empty(),
+            "snippets that don't parse:\n{}",
+            broken.join("\n---\n")
+        );
+        assert!(bodies.len() >= 80, "found {} snippets", bodies.len());
+    }
+
+    #[test]
+    fn body_files_list_real_files_nearest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("fixtures/img")).unwrap();
+        std::fs::create_dir_all(root.join(".hurl")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
+        for f in [
+            "photo.png",
+            "a.hurl",
+            "fixtures/doc.pdf",
+            "fixtures/img/cat.jpg",
+            ".hurl/.env",
+            "node_modules/x/y.json",
+        ] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        assert_eq!(
+            body_file_candidates(root),
+            vec!["photo.png", "fixtures/doc.pdf", "fixtures/img/cat.jpg"]
+        );
+    }
+
+    #[test]
+    fn schema_skeleton_follows_refs_all_of_and_arrays() {
+        let schema = serde_json::json!({
+            "allOf": [{ "$ref": "#/$defs/Base" }, { "properties": { "tags": { "type": "array", "items": { "type": "string" } } } }],
+            "$defs": { "Base": { "type": "object", "properties": { "id": { "type": "integer" }, "owner": { "oneOf": [{ "type": "object", "properties": { "name": { "type": "string" } } }] } } } }
+        });
+        let v = schema_skeleton(&schema, &schema, 0);
+        assert_eq!(
+            v,
+            serde_json::json!({ "id": 0, "owner": { "name": "" }, "tags": [""] })
+        );
+        let items = jsonpath_completions(&v, "$.owner.");
+        assert_eq!(
+            items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+            vec!["name"]
+        );
+    }
+
+    #[test]
+    fn accepting_a_variable_writes_one_pair_of_braces() {
+        let apply = |line: &str, col: u32| {
+            let mut items = vec![CompletionItem {
+                label: "{{host}}".into(),
+                kind: Some(CompletionItemKind::VARIABLE),
+                ..Default::default()
+            }];
+            fix_variable_edits(line, Position::new(0, col), &mut items);
+            let Some(CompletionTextEdit::Edit(e)) = &items[0].text_edit else {
+                panic!("no edit")
+            };
+            let units: Vec<u16> = line.encode_utf16().collect();
+            let (s, en) = (
+                e.range.start.character as usize,
+                e.range.end.character as usize,
+            );
+            format!(
+                "{}{}{}",
+                String::from_utf16_lossy(&units[..s]),
+                e.new_text,
+                String::from_utf16_lossy(&units[en..])
+            )
+        };
+        assert_eq!(apply("POST {{", 7), "POST {{host}}");
+        assert_eq!(apply("POST {{}}", 7), "POST {{host}}");
+        assert_eq!(apply("POST {{ho", 9), "POST {{host}}");
+        assert_eq!(apply("POST {{ho}}/x", 9), "POST {{host}}/x");
+        assert_eq!(apply("POST {{ho", 8), "POST {{host}}o");
+        assert_eq!(
+            apply("Authorization: Bearer ho", 24),
+            "Authorization: Bearer {{host}}"
+        );
+        assert_eq!(apply("GET {{a}}/{{", 12), "GET {{a}}/{{host}}");
+        assert_eq!(apply("é {{", 4), "é {{host}}");
+        // Picking another variable inside an existing one replaces it whole.
+        assert_eq!(apply("GET {{user}}/anything", 10), "GET {{host}}/anything");
+        assert_eq!(apply("GET {{user}}/anything", 6), "GET {{host}}/anything");
+        assert_eq!(apply("GET {{user}}/anything", 8), "GET {{host}}/anything");
+    }
+
+    #[test]
     fn a_blank_line_under_asserts_completes_queries() {
         for (src, line) in [
             ("GET http://a\nHTTP 200\n[Asserts]\n", 3),
@@ -8494,6 +9125,51 @@ mod tests {
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, vec!["title", "tags"]);
         assert_eq!(items[1].insert_text.as_deref(), Some("tags: ${1|a,b|}"));
+    }
+
+    #[test]
+    fn loads_schemas_written_by_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join(".hurl/schemas/generated");
+        std::fs::create_dir_all(&dir).unwrap();
+        let schema = |method: &str, status: Option<&str>| {
+            let mut s = json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "x-url": "**/pets",
+                "x-method": method, "x-content-type": "application/json", "type": "object",
+                "properties": {"name": {"type": "string"}}, "required": ["name"]});
+            if let Some(st) = status {
+                s["x-status"] = json!(st);
+            }
+            s.to_string()
+        };
+        std::fs::write(
+            dir.join("pets.addPet.request.schema.json"),
+            schema("POST", None),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("pets.listPets.200.schema.json"),
+            schema("GET", Some("200")),
+        )
+        .unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        let cache = server.load_schemas(root);
+        assert_eq!(cache.request_schemas.len(), 1);
+        assert_eq!(cache.response_schemas.len(), 1);
+        let found = server.find_schema(
+            &cache.request_schemas,
+            "{{host}}/pets",
+            Some("application/json"),
+            Some("POST"),
+        );
+        assert!(
+            found.is_some(),
+            "the POST body schema matches {{host}}/pets"
+        );
+        assert!(server
+            .find_schema(&cache.request_schemas, "{{host}}/pets", None, Some("GET"))
+            .is_none());
     }
 
     #[test]

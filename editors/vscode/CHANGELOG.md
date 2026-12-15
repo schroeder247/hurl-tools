@@ -89,6 +89,27 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
+- Typing `{{` and pressing Enter picks a variable, not a `{{variable}}` snippet.
+- API sync applies its changes directly (one edit that Undo reverts). The Refactor Preview,
+  where you tick the changes to write, is opt-in (`hurl.sync.previewChanges`), and the log
+  reports what was actually applied.
+- Generated requests define their path and required parameters in `[Options]`
+  (`variable: petId="petId"`), so they run and show no undefined variables out of the box.
+- `jsonpath "$.` completes from the API's response schema before the first run.
+- Editing a local API description (in VS Code or outside it) rechecks drift right away.
+- A request whose operation was removed upstream stays reported (and fails `sync --check`)
+  until you delete it.
+- `file,` bodies and multipart parts list the project's real files, images and PDFs included.
+- The XML tree shows text between child elements (mixed content).
+- 28 snippets (`get`, `post`, `put`, `delete`, ...) wrote `{{host}` instead of `{{host}}`;
+  every snippet is now expanded and parsed in CI. Snippets are contributed to VS Code, so
+  `editor.tabCompletion` expands them with Tab.
+- Accepting a completion replaces everything typed for it: `{{ho` or an auto-closed `{{}}`
+  gives `{{host}}`, picking another variable inside `{{user}}` replaces it, `user-ag` gives
+  `User-Agent: `, `application/js` gives `application/json`, and the `]`, `"` or `}` the
+  editor auto-closed is no longer left behind (`[Asserts]]`, a doubled JSON body brace).
+- Typing `{{` opens the variable list. Typing a ```` ``` ```` fence no longer adds a second one.
+- An empty assert line lists queries (`jsonpath`, `status`, ...) instead of predicates first.
 - The language server no longer hangs when many files are saved at once (for example by
   an API sync), which stopped diagnostics, Outline and formatting until a restart.
 - Outline and breadcrumbs no longer fail with "Request textDocument/documentSymbol failed"
