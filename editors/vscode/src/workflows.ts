@@ -20,6 +20,8 @@ import { readProfiles } from './profiles';
 import { addCi } from './ci';
 import { findHurlFiles } from './discovery';
 import { RunDiagnostics } from './problems';
+import { ApiSync } from './sync';
+import { RESTRICTED_MESSAGE } from './trust';
 import { readText, ResponsesView, ScriptsView, VariablesView } from './sidebar';
 import { nodeFile, RequestsView, requestArgs } from './views';
 
@@ -80,6 +82,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         log,
         store.onDidRecord((r) => log.append(r)),
         new RunDiagnostics(store),
+        new ApiSync(tool, log.channel),
         requestsView,
         vscode.window.createTreeView('hurl.requests', { treeDataProvider: requestsView, showCollapseAll: true })
     );
@@ -172,6 +175,9 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
 
     /** Explains a run that produced no result, with a way to the log. */
     const failedToRun = async (what: string, stderr: string) => {
+        if (stderr === RESTRICTED_MESSAGE) {
+            return; // ensureTrusted already explained it, with a way to trust the folder.
+        }
         const reason = stderr.split('\n').find((l) => l.startsWith('error:'))?.slice(7).trim();
         const choice = await vscode.window.showErrorMessage(`${what}${reason ? `: ${reason}` : '.'}`, 'Show Log');
         if (choice) {

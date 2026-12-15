@@ -49,6 +49,15 @@ pub struct Source {
 }
 
 impl Source {
+    /// A plain file: no command to run and nothing to download.
+    pub fn is_local(&self) -> bool {
+        self.command.is_none()
+            && self
+                .from
+                .as_deref()
+                .is_some_and(|f| !f.starts_with("http://") && !f.starts_with("https://"))
+    }
+
     fn output(&self) -> String {
         self.output
             .clone()
@@ -282,12 +291,18 @@ fn rel(path: &Path) -> String {
 /// Builds the plan for `sources` without touching any file.
 #[cfg(test)]
 pub fn plan(root: &Path, sources: &[Source]) -> Plan {
-    plan_accepting(root, sources, &[])
+    plan_accepting(root, sources, &[], |_| false)
 }
 
 /// Like [`plan`], with conflicts in `accepted` (request paths) resolved as "keep my
 /// version": they become edited files, and later upstream changes are reported again.
-pub fn plan_accepting(root: &Path, sources: &[Source], accepted: &[String]) -> Plan {
+/// Sources for which `skip` is true are not read: what the last sync wrote for them stays.
+pub fn plan_accepting(
+    root: &Path,
+    sources: &[Source],
+    accepted: &[String],
+    skip: impl Fn(&Source) -> bool,
+) -> Plan {
     let lock: Lock = fs::read_to_string(root.join(LOCK))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -304,6 +319,12 @@ pub fn plan_accepting(root: &Path, sources: &[Source], accepted: &[String]) -> P
     let mut source_info = Vec::new();
 
     for source in sources {
+        if skip(source) {
+            for (p, e) in lock.files.iter().filter(|(_, e)| e.source == source.name) {
+                new_lock.files.insert(p.clone(), e.clone());
+            }
+            continue;
+        }
         let doc = match load(root, source) {
             Ok(d) => d,
             Err(e) => {
@@ -342,6 +363,7 @@ pub fn plan_accepting(root: &Path, sources: &[Source], accepted: &[String]) -> P
             let new_hash = hash(&content);
             let current = fs::read_to_string(root.join(&path)).ok();
             let previous = lock.files.get(&path);
+            let is_accepted = accepted.iter().any(|a| a.replace('\\', "/") == path);
             let action = match (current.as_deref(), previous) {
                 (None, Some(_)) => Action::Deleted,
                 (None, None) => Action::Create,
@@ -354,15 +376,13 @@ pub fn plan_accepting(root: &Path, sources: &[Source], accepted: &[String]) -> P
                 }
                 (Some(text), _) if hash(text) == new_hash => Action::Unchanged,
                 (Some(_), Some(prev)) if prev.hash == new_hash => Action::Edited,
-                (Some(_), _) if accepted.iter().any(|a| a.replace('\\', "/") == path) => {
-                    Action::Edited
-                }
+                (Some(_), _) if is_accepted => Action::Edited,
                 (Some(_), _) => Action::Conflict,
             };
             // The lock keeps the hash of what is on disk when sync owns it, and the last
             // generated hash for edited files, so a later schema change is noticed.
             let lock_hash = match action {
-                Action::Edited if accepted.contains(&path) => new_hash.clone(),
+                Action::Edited if is_accepted => new_hash.clone(),
                 Action::Edited | Action::Deleted => {
                     previous.map(|p| p.hash.clone()).unwrap_or(new_hash.clone())
                 }
@@ -666,6 +686,8 @@ pub struct Options {
     pub check: bool,
     pub dry_run: bool,
     pub json: bool,
+    /// Skip URL and command sources (for background drift checks).
+    pub offline: bool,
     /// Requests whose conflict is resolved by keeping the local version.
     pub accept: Vec<String>,
 }
@@ -695,7 +717,14 @@ pub fn run(opts: Options) -> Result<i32> {
     if sources.is_empty() {
         bail!("No API descriptions to sync. Add one with `hurl-tools sync --from <openapi.json|url> --save`, or list them under \"sync.sources\" in .hurl/settings.json.");
     }
-    let plan = plan_accepting(&root, &sources, &opts.accept);
+    // With --from, only that source is read; the others keep what the last sync wrote.
+    let only = opts
+        .from
+        .as_ref()
+        .map(|_| sources.last().unwrap().name.clone());
+    let plan = plan_accepting(&root, &sources, &opts.accept, |s| {
+        only.as_ref().is_some_and(|o| *o != s.name) || (opts.offline && !s.is_local())
+    });
     if !opts.dry_run && !opts.check {
         apply(&root, &plan)?;
     }

@@ -4,6 +4,21 @@ import * as fs from 'fs';
 import { assertRows } from './assertText';
 import { HurlEntryResult } from './run';
 
+/**
+ * The editor group for Hurl's panels (responses, pipeline, response diffs): the group that
+ * already shows one, else beside the active editor. Reusing it keeps the .hurl editor wide
+ * instead of adding a column per panel.
+ */
+export function hurlColumn(): vscode.ViewColumn {
+    for (const g of vscode.window.tabGroups.all) {
+        if (g.tabs.some((t) => (t.input instanceof vscode.TabInputWebview && /hurl\.(response|pipeline)$/.test(t.input.viewType))
+            || (t.input instanceof vscode.TabInputTextDiff && t.input.modified.scheme === 'hurl-response'))) {
+            return g.viewColumn;
+        }
+    }
+    return vscode.ViewColumn.Beside;
+}
+
 /** What a response panel shows: one entry's result in one file. */
 export interface ResponseSource {
     file: string;
@@ -37,6 +52,8 @@ export class ResponsePanel {
         panel.webview.onDidReceiveMessage((m: { type: string; line?: number }) => {
             if (m.type === 'pin') {
                 this.pin();
+            } else if (m.type === 'unpin') {
+                this.unpin();
             } else if (m.type === 'reveal' && m.line) {
                 void revealLine(this.source.file, m.line);
             } else if (m.type === 'showLog') {
@@ -61,7 +78,7 @@ export class ResponsePanel {
         const panel = vscode.window.createWebviewPanel(
             ResponsePanel.viewType,
             ResponsePanel.title(source, false),
-            { viewColumn: vscode.ViewColumn.Beside, preserveFocus },
+            { viewColumn: hurlColumn(), preserveFocus },
             { enableScripts: true, retainContextWhenHidden: true }
         );
         panel.iconPath = new vscode.ThemeIcon('globe');
@@ -100,6 +117,20 @@ export class ResponsePanel {
             ResponsePanel.preview = undefined;
         }
         this.panel.title = ResponsePanel.title(this.source, true);
+        this.render();
+    }
+
+    /** Makes this panel the preview again; the current preview, if any, closes. */
+    private unpin(): void {
+        if (!this.pinned) {
+            return;
+        }
+        const old = ResponsePanel.preview;
+        this.pinned = false;
+        ResponsePanel.preview = this;
+        if (old && old !== this) {
+            old.panel.dispose();
+        }
         this.render();
     }
 
@@ -269,10 +300,10 @@ header .url{font-family:var(--vscode-editor-font-family);opacity:.8;overflow:hid
 nav{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--vscode-panel-border);margin-top:6px}
 .banner{margin:8px 0 0;padding:6px 10px;border-left:3px solid var(--vscode-testing-iconFailed);background:var(--vscode-inputValidation-errorBackground,transparent);white-space:pre-wrap;font-family:var(--vscode-editor-font-family)}
 .banner a{color:var(--vscode-textLink-foreground);cursor:pointer}
-nav button,.sub button,header button{background:none;border:none;color:var(--vscode-foreground);padding:6px 10px;cursor:pointer;opacity:.75}
+nav button,.sub button,header button,#copyCurl{background:none;border:none;color:var(--vscode-foreground);padding:6px 10px;cursor:pointer;opacity:.75}
 nav button.on{opacity:1;border-bottom:2px solid var(--vscode-focusBorder)}
 .sub button.on{opacity:1;text-decoration:underline}
-header button{border:1px solid var(--vscode-button-border,transparent);background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground);border-radius:2px}
+header button,#copyCurl{border:1px solid var(--vscode-button-border,transparent);background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground);border-radius:2px}
 section{display:none;padding:8px 0}section.on{display:block}
 .hidden{display:none}
 pre{font-family:var(--vscode-editor-font-family);font-size:var(--vscode-editor-font-size);white-space:pre-wrap;word-break:break-all;margin:0}
@@ -291,7 +322,7 @@ iframe{width:100%;height:70vh;border:1px solid var(--vscode-panel-border);backgr
 </style></head><body>
 <header>${status}<span class="url" title="${esc(call?.request.url ?? '')}">${esc(call?.request.method ?? '')} ${esc(shortUrl)}</span>
 <span class="muted">${s.result.time} ms</span>${failed ? `<span class="status s4">${failed} failed</span>` : ''}
-${pinned ? '' : '<button id="pin" title="Keep this response open in its own tab">Pin</button>'}</header>
+${pinned ? '<button id="unpin" title="Let the next response replace this one">Unpin</button>' : '<button id="pin" title="Keep this response open in its own tab">Pin</button>'}</header>
 ${firstFailure ? `<div class="banner">✗ <a data-line="${firstFailure.line}">line ${firstFailure.line}</a>: ${esc(firstFailure.message ?? 'assert failed')}${failed > 1 ? `\n(+${failed - 1} more failed)` : ''}</div>` : ''}
 ${!res ? '<div class="banner">✗ No response. <a id="showLog">Show the log</a> for Hurl\'s error.</div>' : ''}
 <nav>
@@ -319,6 +350,7 @@ for (const b of document.querySelectorAll('.sub button')) b.onclick = () => {
 };
 for (const a of document.querySelectorAll('[data-line]')) a.onclick = (e) => { e.preventDefault(); vscode.postMessage({type:'reveal', line:Number(a.dataset.line)}); };
 document.getElementById('pin')?.addEventListener('click', () => vscode.postMessage({type:'pin'}));
+document.getElementById('unpin')?.addEventListener('click', () => vscode.postMessage({type:'unpin'}));
 document.getElementById('copyCurl')?.addEventListener('click', () => vscode.postMessage({type:'copyCurl'}));
 document.getElementById('showLog')?.addEventListener('click', () => vscode.postMessage({type:'showLog'}));
 </script></body></html>`;

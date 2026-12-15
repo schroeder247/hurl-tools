@@ -2,6 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { buildPipeline, parseEntries, Pipeline, pipelineToMermaid } from './model';
 import { ResultStore } from './run';
+import { hurlColumn } from './response';
 
 /**
  * Pipeline view: a graph of a file's entries in run order, with an edge wherever a
@@ -47,7 +48,7 @@ export class PipelinePanel {
             PipelinePanel.current.panel.reveal(undefined, true);
             return;
         }
-        const panel = vscode.window.createWebviewPanel('hurl.pipeline', 'Hurl Pipeline', { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, { enableScripts: true });
+        const panel = vscode.window.createWebviewPanel('hurl.pipeline', 'Hurl Pipeline', { viewColumn: hurlColumn(), preserveFocus: true }, { enableScripts: true });
         panel.iconPath = new vscode.ThemeIcon('type-hierarchy');
         PipelinePanel.current = new PipelinePanel(panel, doc, store);
     }

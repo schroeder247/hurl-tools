@@ -453,6 +453,60 @@
         },
         "additionalProperties": false
       }
+    },
+    "sync": {
+      "type": "object",
+      "description": "API descriptions (OpenAPI 3 or Swagger 2) that `hurl-tools sync` turns into requests and schemas. Run Hurl: Sync API Schemas or `hurl-tools sync` to refresh them; hand edits to generated requests are kept.",
+      "additionalProperties": false,
+      "properties": {
+        "sources": {
+          "type": "array",
+          "description": "One entry per API description.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "from"
+                ]
+              },
+              {
+                "required": [
+                  "command"
+                ]
+              }
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "description": "Short name: the folder for its requests and the prefix of its schema files."
+              },
+              "from": {
+                "type": "string",
+                "description": "File (relative to the project) or http(s) URL of the OpenAPI or Swagger description, JSON or YAML."
+              },
+              "command": {
+                "type": "string",
+                "description": "Shell command run in the project folder first, for example one that exports the spec from your app. Without `from`, its output is the description. Runs only in trusted workspaces."
+              },
+              "output": {
+                "type": "string",
+                "description": "Folder for the generated requests, relative to the project. Default: .hurl/generated/<name>."
+              },
+              "hostVariable": {
+                "type": "string",
+                "default": "host",
+                "description": "Variable used for the base URL in generated requests."
+              }
+            }
+          }
+        }
+      }
     }
   },
   "additionalProperties": false

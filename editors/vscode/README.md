@@ -22,6 +22,7 @@ Language support for [Hurl](https://hurl.dev) HTTP testing files.
 - **Secrets** - Projects list the secret names they need; each person stores values in the OS keychain with **Hurl: Set Secret**, and Hurl redacts them in all output
 - **Projects anywhere** - **Hurl: New Project** sets up `.hurl/` at a repo's root or in a subfolder of an existing repo; multi-root workspaces and several projects per repo work
 - **Script hooks** - Run JavaScript before or after a request with `# @before sign.js` / `# @after check.js`; scripts get typed IntelliSense for your project's variables and secrets, and run sandboxed on V8
+- **API sync** - **Hurl: Pull from OpenAPI/Swagger...** turns an OpenAPI 3 or Swagger 2 file or URL into one request per endpoint, with body schemas; **Hurl: Sync API Schemas** refreshes them and keeps your edits
 - **Get Started** walkthrough - **Hurl: Get Started** tours the main workflows
 
 ## Requirements
@@ -145,6 +146,36 @@ The `@param` line types the hook's context; without it VS Code shows a hint with
 and a wrong type is flagged. In `.hurl` files, `jsonpath "$.`, `xpath "/` and `header "` in
 asserts and captures complete from the request's last cached response.
 
+### API sync (OpenAPI and Swagger)
+
+**Hurl: Pull from OpenAPI/Swagger...** (Command Palette, the Requests view menu, or right-click
+an `openapi`/`swagger` file in the Explorer) asks for a description in the workspace, a file
+elsewhere or a URL. It writes one request per operation to `.hurl/generated/<name>/<tag>/`,
+request and response schemas to `.hurl/schemas/generated/`, an index of every operation to
+`.hurl/schemas/operations.json`, and records the source in `.hurl/settings.json`:
+
+```json
+{ "sync": { "sources": [ { "name": "petstore", "from": "specs/petstore.yaml" } ] } }
+```
+
+A source can also be a URL, or a `command` that prints or exports the description (run only in
+trusted folders). **Hurl: Sync API Schemas** refreshes every source. All changes show in the
+Refactor Preview first and can be undone. A request you edited is never overwritten: when its
+operation changes upstream it shows in Problems with **Compare with Upstream**, **Take Upstream
+Version** and **Keep My Version**, and operations removed upstream offer **Delete This Request**.
+Local description files are rechecked when they change; URLs are only fetched when you sync.
+
+From a terminal or CI:
+
+```bash
+hurl-tools sync --from https://petstore3.swagger.io/api/v3/openapi.json --save   # add a source
+hurl-tools sync                                                                  # refresh all
+hurl-tools sync --check                                                          # exit 1 on drift
+```
+
+`.hurl/sync.lock` records what sync wrote; commit it with the requests. Turn the feature off
+with `hurl.sync.enabled`.
+
 ### Secrets
 
 List the secrets a project needs in `.hurl/settings.json`, and use them like any variable:
@@ -162,7 +193,7 @@ logs and reports. In CI, set `HURL_SECRET_API_KEY` instead.
 - **No telemetry.** The extension collects and sends nothing; the only network traffic is the
   requests you run.
 - **Offline.** Everything runs from the bundled `hurl-tools` binary; nothing is downloaded at
-  install or run time.
+  install or run time. API sync fetches a description URL only when you pull or sync it.
 - **Workspace Trust.** In Restricted Mode you can edit, complete and lint `.hurl` files, but
   requests, tests, notebooks, scripts and the debugger only run once the folder is trusted,
   since a `.hurl` file can send local files to any server. `hurl.server.path` is ignored in
@@ -201,6 +232,8 @@ with IntelliSense from a published schema):
 - `hurl.server.path` - A `hurl-tools` binary to use instead of the bundled one
 - `hurl.codeLens.enabled` - Show Send, Run to Here, Debug and Copy as cURL above each request
 - `hurl.trace.server` - LSP tracing level (off, messages, verbose)
+- `hurl.sync.enabled` - API sync commands and the upstream-change checks in Problems
+- `hurl.sync.previewChanges` - Show API sync changes in the Refactor Preview before applying them
 
 ## Snippets
 
