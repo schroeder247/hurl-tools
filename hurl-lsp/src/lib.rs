@@ -27,22 +27,15 @@ use quick_xml::Reader;
 use regex::Regex;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
+/// Language server progress, at `debug` (set `HURL_TOOLS_LOG=hurl_lsp=debug`).
 fn log(msg: &str) {
-    if let Ok(mut f) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/tmp/hurl-lsp.log")
-    {
-        let _ = writeln!(f, "{}", msg);
-        let _ = f.flush();
-    }
+    tracing::debug!(target: "hurl_lsp", "{msg}");
 }
 
 // ============================================================================
@@ -6571,6 +6564,33 @@ impl LanguageServer for HurlLanguageServer {
     }
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
+        let started = std::time::Instant::now();
+        let uri = params.text_document_position.text_document.uri.clone();
+        let position = params.text_document_position.position;
+        let result = self.completion_inner(params).await;
+        tracing::debug!(
+            target: "hurl_lsp",
+            uri = %uri,
+            line = position.line + 1,
+            character = position.character,
+            items = match &result {
+                Ok(Some(CompletionResponse::Array(a))) => a.len(),
+                Ok(Some(CompletionResponse::List(l))) => l.items.len(),
+                _ => 0,
+            },
+            ms = started.elapsed().as_millis() as u64,
+            "completion"
+        );
+        result
+    }
+}
+
+impl HurlLanguageServer {
+    #[allow(clippy::type_complexity)]
+    async fn completion_inner(
+        &self,
+        params: CompletionParams,
+    ) -> Result<Option<CompletionResponse>> {
         let uri = &params.text_document_position.text_document.uri;
         let position = params.text_document_position.position;
 

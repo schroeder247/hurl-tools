@@ -180,6 +180,13 @@ The `@param` line types the hook's context; without it VS Code shows a hint with
 and a wrong type is flagged. In `.hurl` files, `jsonpath "$.`, `xpath "/` and `header "` in
 asserts and captures complete from the request's last cached response.
 
+### Logs and run traces
+
+Set `hurl.logLevel` to `debug` to see each step, hook, request change, variable and cookie
+write in the Hurl output (`trace` shows everything). On the command line:
+`hurl-tools run --log-level debug --trace run.json api.hurl`. Each run in history keeps its
+trace (`<run>.trace.jsonl`): right-click a run in Run history, **Open Run Trace**.
+
 ### API sync (OpenAPI and Swagger)
 
 **Hurl: Pull from OpenAPI/Swagger...** (Command Palette, the Requests view menu, or right-click

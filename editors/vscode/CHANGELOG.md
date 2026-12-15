@@ -9,6 +9,14 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Logs and run traces.** Every `hurl-tools` command logs through one layer, with
+  `--log-level off|error|warn|info|debug|trace` (or `HURL_TOOLS_LOG`; JSON lines with
+  `HURL_TOOLS_LOG_FORMAT=json`, to a file with `HURL_TOOLS_LOG_FILE`). In VS Code, set
+  `hurl.logLevel`. `hurl-tools run --trace run.json` writes the run's ordered trace: each
+  step, hook, request change, variable, cookie and secret write (secret names only), and
+  error, with its time, step path, `.hurl` line and script. Every recorded run keeps its
+  trace in history: **Hurl: Open Run Trace**. The language server no longer writes
+  `/tmp/hurl-lsp.log`.
 - **Scripts reach everything.** Hooks read the request's headers, query, cookies and body (and
   what Hurl actually sent), the whole response (multi-value headers, cookies, version, timings,
   redirects, certificate, raw bytes), `project.variables.host` with `project.sources`, Hurl's
