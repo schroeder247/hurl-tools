@@ -29,6 +29,8 @@ export interface HurlExtensionApi {
     secretNames(file: string): Promise<string[]>;
     /** The Hurl profile active for the project that owns `file`. */
     profileFor(file: string): string | undefined;
+    /** The Testing view's Hurl tree, one indented label per line (and its description), down to files. */
+    testTree(): Promise<string>;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<HurlExtensionApi> {
@@ -97,7 +99,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
         lastRun: () => store.last,
         setSecret: (file, name, value) => workflows.secrets.store(projectRoot(file), name, value),
         secretNames: async (file) => Object.keys(await workflows.secrets.all(projectRoot(file))),
-        profileFor: (file) => workflows.profileFor(file)
+        profileFor: (file) => workflows.profileFor(file),
+        testTree: () => workflows.tests.tree()
     };
 }
 

@@ -157,7 +157,7 @@ export function parseProblems(stderr: string): RunProblem[] {
     if (current) {
         problems.push(current);
     }
-    return problems;
+    return problems.map((p) => ({ ...p, message: explainError(p.message) }));
 }
 
 /** Problems from a run: Hurl's report, else the failed asserts in its JSON result. */
@@ -169,4 +169,18 @@ export function runProblems(run: LogRun): RunProblem[] {
     return run.files.flatMap((f) => f.entries.flatMap((e) =>
         e.asserts.filter((a) => !a.success).map((a) => ({ line: Math.max(a.line - 1, 0), column: 0, message: a.message ?? 'Assert failed' }))
     ));
+}
+
+/** Hurl/curl errors that say what failed but not why, with what to do about it. */
+const HINTS: [RegExp, string][] = [
+    [
+        /URL rejected|Malformed input to a URL/i,
+        'A value in the URL needs encoding (a space, quote, & or #). Move the query parameters to [Query], which encodes them: use the quick fix on the request line.'
+    ]
+];
+
+/** `message` with a hint line added when it is one of the errors in HINTS. */
+export function explainError(message: string): string {
+    const hint = HINTS.find(([re]) => re.test(message))?.[1];
+    return hint && !message.includes(hint) ? `${message}\n${hint}` : message;
 }

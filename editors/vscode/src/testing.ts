@@ -4,6 +4,7 @@ import { entryLabel, parseEntries } from './model';
 import { formatRun } from './logFormat';
 import { findHurlFiles, isLibraryFile } from './discovery';
 import { firstError, HurlEntryResult, projectRoot, ResultStore, runHurl, RunResult } from './run';
+import { inheritedLevels, levelValueCount } from './project';
 import { ToolCommand } from './server';
 import { ensureTrusted, RESTRICTED_MESSAGE } from './trust';
 
@@ -11,12 +12,14 @@ import { ensureTrusted, RESTRICTED_MESSAGE } from './trust';
 const UNTRUSTED = 'Restricted Mode: trust this folder to run';
 
 /** What a test item stands for. Files and entries are the runnable units. */
-type Kind = 'project' | 'folder' | 'file' | 'entry';
+type Kind = 'workspace' | 'project' | 'folder' | 'file' | 'entry';
 const TAG = new vscode.TestTag('hurl');
 
 /**
- * Test Explorer integration, as "Hurl API tests": each Hurl project, its folders, its
- * .hurl files and every request in them. Items are tagged `hurl`, so `@hurl` filters
+ * Test Explorer integration, as "Hurl API tests": the workspace levels (folders with a
+ * `.hurl/` above a project), each Hurl project under them, its folders, its .hurl files
+ * and every request in them. Running a workspace runs every project in it, each with its
+ * own settings. Runs started from the editor show in Test Results too. Items are tagged `hurl`, so `@hurl` filters
  * them from (or `!@hurl` hides them among) the app's own tests. Failed asserts show
  * inline at their line.
  */
@@ -28,6 +31,10 @@ export class HurlTestController implements vscode.Disposable {
     private readonly files = new Map<string, vscode.TestItem>();
     private discovered: Promise<void> | undefined;
     private timer: NodeJS.Timeout | undefined;
+    /** Workspace levels: folders with a `.hurl/` that some project inherits from. */
+    private levels = new Set<string>();
+    /** Runs this controller started; any other recorded run came from the editor. */
+    private readonly own = new WeakSet<RunResult>();
 
     constructor(
         private readonly tool: () => ToolCommand,
@@ -65,6 +72,11 @@ export class HurlTestController implements vscode.Disposable {
                 if (item) {
                     this.updateFromText(item, e.document.getText());
                 }
+            }),
+            store.onDidRecord((r) => {
+                if (!this.own.has(r)) {
+                    void this.recordEditorRun(r);
+                }
             })
         );
     }
@@ -93,6 +105,8 @@ export class HurlTestController implements vscode.Disposable {
         const uris = (await findHurlFiles()).filter((u) => !isLibraryFile(u.fsPath));
         this.controller.items.replace([]);
         this.files.clear();
+        // Folders other projects inherit from are workspaces, even when they are projects too.
+        this.levels = new Set(uris.flatMap((u) => inheritedLevels(projectRoot(u.fsPath))));
         await Promise.all(uris.map(async (uri) => {
             const item = this.fileItem(uri);
             await this.refreshFile(uri, item);
@@ -134,10 +148,27 @@ export class HurlTestController implements vscode.Disposable {
         const root = projectRoot(uri.fsPath);
         const folder = vscode.workspace.getWorkspaceFolder(uri);
         const projectName = folder && folder.uri.fsPath === root ? folder.name : path.basename(root);
-        let parent = this.child(this.controller.items, `project:${root}`, () => {
+        // Workspace levels above the project, outermost first, each holding the next.
+        let into = this.controller.items;
+        // A project that is itself a workspace level sits inside its own workspace node.
+        for (const level of [...inheritedLevels(root), ...(this.levels.has(root) ? [root] : [])]) {
+            const id = `workspace:${level}`;
+            const ws = this.child(into, id, () => {
+                const w = this.make(id, `${path.basename(level)} (workspace)`, vscode.Uri.file(level), 'workspace');
+                const n = levelValueCount(level);
+                w.description = vscode.workspace.isTrusted ? (n ? `${n} workspace value${n === 1 ? '' : 's'}` : undefined) : UNTRUSTED;
+                w.sortText = `0${level}`;
+                return w;
+            });
+            into = ws.children;
+        }
+        let parent = this.child(into, `project:${root}`, () => {
             const p = this.make(`project:${root}`, projectName, vscode.Uri.file(root), 'project');
             const rel = folder ? path.relative(folder.uri.fsPath, root) : '';
-            p.description = vscode.workspace.isTrusted ? (rel && !rel.startsWith('..') ? rel : undefined) : UNTRUSTED;
+            const profile = this.profile(uri.fsPath);
+            const nested = into !== this.controller.items;
+            const parts = [rel && !rel.startsWith('..') && !nested ? rel : '', profile ? `profile ${profile}` : ''].filter(Boolean);
+            p.description = vscode.workspace.isTrusted ? parts.join(' · ') || undefined : UNTRUSTED;
             return p;
         });
         const dirs = path.relative(root, path.dirname(uri.fsPath)).split(path.sep).filter((d) => d && d !== '.');
@@ -181,6 +212,24 @@ export class HurlTestController implements vscode.Disposable {
         return [...this.files.values()].filter((i) => i.uri!.fsPath.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep));
     }
 
+    /** The tree as text, down to files: `label · description`, two spaces per level. */
+    async tree(): Promise<string> {
+        await this.ensureDiscovered();
+        const out: string[] = [];
+        const walk = (items: vscode.TestItemCollection, depth: number) => {
+            const list: vscode.TestItem[] = [];
+            items.forEach((i) => list.push(i));
+            for (const i of list.sort((a, b) => (a.sortText ?? a.label).localeCompare(b.sortText ?? b.label))) {
+                out.push(`${'  '.repeat(depth)}${i.label}${i.description ? ` · ${i.description}` : ''}`);
+                if (this.kinds.get(i) !== 'file') {
+                    walk(i.children, depth + 1);
+                }
+            }
+        };
+        walk(this.controller.items, 0);
+        return out.join('\n');
+    }
+
     /** Every file item. */
     async allFiles(): Promise<vscode.TestItem[]> {
         await this.ensureDiscovered();
@@ -196,7 +245,7 @@ export class HurlTestController implements vscode.Disposable {
                 return;
             }
             const kind = this.kinds.get(item);
-            if (kind === 'project' || kind === 'folder') {
+            if (kind === 'workspace' || kind === 'project' || kind === 'folder') {
                 item.children.forEach(visit);
             } else if (kind === 'file') {
                 plan.set(item, 'all');
@@ -257,12 +306,37 @@ export class HurlTestController implements vscode.Disposable {
                 run.errored(file, msg);
                 continue;
             }
+            this.own.add(result);
             this.store.record(result);
             // The same request and response log as the Hurl output channel, in Test Results.
             run.appendOutput(formatRun(result, path.basename(file.uri!.fsPath)).replace(/\r?\n/g, '\r\n'), undefined, file);
             this.report(run, file, targets, result);
         }
         run.end();
+    }
+
+    /** A run started from the editor (Run File, a CodeLens): its results go to Test Results too. */
+    private async recordEditorRun(result: RunResult): Promise<void> {
+        await this.ensureDiscovered();
+        for (const f of result.files) {
+            const uri = vscode.Uri.file(path.resolve(path.dirname(result.file), f.filename));
+            const file = this.files.get(uri.toString());
+            if (!file) {
+                continue;
+            }
+            const ran = new Set(f.entries.map((e) => e.line));
+            const targets: vscode.TestItem[] = [];
+            file.children.forEach((c) => {
+                if (ran.has((c.range?.start.line ?? -1) + 1)) {
+                    targets.push(c);
+                }
+            });
+            const run = this.controller.createTestRun(new vscode.TestRunRequest([file]), `Editor run: ${path.basename(uri.fsPath)}`, true);
+            targets.forEach((t) => run.started(t));
+            run.appendOutput(formatRun({ ...result, files: [f] }, path.basename(uri.fsPath)).replace(/\r?\n/g, '\r\n'), undefined, file);
+            this.report(run, file, targets, { ...result, files: [f] });
+            run.end();
+        }
     }
 
     /** A script hook's `test()` calls, passed or failed, as children of their request. */

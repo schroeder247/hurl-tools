@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { inheritedLevels } from '../project';
+import { inheritedLevels, levelValueCount } from '../project';
 
 describe('workspace levels', () => {
     it('inherits from .hurl folders up to the repository, unless a project stands alone', () => {
@@ -18,5 +18,14 @@ describe('workspace levels', () => {
         assert.deepStrictEqual(inheritedLevels(path.join(root, 'apis', 'alone')), []);
         assert.deepStrictEqual(inheritedLevels(root), []);
         fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    it('counts the values a level defines itself', () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hurl-count-'));
+        fs.mkdirSync(path.join(dir, '.hurl'));
+        fs.writeFileSync(path.join(dir, '.hurl', '.env'), 'host=x\nregion=eu\n');
+        fs.writeFileSync(path.join(dir, '.hurl', 'settings.json'), '{"variables":{"inline":{"region":"us","tenant":"a"}}}');
+        assert.strictEqual(levelValueCount(dir), 3);
+        fs.rmSync(dir, { recursive: true, force: true });
     });
 });

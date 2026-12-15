@@ -280,6 +280,22 @@ describe('Authoring with IntelliSense', function () {
             assert.ok(first && !/^[=!<>]/.test(text(first)), `an empty assert line starts with a query, not ${first && text(first)}`);
         });
 
+        it('completes [Query] from `[Qu` typed in one go, replacing the auto-closed bracket', async () => {
+            const ed = await fresh('t-query-section.hurl', 'GET {{host}}/pets\n');
+            await keys('[Qu');
+            await accept(ed, () => lineText(ed) === '[Query]', '[Query]');
+        });
+
+        it('moves an inline query string to [Query] from the request line', async () => {
+            const ed = await fresh('t-move-query.hurl', 'GET {{host}}/pets?b=o%27brien&limit=10\nAccept: application/json\nHTTP 200\n');
+            const range = new vscode.Range(0, 0, 0, 0);
+            const actions = (await vscode.commands.executeCommand<vscode.CodeAction[]>('vscode.executeCodeActionProvider', ed.document.uri, range)) ?? [];
+            const move = actions.find((a) => a.title === 'Move query parameters to [Query]');
+            assert.ok(move?.edit, `actions: ${actions.map((a) => a.title).join(', ')}`);
+            await vscode.workspace.applyEdit(move.edit);
+            assert.strictEqual(ed.document.getText(), "GET {{host}}/pets\nAccept: application/json\n[Query]\nb: o'brien\nlimit: 10\nHTTP 200\n");
+        });
+
         it('expands a snippet with Tab (editor.tabCompletion) and from the suggest widget', async () => {
             const ed = await fresh('t-snippet-tab.hurl', 'GET {{host}}/pets/1\nHTTP 200\n');
             const tab = vscode.workspace.getConfiguration('editor', { languageId: 'hurl' }).get<string>('tabCompletion');

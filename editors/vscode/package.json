@@ -332,6 +332,18 @@
         "category": "Hurl"
       },
       {
+        "command": "hurl.pipeline.openInEditor",
+        "title": "Open in Editor",
+        "category": "Hurl",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "hurl.pipeline.revealInExplorer",
+        "title": "Reveal in Explorer",
+        "category": "Hurl",
+        "icon": "$(folder-opened)"
+      },
+      {
         "command": "hurl.openAsNotebook",
         "title": "Open File as Notebook",
         "category": "Hurl",
@@ -714,6 +726,14 @@
           "when": "editorLangId == hurl"
         },
         {
+          "command": "hurl.pipeline.openInEditor",
+          "when": "activeWebviewPanelId == hurl.pipeline"
+        },
+        {
+          "command": "hurl.pipeline.revealInExplorer",
+          "when": "activeWebviewPanelId == hurl.pipeline"
+        },
+        {
           "command": "hurl.openAsNotebook",
           "when": "editorLangId == hurl"
         },
@@ -1075,6 +1095,16 @@
           "command": "hurl.response.saveBody",
           "when": "webviewId == 'hurl.response'",
           "group": "3_body@1"
+        },
+        {
+          "command": "hurl.pipeline.openInEditor",
+          "when": "webviewId == 'hurl.pipeline' && webviewSection == 'pipelineItem'",
+          "group": "1_hurl@1"
+        },
+        {
+          "command": "hurl.pipeline.revealInExplorer",
+          "when": "webviewId == 'hurl.pipeline' && webviewSection == 'pipelineItem'",
+          "group": "1_hurl@2"
         }
       ],
       "view/title": [
@@ -1232,7 +1262,7 @@
         },
         {
           "command": "hurl.runFolder",
-          "when": "view == hurl.requests && viewItem =~ /^hurl(Project|Folder)$/",
+          "when": "view == hurl.requests && viewItem =~ /^hurl(Workspace|Project|Folder)$/",
           "group": "inline@1"
         },
         {

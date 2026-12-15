@@ -61,13 +61,23 @@ flowchart LR
 
 ## In the pipeline view
 
-- **Purple chips** are inputs from outside the file, each labelled with where it is defined (`.env`, `settings`, `profile dev`, `secret`). A dashed amber chip means **not defined** anywhere. Click a chip to open the line that defines it.
-- **Blue edges** are captured values, **green edges** are values set by a script hook, and **dotted orange edges** are cookies that one response set and a later request sent. Click an edge to go to the capture or hook line.
-- **Each request** shows what it reads and sets, the cookies it receives (←) and sends (→), and its hooks. Its tooltip shows the captured values from the last run.
+The graph is quiet at rest and shows detail when you ask for it.
+
+- **Requests** run top to bottom. Values passed between them run down **trunks on the right**, one per producing request, with a dot where each consumer peels off.
+- **Sources** come from the workspace levels and the project, drawn as nested boxes. Each level starts folded to one count chip (`5 values · 1 not defined ▸`); click it to list the values. Each level has **one trunk on the left**, with a stub at each request that reads from it. Levels the file takes nothing from are left out.
+- **Called files** (`hurl.run`) sit beside the file, folded to a step count. The call goes out to the file and its captures come back to the hook that called it (`×n name → names`). ↻ marks a loop.
+- **Hover** over a request, a value, a stub or an edge to light up its whole path in colour and dim the rest. The labels above each request show what comes in from sources (left) and from earlier requests (right). **Click a stub** to pin a path; press Escape to let go.
+- **Toolbar:**
+  - **Data flow**, **Calls** and **Sources** turn each layer on or off.
+  - The level menu shows one level's sources.
+  - **Labels** shows every label.
+  - **File** / **Workspace** switches between the file alone and the nested boxes.
+  - **Profile** switches the project's profile.
+- **Click** anything to open what defines it. A box opens that level's `settings.json`, a value opens its `.env` or settings line, a secret opens the Variables view, and a call opens the `hurl.run` line. **Right-click** for **Open in Editor** and **Reveal in Explorer**.
+- Hooks that set cookies (`cookies.set`) or save values (`vars.persist`, shown as `saves x → .env`) count too.
 
 Cookies and captured values come from the last run (the cache). Everything else comes from the text, so the graph updates as you type.
 
 ## Planned
 
-- **API workspaces:** nested `.hurl/` scopes that inherit from their parent. Each synced API gets its own `host` and auth.
 - **A persistent cookie jar per scope:** sessions survive across files and runs, and you can edit cookies from the sidebar.

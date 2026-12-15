@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { prettyXml, responseBody, responseForDiff, runForDiff } from '../responseText';
+import { prettyXml, queryRows, responseBody, responseForDiff, runForDiff } from '../responseText';
 
 const res = (headers: [string, string][], body: { bodyText?: string; bodyBase64?: string }, status = 200) => ({
     calls: [{ request: { method: 'GET', url: 'http://x/a' }, response: { status, headers: headers.map(([name, value]) => ({ name, value })), ...body } }]
@@ -47,5 +47,11 @@ describe('response documents', () => {
     it('lays out a whole run with one heading per request', () => {
         const r = runForDiff([{ line: 3, ...res([], { bodyText: 'x' }) }, { line: 9, calls: [], request: 'POST http://x/b' }]);
         assert.strictEqual(r.text, '### line 3: GET http://x/a\nHTTP 200\n\nx\n\n### line 9: POST http://x/b\n(no response)');
+    });
+
+    it('lists the query parameters a request was sent with', () => {
+        assert.deepStrictEqual(queryRows({ url: 'https://h.io/pets?b=o%27brien%20x&limit=10#top' }), [['b', "o'brien x"], ['limit', '10']]);
+        assert.deepStrictEqual(queryRows({ url: 'https://h.io/pets?x=1', query_string: [{ name: 'limit', value: '10' }] }), [['limit', '10']]);
+        assert.deepStrictEqual(queryRows({ url: 'https://h.io/pets' }), []);
     });
 });
