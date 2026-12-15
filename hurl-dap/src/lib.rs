@@ -626,6 +626,9 @@ impl HurlDebugSession {
                 to_entry: None,
                 quiet: true,
                 isolated: true,
+                scripts: self.scripts.clone(),
+                call_path: String::new(),
+                depth: 0,
             };
             self.report_dir = Some(report_dir);
             self.runner = Some(EntryRunner::new(run, &file, entries));

@@ -37,6 +37,7 @@ fn input(phase: Phase) -> HookInput {
         run: Default::default(),
         cookies: vec![],
         env: Default::default(),
+        event: None,
     }
 }
 
@@ -343,4 +344,90 @@ fn after_hooks_read_the_whole_response_and_cannot_edit_the_request() {
     assert_eq!(out.vars["sent"], json!("hi"));
     assert_eq!(out.vars["canEdit"], json!("undefined"));
     assert!(out.request.is_none());
+}
+
+#[test]
+fn hooks_run_other_files_and_decide_what_runs_next() {
+    let tmp = project(&[
+        (
+            "loop.js",
+            r#"
+            export function before({ hurl, vars, skip }) {
+                const ids = [];
+                for (const id of [1, 2]) {
+                    const r = hurl.run("items.hurl", { vars: { id }, key: id });
+                    ids.push(r.captures.id);
+                    if (r.step("get").status !== "passed") throw new Error("step");
+                }
+                vars.set("ids", ids.join(","));
+                try { hurl.run("broken.hurl"); } catch (e) { vars.set("error", e.message); }
+                skip("done looping");
+                hurl.stop("no more");
+            }"#,
+        ),
+        (
+            "handler.js",
+            r#"export function onError({ event }) {
+                return event.attempt < 2 ? { action: "retry", vars: { n: event.attempt } } : "skip";
+            }"#,
+        ),
+    ]);
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let runner: hurl_script::RunFn = std::sync::Arc::new(move |req: &str| {
+        let req: serde_json::Value = serde_json::from_str(req).unwrap();
+        seen.lock().unwrap().push(req.clone());
+        if req["file"] == "broken.hurl" {
+            return Err("no such file".into());
+        }
+        Ok(json!({
+            "exitCode": 0,
+            "captures": {"id": req["vars"]["id"]},
+            "steps": [{"index": 1, "name": "get", "status": "passed", "captures": {}}],
+        })
+        .to_string())
+    });
+    let out = host(&tmp)
+        .run_with(Path::new("loop.js"), &input(Phase::Before), Some(runner))
+        .unwrap();
+    assert_eq!(out.vars["ids"], json!("1,2"));
+    assert_eq!(
+        out.vars["error"],
+        json!("hurl.run(\"broken.hurl\"): no such file")
+    );
+    assert_eq!(out.skip.as_deref(), Some("done looping"));
+    assert_eq!(out.stop.as_deref(), Some("no more"));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[1]["key"], json!(2));
+
+    let mut i = input(Phase::Error);
+    i.event = Some(json!({"kind": "assertFailed", "attempt": 1}));
+    let out = host(&tmp).run(Path::new("handler.js"), &i).unwrap();
+    assert_eq!(
+        out.decision,
+        Some(json!({"action": "retry", "vars": {"n": 1}}))
+    );
+    i.event = Some(json!({"kind": "assertFailed", "attempt": 2}));
+    let out = host(&tmp).run(Path::new("handler.js"), &i).unwrap();
+    assert_eq!(out.decision, Some(json!({"action": "skip"})));
+}
+
+#[test]
+fn skip_works_only_before_and_hurl_run_needs_a_runner() {
+    let tmp = project(&[
+        ("late.js", r#"export function after({ skip }) { skip(); }"#),
+        (
+            "run.js",
+            r#"export function before({ hurl }) { hurl.run("x.hurl"); }"#,
+        ),
+    ]);
+    let err = host(&tmp)
+        .run(Path::new("late.js"), &input(Phase::After))
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("only works in a before hook"));
+    let err = host(&tmp)
+        .run(Path::new("run.js"), &input(Phase::Before))
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("hurl.run() is not available here"));
 }

@@ -56,15 +56,16 @@ and overrides are flagged.
 /** @param {HurlAfterContext} ctx */
 export async function after({ hurl, response }) {
   for (const user of response.json().users) {
-    const r = await hurl.run("users/get.hurl", { vars: { id: user.id }, key: `user=${user.id}` });
+    const r = hurl.run("users/get.hurl", { vars: { id: user.id }, key: `user=${user.id}` });
     if (r.failed) break;
   }
 }
 ```
 
-- `hurl.run(file, { vars, key, profile })` is a Rust op. The binary runs the file as a
-  sub-run and returns a typed result: status, captures, responses and the tests that
-  failed.
+- `hurl.run(file, { vars, key })` is a Rust op. The binary runs the file as a sub-run, with
+  the caller's variables, secrets and cookie jar, and returns a typed result: exit code,
+  captures, each step's status and failures, and hook tests. (Built; running a file under
+  another profile is not.)
 - There is deliberately no `goto` and no `setNextRequest`. Loops, conditionals and
   data-driven runs (over CSV or JSON loaded by a hook) are ordinary JavaScript around
   `hurl.run`. A small `ctx.skip(reason)` and `hurl.stop(reason)` cover the rest.
@@ -129,9 +130,8 @@ GET {{host}}/orders
 ```js
 /** @param {HurlErrorContext} ctx */
 export function onError({ event, vars, hurl }) {
-  if (event.kind === "httpError" && event.response?.status === 401) {
-    vars.set("token", hurl.run("login.hurl").captures.token);
-    return { action: "retry" };
+  if (event.status === 401) {
+    return { action: "retry", vars: { token: hurl.run("login.hurl").captures.token } };
   }
   return { action: "continue" };
 }
@@ -152,6 +152,20 @@ export function onError({ event, vars, hurl }) {
 
   The binary dispatches handlers and applies their decisions. Retries are limited
   (`maxRetries`, `maxDepth`). Every handler call and every decision is traced and logged.
+
+### What is built
+
+- `# @onError x.js` above a request, and `scripts.onError` in settings for every request.
+- The event: `kind` (`hookError`, `httpError`, `assertFailed`), `attempt`, `maxRetries`,
+  `status`, `message`, `failures`, `path`, `line`; plus the request and response.
+- Decisions: `retry` (with `vars`), `skip` (counts as passed, marked skipped in the report,
+  cache and Test Explorer), `continue`, `abort` (stops the file). A bare string works too.
+- `scripts.maxRetries` (default 2) and `scripts.maxDepth` (default 16) bound retries and
+  `hurl.run` nesting. A retried attempt leaves no result of its own.
+- Trace events: `call.start`, `call.return`, `error.handled`, `retry`, `step.skipped`,
+  `run.stop`. Nested requests carry their run-time path, such as
+  `main.hurl#1 > items/get.hurl[2] > items/get.hurl#1`.
+- Not built yet: `@onEvent`, `ctx.on`, `timeout` as its own kind, a changed request on retry.
 
 ## Logging and errors across the binary
 

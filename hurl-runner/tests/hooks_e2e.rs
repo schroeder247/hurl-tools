@@ -42,8 +42,12 @@ fn echo_server() -> String {
             } else {
                 ""
             };
+            let code: u16 = target
+                .strip_prefix("/status/")
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(200);
             let mut s = stream;
-            write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len()).unwrap();
+            write!(s, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len()).unwrap();
         }
     });
     format!("http://{addr}")
@@ -112,6 +116,9 @@ fn hooks_change_requests_share_cookies_and_record_every_test() {
         to_entry: None,
         quiet: true,
         isolated: false,
+        scripts: Default::default(),
+        call_path: String::new(),
+        depth: 0,
     };
     let mut runner = hooks::EntryRunner::new(run, &file, entries);
     let first = runner.run_entry(1, false).unwrap();
@@ -154,4 +161,256 @@ fn hooks_change_requests_share_cookies_and_record_every_test() {
     let tests: Vec<_> = asserts.iter().filter(|a| a.get("test").is_some()).collect();
     assert_eq!(tests.len(), 6);
     assert!(tests.iter().all(|a| a["line"] == json!(5)));
+}
+
+/// A project folder with scripts, and a runner for one of its files.
+struct Project {
+    _tmp: tempfile::TempDir,
+    root: std::path::PathBuf,
+    host: String,
+}
+
+impl Project {
+    fn new(scripts: &[(&str, &str)], files: &[(&str, &str)]) -> Self {
+        let host = echo_server();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::create_dir_all(root.join(".hurl/scripts")).unwrap();
+        for (name, text) in scripts {
+            std::fs::write(root.join(".hurl/scripts").join(name), text).unwrap();
+        }
+        for (name, text) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        Self {
+            _tmp: tmp,
+            root,
+            host,
+        }
+    }
+
+    fn runner(&self, name: &str, scripts: hooks::ScriptsConfig) -> hooks::EntryRunner {
+        self.runner_with(name, scripts, &[])
+    }
+
+    fn runner_with(
+        &self,
+        name: &str,
+        scripts: hooks::ScriptsConfig,
+        extra: &[(&str, &str)],
+    ) -> hooks::EntryRunner {
+        let file = self.root.join(name);
+        let content = std::fs::read_to_string(&file).unwrap();
+        let entries = hooks::entry_hooks(&content, &scripts).unwrap();
+        let report_dir = self.root.join("report");
+        std::fs::create_dir_all(&report_dir).unwrap();
+        let run = ScriptedRun {
+            base_args: std::iter::once(("host", self.host.as_str()))
+                .chain(extra.iter().copied())
+                .flat_map(|(k, v)| ["--variable".to_string(), format!("{k}={v}")])
+                .collect(),
+            report_dir,
+            host: ScriptHost::new(self.root.join(".hurl/scripts")),
+            vars: BTreeMap::from([("host".to_string(), json!(self.host))]),
+            sources: BTreeMap::new(),
+            secrets: BTreeMap::new(),
+            profile: None,
+            from_entry: None,
+            to_entry: None,
+            quiet: true,
+            isolated: false,
+            scripts,
+            call_path: String::new(),
+            depth: 0,
+        };
+        hooks::EntryRunner::new(run, &file, entries)
+    }
+}
+
+#[test]
+fn hooks_run_other_files_and_loop_over_their_results() {
+    let p = Project::new(
+        &[(
+            "loop.js",
+            r#"export async function after({ hurl, vars, test, expect }) {
+                const seen = [];
+                for (const id of [1, 2, 3]) {
+                    const r = hurl.run("items/get.hurl", { vars: { id }, key: id });
+                    seen.push(r.captures.target);
+                    await test(`item ${id}`, () => expect(r.passed).toBe(true));
+                }
+                vars.set("seen", seen.join(","));
+                const login = hurl.run("../login.hurl");
+                vars.set("steps", login.steps.length);
+            }"#,
+        )],
+        &[
+            (
+                "suite/main.hurl",
+                "# @after loop.js\nGET {{host}}/start\nHTTP 200\n",
+            ),
+            (
+                "suite/items/get.hurl",
+                "GET {{host}}/items/{{id}}\nHTTP 200\n[Captures]\ntarget: jsonpath \"$.target\"\n",
+            ),
+            (
+                "login.hurl",
+                "# @name login\nGET {{host}}/login\nHTTP 200\n",
+            ),
+        ],
+    );
+    let mut runner = p.runner("suite/main.hurl", Default::default());
+    let out = runner.run_entry(1, true).unwrap();
+    assert_eq!(out.exit_code, 0, "{:?}", out.failures);
+    assert_eq!(
+        runner.variables()["seen"],
+        json!("/items/1,/items/2,/items/3")
+    );
+    assert_eq!(runner.variables()["steps"], json!(1));
+    assert_eq!(out.checks.iter().filter(|c| c.passed).count(), 3);
+    runner.finish().unwrap();
+    // Every nested request has its run-time path in the trace.
+    let paths: Vec<String> = hurl_runner::trace::events()
+        .into_iter()
+        .filter(|e| e.kind == "step.end")
+        .map(|e| e.path)
+        .collect();
+    assert!(
+        paths
+            .iter()
+            .any(|x| x.contains("main.hurl#1 > suite/items/get.hurl[2] > ")
+                && x.ends_with("get.hurl#1")),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn hurl_run_stops_at_the_depth_limit() {
+    let p = Project::new(
+        &[(
+            "again.js",
+            r#"export function before({ hurl }) {
+                const r = hurl.run("self.hurl");
+                if (r.failed) throw new Error(r.steps[0].failures[0].message);
+            }"#,
+        )],
+        &[(
+            "self.hurl",
+            "# @before again.js\nGET {{host}}/self\nHTTP 200\n",
+        )],
+    );
+    let scripts = hooks::ScriptsConfig {
+        max_depth: Some(3),
+        ..Default::default()
+    };
+    let mut runner = p.runner("self.hurl", scripts);
+    let out = runner.run_entry(1, true).unwrap();
+    assert_eq!(out.exit_code, 3);
+    assert!(
+        out.failures
+            .iter()
+            .any(|(_, m)| m.contains("nest deeper than 3")),
+        "{:?}",
+        out.failures
+    );
+}
+
+#[test]
+fn before_hooks_skip_requests_and_stop_the_file() {
+    let p = Project::new(
+        &[
+            (
+                "gate.js",
+                r#"export function before({ skip, vars }) { if (vars.get("feature") !== "on") skip("feature off"); }"#,
+            ),
+            ("halt.js", r#"export function after({ hurl }) { hurl.stop("enough"); }"#),
+        ],
+        &[(
+            "flow.hurl",
+            "# @before gate.js\nGET {{host}}/feature\nHTTP 200\n\n# @after halt.js\nGET {{host}}/two\nHTTP 200\n\nGET {{host}}/three\nHTTP 200\n",
+        )],
+    );
+    let mut runner = p.runner("flow.hurl", Default::default());
+    let first = runner.run_entry(1, false).unwrap();
+    assert_eq!(first.exit_code, 0);
+    assert_eq!(first.skipped.as_deref(), Some("feature off"));
+    assert!(first.response.is_none());
+    assert!(!first.stops_file());
+    let second = runner.run_entry(2, false).unwrap();
+    assert_eq!(second.stop.as_deref(), Some("enough"));
+    assert!(
+        second.response.is_some(),
+        "{} {:?}",
+        second.exit_code,
+        second.failures
+    );
+    assert!(second.stops_file());
+    runner.finish().unwrap();
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(p.root.join("report/report.json")).unwrap())
+            .unwrap();
+    let file = report.as_array().unwrap().last().unwrap();
+    assert_eq!(file["entries"][0]["skipped"], json!("feature off"));
+    assert_eq!(file["entries"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn on_error_handlers_retry_skip_and_abort() {
+    let p = Project::new(
+        &[
+            (
+                "retry.js",
+                r#"export function onError({ event }) {
+                    if (event.kind !== "assertFailed" || event.status !== 503) return "continue";
+                    return { action: "retry", vars: { code: 200 } };
+                }"#,
+            ),
+            ("skip.js", r#"export function onError() { return { action: "skip", reason: "known outage" }; }"#),
+            ("abort.js", r#"export function onError({ event }) { return { action: "abort", reason: `gave up at ${event.path}` }; }"#),
+            ("always.js", r#"export function onError() { return "retry"; }"#),
+        ],
+        &[(
+            "flaky.hurl",
+            "# @onError retry.js\nGET {{host}}/status/{{code}}\nHTTP 200\n\n# @onError skip.js\nGET {{host}}/status/500\nHTTP 200\n\n# @onError always.js\nGET {{host}}/status/502\nHTTP 200\n\n# @onError abort.js\nGET {{host}}/status/404\nHTTP 200\n",
+        )],
+    );
+    let mut runner = p.runner_with(
+        "flaky.hurl",
+        hooks::ScriptsConfig {
+            max_retries: Some(2),
+            ..Default::default()
+        },
+        &[("code", "503")],
+    );
+    let retried = runner.run_entry(1, false).unwrap();
+    assert_eq!(retried.exit_code, 0, "{:?}", retried.failures);
+    assert_eq!(retried.retries, 1);
+
+    let skipped = runner.run_entry(2, false).unwrap();
+    assert_eq!(skipped.exit_code, 0);
+    assert_eq!(skipped.skipped.as_deref(), Some("known outage"));
+
+    let gave_up = runner.run_entry(3, false).unwrap();
+    assert_eq!(gave_up.retries, 2);
+    assert_ne!(gave_up.exit_code, 0);
+    assert!(gave_up
+        .failures
+        .iter()
+        .any(|(_, m)| m.contains("gave up after 2 retries")));
+
+    let aborted = runner.run_entry(4, false).unwrap();
+    assert!(aborted.stop.as_deref().unwrap().starts_with("gave up at"));
+    assert!(aborted.stops_file());
+    runner.finish().unwrap();
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(p.root.join("report/report.json")).unwrap())
+            .unwrap();
+    // The retried attempt left no result of its own.
+    let entries = report.as_array().unwrap().last().unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(entries.len(), 4);
 }

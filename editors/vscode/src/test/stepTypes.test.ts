@@ -174,4 +174,46 @@ describe('typed steps for hooks', () => {
         assert.match(ts.displayPartsToString(hover?.documentation), /\.env\.local/);
         fs.rmSync(root, { recursive: true, force: true });
     });
+
+    it('types hurl.run(), skip(), stop() and onError handlers', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hurl-flow-'));
+        const hurl = path.join(root, '.hurl');
+        fs.mkdirSync(path.join(hurl, 'scripts'), { recursive: true });
+        fs.mkdirSync(path.join(hurl, 'types'), { recursive: true });
+        fs.writeFileSync(path.join(hurl, 'jsconfig.json'), JSCONFIG);
+        fs.copyFileSync(path.join(__dirname, '..', '..', 'types', 'hurl.d.ts'), path.join(hurl, 'types', 'hurl.d.ts'));
+        fs.writeFileSync(path.join(hurl, 'types', 'project.d.ts'), projectTypes({}, [], []));
+        const script = path.join(hurl, 'scripts', 'flow.js').replace(/\\/g, '/');
+        const source = [
+            '/** @param {HurlBeforeContext} ctx */',
+            'export function before({ hurl, vars, skip }) {',
+            '    for (const id of [1, 2]) {',
+            '        const r = hurl.run("items.hurl", { vars: { id }, key: id });',
+            '        /** @type {number} */',
+            '        const n = r.steps.length + r.exitCode;',
+            '        vars.set("last", String(r.captures.id ?? r.step("get")?.httpStatus ?? n));',
+            '    }',
+            '    if (vars.get("off")) skip("feature off");',
+            '    hurl.stop("done");',
+            '}',
+            '/** @param {HurlErrorContext} ctx */',
+            'export function onError({ event, response }) {',
+            '    if (event.kind === "httpError" && event.attempt <= event.maxRetries) return { action: "retry", vars: { wait: 1 } };',
+            '    if (response?.status === 404) return "skip";',
+            '    return "continue";',
+            '}',
+            '/** @param {HurlAfterContext} ctx */',
+            'export function after({ skip }) { return skip; }',
+            ''
+        ].join('\n');
+        fs.writeFileSync(script, source);
+        const config = ts.parseJsonConfigFileContent(JSON.parse(JSCONFIG), ts.sys, hurl);
+        const program = ts.createProgram(config.fileNames, config.options);
+        const messages = ts.getPreEmitDiagnostics(program).filter((d) => d.file?.fileName === script)
+            .map((d) => `${d.file!.getLineAndCharacterOfPosition(d.start!).line + 1}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`);
+        // skip() is for before hooks only.
+        assert.strictEqual(messages.length, 1, messages.join('\n'));
+        assert.match(messages[0], /^19: Property 'skip' does not exist/);
+        fs.rmSync(root, { recursive: true, force: true });
+    });
 });
