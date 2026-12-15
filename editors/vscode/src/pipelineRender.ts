@@ -24,6 +24,7 @@ export interface PipelineView {
 
 const esc = (s: string | number | undefined) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const short = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+const baseName = (f: string) => f.split(/[\\/]/).pop() ?? f;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const LEVEL_COLORS = ['purple', 'yellow', 'red'];
 /** Project purple, the level above yellow, then red, and round again. */
@@ -90,7 +91,7 @@ export function renderGroupedPipeline(p: DataFlow, v: PipelineView, nonce: strin
         const title = `${l.kind === 'workspace' ? 'Workspace' : 'Project'} ${l.label}${l.kind === 'project' && v.profile ? ` · profile ${v.profile}` : ''}`;
         later.push(`<g class="boxtitle"${target(open)}><title>${esc(`${title}\n${settings ?? l.dir}\nClick to open, right-click for more.`)}</title>
 <text class="lvl" x="${boxX(k) + pad}" y="${y + 17}" style="fill:${color}">${esc(title)}</text>
-<text class="count" x="${boxX(k) + pad + 8 + title.length * 7}" y="${y + 17}">${esc(plural(mine.length, 'value'))}</text></g>`);
+<text class="count" x="${boxX(k) + pad + 12 + title.length * 7.6}" y="${y + 17}">${esc(plural(mine.length, 'value'))}</text></g>`);
         if (l.dir) {
             later.push(`<g class="fold" data-toggle="${esc(l.dir)}" tabindex="0" role="button"><title>${folded ? 'Expand' : 'Collapse'}</title><text x="${boxX(k) + boxW(k) - pad - 10}" y="${y + 17}">${folded ? '▸' : '▾'}</text></g>`);
         }
@@ -201,7 +202,7 @@ export function renderGroupedPipeline(p: DataFlow, v: PipelineView, nonce: strin
         const loops = c.callers.some((x) => x.loop);
         parts.push(`<rect class="box called" x="${cx}" y="${cy}" width="${callW}" height="${h}" rx="6"/>`);
         later.push(`<g class="boxtitle" data-v="run:${esc(c.name)}"${target(c.file ? { file: c.file, line: 0 } : undefined)}><title>${esc(`${c.name}${c.file ? `\n${c.file}` : '\nnot found'}\ncalled with hurl.run by ${c.callers.map((x) => `request ${x.entry} (@${x.phase} ${x.script})`).join(', ')}`)}</title>
-<text class="fname" x="${cx + pad}" y="${cy + 17}">${esc(short(c.name, 26))}${loops ? ' ↻' : ''}</text></g>
+<text class="fname" x="${cx + pad}" y="${cy + 17}">${esc(short(c.file ? baseName(c.file) : c.name, 24))}${loops ? ' ↻' : ''}</text>${c.project ? `<text class="count" x="${cx + callW - pad - 18}" y="${cy + 17}" text-anchor="end">project ${esc(short(c.project, 14))}</text>` : ''}</g>
 <g class="fold" data-toggle="run:${esc(c.name)}" tabindex="0" role="button"><title>${folded ? 'Expand' : 'Collapse'}</title><text x="${cx + callW - pad - 10}" y="${cy + 17}">${folded ? '▸' : '▾'}</text></g>`);
         if (!folded) {
             if (c.steps.length === 0) {

@@ -130,6 +130,16 @@ function inLoop(script: string, name: string): boolean {
     return at >= 0 && /\b(for|while)\s*\(|\.(map|forEach|flatMap)\(/.test(script.slice(0, at));
 }
 
+/** The project folder of a file (nearest folder with `.hurl/`), named when it is not `root`. */
+function otherProject(file: string, root: string): string | undefined {
+    for (let dir = path.dirname(file); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+        if (fs.existsSync(path.join(dir, '.hurl'))) {
+            return path.resolve(dir) === path.resolve(root) ? undefined : path.basename(dir);
+        }
+    }
+    return undefined;
+}
+
 /** The files this file's hooks run with `hurl.run`, resolved like the runner: the caller's folder, then the project root. */
 export function calledFiles(flow: DataFlow, file: string, root: string): CalledFile[] {
     const out = new Map<string, CalledFile>();
@@ -143,6 +153,7 @@ export function calledFiles(flow: DataFlow, file: string, root: string): CalledF
                     c = {
                         name,
                         file: resolved,
+                        project: resolved ? otherProject(resolved, root) : undefined,
                         steps: text ? parseEntries(text).map((e) => ({ index: e.index, label: entryLabel(e), line: e.line })) : [],
                         callers: []
                     };

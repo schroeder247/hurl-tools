@@ -87,6 +87,8 @@ export interface CalledFile {
     name: string;
     /** Resolved path, when the file exists. */
     file?: string;
+    /** The project it belongs to, when that is not the caller's. */
+    project?: string;
     steps: { index: number; label: string; line: number }[];
     callers: { entry: number; phase: FlowHook['phase']; script: string; loop: boolean; scriptFile?: string; scriptLine?: number }[];
 }
