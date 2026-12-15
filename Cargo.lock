@@ -1307,6 +1307,7 @@ dependencies = [
  "hurl-script",
  "hurl_core",
  "once_cell",
+ "regex",
  "serde",
  "serde_json",
  "smallvec",

@@ -18,12 +18,17 @@ fn input() -> HookInput {
             line: 3,
             method: "GET".into(),
             url: "http://x/users".into(),
+            ..Default::default()
         },
         response: None,
         vars: BTreeMap::from([("host".to_string(), json!("http://x"))]),
         secrets: BTreeMap::new(),
         profile: None,
         steps: vec![],
+        project: Default::default(),
+        run: Default::default(),
+        cookies: vec![],
+        env: Default::default(),
     }
 }
 

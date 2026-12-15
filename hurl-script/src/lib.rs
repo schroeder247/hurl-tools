@@ -56,7 +56,8 @@ impl Phase {
     }
 }
 
-/// The request a hook belongs to, as written in the `.hurl` file.
+/// The request a hook belongs to. Before it is sent, its parts are as written in the
+/// `.hurl` file with known `{{variables}}` filled in; after, they are what Hurl sent.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RequestInfo {
     pub file: String,
@@ -65,22 +66,55 @@ pub struct RequestInfo {
     /// 1-based line of the request.
     pub line: u32,
     pub method: String,
+    /// The URL with known variables filled in (after sending: the URL Hurl sent).
     pub url: String,
+    /// The URL as written, with `{{variables}}` not replaced.
+    #[serde(rename = "urlTemplate")]
+    pub url_template: String,
+    pub headers: Vec<Header>,
+    /// Query parameters, from the URL and `[Query]` sections.
+    pub query: Vec<Header>,
+    /// Cookies from `[Cookies]` (after sending: every cookie Hurl sent).
+    pub cookies: Vec<Header>,
+    /// The body as text, if the request has one and it is text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// True once the request has been sent: the fields above are then what went out.
+    pub sent: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Header {
     pub name: String,
     pub value: String,
 }
 
 /// The response an `after` hook sees.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ResponseInfo {
     pub status: u16,
     pub headers: Vec<Header>,
     /// The body as text; `None` for binary bodies.
     pub body: Option<String>,
+    /// A binary body, base64-encoded.
+    #[serde(rename = "bodyBase64", skip_serializing_if = "Option::is_none")]
+    pub body_base64: Option<String>,
+    /// HTTP version, such as `HTTP/2`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The URL of the final response, after redirects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Cookies the response set: name, value and attributes.
+    pub cookies: Vec<Value>,
+    /// Hurl's timings in microseconds (`total`, `connect`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timings: Option<Value>,
+    /// The server's TLS certificate (subject, issuer, start/expire date, serial number).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<Value>,
+    /// Responses that redirected before this one: url, status and headers.
+    pub redirects: Vec<Value>,
 }
 
 /// Another request of the same file, with its latest response: from this run when it
@@ -95,6 +129,9 @@ pub struct StepInfo {
     pub name: Option<String>,
     pub method: String,
     pub url: String,
+    /// What was sent, when the request ran in this run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<RequestInfo>,
     /// Captures of the request, by name.
     pub captures: BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,6 +139,67 @@ pub struct StepInfo {
     /// True when the data comes from an earlier run's cache rather than this run.
     #[serde(rename = "fromCache")]
     pub from_cache: bool,
+}
+
+/// A cookie of the project's jar (`.hurl/cache/cookies.txt`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct JarCookie {
+    pub domain: String,
+    /// True when the cookie is also sent to subdomains of `domain`.
+    #[serde(rename = "includeSubdomains", default)]
+    pub include_subdomains: bool,
+    #[serde(default = "root_path")]
+    pub path: String,
+    #[serde(default)]
+    pub secure: bool,
+    #[serde(rename = "httpOnly", default)]
+    pub http_only: bool,
+    /// Unix time in seconds; 0 for a session cookie.
+    #[serde(default)]
+    pub expires: i64,
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+fn root_path() -> String {
+    "/".into()
+}
+
+/// The project a hook runs in: its folder, profile and resolved variables.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ProjectInfo {
+    /// The folder that holds `.hurl/`.
+    pub root: String,
+    /// The folder of the `.hurl/` scope that applies to the file (the root for now).
+    pub scope: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Variables before this run changed any: env files, settings, profile, environment.
+    pub variables: BTreeMap<String, Value>,
+    /// Where each variable comes from, such as `.env.local` or `profile dev`.
+    pub sources: BTreeMap<String, String>,
+}
+
+/// The run a hook belongs to.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RunInfo {
+    /// Identifies this run; the same for every hook of one run.
+    pub id: String,
+    /// The `.hurl` file, relative to the project when it is inside it.
+    pub file: String,
+    /// When the run started (RFC 3339).
+    #[serde(rename = "startedAt")]
+    pub started_at: String,
+    /// `linux`, `macos` or `windows`.
+    pub os: String,
+    pub arch: String,
+    /// True when a CI environment variable is set.
+    pub ci: bool,
+    #[serde(rename = "hurlVersion")]
+    pub hurl_version: String,
+    #[serde(rename = "toolsVersion")]
+    pub tools_version: String,
 }
 
 /// Everything a hook call receives.
@@ -115,6 +213,12 @@ pub struct HookInput {
     pub profile: Option<String>,
     /// Every request of the file that has data, this one included once it has a response.
     pub steps: Vec<StepInfo>,
+    pub project: ProjectInfo,
+    pub run: RunInfo,
+    /// The project's cookie jar as it is now.
+    pub cookies: Vec<JarCookie>,
+    /// The process environment, for `hurl.getEnv()`.
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -131,6 +235,66 @@ pub struct LogLine {
     pub message: String,
 }
 
+/// One change to a header or query parameter list.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct ParamEdit {
+    /// `set` (replace every one of that name), `add` or `delete`.
+    pub op: String,
+    pub name: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+/// How a `before` hook changed its request.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct RequestEdits {
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: Vec<ParamEdit>,
+    #[serde(default)]
+    pub query: Vec<ParamEdit>,
+    /// The new body, as text.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// A Content-Type to add when the request has none (set for JSON bodies).
+    #[serde(rename = "contentType", default)]
+    pub content_type: Option<String>,
+}
+
+impl RequestEdits {
+    pub fn is_empty(&self) -> bool {
+        *self == RequestEdits::default()
+    }
+}
+
+/// A variable a hook asked to save to the project's `.env` or `.env.local`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Persist {
+    pub name: String,
+    pub value: Value,
+    /// True for `.env.local` (not committed), false for `.env`.
+    #[serde(default)]
+    pub local: bool,
+}
+
+/// A change to the cookie jar.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum CookieEdit {
+    Set {
+        cookie: JarCookie,
+    },
+    Delete {
+        name: String,
+        #[serde(default)]
+        domain: Option<String>,
+    },
+    Clear,
+}
+
 /// What a hook call produced.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct HookOutput {
@@ -142,6 +306,18 @@ pub struct HookOutput {
     /// Console output, with secret values replaced by `***`.
     #[serde(default)]
     pub logs: Vec<LogLine>,
+    /// Changes to the request (only from `before` hooks).
+    #[serde(default)]
+    pub request: Option<RequestEdits>,
+    /// Variables to save to the project's env files.
+    #[serde(default)]
+    pub persist: Vec<Persist>,
+    /// Secrets the hook set, by name.
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
+    /// Changes to the cookie jar, in order.
+    #[serde(default)]
+    pub cookies: Vec<CookieEdit>,
 }
 
 impl HookOutput {

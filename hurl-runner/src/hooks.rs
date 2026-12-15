@@ -19,7 +19,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use hurl_script::{Header, HookInput, Phase, RequestInfo, ResponseInfo, ScriptHost, StepInfo};
+use hurl_script::{
+    Header, HookInput, ParamEdit, Phase, ProjectInfo, RequestEdits, RequestInfo, ResponseInfo,
+    RunInfo, ScriptHost, StepInfo,
+};
+
+use crate::{cookie_jar, request_edit};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -158,6 +163,8 @@ pub struct ScriptedRun {
     pub host: ScriptHost,
     /// Variables a hook sees at the start (env files and settings).
     pub vars: BTreeMap<String, Value>,
+    /// Where each of `vars` comes from, such as `.hurl/.env` or `profile dev`.
+    pub sources: BTreeMap<String, String>,
     pub secrets: BTreeMap<String, String>,
     pub profile: Option<String>,
     pub from_entry: Option<u32>,
@@ -167,6 +174,16 @@ pub struct ScriptedRun {
     /// Run Hurl in a child process with stdout discarded, for callers whose stdout carries
     /// a protocol (the debug adapter).
     pub isolated: bool,
+}
+
+/// A hook `test()`: where it is bound, its message, and whether it passed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookCheck {
+    pub line: u32,
+    pub script: String,
+    pub name: String,
+    pub passed: bool,
+    pub message: String,
 }
 
 /// The outcome of one request run by an [`EntryRunner`].
@@ -182,6 +199,8 @@ pub struct EntryOutcome {
     pub captures: Vec<(String, Value)>,
     /// Hook failures: (line of the binding, message).
     pub failures: Vec<(u32, String)>,
+    /// Every hook test, passed or not.
+    pub checks: Vec<HookCheck>,
     /// Console output of the hooks: (script, level, message), secrets redacted.
     pub logs: Vec<(String, String, String)>,
     /// One record per hook call, as cached under `hooks` (see [`hook_record`]).
@@ -195,12 +214,26 @@ impl EntryOutcome {
     }
 }
 
+/// Identifies this process's run in `ctx.run.id`.
+static RUN: once_cell::sync::Lazy<(String, String)> = once_cell::sync::Lazy::new(|| {
+    let now = chrono::Utc::now();
+    (
+        format!("{}-{}", now.format("%Y%m%dT%H%M%S%3fZ"), std::process::id()),
+        now.to_rfc3339(),
+    )
+});
+
+/// Environment variable naming a file where hooks' `secrets.set()` calls are written, one
+/// JSON object per line, for the editor to move into its keychain.
+pub const SECRETS_OUT_ENV: &str = "HURL_TOOLS_SECRETS_OUT";
+
 /// Runs the requests of one file one at a time, with hooks, carrying captures, hook
 /// variables and cookies from one request to the next. hurl-runner uses it for files with
 /// hooks, and the debug adapter uses it to step through any file.
 pub struct EntryRunner {
     run: ScriptedRun,
     file: PathBuf,
+    content: String,
     entries: Vec<EntryHooks>,
     report: PathBuf,
     jar: PathBuf,
@@ -209,23 +242,91 @@ pub struct EntryRunner {
     dynamic: BTreeMap<String, Value>,
     /// Latest data of each request of the file, for `steps` in hooks.
     steps: BTreeMap<u32, StepInfo>,
+    project: ProjectInfo,
+    run_info: RunInfo,
+    has_file_root: bool,
+}
+
+/// Takes `--cookie`, `--cookie-jar` and `--secret` out of `args`: the runner passes its
+/// own jar and secrets with every request. Returns the jar named by `--cookie-jar`.
+fn split_args(args: Vec<String>) -> (Vec<String>, Option<PathBuf>) {
+    let mut out = Vec::with_capacity(args.len());
+    let mut jar = None;
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--cookie" | "-b" | "--secret" => {
+                it.next();
+            }
+            "--cookie-jar" | "-c" => jar = it.next().map(PathBuf::from),
+            _ => out.push(a),
+        }
+    }
+    (out, jar)
+}
+
+/// The folder with `.hurl/` that `file` belongs to: the nearest one above it, else the
+/// working directory.
+fn project_root(file: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let abs = if file.is_absolute() {
+        file.to_path_buf()
+    } else {
+        cwd.join(file)
+    };
+    abs.ancestors()
+        .skip(1)
+        .find(|d| d.join(".hurl").is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or(cwd)
 }
 
 impl EntryRunner {
-    pub fn new(run: ScriptedRun, file: &Path, entries: Vec<EntryHooks>) -> Self {
+    pub fn new(mut run: ScriptedRun, file: &Path, entries: Vec<EntryHooks>) -> Self {
         let report = run.report_dir.join("report.json");
         let start = read_report(&report).len();
         let steps = cached_steps(file, &entries);
+        let (base_args, jar) = split_args(std::mem::take(&mut run.base_args));
+        run.base_args = base_args;
+        let has_file_root = run.base_args.iter().any(|a| a == "--file-root");
+        let root = project_root(file);
+        let shown = |p: &Path| p.display().to_string().replace('\\', "/");
+        let abs_file = if file.is_absolute() {
+            file.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(file)
+        };
+        let project = ProjectInfo {
+            root: shown(&root),
+            scope: shown(&root),
+            profile: run.profile.clone(),
+            variables: run.vars.clone(),
+            sources: run.sources.clone(),
+        };
+        let run_info = RunInfo {
+            id: RUN.0.clone(),
+            file: shown(abs_file.strip_prefix(&root).unwrap_or(file)),
+            started_at: RUN.1.clone(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            ci: std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false"),
+            hurl_version: hurl_embedded::HURL_VERSION.trim().to_string(),
+            tools_version: env!("CARGO_PKG_VERSION").to_string(),
+        };
         Self {
             file: file.to_path_buf(),
+            content: fs::read_to_string(file).unwrap_or_default(),
             steps,
             entries,
-            jar: run.report_dir.join(format!("cookies-{start}.txt")),
+            jar: jar.unwrap_or_else(|| run.report_dir.join(format!("cookies-{start}.txt"))),
             report,
             start,
             vars: run.vars.clone(),
             dynamic: BTreeMap::new(),
             run,
+            project,
+            run_info,
+            has_file_root,
         }
     }
 
@@ -233,7 +334,7 @@ impl EntryRunner {
         &self.entries
     }
 
-    /// Variables set while running this file: captures and values hooks set.
+    /// Variables set by captures and hooks so far (passed to Hurl as `--variable`).
     pub fn dynamic_variables(&self) -> &BTreeMap<String, Value> {
         &self.dynamic
     }
@@ -241,6 +342,124 @@ impl EntryRunner {
     /// Variables a hook or the next request would see now.
     pub fn variables(&self) -> &BTreeMap<String, Value> {
         &self.vars
+    }
+
+    /// Calls one hook with everything it can read.
+    fn call(
+        &self,
+        binding: &Binding,
+        phase: Phase,
+        request: &RequestInfo,
+        response: Option<ResponseInfo>,
+        steps: &[StepInfo],
+        logs: &mut Vec<(String, String, String)>,
+    ) -> Result<hurl_script::HookOutput> {
+        let input = HookInput {
+            phase,
+            request: request.clone(),
+            response,
+            vars: self.vars.clone(),
+            secrets: self.run.secrets.clone(),
+            profile: self.run.profile.clone(),
+            steps: steps.to_vec(),
+            project: self.project.clone(),
+            run: self.run_info.clone(),
+            cookies: cookie_jar::read(&self.jar),
+            env: std::env::vars().collect(),
+        };
+        let out = self.run.host.run(Path::new(&binding.script), &input)?;
+        logs.extend(
+            out.logs
+                .iter()
+                .map(|l| (binding.script.clone(), l.level.clone(), l.message.clone())),
+        );
+        Ok(out)
+    }
+
+    /// Takes in what a hook did: variables, saved variables, secrets and cookie changes.
+    fn absorb(
+        &mut self,
+        binding: &Binding,
+        out: &hurl_script::HookOutput,
+        logs: &mut Vec<(String, String, String)>,
+    ) {
+        let mut note = |level: &str, message: String| {
+            logs.push((binding.script.clone(), level.to_string(), message));
+        };
+        for (k, v) in &out.vars {
+            self.vars.insert(k.clone(), v.clone());
+            self.dynamic.insert(k.clone(), v.clone());
+        }
+        let root = PathBuf::from(&self.project.root);
+        for p in &out.persist {
+            match persist_variable(&root, &p.name, &p.value, p.local) {
+                Ok(path) => note(
+                    "info",
+                    format!(
+                        "saved {} to {}",
+                        p.name,
+                        path.strip_prefix(&root).unwrap_or(&path).display()
+                    ),
+                ),
+                Err(e) => note("error", format!("could not save {}: {e:#}", p.name)),
+            }
+        }
+        let out_file = std::env::var_os(SECRETS_OUT_ENV).map(PathBuf::from);
+        for (name, value) in &out.secrets {
+            self.run.secrets.insert(name.clone(), value.clone());
+            match &out_file {
+                Some(path) => {
+                    let line = serde_json::json!({"name": name, "value": value}).to_string();
+                    let written = fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes()));
+                    match written {
+                        Ok(()) => note("info", format!("saved secret {name} to the keychain")),
+                        Err(e) => note("error", format!("could not save secret {name}: {e}")),
+                    }
+                }
+                None => note(
+                    "warn",
+                    format!("secret {name} is set for this run only: save secrets for good from VS Code (Hurl: Set Secret)"),
+                ),
+            }
+        }
+        if !out.cookies.is_empty() {
+            let mut jar = cookie_jar::read(&self.jar);
+            cookie_jar::apply(&mut jar, &out.cookies);
+            if let Some(dir) = self.jar.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            if let Err(e) = fs::write(&self.jar, cookie_jar::serialize(&jar)) {
+                note("error", format!("could not write the cookie jar: {e}"));
+            }
+        }
+    }
+
+    /// The request as written, with known variables filled in.
+    fn written(&self, entry: &EntryHooks) -> (RequestInfo, Option<request_edit::WrittenRequest>) {
+        let written = request_edit::written_request(&self.content, entry.index, &self.vars);
+        let mut info = RequestInfo {
+            file: self.file.display().to_string(),
+            index: entry.index,
+            line: entry.line,
+            method: entry.method.clone(),
+            url: entry.url.clone(),
+            url_template: entry.url.clone(),
+            ..Default::default()
+        };
+        if let Some(w) = &written {
+            info.method = w.method.clone();
+            info.url = w.url.clone();
+            info.url_template = w.url_template.clone();
+            info.headers = w.headers.clone();
+            info.query = w.query.clone();
+            info.cookies = w.cookies.clone();
+            info.body = w.body.clone();
+        }
+        (info, written)
     }
 
     /// Runs the request with 1-based `index`; `last` controls whether its body is printed.
@@ -251,38 +470,25 @@ impl EntryRunner {
             .find(|e| e.index == index)
             .cloned()
             .with_context(|| format!("no request {index} in {}", self.file.display()))?;
-        let request = RequestInfo {
-            file: self.file.display().to_string(),
-            index: entry.index,
-            line: entry.line,
-            method: entry.method.clone(),
-            url: entry.url.clone(),
-        };
+        let (mut request, written) = self.written(&entry);
+        let mut checks: Vec<HookCheck> = Vec::new();
         let mut failures: Vec<(u32, String)> = Vec::new();
         let mut logs: Vec<(String, String, String)> = Vec::new();
         let mut before_threw = false;
         let mut hooks: Vec<Value> = Vec::new();
         let mut steps: Vec<StepInfo> = self.steps.values().cloned().collect();
+        let mut edits = RequestEdits::default();
 
         for b in &entry.before {
-            match call(
-                &self.run,
-                b,
-                Phase::Before,
-                &request,
-                None,
-                (&self.vars, &steps),
-                &mut logs,
-            ) {
+            match self.call(b, Phase::Before, &request, None, &steps, &mut logs) {
                 Ok(out) => {
                     hooks.push(hook_record(Phase::Before, b, Ok(&out), &self.run.secrets));
-                    absorb(&mut self.vars, &mut self.dynamic, out.vars);
-                    failures.extend(
-                        out.tests
-                            .iter()
-                            .filter(|t| !t.passed)
-                            .map(|t| (b.line, test_message(&b.script, t))),
-                    );
+                    self.absorb(b, &out, &mut logs);
+                    if let Some(e) = &out.request {
+                        merge_edits(&mut edits, e);
+                        edit_info(&mut request, e);
+                    }
+                    take_checks(b, &out, &mut checks, &mut failures);
                 }
                 Err(e) => {
                     hooks.push(hook_record(Phase::Before, b, Err(&e), &self.run.secrets));
@@ -301,20 +507,61 @@ impl EntryRunner {
                 response: None,
                 captures: vec![],
                 failures,
+                checks,
                 logs,
                 hooks,
             });
         }
+
+        // A before hook that changed the request runs a copy of the file with that change.
+        let edited = match (&written, edits.is_empty()) {
+            (Some(w), false) => Some(request_edit::apply(&self.content, w, &edits)),
+            _ => None,
+        };
+        let input = match &edited {
+            Some(e) => {
+                let path = self
+                    .run
+                    .report_dir
+                    .join(format!("edited-{}-{index}.hurl", self.start));
+                fs::write(&path, &e.content)
+                    .with_context(|| format!("writing {}", path.display()))?;
+                path
+            }
+            None => self.file.clone(),
+        };
 
         let mut args = self.run.base_args.clone();
         args.extend([
             "--report-json".into(),
             self.run.report_dir.display().to_string(),
         ]);
+        if edited.is_some() && !self.has_file_root {
+            // Files the request reads stay relative to the real file's folder.
+            let dir = self
+                .file
+                .parent()
+                .filter(|d| !d.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            args.extend(["--file-root".into(), dir.display().to_string()]);
+        }
         if self.jar.exists() {
             args.extend(["--cookie".into(), self.jar.display().to_string()]);
         }
         args.extend(["--cookie-jar".into(), self.jar.display().to_string()]);
+        // Hurl reads `HURL_SECRET_<name>` itself and refuses the same secret twice, so
+        // those secrets go through the environment and the rest as `--secret`.
+        let mut env_secrets: Vec<(String, String)> = Vec::new();
+        for (name, value) in &self.run.secrets {
+            let var = format!("HURL_SECRET_{name}");
+            if std::env::var_os(&var).is_some() {
+                if std::env::var(&var).ok().as_deref() != Some(value.as_str()) {
+                    env_secrets.push((var, value.clone()));
+                }
+            } else {
+                args.extend(["--secret".into(), format!("{name}={value}")]);
+            }
+        }
         args.extend([
             "--from-entry".into(),
             index.to_string(),
@@ -322,6 +569,9 @@ impl EntryRunner {
             index.to_string(),
         ]);
         for (name, value) in &self.dynamic {
+            if self.run.secrets.contains_key(name) {
+                continue;
+            }
             args.extend([
                 "--variable".into(),
                 format!("{name}={}", variable_text(value)),
@@ -330,11 +580,12 @@ impl EntryRunner {
         if self.run.quiet || !last {
             args.push("--no-output".into());
         }
-        args.push(self.file.display().to_string());
+        args.push(input.display().to_string());
         let entry_code = if self.run.isolated {
             hurl_embedded::self_command()
                 .context("locating the hurl-tools executable")?
                 .args(&args)
+                .envs(env_secrets.iter().map(|(k, v)| (k, v)))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .status()
@@ -342,11 +593,19 @@ impl EntryRunner {
                 .code()
                 .unwrap_or(3)
         } else {
+            for (k, v) in &env_secrets {
+                // SAFETY: hooks run requests one at a time on this thread; nothing else
+                // reads the environment while Hurl runs.
+                unsafe { std::env::set_var(k, v) };
+            }
             hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
                 std::iter::once(std::ffi::OsString::from("hurl"))
                     .chain(args.iter().map(std::ffi::OsString::from)),
             ))
         };
+        if let Some(e) = &edited {
+            restore_file(&self.report, &self.file, e)?;
+        }
 
         let results = read_report(&self.report);
         let result_entry = results
@@ -368,14 +627,23 @@ impl EntryRunner {
         let response = result_entry
             .as_ref()
             .and_then(|r| response_info(r, &self.run.report_dir));
+        if let Some(sent) = result_entry.as_ref().and_then(sent_request) {
+            request.method = sent.method;
+            request.url = sent.url;
+            request.headers = sent.headers;
+            request.query = sent.query;
+            request.cookies = sent.cookies;
+            request.sent = true;
+        }
         // This request's data, for its own after hooks and for later requests.
         if response.is_some() {
             let step = StepInfo {
                 index: entry.index,
                 line: entry.line,
                 name: entry.name.clone(),
-                method: entry.method.clone(),
-                url: entry.url.clone(),
+                method: request.method.clone(),
+                url: request.url.clone(),
+                request: Some(request.clone()),
                 captures: captures.iter().cloned().collect(),
                 response: response.clone(),
                 from_cache: false,
@@ -385,24 +653,18 @@ impl EntryRunner {
         }
         if entry_code == 0 || entry_code == 4 {
             for b in &entry.after {
-                match call(
-                    &self.run,
+                match self.call(
                     b,
                     Phase::After,
                     &request,
                     response.clone(),
-                    (&self.vars, &steps),
+                    &steps,
                     &mut logs,
                 ) {
                     Ok(out) => {
                         hooks.push(hook_record(Phase::After, b, Ok(&out), &self.run.secrets));
-                        absorb(&mut self.vars, &mut self.dynamic, out.vars);
-                        failures.extend(
-                            out.tests
-                                .iter()
-                                .filter(|t| !t.passed)
-                                .map(|t| (b.line, test_message(&b.script, t))),
-                        );
+                        self.absorb(b, &out, &mut logs);
+                        take_checks(b, &out, &mut checks, &mut failures);
                     }
                     Err(e) => {
                         hooks.push(hook_record(Phase::After, b, Err(&e), &self.run.secrets));
@@ -411,8 +673,8 @@ impl EntryRunner {
                 }
             }
         }
-        if !failures.is_empty() {
-            add_failures_to_last(&self.report, &failures)?;
+        if !checks.is_empty() || !failures.is_empty() {
+            add_hook_results_to_last(&self.report, &checks, &failures)?;
         }
         let report_entry = attach_hooks_to_last(&self.report, &hooks)?;
 
@@ -423,6 +685,7 @@ impl EntryRunner {
             response,
             captures,
             failures,
+            checks,
             logs,
             hooks,
         })
@@ -442,12 +705,22 @@ pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result
         .to_entry
         .unwrap_or(entries.len() as u32)
         .min(entries.len() as u32);
+    let quiet = run.quiet;
     let mut runner = EntryRunner::new(run, file, entries.to_vec());
     let mut code = 0;
     for index in from..=to {
         let outcome = runner.run_entry(index, index == to)?;
         for (script, level, message) in &outcome.logs {
             eprintln!("[{script} {level}] {message}");
+        }
+        if !quiet {
+            // Like Hurl's own assert errors: what failed, then where.
+            for (line, message) in &outcome.failures {
+                eprintln!(
+                    "error: Hook failed\n  --> {}:{line}\n   | {message}\n",
+                    file.display()
+                );
+            }
         }
         code = worst(code, outcome.exit_code);
         if outcome.stops_file() {
@@ -458,42 +731,168 @@ pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result
     Ok(code)
 }
 
-fn call(
-    run: &ScriptedRun,
-    binding: &Binding,
-    phase: Phase,
-    request: &RequestInfo,
-    response: Option<ResponseInfo>,
-    (vars, steps): (&BTreeMap<String, Value>, &[StepInfo]),
-    logs: &mut Vec<(String, String, String)>,
-) -> Result<hurl_script::HookOutput> {
-    let input = HookInput {
-        phase,
-        request: request.clone(),
-        response,
-        vars: vars.clone(),
-        secrets: run.secrets.clone(),
-        profile: run.profile.clone(),
-        steps: steps.to_vec(),
-    };
-    let out = run.host.run(Path::new(&binding.script), &input)?;
-    logs.extend(
-        out.logs
-            .iter()
-            .map(|l| (binding.script.clone(), l.level.clone(), l.message.clone())),
-    );
-    Ok(out)
+/// Records a hook's tests: all of them as checks, the failed ones also as failures.
+fn take_checks(
+    b: &Binding,
+    out: &hurl_script::HookOutput,
+    checks: &mut Vec<HookCheck>,
+    failures: &mut Vec<(u32, String)>,
+) {
+    for t in &out.tests {
+        let message = if t.passed {
+            format!("{}: test '{}' passed", b.script, t.name)
+        } else {
+            test_message(&b.script, t)
+        };
+        if !t.passed {
+            failures.push((b.line, message.clone()));
+        }
+        checks.push(HookCheck {
+            line: b.line,
+            script: b.script.clone(),
+            name: t.name.clone(),
+            passed: t.passed,
+            message,
+        });
+    }
 }
 
-fn absorb(
-    vars: &mut BTreeMap<String, Value>,
-    dynamic: &mut BTreeMap<String, Value>,
-    set: BTreeMap<String, Value>,
-) {
-    for (k, v) in set {
-        vars.insert(k.clone(), v.clone());
-        dynamic.insert(k, v);
+/// Adds a later hook's request changes to the earlier ones.
+fn merge_edits(all: &mut RequestEdits, e: &RequestEdits) {
+    all.headers.extend(e.headers.iter().cloned());
+    all.query.extend(e.query.iter().cloned());
+    if e.method.is_some() {
+        all.method = e.method.clone();
     }
+    if e.url.is_some() {
+        all.url = e.url.clone();
+    }
+    if e.body.is_some() {
+        all.body = e.body.clone();
+        all.content_type = e.content_type.clone();
+    }
+}
+
+fn edit_list(list: &mut Vec<Header>, edits: &[ParamEdit], ignore_case: bool) {
+    let same = |a: &str, b: &str| {
+        if ignore_case {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    for e in edits {
+        if e.op != "add" {
+            list.retain(|h| !same(&h.name, &e.name));
+        }
+        if e.op != "delete" {
+            list.push(Header {
+                name: e.name.clone(),
+                value: e.value.clone().unwrap_or_default(),
+            });
+        }
+    }
+}
+
+/// Shows a hook's request changes to the next before hook.
+fn edit_info(info: &mut RequestInfo, e: &RequestEdits) {
+    edit_list(&mut info.headers, &e.headers, true);
+    edit_list(&mut info.query, &e.query, false);
+    if let Some(m) = &e.method {
+        info.method = m.clone();
+    }
+    if let Some(u) = &e.url {
+        info.url = u.clone();
+        info.url_template = u.clone();
+    }
+    if let Some(b) = &e.body {
+        info.body = Some(b.clone());
+    }
+}
+
+/// Points the report of an edited copy back at the real file and its lines.
+fn restore_file(report: &Path, file: &Path, edited: &request_edit::EditedFile) -> Result<()> {
+    let mut files = read_report(report);
+    let Some(last) = files.last_mut() else {
+        return Ok(());
+    };
+    last["filename"] = Value::String(file.display().to_string());
+    fn fix(v: &mut Value, e: &request_edit::EditedFile) {
+        match v {
+            Value::Object(map) => {
+                for (k, v) in map.iter_mut() {
+                    if k == "line" {
+                        if let Some(n) = v.as_u64() {
+                            *v = (e.original_line(n as usize) as u64).into();
+                        }
+                    } else {
+                        fix(v, e);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| fix(v, e)),
+            _ => {}
+        }
+    }
+    fix(&mut last["entries"], edited);
+    write_report(report, &files)
+}
+
+/// What Hurl sent for an entry of its JSON report (its last call, after redirects).
+fn sent_request(entry: &Value) -> Option<RequestInfo> {
+    let req = &entry["calls"].as_array()?.last()?["request"];
+    Some(RequestInfo {
+        method: req["method"].as_str()?.to_string(),
+        url: req["url"].as_str()?.to_string(),
+        headers: pairs(&req["headers"]),
+        query: pairs(&req["query_string"]),
+        cookies: pairs(&req["cookies"]),
+        sent: true,
+        ..Default::default()
+    })
+}
+
+/// Saves `name=value` in the project's `.hurl/.env` (or `.env.local`), replacing an
+/// earlier line for the same name. Returns the file written.
+pub fn persist_variable(root: &Path, name: &str, value: &Value, local: bool) -> Result<PathBuf> {
+    let path = root
+        .join(".hurl")
+        .join(if local { ".env.local" } else { ".env" });
+    fs::create_dir_all(path.parent().unwrap_or(root))?;
+    let text = variable_text(value);
+    let text = if text
+        .chars()
+        .any(|c| c.is_whitespace() || c == '#' || c == '"' || c == '\'')
+    {
+        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        text
+    };
+    let line = format!("{name}={text}");
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    let mut found = false;
+    let mut lines: Vec<String> = old
+        .lines()
+        .map(|l| {
+            let key = l
+                .trim_start()
+                .strip_prefix("export ")
+                .unwrap_or(l.trim_start());
+            if !found && key.split_once('=').is_some_and(|(k, _)| k.trim() == name) {
+                found = true;
+                line.clone()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        lines.push(line);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    fs::write(&path, out).with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
 }
 
 fn test_message(script: &str, t: &hurl_script::TestOutcome) -> String {
@@ -574,6 +973,7 @@ fn cached_steps(file: &Path, entries: &[EntryHooks]) -> BTreeMap<u32, StepInfo> 
                 Value::String(s) => s,
                 other => other.to_string(),
             }),
+            ..Default::default()
         });
         steps.insert(
             e.index,
@@ -590,16 +990,15 @@ fn cached_steps(file: &Path, entries: &[EntryHooks]) -> BTreeMap<u32, StepInfo> 
                     .collect(),
                 response,
                 from_cache: true,
+                ..Default::default()
             },
         );
     }
     steps
 }
 
-fn response_info(entry: &Value, report_dir: &Path) -> Option<ResponseInfo> {
-    let resp = &entry["calls"].as_array()?.last()?["response"];
-    let headers = resp["headers"]
-        .as_array()
+fn pairs(v: &Value) -> Vec<Header> {
+    v.as_array()
         .into_iter()
         .flatten()
         .filter_map(|h| {
@@ -608,15 +1007,50 @@ fn response_info(entry: &Value, report_dir: &Path) -> Option<ResponseInfo> {
                 value: h["value"].as_str()?.to_string(),
             })
         })
-        .collect();
-    let body = resp["body"]
+        .collect()
+}
+
+/// The response of an entry of Hurl's JSON report: its last call, with the calls before
+/// it as redirects.
+fn response_info(entry: &Value, report_dir: &Path) -> Option<ResponseInfo> {
+    use base64::Engine;
+    let calls = entry["calls"].as_array()?;
+    let last = calls.last()?;
+    let resp = &last["response"];
+    let bytes = resp["body"]
         .as_str()
-        .and_then(|rel| fs::read(report_dir.join(rel)).ok())
-        .and_then(|b| String::from_utf8(b).ok());
+        .and_then(|rel| fs::read(report_dir.join(rel)).ok());
+    let (body, body_base64) = match bytes {
+        Some(b) => match String::from_utf8(b) {
+            Ok(text) => (Some(text), None),
+            Err(e) => (
+                None,
+                Some(base64::engine::general_purpose::STANDARD.encode(e.into_bytes())),
+            ),
+        },
+        None => (None, None),
+    };
+    let redirects = calls[..calls.len() - 1]
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "url": c["request"]["url"],
+                "status": c["response"]["status"],
+                "headers": c["response"]["headers"],
+            })
+        })
+        .collect();
     Some(ResponseInfo {
         status: resp["status"].as_u64().unwrap_or(0) as u16,
-        headers,
+        headers: pairs(&resp["headers"]),
         body,
+        body_base64,
+        version: resp["http_version"].as_str().map(str::to_string),
+        url: last["request"]["url"].as_str().map(str::to_string),
+        cookies: resp["cookies"].as_array().cloned().unwrap_or_default(),
+        timings: Some(last["timings"].clone()).filter(|t| !t.is_null()),
+        certificate: Some(resp["certificate"].clone()).filter(|c| !c.is_null()),
+        redirects,
     })
 }
 
@@ -707,21 +1141,33 @@ fn attach_hooks_to_last(report: &Path, hooks: &[Value]) -> Result<Option<Value>>
     Ok(Some(entry))
 }
 
-/// Adds hook failures as failed asserts on the last entry of the report.
-fn add_failures_to_last(report: &Path, failures: &[(u32, String)]) -> Result<()> {
+/// Adds hook tests to the last entry of the report as asserts on the line of their
+/// binding: passed ones too, so reports list every check. Hook errors (a hook that threw)
+/// come as failures without a test.
+fn add_hook_results_to_last(
+    report: &Path,
+    checks: &[HookCheck],
+    failures: &[(u32, String)],
+) -> Result<()> {
     let mut files = read_report(report);
     let Some(file) = files.last_mut() else {
         return Ok(());
     };
-    file["success"] = Value::Bool(false);
+    if !failures.is_empty() {
+        file["success"] = Value::Bool(false);
+    }
     if let Some(entry) = file["entries"].as_array_mut().and_then(|e| e.last_mut()) {
-        let asserts = entry["asserts"].as_array_mut();
-        let new = failures
+        let tests = checks.iter().map(|c| {
+            serde_json::json!({"line": c.line, "success": c.passed, "message": c.message, "test": c.name, "script": c.script})
+        });
+        let errors = failures
             .iter()
+            .filter(|(line, message)| !checks.iter().any(|c| !c.passed && c.line == *line && &c.message == message))
             .map(|(line, message)| serde_json::json!({"line": line, "success": false, "message": message}));
-        match asserts {
+        let new: Vec<Value> = tests.chain(errors).collect();
+        match entry["asserts"].as_array_mut() {
             Some(a) => a.extend(new),
-            None => entry["asserts"] = Value::Array(new.collect()),
+            None => entry["asserts"] = Value::Array(new),
         }
     }
     write_report(report, &files)
@@ -905,6 +1351,7 @@ mod tests {
                 level: "log".into(),
                 message: "got s3cr3t".into(),
             }],
+            ..Default::default()
         };
         let mut secrets = BTreeMap::new();
         secrets.insert("API_KEY".to_string(), "s3cr3t".to_string());
