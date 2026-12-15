@@ -60,9 +60,13 @@ describe('sync plan', () => {
 
     it('names sources like the CLI', () => {
         assert.strictEqual(nameFrom('specs/petstore.yaml'), 'petstore');
-        assert.strictEqual(nameFrom('https://x/api/v3/openapi.json'), 'api');
+        assert.strictEqual(nameFrom('https://x/api/v3/openapi.json'), 'x');
         assert.strictEqual(nameFrom('store-swagger-2.0.json'), 'store-swagger-2-0');
-        assert.strictEqual(nameFrom('https://x/v2/swagger.json?x=1'), 'api');
+        assert.strictEqual(nameFrom('https://x/v2/swagger.json?x=1'), 'x');
+        assert.strictEqual(nameFrom('https://petstore3.swagger.io/api/v3/openapi.json'), 'petstore3');
+        assert.strictEqual(nameFrom('https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json'), 'stripe');
+        assert.strictEqual(nameFrom('https://api.github.com/openapi.yaml'), 'github');
+        assert.strictEqual(nameFrom('openapi.json'), 'api');
     });
 
     it('tells local files from URLs and commands, and spots descriptions', () => {

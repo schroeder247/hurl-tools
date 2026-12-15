@@ -104,6 +104,15 @@ enum Command {
         /// Skip URL and command sources; check only local files
         #[arg(long)]
         offline: bool,
+        /// Header for downloading --from, e.g. "Authorization: Bearer {{spec_token}}"
+        /// (repeatable; {{name}} reads a secret or .hurl/.env variable)
+        #[arg(
+            long = "header",
+            short = 'H',
+            value_name = "NAME: VALUE",
+            requires = "from"
+        )]
+        headers: Vec<String>,
     },
     /// Check the project's configuration under .hurl/ (settings.json, .env files,
     /// schemas, sync lock, cache) and report problems. Exits 1 on an error (for CI).
@@ -173,6 +182,7 @@ fn main() -> Result<()> {
             root,
             accept,
             offline,
+            headers,
         } => {
             let code = sync::run(sync::Options {
                 root,
@@ -184,6 +194,7 @@ fn main() -> Result<()> {
                 json,
                 accept,
                 offline,
+                headers,
             })?;
             std::process::exit(code);
         }

@@ -648,14 +648,16 @@ describe('Every Hurl command', function () {
         }],
         // API description sync
         ['hurl.sync.pull', {
-            how: 'palette: the OpenAPI file found in the workspace, named "pets"',
+            how: 'palette: the OpenAPI file found in the workspace, named "pets", into a project whose {{host}} is another server',
             run: async () => {
                 prompts.answer('petstore.openapi.yaml', 'pets');
                 assert.strictEqual(await exec('hurl.sync.pull'), true);
-                assert.match(read('.hurl/generated/pets/pets/listPets.hurl'), /^GET \{\{host\}\}\/pets$/m);
-                assert.match(read('.hurl/generated/pets/pets/getPet.hurl'), /\{\{host\}\}\/pets\/\{\{id\}\}/);
+                // {{host}} already points at this project's own server: the API gets {{pets_host}}.
+                assert.match(read('.hurl/generated/pets/pets/listPets.hurl'), /^GET \{\{pets_host\}\}\/pets$/m);
+                assert.match(read('.hurl/generated/pets/pets/getPet.hurl'), /\{\{pets_host\}\}\/pets\/\{\{id\}\}/);
                 const settings = JSON.parse(read('.hurl/settings.json'));
-                assert.deepStrictEqual(settings.sync.sources, [{ name: 'pets', from: 'petstore.openapi.yaml' }]);
+                assert.deepStrictEqual(settings.sync.sources, [{ name: 'pets', from: 'petstore.openapi.yaml', hostVariable: 'pets_host' }]);
+                assert.ok(prompts.shown.some((m) => /\{\{pets_host\}\}/.test(m.text)), 'offers to set {{pets_host}}');
                 assert.ok(settings.profiles.dev, 'the rest of settings.json is kept');
                 const ops = JSON.parse(read('.hurl/schemas/operations.json'));
                 assert.deepStrictEqual(ops.operations.map((o: { id: string }) => o.id).sort(), ['getPet', 'listPets']);
@@ -671,7 +673,7 @@ describe('Every Hurl command', function () {
                     .replace('summary: List pets', 'summary: List all pets')
                     .replace('components:', '  /health:\n    get:\n      operationId: health\n      responses:\n        \'204\': { description: Up }\ncomponents:'));
                 assert.strictEqual(await exec('hurl.sync.run'), true);
-                assert.match(read('.hurl/generated/pets/default/health.hurl'), /GET \{\{host\}\}\/health/);
+                assert.match(read('.hurl/generated/pets/default/health.hurl'), /GET \{\{pets_host\}\}\/health/);
                 assert.match(read(list), /# my note/, 'the edited request is kept');
                 const diag = await eventually('a changed-upstream problem', () =>
                     vscode.languages.getDiagnostics(uri(list)).find((d) => d.code === 'changed-upstream'));

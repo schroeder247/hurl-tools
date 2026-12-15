@@ -10,7 +10,8 @@ import {
     changeLabel, errorSource, Finding, findings, hasWrites, isLocal, isValidSourceName, looksLikeSpec, nameFrom,
     parsePlan, pendingBySource, readSources, serverFor, sourceSpan, summary, SyncPlan, SyncSource, withSource, writes
 } from './syncPlan';
-import { ensureTrusted, proxyEnv } from './trust';
+import { runEnvironment } from './run';
+import { ensureTrusted } from './trust';
 
 const SOURCE = 'Hurl sync';
 const UPSTREAM = 'hurl-sync-upstream';
@@ -152,7 +153,12 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         }
         const settings = settingsFile(root);
         const before = readText(settings);
+        const info = plan.sources?.find((s) => s.name === name);
         const source: SyncSource = { ...existing.find((s) => s.name === name), name, from };
+        // A new API whose `host` is taken gets its own variable, so it never calls another API.
+        if (info?.hostVariable && info.hostVariable !== 'host' && !source.hostVariable) {
+            source.hostVariable = info.hostVariable;
+        }
         const applied = await this.apply(root, plan, `Pull ${name}`, { file: settings, text: withSource(before, source) });
         if (!applied) {
             return false;
@@ -160,7 +166,16 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         this.publish(root, plan, undefined);
         const count = plan.changes.filter((c) => c.source === name && c.operation).length;
         void vscode.window.setStatusBarMessage(`Hurl: pulled ${name}, ${count} request${count === 1 ? '' : 's'} (${summary(plan)})`, 8000);
-        await this.offerHost(root, name);
+        for (const w of plan.warnings ?? []) {
+            this.log.appendLine(`warning: ${w}`);
+        }
+        const warning = (plan.warnings ?? []).find((w) => errorSource(w) === name);
+        if (warning) {
+            void vscode.window.showWarningMessage(warning.replace(/^[^:]+:\s*/, `${name}: `));
+        } else {
+            await this.offerHost(root, name);
+        }
+        await this.offerSecrets(root, info?.authVariables ?? []);
         const first = plan.changes.find((c) => c.source === name && c.action === 'create');
         if (first) {
             await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(path.join(root, first.path)));
@@ -229,11 +244,13 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         }
     }
 
-    private exec(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
+    private async exec(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
         const t = this.tool();
         const command = t.source === 'legacy-setting' ? 'hurl-tools' : t.command;
+        // The project's keychain secrets, for `{{name}}` in a source's download headers.
+        const env = await runEnvironment(cwd);
         return new Promise((resolve) => {
-            execFile(command, args, { cwd, env: { ...process.env, ...proxyEnv() }, maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+            execFile(command, args, { cwd, env, maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
                 resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? '') + (err && !stdout ? `\n${err.message}` : '') });
             });
         });
@@ -299,6 +316,24 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         plan.errors.forEach((e) => this.log.appendLine(`API sync: ${e}`));
         const show = 'Show Log';
         void vscode.window.showWarningMessage(`API sync: ${plan.errors[0]}`, show).then((c) => c && this.log.show());
+    }
+
+    /** Once after a pull: offers to store the API's auth variables ({{token}}, {{api_key}}) as secrets. */
+    private async offerSecrets(root: string, names: string[]): Promise<void> {
+        const env = await runEnvironment(root);
+        const defined = collectVariables(root);
+        const missing = names.filter((n) => !(n in defined) && env[`HURL_SECRET_${n}`] === undefined && env[`HURL_${n}`] === undefined);
+        if (!missing.length) {
+            return;
+        }
+        const set = 'Set Secrets...';
+        const list = missing.map((n) => `{{${n}}}`).join(', ');
+        if (await vscode.window.showInformationMessage(`This API's requests use ${list}. Store ${missing.length === 1 ? 'it' : 'them'} as secrets (kept in your keychain, never in the repo)?`, set) !== set) {
+            return;
+        }
+        for (const n of missing) {
+            await vscode.commands.executeCommand('hurl.setSecret', vscode.Uri.file(root), n);
+        }
     }
 
     /** Offers to set the base URL variable when the project does not define it yet. */

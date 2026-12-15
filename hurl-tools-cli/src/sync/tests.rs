@@ -26,6 +26,8 @@ fn project(spec: &str) -> (tempfile::TempDir, Vec<Source>) {
         command: None,
         output: None,
         host_variable: None,
+        headers: None,
+        new: false,
     };
     (dir, vec![source])
 }
@@ -278,6 +280,8 @@ fn settings_sources_and_names() {
         command: None,
         output: None,
         host_variable: None,
+        headers: None,
+        new: false,
     };
     add_source(dir.path(), &source).unwrap();
     assert_eq!(configured_sources(dir.path()).unwrap(), vec![source]);
@@ -285,8 +289,18 @@ fn settings_sources_and_names() {
     assert!(text.contains("\"host\": \"http://x\""), "{text}");
     assert_eq!(
         name_from("https://petstore3.swagger.io/api/v3/openapi.json"),
-        "api"
+        "petstore3"
     );
+    assert_eq!(
+        name_from("https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json"),
+        "stripe"
+    );
+    assert_eq!(
+        name_from("https://raw.githubusercontent.com/kubernetes/kubernetes/master/api/openapi-spec/swagger.json"),
+        "kubernetes"
+    );
+    assert_eq!(name_from("https://api.github.com/openapi.yaml"), "github");
+    assert_eq!(name_from("openapi.json"), "api");
     assert_eq!(name_from("specs/github.yaml"), "github");
     assert_eq!(name_from("store-swagger-2.0.json"), "store-swagger-2-0");
 }
@@ -307,6 +321,8 @@ fn command_sources_read_stdout() {
         command: Some(cat.into()),
         output: Some("api".into()),
         host_variable: None,
+        headers: None,
+        new: false,
     };
     let p = plan(dir.path(), &[source]);
     assert!(p.errors.is_empty(), "{:?}", p.errors);
@@ -356,6 +372,8 @@ fn url_sources_are_downloaded() {
         command: None,
         output: None,
         host_variable: None,
+        headers: None,
+        new: false,
     };
     let p = plan(dir.path(), &[source]);
     server.join().unwrap();
@@ -380,6 +398,8 @@ fn offline_skips_url_and_command_sources() {
         command: None,
         output: None,
         host_variable: None,
+        headers: None,
+        new: false,
     };
     let remote = Source {
         name: "remote".into(),
@@ -387,6 +407,8 @@ fn offline_skips_url_and_command_sources() {
         command: None,
         output: None,
         host_variable: None,
+        headers: None,
+        new: false,
     };
     let sources = vec![local, remote];
     let p = plan_accepting(root, &sources, &[], |s| !s.is_local());
@@ -401,4 +423,211 @@ fn offline_skips_url_and_command_sources() {
         .any(|c| c.source.as_deref() == Some("remote")));
     let online = plan_accepting(root, &sources, &[], |_| false);
     assert_eq!(online.errors.len(), 1);
+}
+
+#[test]
+fn base_url_resolves_relative_servers_against_the_description_url() {
+    let doc = |servers: Value| json!({ "openapi": "3.0.0", "servers": servers });
+    let from = Some("https://petstore3.swagger.io/api/v3/openapi.json");
+    assert_eq!(
+        base_url(&doc(json!([{ "url": "/api/v3" }])), from).as_deref(),
+        Some("https://petstore3.swagger.io/api/v3")
+    );
+    assert_eq!(
+        base_url(&doc(json!([{ "url": "v2/" }])), from).as_deref(),
+        Some("https://petstore3.swagger.io/api/v3/v2")
+    );
+    assert_eq!(
+        base_url(&doc(json!([{ "url": "//api.example.com/x" }])), from).as_deref(),
+        Some("https://api.example.com/x")
+    );
+    assert_eq!(
+        base_url(&doc(json!([])), from).as_deref(),
+        Some("https://petstore3.swagger.io")
+    );
+    assert_eq!(
+        base_url(
+            &doc(json!([{ "url": "https://{region}.example.com/{v}", "variables": { "region": { "default": "eu" }, "v": { "default": "v1" } } }])),
+            from
+        )
+        .as_deref(),
+        Some("https://eu.example.com/v1")
+    );
+    // A local file can't resolve a relative server: it is kept as written.
+    assert_eq!(
+        base_url(&doc(json!([{ "url": "/api" }])), Some("openapi.json")).as_deref(),
+        Some("/api")
+    );
+}
+
+#[test]
+fn header_variables_come_from_secrets_then_dotenv() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+    fs::write(dir.path().join(".hurl/.env"), "spec_user=ada\n").unwrap();
+    std::env::set_var("HURL_SECRET_sync_test_token", "s3cret");
+    assert_eq!(
+        expand(dir.path(), "Bearer {{ sync_test_token }} for {{spec_user}}").unwrap(),
+        "Bearer s3cret for ada"
+    );
+    let err = expand(dir.path(), "{{nope_not_set}}")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("{{nope_not_set}} is not set"), "{err}");
+}
+
+/// Serves `body` to one request that carries `want_header`; else answers 401.
+fn serve_once(body: String, want_header: &'static str) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/specs/openapi.json",
+        listener.local_addr().unwrap()
+    );
+    let handle = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut buf = vec![0u8; 8192];
+        let n = s.read(&mut buf).unwrap();
+        let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+        let reply = if req.contains(&want_header.to_lowercase()) {
+            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        } else {
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_string()
+        };
+        s.write_all(reply.as_bytes()).unwrap();
+    });
+    (url, handle)
+}
+
+#[test]
+fn a_url_source_sends_its_headers_and_records_the_resolved_server() {
+    let spec = json!({
+        "openapi": "3.0.3", "info": { "title": "t", "version": "1" },
+        "servers": [{ "url": "/api/v3" }],
+        "paths": { "/pets": { "get": { "operationId": "listPets", "responses": { "200": { "description": "ok" } } } } }
+    })
+    .to_string();
+    let (url, server) = serve_once(spec, "authorization: bearer abc");
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+    fs::write(dir.path().join(".hurl/.env.local"), "spec_token=abc\n").unwrap();
+    let source = Source {
+        name: "pets".into(),
+        from: Some(url.clone()),
+        command: None,
+        output: None,
+        host_variable: None,
+        headers: Some(BTreeMap::from([(
+            "Authorization".to_string(),
+            "Bearer {{spec_token}}".to_string(),
+        )])),
+        new: true,
+    };
+    let plan = plan(dir.path(), std::slice::from_ref(&source));
+    server.join().unwrap();
+    assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+    let ops = plan
+        .changes
+        .iter()
+        .find(|c| c.path == OPERATIONS)
+        .and_then(|c| c.content.clone())
+        .unwrap();
+    let origin = url.trim_end_matches("/specs/openapi.json");
+    assert!(
+        ops.contains(&format!("\"server\": \"{origin}/api/v3\"")),
+        "{ops}"
+    );
+    // After applying, a terminal sync seeds the host once and never overwrites it.
+    apply(dir.path(), &plan).unwrap();
+    seed_hosts(dir.path(), std::slice::from_ref(&source), &None);
+    let env = fs::read_to_string(dir.path().join(".hurl/.env")).unwrap();
+    assert_eq!(env, format!("host={origin}/api/v3\n"));
+    seed_hosts(dir.path(), &[source], &None);
+    assert_eq!(
+        fs::read_to_string(dir.path().join(".hurl/.env")).unwrap(),
+        env
+    );
+}
+
+#[test]
+fn check_exits_2_when_a_description_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+    // A port nothing listens on.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let code = run(Options {
+        root: Some(dir.path().to_path_buf()),
+        from: Some(format!("http://127.0.0.1:{port}/openapi.json")),
+        name: Some("down".into()),
+        save: false,
+        check: true,
+        dry_run: false,
+        json: true,
+        offline: false,
+        accept: vec![],
+        headers: vec![],
+    })
+    .unwrap();
+    assert_eq!(code, 2);
+}
+
+fn new_source(name: &str, from: &str) -> Source {
+    Source {
+        name: name.into(),
+        from: Some(from.into()),
+        command: None,
+        output: None,
+        host_variable: None,
+        headers: None,
+        new: true,
+    }
+}
+
+#[test]
+fn a_new_api_gets_its_own_host_variable_when_host_is_taken() {
+    let (dir, _) = project("petstore-3.0.yaml");
+    let source = new_source("pets", "petstore-3.0.yaml");
+    // Free: the new API takes `host`.
+    let free = plan(dir.path(), std::slice::from_ref(&source));
+    assert_eq!(free.sources[0]["hostVariable"], "host");
+    // Taken by the project's own requests: `pets_host`, in requests and the plan.
+    fs::write(dir.path().join(".hurl/.env"), "host=https://httpbin.org\n").unwrap();
+    let taken = plan(dir.path(), std::slice::from_ref(&source));
+    assert_eq!(taken.sources[0]["hostVariable"], "pets_host");
+    let request = taken
+        .changes
+        .iter()
+        .find(|c| c.operation.is_some())
+        .and_then(|c| c.content.clone())
+        .unwrap();
+    assert!(request.contains("{{pets_host}}/"), "{request}");
+    // An existing source keeps `host`, as before.
+    let mut old = source.clone();
+    old.new = false;
+    assert_eq!(plan(dir.path(), &[old]).sources[0]["hostVariable"], "host");
+    // Taken by another configured source.
+    fs::remove_file(dir.path().join(".hurl/.env")).unwrap();
+    let mut other = new_source("other", "petstore-3.0.yaml");
+    other.new = false;
+    let both = plan_accepting(dir.path(), &[other, source], &[], |s| s.name == "other");
+    assert_eq!(both.sources[0]["hostVariable"], "pets_host");
+}
+
+#[test]
+fn a_description_on_a_file_host_has_no_server_and_says_so() {
+    let doc = json!({ "openapi": "3.0.0", "servers": [{ "url": "/v1.57" }] });
+    let raw = "https://raw.githubusercontent.com/moby/moby/master/api/swagger.yaml";
+    assert_eq!(base_url(&doc, Some(raw)), None);
+    assert_eq!(base_url(&json!({ "openapi": "3.0.0" }), Some(raw)), None);
+    // Absolute servers are kept wherever the description lives.
+    let abs = json!({ "openapi": "3.0.0", "servers": [{ "url": "https://api.example.com" }] });
+    assert_eq!(
+        base_url(&abs, Some(raw)).as_deref(),
+        Some("https://api.example.com")
+    );
 }

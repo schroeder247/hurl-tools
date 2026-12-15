@@ -23,6 +23,21 @@ across minor versions. Release tags are `vscode-v<version>`.
   of the request unless the response is pinned.
 - **Pull from OpenAPI/Swagger** in the Explorer context menu now shows on any JSON or YAML
   file that is an OpenAPI or Swagger description, whatever its name.
+- API sync: `headers` on a source (and `hurl-tools sync -H`) for descriptions behind auth,
+  with `{{name}}` from the extension's keychain secrets, `HURL_SECRET_<name>` or `.hurl/.env`.
+- API sync: the base URL is resolved against the description's URL when its server is relative
+  (petstore3's `/api/v3`), server variables take their defaults, and a terminal sync sets
+  `host` in `.hurl/.env` when the project has none.
+- API sync in multi-API projects: a new API whose `host` is already taken (by the project's
+  own requests or another API) gets its own `<name>_host` variable, so its requests never go
+  to the wrong server. After a pull, Hurl offers once to store the API's auth variables
+  (`{{token}}`, `{{api_key}}`) as secrets.
+- API sync names a source from the URL (`petstore3`, `stripe`, `github`) instead of `api` for
+  every `openapi.json`, prefers https when a Swagger 2 description lists it, and warns when a
+  description has no usable server (Swagger 2 without `host`, files on GitHub raw or a CDN) or
+  only plain http, instead of guessing.
+- `hurl-tools sync --check` lists the schema files that would change, and exits 2 (not 1) when
+  a description can't be read, so CI can tell drift from an unreachable server.
 - **Configuration checks.** Problems in a project's own `.hurl/` files show in Problems
   (source "Hurl config"): unknown settings with a did-you-mean quick fix, wrong types,
   missing files (variables files, certificates, scripts, API descriptions), duplicate sync
@@ -112,6 +127,9 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
+- API sync of very large, highly linked descriptions (Stripe) no longer runs out of memory:
+  schemas are inlined to a bounded depth and size (Stripe: 1 s and 36 MB, was killed at
+  4.7 GB; Kubernetes schemas 39 MB, was 175 MB).
 - `hurl-tools init` no longer writes a `verbose` profile with a setting profiles don't
   support.
 - Typing `{{` and pressing Enter picks a variable, not a `{{variable}}` snippet.
