@@ -378,3 +378,20 @@ export function inheritedLevels(root: string): string[] {
     }
     return out.reverse();
 }
+
+/** How many values a `.hurl/` level defines itself: its `.env` and its settings' inline variables. */
+export function levelValueCount(dir: string): number {
+    const names = new Set<string>();
+    try {
+        Object.keys(parseDotenv(fs.readFileSync(path.join(dir, '.hurl', '.env'), 'utf8'))).forEach((n) => names.add(n));
+    } catch {
+        // No .env.
+    }
+    try {
+        const json = JSON.parse(fs.readFileSync(path.join(dir, '.hurl', 'settings.json'), 'utf8').replace(/^\s*\/\/.*$/gm, '')) as { variables?: { inline?: Record<string, unknown> } };
+        Object.keys(json.variables?.inline ?? {}).forEach((n) => names.add(n));
+    } catch {
+        // No settings.
+    }
+    return names.size;
+}
