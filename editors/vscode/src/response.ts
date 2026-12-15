@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import { assertRows } from './assertText';
 import { HurlEntryResult } from './run';
+import { bodyFileName, bodyKind, formatBytes, hexDump, responseBytes } from './responseBody';
 
 /**
  * The editor group for Hurl's panels (responses, pipeline, response diffs): the group that
@@ -61,6 +62,8 @@ export class ResponsePanel {
             } else if (m.type === 'copyCurl') {
                 void vscode.env.clipboard.writeText(this.source.result.curl_cmd);
                 void vscode.window.setStatusBarMessage('Copied cURL command', 2000);
+            } else if (m.type === 'saveBody') {
+                void this.saveBody();
             }
         });
         this.render();
@@ -105,6 +108,26 @@ export class ResponsePanel {
                     p.render();
                 }
             }
+        }
+    }
+
+    /** Asks where to save the response body, then writes its bytes there. */
+    async saveBody(): Promise<void> {
+        const body = responseBytes(this.source.result);
+        if (!body) {
+            void vscode.window.showInformationMessage('This response has no body to save.');
+            return;
+        }
+        const res = this.source.result.calls.at(-1)?.response;
+        const name = bodyFileName(res?.headers ?? []);
+        const target = await vscode.window.showSaveDialog({
+            title: 'Save Response Body',
+            saveLabel: 'Save Body',
+            defaultUri: vscode.Uri.file(path.join(path.dirname(this.source.file), name))
+        });
+        if (target) {
+            await vscode.workspace.fs.writeFile(target, body);
+            vscode.window.setStatusBarMessage(`Saved ${path.basename(target.fsPath)} (${formatBytes(body.length)})`, 3000);
         }
     }
 
@@ -186,36 +209,52 @@ function jsonTree(value: unknown, p: string, key?: string): string {
     return `<span class="leaf" data-vscode-context="${ctx(p, value)}">${label}<span class="${cls}">${esc(JSON.stringify(value))}</span></span>`;
 }
 
+/** Above this size the XML tree is not built (the raw text still shows). */
+const XML_TREE_LIMIT = 2 * 1024 * 1024;
+
+const SAVE_BUTTON = '<button class="save" data-save title="Save the body to a file">Save Body…</button>';
+
 function bodyHtml(s: ResponseSource): string {
     const res = s.result.calls.at(-1)?.response;
     if (!res) {
         return '<p class="muted">No response.</p>';
     }
     const type = header(res.headers, 'content-type') ?? '';
+    const kind = bodyKind(type, res.bodyBase64 !== undefined ? undefined : res.bodyText);
     if (res.bodyBase64 !== undefined) {
-        if (type.startsWith('image/')) {
-            return `<img class="img" src="data:${esc(type)};base64,${res.bodyBase64}" alt="Response image">`;
+        const bytes = Buffer.from(res.bodyBase64, 'base64');
+        const size = `${formatBytes(bytes.length)}${type ? `, ${esc(type)}` : ''}`;
+        if (kind === 'image') {
+            return `<div class="sub">${SAVE_BUTTON}<span class="muted">${size}</span></div><img class="img" src="data:${esc(type)};base64,${res.bodyBase64}" alt="Response image">`;
         }
-        return `<p class="muted">Binary body, ${Math.round((res.bodyBase64.length * 3) / 4)} bytes.</p>`;
+        const shown = bytes.length > 4096 ? ` First 4 KB shown.` : '';
+        return `<div class="sub">${SAVE_BUTTON}<span class="muted">Binary body, ${size}.${shown}</span></div><pre class="hex">${esc(hexDump(bytes))}</pre>`;
     }
     const text = res.bodyText ?? '';
     if (text === '') {
         return '<p class="muted">Empty body.</p>';
     }
-    if (type.includes('json') || /^\s*[[{]/.test(text)) {
+    if (kind === 'json') {
         try {
             const value = JSON.parse(text);
-            return `<div class="sub"><button data-view="tree" class="on">Tree</button><button data-view="raw">Raw</button></div>
+            return `<div class="sub"><button data-view="tree" class="on">Tree</button><button data-view="raw">Raw</button>${SAVE_BUTTON}</div>
 <div class="view tree">${jsonTree(value, '$')}</div><pre class="view raw hidden">${esc(JSON.stringify(value, null, 2))}</pre>`;
         } catch {
             // Fall through to raw text.
         }
     }
-    if (type.includes('html')) {
-        return `<div class="sub"><button data-view="raw" class="on">Raw</button><button data-view="preview">Preview</button></div>
+    if ((kind === 'xml' || kind === 'html') && text.length <= XML_TREE_LIMIT) {
+        // The webview builds the tree with its DOMParser; each node carries its XPath.
+        const preview = kind === 'html' ? '<button data-view="preview">Preview</button>' : '';
+        const extra = kind === 'html' ? `<iframe class="view preview hidden" sandbox="" srcdoc="${esc(text)}"></iframe>` : '';
+        return `<div class="sub"><button data-view="tree" class="on">Tree</button><button data-view="raw">Raw</button>${preview}${SAVE_BUTTON}</div>
+<div class="view tree xml" data-kind="${kind}"></div><pre class="view raw hidden" id="markup">${esc(text)}</pre>${extra}`;
+    }
+    if (kind === 'html') {
+        return `<div class="sub"><button data-view="raw" class="on">Raw</button><button data-view="preview">Preview</button>${SAVE_BUTTON}</div>
 <pre class="view raw">${esc(text)}</pre><iframe class="view preview hidden" sandbox="" srcdoc="${esc(text)}"></iframe>`;
     }
-    return `<pre>${esc(text)}</pre>`;
+    return `<div class="sub">${SAVE_BUTTON}</div><pre>${esc(text)}</pre>`;
 }
 
 function table(rows: [string, string][]): string {
@@ -261,6 +300,105 @@ function assertsHtml(s: ResponseSource): string {
         .map((a) => `<tr class="${a.success ? 'ok' : 'ko'}"><th>${a.success ? '✓' : '✗'}</th><td><code>${esc(a.text)}</code>${a.message ? `<pre>${esc(a.message)}</pre>` : ''}</td><td class="r"><a href="#" data-line="${a.line}">line ${a.line}</a></td></tr>`)
         .join('')}</table>`;
 }
+
+/**
+ * Webview script: builds the XML/HTML tree from the raw markup with the webview's
+ * DOMParser. Every element, attribute and text value carries its XPath in
+ * `data-vscode-context`, for the Add Assert / Capture / Copy XPath menu. Paths follow
+ * Hurl's rules: the default namespace is the `_` prefix, HTML has no namespaces.
+ */
+const XML_TREE_SCRIPT = `
+(() => {
+  const host = document.querySelector('.tree.xml');
+  const src = document.getElementById('markup');
+  if (!host || !src) return;
+  const html = host.dataset.kind === 'html';
+  const doc = new DOMParser().parseFromString(src.textContent, html ? 'text/html' : 'application/xml');
+  const showRaw = (why) => {
+    host.textContent = why;
+    host.classList.add('muted');
+  };
+  if (!html && doc.getElementsByTagName('parsererror').length) return showRaw('Not well-formed XML: see Raw.');
+  const MAX = 5000;
+  let count = 0;
+  // Hurl registers every prefix, and the first default namespace as \`_\`; others need local-name().
+  let firstDefault = null;
+  for (const el of html ? [] : Array.from(doc.getElementsByTagName('*'))) {
+    if (!el.prefix && el.namespaceURI) { firstDefault = el.namespaceURI; break; }
+  }
+  const name = (el) => {
+    if (html) return el.localName;
+    if (el.prefix) return el.prefix + ':' + el.localName;
+    if (!el.namespaceURI) return el.localName;
+    return el.namespaceURI === firstDefault ? '_:' + el.localName : "*[local-name()='" + el.localName + "']";
+  };
+  // Browsers add <tbody> to tables; Hurl's HTML parser does not, so leave it out of paths.
+  const skip = (el) => html && el.localName === 'tbody' && !/<tbody/i.test(src.textContent);
+  const step = (el) => {
+    const n = name(el);
+    const p = el.parentElement;
+    if (!p) return n;
+    const same = Array.from(p.children).filter((c) => name(c) === n);
+    return same.length > 1 ? n + '[' + (same.indexOf(el) + 1) + ']' : n;
+  };
+  const ctx = (node, xpath, value, expr) => node.setAttribute('data-vscode-context', JSON.stringify({
+    webviewSection: 'xmlValue', xpath, expr, value: value === undefined ? undefined : JSON.stringify(value), preventDefaultContextMenuItems: true
+  }));
+  const tag = (el) => html ? el.localName : el.nodeName;
+  const span = (cls, text) => { const s = document.createElement('span'); s.className = cls; s.textContent = text; return s; };
+  const open = (el, path) => {
+    const frag = document.createDocumentFragment();
+    frag.append(span('tag', '<' + tag(el)));
+    for (const a of Array.from(el.attributes)) {
+      const at = span('attr', ' ' + a.name + '=');
+      at.append(span('s', JSON.stringify(a.value)));
+      // Namespace declarations are not attributes in XPath.
+      if (a.name !== 'xmlns' && !a.name.startsWith('xmlns:')) ctx(at, path + '/@' + a.name, a.value);
+      frag.append(at);
+    }
+    frag.append(span('tag', '>'));
+    return frag;
+  };
+  const render = (el, path) => {
+    count++;
+    const kids = Array.from(el.children);
+    if (kids.length === 0) {
+      const leaf = span('leaf', '');
+      // normalize-space() matches what the tree shows, whatever the indentation.
+      const text = el.textContent.replace(/[ \\t\\r\\n]+/g, ' ').trim();
+      leaf.append(open(el, path), span('s', text), span('tag', '</' + tag(el) + '>'));
+      ctx(leaf, path, text, 'normalize-space(' + path + ')');
+      return leaf;
+    }
+    const d = document.createElement('details');
+    d.open = count < 200;
+    const sum = document.createElement('summary');
+    sum.append(open(el, path), span('t', ' ' + kids.length + (kids.length === 1 ? ' child' : ' children')));
+    ctx(sum, path);
+    d.append(sum);
+    const ul = document.createElement('ul');
+    for (const k of kids) {
+      if (count >= MAX) { ul.append(span('muted', '… more nodes: see Raw')); break; }
+      const li = document.createElement('li');
+      if (skip(k)) {
+        for (const g of Array.from(k.children)) {
+          const gi = document.createElement('li');
+          gi.append(render(g, path + '/' + step(g)));
+          ul.append(gi);
+        }
+        continue;
+      }
+      li.append(render(k, path + '/' + step(k)));
+      ul.append(li);
+    }
+    d.append(ul);
+    return d;
+  };
+  const root = doc.documentElement;
+  if (!root) return showRaw('Nothing to show: see Raw.');
+  host.append(render(root, '/' + step(root)));
+})();
+`;
 
 function renderHtml(webview: vscode.Webview, s: ResponseSource, pinned: boolean): string {
     const call = s.result.calls.at(-1);
@@ -319,6 +457,10 @@ th{font-weight:600;white-space:nowrap;width:1%}
 .leaf:hover,summary:hover{background:var(--vscode-list-hoverBackground)}
 iframe{width:100%;height:70vh;border:1px solid var(--vscode-panel-border);background:white}
 .img{max-width:100%}
+.sub .save{margin-left:auto}.sub{display:flex;align-items:center;gap:4px}
+.hex{white-space:pre;word-break:normal;overflow-x:auto}
+.xml .tag{color:var(--vscode-symbolIcon-classForeground,var(--vscode-foreground))}.xml .attr{color:var(--vscode-symbolIcon-propertyForeground,var(--vscode-foreground))}
+.xml .attr:hover{background:var(--vscode-list-hoverBackground)}
 </style></head><body>
 <header>${status}<span class="url" title="${esc(call?.request.url ?? '')}">${esc(call?.request.method ?? '')} ${esc(shortUrl)}</span>
 <span class="muted">${s.result.time} ms</span>${failed ? `<span class="status s4">${failed} failed</span>` : ''}
@@ -353,5 +495,7 @@ document.getElementById('pin')?.addEventListener('click', () => vscode.postMessa
 document.getElementById('unpin')?.addEventListener('click', () => vscode.postMessage({type:'unpin'}));
 document.getElementById('copyCurl')?.addEventListener('click', () => vscode.postMessage({type:'copyCurl'}));
 document.getElementById('showLog')?.addEventListener('click', () => vscode.postMessage({type:'showLog'}));
+for (const b of document.querySelectorAll('[data-save]')) b.onclick = () => vscode.postMessage({type:'saveBody'});
+${XML_TREE_SCRIPT}
 </script></body></html>`;
 }

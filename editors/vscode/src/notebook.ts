@@ -2,7 +2,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { joinCells, parseEntries, splitCells } from './model';
-import { ResultStore, runHurl } from './run';
+import { bodyKind, formatBytes } from './responseBody';
+import { HurlCall, ResultStore, runHurl } from './run';
 import { ToolCommand } from './server';
 
 export const NOTEBOOK_TYPE = 'hurl-notebook';
@@ -90,15 +91,9 @@ class HurlNotebookController implements vscode.Disposable {
             if (failed.length) {
                 outputs.push(new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.stderr(failed.map((a) => `line ${a.line}: ${a.message ?? 'assert failed'}`).join('\n'))]));
             }
-            if (res?.bodyText !== undefined && res.bodyText !== '') {
-                const type = res.headers.find((h) => h.name.toLowerCase() === 'content-type')?.value ?? '';
-                let item: vscode.NotebookCellOutputItem;
-                try {
-                    item = type.includes('json') ? vscode.NotebookCellOutputItem.json(JSON.parse(res.bodyText)) : vscode.NotebookCellOutputItem.text(res.bodyText, type.includes('html') ? 'text/html' : 'text/plain');
-                } catch {
-                    item = vscode.NotebookCellOutputItem.text(res.bodyText, 'text/plain');
-                }
-                outputs.push(new vscode.NotebookCellOutput([item]));
+            const body = res && bodyOutput(res);
+            if (body) {
+                outputs.push(new vscode.NotebookCellOutput([body]));
             }
             await exec.replaceOutput(outputs);
             exec.end(failed.length === 0 && !!res, Date.now());
@@ -122,4 +117,33 @@ export function registerNotebook(tool: () => ToolCommand, store: ResultStore, pr
         vscode.workspace.registerNotebookSerializer(NOTEBOOK_TYPE, new HurlNotebookSerializer(), { transientOutputs: true }),
         new HurlNotebookController(tool, store, profile)
     ];
+}
+
+/** A notebook output for a response body: JSON, HTML, images and SVG render; XML and text show as text. */
+function bodyOutput(res: HurlCall['response']): vscode.NotebookCellOutputItem | undefined {
+    const type = (res.headers.find((h) => h.name.toLowerCase() === 'content-type')?.value ?? '').split(';')[0].trim().toLowerCase();
+    if (res.bodyBase64 !== undefined) {
+        const bytes = Buffer.from(res.bodyBase64, 'base64');
+        // Notebooks render these image types natively.
+        if (['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'].includes(type)) {
+            return new vscode.NotebookCellOutputItem(bytes, type);
+        }
+        return vscode.NotebookCellOutputItem.text(`(binary body, ${formatBytes(bytes.length)}${type ? `, ${type}` : ''})`, 'text/plain');
+    }
+    const text = res.bodyText ?? '';
+    if (text === '') {
+        return undefined;
+    }
+    const kind = bodyKind(type, text);
+    try {
+        if (kind === 'json') {
+            return vscode.NotebookCellOutputItem.json(JSON.parse(text));
+        }
+    } catch {
+        // Not valid JSON: show it as text.
+    }
+    if (type === 'image/svg+xml') {
+        return vscode.NotebookCellOutputItem.text(text, 'image/svg+xml');
+    }
+    return vscode.NotebookCellOutputItem.text(text, kind === 'html' ? 'text/html' : 'text/plain');
 }

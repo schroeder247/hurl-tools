@@ -76,8 +76,25 @@ across minor versions. Release tags are `vscode-v<version>`.
 - Runs use VS Code's `http.proxy` and `http.noProxy`.
 - Remote development (SSH, WSL, Dev Containers, Codespaces).
 - Releases include CycloneDX SBOMs, SHA-256 checksums and signed build provenance.
+- Response viewer, XML and HTML: a tree where every element, attribute and text value has
+  **Add Assert**, **Capture as Variable**, **Copy XPath** and **Copy Value** on right-click,
+  with XPath written the way Hurl evaluates it (default namespace as `_:`).
+- Response viewer: **Save Body...** for any response (file name from Content-Disposition),
+  and a hex view of binary bodies. Notebook cells show image responses.
+- Language server: `[Form]` and `[Multipart]` fields complete from a matching schema
+  (`x-content-type` form or multipart), with errors for missing required fields and text
+  given for a file field; ```` ```json ```` blocks are checked like inline JSON; a warning
+  for a `file,` path that does not exist and an error for one outside the file root.
+- Language server: `rawbytes` query, `charsetDecode` filter, and the `Subject-Alt-Name`
+  and `Value` certificate attributes.
 
 ### Fixed
+- The language server no longer hangs when many files are saved at once (for example by
+  an API sync), which stopped diagnostics, Outline and formatting until a restart.
+- Outline and breadcrumbs no longer fail with "Request textDocument/documentSymbol failed"
+  while typing (a request's symbol range now always contains its selection).
+- A new line after `[Asserts]` or another section header is no longer indented, and a blank
+  line under a section header completes that section's keywords (`jsonpath`, `status`, ...).
 - Responses, the pipeline and response diffs share one editor group beside the editor
   instead of opening a new column each.
 - Compare no longer shows a status-line difference between a cached and a new response.
@@ -115,6 +132,10 @@ across minor versions. Release tags are `vscode-v<version>`.
   could stop at the first redirect).
 - The Responses view's "Open Response" command no longer shares its id with the command
   VS Code adds to open that view.
+- `file,` paths in hover, Go to Definition and completion resolve from the .hurl file's
+  folder (or `files.root`), as Hurl does, instead of the project root. `base64,` and `hex,`
+  no longer suggest file names.
+- Request schemas written by `hurl-tools sync` (`x-method`) now only match their method.
 
 ### Changed
 - The language for `.hurl/.env*` files is now `hurl-env`, so it never claims (or starts
