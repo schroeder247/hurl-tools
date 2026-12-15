@@ -1,0 +1,65 @@
+import * as assert from 'assert';
+import { buildDataFlow, dataFlowToMermaid, scriptUse } from '../dataFlow';
+
+const FILE = [
+    '# @before sign.js',
+    'POST {{host}}/login',
+    '[Cookies]',
+    'theme: dark',
+    'HTTP 200',
+    '[Captures]',
+    'token: jsonpath "$.token"',
+    '',
+    'GET {{host}}/me',
+    'Authorization: Bearer {{token}}',
+    'X-Sig: {{signature}}',
+    'HTTP 200',
+    '',
+    'GET {{host}}/orders',
+    'X-Tenant: {{tenant}}',
+    'HTTP 200',
+    ''
+].join('\n');
+
+const SIGN = 'export function before({ vars, steps }) { vars.set("signature", sign(vars.get("secret"))); steps.login; }';
+
+describe('data flow', () => {
+    it('reads what hook scripts set and read', () => {
+        assert.deepStrictEqual(scriptUse(SIGN), { writes: ['signature'], reads: ['secret', 'steps.login'] });
+    });
+
+    it('links captures, hook values and cookies between requests, and says where inputs live', () => {
+        const flow = buildDataFlow(
+            FILE,
+            (name) => (name === 'sign.js' ? SIGN : undefined),
+            (v) => (v === 'host' ? { source: '.env', file: '/p/.hurl/.env', line: 0 } : v === 'secret' ? { source: 'secret' } : undefined),
+            (line1) => line1 === 2
+                ? { calls: [{ request: { headers: [] }, response: { headers: [{ name: 'Set-Cookie', value: 'session=abc; Path=/' }] } }], captures: [{ name: 'token', value: 'xyz' }] }
+                : line1 === 9
+                    ? { calls: [{ request: { headers: [{ name: 'Cookie', value: 'session=abc; theme=dark' }] }, response: { headers: [] } }], captures: [] }
+                    : undefined
+        );
+        const edges = flow.edges.map((e) => `${e.from}->${e.to} ${e.kind} ${e.variable}${e.line !== undefined ? `@${e.line}` : ''}`);
+        assert.deepStrictEqual(edges, [
+            '1->2 capture token@6',
+            '1->2 hook signature@0',
+            '1->2 cookie session'
+        ]);
+        const inputs = Object.fromEntries(flow.inputs.map((i) => [i.name, `${i.usedBy.join(',')} ${i.where?.source ?? 'not defined'}`]));
+        assert.deepStrictEqual(inputs, { secret: '1 secret', host: '1,2,3 .env', tenant: '3 not defined' });
+        const login = flow.nodes[0];
+        assert.deepStrictEqual(login.cookiesSent, ['theme']);
+        assert.deepStrictEqual(login.cookiesSet, ['session']);
+        assert.deepStrictEqual(login.values, { token: 'xyz' });
+        assert.deepStrictEqual(login.hooks.map((h) => `${h.phase} ${h.script}`), ['before sign.js']);
+        assert.deepStrictEqual(flow.nodes[1].cookiesSent.sort(), ['session', 'theme']);
+    });
+
+    it('exports Mermaid with one style per kind of link', () => {
+        const flow = buildDataFlow(FILE, (n) => (n === 'sign.js' ? SIGN : undefined));
+        const m = dataFlowToMermaid(flow);
+        assert.match(m, /e1 -- "token" --> e2/);
+        assert.match(m, /e1 == "signature" ==> e2/);
+        assert.match(m, /in_tenant\(\["tenant · not defined"\]\)/);
+    });
+});

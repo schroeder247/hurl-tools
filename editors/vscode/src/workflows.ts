@@ -4,9 +4,10 @@ import { registerSnippets } from './snippets';
 import { ConfigCheck } from './configCheck';
 import { registerQuickFixes } from './quickFixes';
 import { HurlCodeLensProvider, ResultDecorations } from './codelens';
-import { buildPipeline, entryAtLine, parseEntries, pipelineToMermaid, sectionInsertion } from './model';
+import { dataFlowToMermaid } from './dataFlow';
+import { entryAtLine, parseEntries, sectionInsertion } from './model';
 import { NOTEBOOK_TYPE, registerNotebook } from './notebook';
-import { PipelinePanel } from './pipeline';
+import { dataFlowOf, PipelinePanel } from './pipeline';
 import { ProfilePicker } from './profiles';
 import { ResponsePanel } from './response';
 import { contextValue, responseAssert, responseQuery, ResponseValueContext, suggestedCaptureName } from './responseQuery';
@@ -374,7 +375,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         if (!doc) {
             return;
         }
-        await vscode.env.clipboard.writeText('```mermaid\n' + pipelineToMermaid(buildPipeline(parseEntries(doc.getText()))) + '```\n');
+        await vscode.env.clipboard.writeText('```mermaid\n' + dataFlowToMermaid(dataFlowOf(doc.getText(), doc.uri.fsPath, store)) + '```\n');
         vscode.window.setStatusBarMessage('Copied pipeline as Mermaid', 2000);
     });
 
