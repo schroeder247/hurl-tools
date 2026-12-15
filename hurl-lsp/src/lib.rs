@@ -5328,7 +5328,11 @@ impl LanguageServer for HurlLanguageServer {
             self.reload_schemas(path).await;
         }
 
-        if let Some(content) = self.documents.get(&uri.to_string()) {
+        // Clone before awaiting: a map guard held across `.await` blocks every handler that
+        // writes the same shard (didOpen/didChange), and tower-lsp polls all handlers on one
+        // task, so the server would hang. Saving many files at once (an API sync) did that.
+        let content = self.documents.get(&uri.to_string()).map(|c| c.clone());
+        if let Some(content) = content {
             self.publish_diagnostics(&uri, &content).await;
         }
     }
@@ -8099,6 +8103,128 @@ mod tests {
             .cached_jsonpath_completions(&uri, src, Position::new(3, 11))
             .unwrap();
         assert_eq!(items[0].label, "total");
+    }
+
+    /// Saves and edits of many files at once (an API sync applying its changes) must not
+    /// hang the server: run it over an in-memory pipe, as VS Code drives it.
+    #[test]
+    fn saving_while_other_documents_change_does_not_hang() {
+        // A deadlocked runtime never fires its own timeouts: watch it from another thread.
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(saves_and_edits_over_a_pipe());
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the server hung on many saves and edits at once");
+    }
+
+    async fn saves_and_edits_over_a_pipe() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".hurl")).unwrap();
+        let (client_end, server_end) = tokio::io::duplex(1 << 20);
+        let (server_read, server_write) = tokio::io::split(server_end);
+        let (mut client_read, mut client_write) = tokio::io::split(client_end);
+        let (service, socket) = LspService::new(HurlLanguageServer::new);
+        tokio::spawn(Server::new(server_read, server_write, socket).serve(service));
+
+        // Read everything the server sends; answer its requests; note answer ids.
+        let (answered_tx, mut answered_rx) = tokio::sync::mpsc::unbounded_channel::<i64>();
+        let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = match client_read.read(&mut chunk).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
+                buf.extend_from_slice(&chunk[..n]);
+                while let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    if buf.len() < end + 4 + len {
+                        break;
+                    }
+                    let msg: serde_json::Value =
+                        serde_json::from_slice(&buf[end + 4..end + 4 + len]).unwrap();
+                    buf.drain(..end + 4 + len);
+                    match (msg.get("id").and_then(|v| v.as_i64()), msg.get("method")) {
+                        (Some(id), Some(_)) => {
+                            let _ =
+                                reply_tx.send(json!({"jsonrpc": "2.0", "id": id, "result": null}));
+                        }
+                        (Some(id), None) => {
+                            let _ = answered_tx.send(id);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        tokio::spawn(async move {
+            loop {
+                let msg = tokio::select! {
+                    Some(m) = out_rx.recv() => m,
+                    Some(m) = reply_rx.recv() => m,
+                    else => return,
+                };
+                let body = msg.to_string();
+                let frame = format!("Content-Length: {}\r\n\r\n{body}", body.len());
+                if client_write.write_all(frame.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let root = Url::from_directory_path(tmp.path()).unwrap();
+        let send = |m: serde_json::Value| out_tx.send(m).unwrap();
+        send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"rootUri": root, "capabilities": {}, "workspaceFolders": [{"uri": root, "name": "t"}]}}));
+        send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+        let uris: Vec<Url> = (0..60)
+            .map(|i| Url::from_file_path(tmp.path().join(format!("gen{i}.hurl"))).unwrap())
+            .collect();
+        for u in &uris {
+            send(json!({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": u, "languageId": "hurl", "version": 1, "text": ""}}}));
+        }
+        for u in &uris {
+            send(json!({"jsonrpc": "2.0", "method": "textDocument/didChange",
+                "params": {"textDocument": {"uri": u, "version": 2}, "contentChanges": [{"text": "GET {{host}}/x/{{id}}\nHTTP 200\n"}]}}));
+            send(
+                json!({"jsonrpc": "2.0", "method": "textDocument/didSave", "params": {"textDocument": {"uri": u}}}),
+            );
+        }
+        send(
+            json!({"jsonrpc": "2.0", "id": 99, "method": "textDocument/documentSymbol",
+            "params": {"textDocument": {"uri": uris[0]}}}),
+        );
+        let answered = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while let Some(id) = answered_rx.recv().await {
+                if id == 99 {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert_eq!(
+            answered,
+            Ok(true),
+            "the server still answers after many saves and edits"
+        );
     }
 
     #[test]
