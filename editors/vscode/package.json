@@ -554,13 +554,13 @@
       },
       {
         "command": "hurl.responses.openInEditor",
-        "title": "Open in Editor",
+        "title": "Open Response in Editor",
         "category": "Hurl",
         "icon": "$(go-to-file)"
       },
       {
         "command": "hurl.responses.compareWith",
-        "title": "Compare with...",
+        "title": "Compare with Another Response...",
         "category": "Hurl",
         "icon": "$(diff-multiple)"
       },
@@ -596,7 +596,7 @@
       },
       {
         "command": "hurl.responses.delete",
-        "title": "Delete",
+        "title": "Delete Recorded Results...",
         "category": "Hurl",
         "icon": "$(trash)"
       },
@@ -788,11 +788,11 @@
         },
         {
           "command": "hurl.responses.compare",
-          "when": "false"
+          "when": "editorLangId == hurl"
         },
         {
           "command": "hurl.responses.clearSession",
-          "when": "false"
+          "when": "hurl.workspaceHasHurl"
         },
         {
           "command": "hurl.refreshRequests",
@@ -852,35 +852,35 @@
         },
         {
           "command": "hurl.responses.openInEditor",
-          "when": "false"
+          "when": "editorLangId == hurl"
         },
         {
           "command": "hurl.responses.compareWith",
-          "when": "false"
+          "when": "editorLangId == hurl"
         },
         {
           "command": "hurl.responses.compareRuns",
-          "when": "false"
+          "when": "hurl.workspaceHasHurl"
         },
         {
           "command": "hurl.responses.rerun",
-          "when": "false"
+          "when": "hurl.workspaceHasHurl"
         },
         {
           "command": "hurl.responses.openFile",
-          "when": "false"
+          "when": "hurl.workspaceHasHurl"
         },
         {
           "command": "hurl.responses.pin",
-          "when": "false"
+          "when": "hurl.workspaceHasHurl"
         },
         {
           "command": "hurl.responses.unpin",
-          "when": "false"
+          "when": "hurl.workspaceHasHurl"
         },
         {
           "command": "hurl.responses.delete",
-          "when": "false"
+          "when": "hurl.workspaceHasHurl"
         }
       ],
       "editor/title/run": [
