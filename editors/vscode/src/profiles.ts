@@ -14,13 +14,16 @@ const KEY = 'hurl.activeProfile';
 export class ProfilePicker implements vscode.Disposable {
     private readonly item = vscode.window.createStatusBarItem('hurl.profile', vscode.StatusBarAlignment.Left, 50);
     private readonly subs: vscode.Disposable[] = [];
+    private readonly changed = new vscode.EventEmitter<string>();
+    /** Fires with the project root whose active profile changed. */
+    readonly onDidChange = this.changed.event;
 
     constructor(private readonly state: vscode.Memento) {
         this.item.name = 'Hurl Profile';
         this.item.command = 'hurl.selectProfile';
         this.subs.push(
             vscode.window.onDidChangeActiveTextEditor(() => this.update()),
-            vscode.commands.registerCommand('hurl.selectProfile', () => this.pick())
+            vscode.commands.registerCommand('hurl.selectProfile', (root?: unknown) => this.pick(typeof root === 'string' ? root : undefined))
         );
         this.update();
     }
@@ -51,26 +54,34 @@ export class ProfilePicker implements vscode.Disposable {
     private update(): void {
         const doc = vscode.window.activeTextEditor?.document;
         const relevant = doc?.languageId === 'hurl' || vscode.window.activeNotebookEditor?.notebook.notebookType === 'hurl-notebook';
-        if (!relevant && !this.active) {
+        // Only beside Hurl files, so it stays out of the way in other projects' code.
+        if (!relevant) {
             this.item.hide();
             return;
         }
-        this.item.text = `$(server-environment) ${this.active ?? 'No profile'}`;
-        this.item.tooltip = 'Hurl profile from .hurl/settings.json, used for runs, tests and notebooks. Click to change.';
+        this.item.text = `$(server-environment) Hurl: ${this.active ?? 'default'}`;
+        this.item.tooltip = 'Hurl profile (from .hurl/settings.json) used for this project\'s runs, tests and notebooks. Not a VS Code profile. Click to change.';
         this.item.show();
     }
 
-    async pick(): Promise<void> {
-        const root = this.root();
+    /** Makes `name` (or no profile) the active one for the project at `root`. */
+    async setForRoot(root: string, name: string | undefined): Promise<void> {
+        await this.state.update(`${KEY}:${root}`, name);
+        this.update();
+        this.changed.fire(root);
+    }
+
+    async pick(forRoot?: string): Promise<void> {
+        const root = forRoot ?? this.root();
         const names = root ? readProfiles(root) : [];
         const items: (vscode.QuickPickItem & { value?: string })[] = [
-            { label: '$(circle-slash) No profile', value: undefined, description: 'Use base settings only' },
+            { label: '$(circle-slash) default', value: undefined, description: 'Shared variables only, no profile' },
             ...names.map((n) => ({ label: n, value: n, description: n === this.active ? 'active' : undefined }))
         ];
         if (names.length === 0) {
             items.push({ label: '$(add) Add profiles in .hurl/settings.json', value: '__open__' });
         }
-        const choice = await vscode.window.showQuickPick(items, { title: 'Hurl profile', placeHolder: this.active ?? 'No profile' });
+        const choice = await vscode.window.showQuickPick(items, { title: 'Hurl profile', placeHolder: (root ? this.forRoot(root) : undefined) ?? 'default' });
         if (!choice) {
             return;
         }
@@ -84,11 +95,11 @@ export class ProfilePicker implements vscode.Disposable {
         if (!root) {
             return;
         }
-        await this.state.update(`${KEY}:${root}`, choice.value);
-        this.update();
+        await this.setForRoot(root, choice.value);
     }
 
     dispose(): void {
+        this.changed.dispose();
         this.item.dispose();
         this.subs.forEach((s) => s.dispose());
     }

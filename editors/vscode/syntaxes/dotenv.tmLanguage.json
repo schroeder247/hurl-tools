@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "name": "Dotenv",
-  "scopeName": "source.dotenv",
+  "scopeName": "source.hurl-env",
   "patterns": [
     { "include": "#comment" },
     { "include": "#variable-definition" }

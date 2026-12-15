@@ -2,11 +2,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { entryAtLine, parseEntries } from './model';
-import { hookTemplate, JSCONFIG, parseDotenv, projectTypes, readSettings } from './project';
+import { collectSteps, hookScriptBase, hookTemplate, hookTypeComment, JSCONFIG, parseDotenv, projectTypes, readSettings, untypedHooks } from './project';
 import { projectRoot } from './run';
 
 /** Variables a hook can read: env files, settings (base and every profile) and cached captures. */
-function collectVariables(root: string): Record<string, unknown> {
+export function collectVariables(root: string): Record<string, unknown> {
     const dir = path.join(root, '.hurl');
     const vars: Record<string, unknown> = {};
     let files: string[] = [];
@@ -70,11 +70,53 @@ function ignoreTypes(root: string): void {
 export class ScriptTypes implements vscode.Disposable {
     private readonly subs: vscode.Disposable[] = [];
 
+    private readonly hints = vscode.languages.createDiagnosticCollection('hurl-scripts');
+
     constructor(private readonly extensionPath: string) {
+        const scripts: vscode.DocumentSelector = { language: 'javascript', scheme: 'file', pattern: '**/.hurl/scripts/**/*.js' };
         this.subs.push(
-            vscode.commands.registerCommand('hurl.addHook', (uri?: vscode.Uri, line1?: number) => this.addHook(uri, line1))
+            this.hints,
+            vscode.commands.registerCommand('hurl.addHook', (uri?: vscode.Uri, line1?: number) => this.addHook(uri, line1)),
+            vscode.languages.registerCodeActionsProvider(scripts, {
+                provideCodeActions: (doc, range) => this.typeActions(doc, range)
+            }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
+            vscode.workspace.onDidOpenTextDocument((d) => this.lint(d)),
+            vscode.workspace.onDidChangeTextDocument((e) => this.lint(e.document)),
+            vscode.workspace.onDidCloseTextDocument((d) => this.hints.delete(d.uri))
         );
+        vscode.workspace.textDocuments.forEach((d) => this.lint(d));
         void this.refreshAll();
+    }
+
+    private isScript(doc: vscode.TextDocument): boolean {
+        return doc.uri.scheme === 'file' && doc.uri.fsPath.endsWith('.js') && /[\\/]\.hurl[\\/]scripts[\\/]/.test(doc.uri.fsPath);
+    }
+
+    /** A hint on hook exports without types: `steps`, `vars` and friends are `any` there. */
+    private lint(doc: vscode.TextDocument): void {
+        if (!this.isScript(doc)) {
+            return;
+        }
+        this.hints.set(doc.uri, untypedHooks(doc.getText()).map((h) => {
+            const line = doc.lineAt(h.line);
+            const d = new vscode.Diagnostic(line.range, `Add Hurl types so ${h.phase}()'s context (steps, vars, ${h.phase === 'after' ? 'response, ' : ''}secrets) completes`, vscode.DiagnosticSeverity.Information);
+            d.source = 'hurl';
+            d.code = 'untyped-hook';
+            return d;
+        }));
+    }
+
+    private typeActions(doc: vscode.TextDocument, range: vscode.Range): vscode.CodeAction[] {
+        return untypedHooks(doc.getText())
+            .filter((h) => h.line >= range.start.line - 1 && h.line <= range.end.line + 1)
+            .map((h) => {
+                const action = new vscode.CodeAction('Add Hurl types', vscode.CodeActionKind.QuickFix);
+                action.edit = new vscode.WorkspaceEdit();
+                action.edit.insert(doc.uri, new vscode.Position(h.line, 0), `${h.indent}${hookTypeComment(h.phase)}\n`);
+                action.diagnostics = this.hints.get(doc.uri)?.filter((d) => d.range.start.line === h.line) ?? [];
+                action.isPreferred = true;
+                return action;
+            });
     }
 
     /** Writes jsconfig and types for a project that uses scripts. */
@@ -94,9 +136,14 @@ export class ScriptTypes implements vscode.Disposable {
         if (!fs.existsSync(path.join(dir, 'scripts'))) {
             return;
         }
+        // A cloned project or hand-written scripts: turn on IntelliSense for them too.
+        if (!fs.existsSync(path.join(dir, 'jsconfig.json'))) {
+            fs.writeFileSync(path.join(dir, 'jsconfig.json'), JSCONFIG);
+        }
+        ignoreTypes(root);
         const api = fs.readFileSync(path.join(this.extensionPath, 'types', 'hurl.d.ts'), 'utf8');
         writeIfChanged(path.join(dir, 'types', 'hurl.d.ts'), api);
-        writeIfChanged(path.join(dir, 'types', 'project.d.ts'), projectTypes(collectVariables(root), readSettings(root).requiredSecrets));
+        writeIfChanged(path.join(dir, 'types', 'project.d.ts'), projectTypes(collectVariables(root), readSettings(root).requiredSecrets, collectSteps(root)));
     }
 
     /** Refreshes the project of a file that just ran. */
@@ -138,24 +185,25 @@ export class ScriptTypes implements vscode.Disposable {
         const root = projectRoot(doc.uri.fsPath);
         const scriptsDir = path.join(root, '.hurl', 'scripts');
         const existing = fs.existsSync(scriptsDir) ? fs.readdirSync(scriptsDir).filter((f) => f.endsWith('.js')) : [];
-        const slug = (entry.url.replace(/\{\{[^}]*\}\}/g, '').split(/[/?#]/).filter(Boolean).pop() ?? 'request').replace(/[^A-Za-z0-9_-]/g, '');
-        const suggested = `${slug || 'request'}.${phase.value}.js`;
+        const suggested = `${hookScriptBase(doc.getText(), entry, path.basename(doc.uri.fsPath, '.hurl'))}.${phase.value}.js`;
         const name = existing.length
             ? (await vscode.window.showQuickPick([{ label: `$(add) New script: ${suggested}`, value: suggested }, ...existing.map((f) => ({ label: f, value: f }))], { title: 'Script' }))?.value
-            : await vscode.window.showInputBox({ title: 'New script in .hurl/scripts', value: suggested, validateInput: (v) => (/^[\w./-]+\.js$/.test(v) ? undefined : 'Use a .js file name') });
+            : await vscode.window.showInputBox({ title: 'New script in .hurl/scripts', value: suggested, validateInput: (v) => (/^[\w./-]+$/.test(v.trim()) ? undefined : 'Letters, digits, ., /, - and _') });
         if (!name) {
             return;
         }
+        const file = /\.m?js$/.test(name.trim()) ? name.trim() : `${name.trim()}.js`;
 
         this.setUp(root);
-        const script = path.join(scriptsDir, name);
+        const script = path.join(scriptsDir, file);
         if (!fs.existsSync(script)) {
             fs.mkdirSync(path.dirname(script), { recursive: true });
             fs.writeFileSync(script, hookTemplate(phase.value));
         }
         const edit = new vscode.WorkspaceEdit();
-        edit.insert(doc.uri, new vscode.Position(entry.line, 0), `# @${phase.value} ${name}\n`);
+        edit.insert(doc.uri, new vscode.Position(entry.line, 0), `# @${phase.value} ${file}\n`);
         await vscode.workspace.applyEdit(edit);
+        await doc.save();
         await vscode.window.showTextDocument(vscode.Uri.file(script), { viewColumn: vscode.ViewColumn.Beside });
     }
 

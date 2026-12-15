@@ -15,6 +15,9 @@ serde_json.workspace = true
 tokio = { version = "1", features = ["rt"], optional = true }
 tungstenite = { version = "0.26", optional = true }
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [features]
 # The V8 engine (prebuilt by rusty_v8 for Linux glibc, macOS and Windows).
 default = ["v8"]

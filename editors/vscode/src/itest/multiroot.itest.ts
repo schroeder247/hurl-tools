@@ -33,7 +33,7 @@ describe('Hurl in a multi-root workspace', () => {
         assert.deepStrictEqual(vscode.workspace.workspaceFolders?.map((f) => f.name), ['monorepo', 'standalone']);
     });
 
-    it('runs a file nested in an app repo with its project .env', async () => {
+    it('runs a file nested in an app repo with its project .env, not the app\'s', async () => {
         await vscode.window.showTextDocument(vscode.Uri.file(embedded));
         await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(embedded), 1);
         const run = api.lastRun()!;
@@ -46,11 +46,44 @@ describe('Hurl in a multi-root workspace', () => {
         assert.ok(!fs.existsSync(path.join(root, 'monorepo/.hurl')), 'nothing written at the repo root');
     });
 
+    it('leaves the app\'s own .env alone and treats the project\'s as a Hurl environment', async () => {
+        const app = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root, 'monorepo/.env')));
+        const projectUri = vscode.Uri.file(path.join(root, 'monorepo/api-tests/.hurl/.env'));
+        await vscode.workspace.openTextDocument(projectUri);
+        // VS Code's own dotenv language matches the name first; the extension then claims it.
+        await eventually('the project .env to be a Hurl environment', () =>
+            vscode.workspace.textDocuments.find((d) => d.uri.toString() === projectUri.toString() && d.languageId === 'hurl-env'), 5000);
+        assert.ok(!['hurl', 'hurl-env'].includes(app.languageId), app.languageId);
+    });
+
     it('runs a file in a standalone project with its settings.json variables', async () => {
         await vscode.window.showTextDocument(vscode.Uri.file(standalone));
         await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(standalone), 1);
         const run = api.lastRun()!;
         assert.strictEqual(run.files[0]?.entries[0]?.calls[0]?.response.bodyText, 'standalone', run.stderr);
+    });
+
+    it('switches a project\'s profile from the Variables & Profiles view', async () => {
+        const project = path.join(root, 'standalone');
+        await vscode.commands.executeCommand('hurl.profile.use', { type: 'profile', root: project, name: 'dev' });
+        try {
+            await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(standalone), 1);
+            const run = api.lastRun()!;
+            assert.strictEqual(run.files[0]?.entries[0]?.calls[0]?.response.bodyText, 'standalone-dev', run.stderr);
+        } finally {
+            await vscode.commands.executeCommand('hurl.profile.use', { type: 'profile', root: project, name: 'dev' });
+        }
+        // The other project keeps its own (default) profile.
+        await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(embedded), 1);
+        assert.strictEqual(api.lastRun()!.files[0]?.entries[0]?.calls[0]?.response.bodyText, 'embedded');
+    });
+
+    it('runs a folder from the Explorer without opening the Testing view first', async function () {
+        this.timeout(60000);
+        server.hits.length = 0;
+        await vscode.commands.executeCommand('hurl.runFolder', vscode.Uri.file(path.join(root, 'monorepo/api-tests/users')));
+        await eventually('the folder\'s request', () => (server.hits.includes('/echo/embedded') ? true : undefined));
+        assert.ok(!server.hits.includes('/echo/standalone'));
     });
 
     it('shows language server diagnostics in both folders', async function () {

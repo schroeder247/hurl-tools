@@ -1,0 +1,161 @@
+/**
+ * Plain-text rendering of a run for the "Hurl" output channel, in the style of other HTTP
+ * tools' logs: each request and response with headers and body, then asserts and
+ * captures. Pure, so it is unit tested without VS Code.
+ */
+
+export interface LogHeader { name: string; value: string }
+export interface LogCall {
+    request: { method: string; url: string; headers: LogHeader[] };
+    response: { http_version: string; status: number; headers: LogHeader[]; bodyText?: string; bodyBase64?: string };
+}
+export interface LogEntry {
+    line: number;
+    calls: LogCall[];
+    captures: { name: string; value: unknown }[];
+    asserts: { line: number; success: boolean; message?: string }[];
+    time: number;
+}
+export interface LogRun {
+    file: string;
+    exitCode: number;
+    files: { entries: LogEntry[] }[];
+    stderr: string;
+    finishedAt: Date;
+}
+
+/** Bodies longer than this are cut in the log; the response viewer shows them whole. */
+export const MAX_BODY = 8 * 1024;
+
+export function summarize(run: LogRun): { requests: number; failed: number; time: number } {
+    const entries = run.files.flatMap((f) => f.entries);
+    const failed = entries.filter((e) => e.calls.length === 0 || e.asserts.some((a) => !a.success)).length;
+    return { requests: entries.length, failed, time: entries.reduce((t, e) => t + e.time, 0) };
+}
+
+export function formatRun(run: LogRun, label: string, opts: { headers?: boolean; bodies?: boolean } = {}): string {
+    const showHeaders = opts.headers ?? true;
+    const showBodies = opts.bodies ?? true;
+    const out: string[] = [];
+    const { requests, failed, time } = summarize(run);
+    const when = run.finishedAt.toLocaleTimeString();
+    out.push(`━━━ ${label} · ${when} ━━━`);
+    for (const f of run.files) {
+        for (const e of f.entries) {
+            for (const c of e.calls) {
+                out.push('');
+                out.push(`> ${c.request.method} ${c.request.url}    (line ${e.line})`);
+                if (showHeaders) {
+                    c.request.headers.forEach((h) => out.push(`> ${h.name}: ${h.value}`));
+                }
+                out.push(`< ${c.response.http_version} ${c.response.status}`);
+                if (showHeaders) {
+                    c.response.headers.forEach((h) => out.push(`< ${h.name}: ${h.value}`));
+                }
+                if (showBodies) {
+                    const body = bodyOf(c.response);
+                    if (body) {
+                        out.push('');
+                        out.push(body);
+                    }
+                }
+            }
+            for (const a of e.asserts) {
+                out.push(a.success ? `  ✓ assert, line ${a.line}` : `  ✗ assert, line ${a.line}: ${a.message ?? 'failed'}`);
+            }
+            for (const c of e.captures) {
+                out.push(`  ⇢ captured ${c.name} = ${short(c.value)}`);
+            }
+            out.push(`  ${e.time} ms`);
+        }
+    }
+    const errors = run.stderr.trim();
+    if (errors) {
+        out.push('');
+        out.push(errors);
+    }
+    out.push('');
+    out.push(
+        requests === 0
+            ? `✗ Nothing ran (exit code ${run.exitCode})`
+            : `${failed ? '✗' : '✓'} ${requests} request${requests === 1 ? '' : 's'}, ${failed ? `${failed} failed` : 'all passed'}, ${time} ms`
+    );
+    out.push('');
+    return out.join('\n');
+}
+
+function bodyOf(r: LogCall['response']): string | undefined {
+    if (r.bodyText !== undefined && r.bodyText !== '') {
+        let text = r.bodyText;
+        const type = r.headers.find((h) => h.name.toLowerCase() === 'content-type')?.value ?? '';
+        if (type.includes('json')) {
+            try {
+                text = JSON.stringify(JSON.parse(text), null, 2);
+            } catch {
+                // Not valid JSON: log it as it came.
+            }
+        }
+        return text.length > MAX_BODY ? `${text.slice(0, MAX_BODY)}\n… (${text.length - MAX_BODY} more characters; open the response viewer for all of it)` : text;
+    }
+    if (r.bodyBase64) {
+        return `(binary body, ${Math.floor((r.bodyBase64.length * 3) / 4)} bytes)`;
+    }
+    return undefined;
+}
+
+function short(v: unknown): string {
+    const s = typeof v === 'string' ? JSON.stringify(v) : JSON.stringify(v) ?? String(v);
+    return s.length > 120 ? `${s.slice(0, 117)}...` : s;
+}
+
+/** A problem from a run, for the Problems panel. Lines and columns are 0-based. */
+export interface RunProblem {
+    line: number;
+    column: number;
+    message: string;
+}
+
+/**
+ * Problems in Hurl's error report: each `error:` block with its `--> file:line:col`
+ * location and its detail lines (actual and expected values, causes).
+ */
+export function parseProblems(stderr: string): RunProblem[] {
+    const problems: RunProblem[] = [];
+    let current: RunProblem | undefined;
+    let title = '';
+    for (const raw of stderr.split(/\r?\n/)) {
+        const err = /^error:\s*(.*)$/.exec(raw.trim());
+        if (err) {
+            if (current) {
+                problems.push(current);
+            }
+            current = undefined;
+            title = err[1];
+            continue;
+        }
+        const at = /^\s*-->\s+.*?:(\d+):(\d+)\s*$/.exec(raw);
+        if (at && title) {
+            current = { line: Math.max(Number(at[1]) - 1, 0), column: Math.max(Number(at[2]) - 1, 0), message: title };
+            continue;
+        }
+        const detail = /^\s+\|\s{2,}(\S.*)$/.exec(raw);
+        if (detail && current) {
+            current.message += `\n${detail[1].trim()}`;
+        }
+    }
+    if (current) {
+        problems.push(current);
+    }
+    return problems;
+}
+
+/** Problems from a run: Hurl's report, else the failed asserts in its JSON result. */
+export function runProblems(run: LogRun): RunProblem[] {
+    const reported = parseProblems(run.stderr);
+    if (reported.length) {
+        return reported;
+    }
+    return run.files.flatMap((f) => f.entries.flatMap((e) =>
+        e.asserts.filter((a) => !a.success).map((a) => ({ line: Math.max(a.line - 1, 0), column: 0, message: a.message ?? 'Assert failed' }))
+    ));
+}

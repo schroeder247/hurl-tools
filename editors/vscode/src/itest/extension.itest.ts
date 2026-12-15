@@ -88,6 +88,34 @@ describe('Hurl extension', () => {
         assert.deepStrictEqual(entry?.captures, [{ name: 'greeting', value: 'hi' }]);
     });
 
+    it('runs a whole file in the editor, recording every request', async () => {
+        await vscode.commands.executeCommand('hurl.runFile', vscode.Uri.file(fixture));
+        const entries = api.lastRun()!.files[0].entries;
+        assert.deepStrictEqual(entries.map((e) => e.line), [1, 8]);
+        assert.ok(entries.every((e) => e.calls[0]?.response.status === 200));
+    });
+
+    it('puts failed asserts and run errors in the Problems panel', async function () {
+        this.timeout(30000);
+        const failing = vscode.Uri.file(path.resolve(__dirname, '../../src/itest/fixture/failing.hurl'));
+        await vscode.commands.executeCommand('hurl.runFile', failing);
+        const problems = await eventually('run problems', () => {
+            const d = vscode.languages.getDiagnostics(failing).filter((x) => x.source === 'hurl' && x.code === 'run');
+            return d.length ? d : undefined;
+        });
+        assert.strictEqual(problems[0].range.start.line, 3, JSON.stringify(problems.map((p) => [p.range.start.line, p.message])));
+        assert.match(problems[0].message, /hi/);
+    });
+
+    it('lists commands under Hurl in the Command Palette, with the views registered', async () => {
+        const all = await vscode.commands.getCommands(true);
+        for (const id of ['hurl.showLog', 'hurl.refreshRequests', 'hurl.requests.focus']) {
+            assert.ok(all.includes(id), `${id} is registered`);
+        }
+        await vscode.commands.executeCommand('hurl.requests.focus');
+        await vscode.commands.executeCommand('hurl.showLog');
+    });
+
     it('runs to a later entry with captures flowing in', async () => {
         await vscode.commands.executeCommand('hurl.runToHere', vscode.Uri.file(fixture), 8);
         const entries = api.lastRun()!.files[0].entries;
@@ -193,7 +221,7 @@ describe('Hurl extension', () => {
             }
         });
         try {
-            assert.ok(await vscode.debug.startDebugging(undefined, { type: 'hurl', request: 'launch', name: 'hook test', program: file }));
+            assert.ok(await vscode.debug.startDebugging(undefined, { type: 'hurl', request: 'launch', name: 'hook test', program: file, stopOnEntry: true }));
             const hurl = await stage('the Hurl session to stop on entry', hurlStopped);
             const stepped = hurl.customRequest('next', { threadId: 1 });
 

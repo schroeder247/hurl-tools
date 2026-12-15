@@ -129,9 +129,12 @@ export class ResultStore {
     /** Fires with the file path whose results changed. */
     readonly onDidChange = this.emitter.event;
     private lastRun: RunResult | undefined;
-
+    private readonly recorded = new vscode.EventEmitter<RunResult>();
+    /** Fires with every recorded run, newest last. */
+    readonly onDidRecord = this.recorded.event;
     record(result: RunResult): void {
         this.lastRun = result;
+        this.recorded.fire(result);
         for (const f of result.files) {
             const key = path.resolve(path.dirname(result.file), f.filename);
             const entries = this.byFile.get(key) ?? new Map<number, HurlEntryResult>();
@@ -160,6 +163,7 @@ export class ResultStore {
 
     dispose(): void {
         this.emitter.dispose();
+        this.recorded.dispose();
     }
 }
 

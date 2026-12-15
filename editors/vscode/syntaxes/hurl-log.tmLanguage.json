@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Hurl Log",
+  "scopeName": "source.hurl-log",
+  "patterns": [
+    { "match": "^━━━ .* ━━━$", "name": "markup.heading.hurl-log" },
+    { "match": "^(>) ([A-Z]+) (\\S+)(.*)$", "captures": { "1": { "name": "comment.hurl-log" }, "2": { "name": "keyword.other.method.hurl-log" }, "3": { "name": "string.unquoted.url.hurl-log" }, "4": { "name": "comment.hurl-log" } } },
+    { "match": "^(<) (HTTP/[\\d.]+) ([23]\\d\\d)$", "captures": { "1": { "name": "comment.hurl-log" }, "2": { "name": "constant.language.hurl-log" }, "3": { "name": "markup.inserted.hurl-log" } } },
+    { "match": "^(<) (HTTP/[\\d.]+) ([45]\\d\\d)$", "captures": { "1": { "name": "comment.hurl-log" }, "2": { "name": "constant.language.hurl-log" }, "3": { "name": "invalid.illegal.hurl-log" } } },
+    { "match": "^([<>]) ([\\w-]+)(:) (.*)$", "captures": { "1": { "name": "comment.hurl-log" }, "2": { "name": "entity.name.tag.header.hurl-log" }, "4": { "name": "string.unquoted.hurl-log" } } },
+    { "match": "^\\s*✓.*$", "name": "markup.inserted.hurl-log" },
+    { "match": "^\\s*✗.*$|^error:.*$", "name": "invalid.illegal.hurl-log" },
+    { "match": "^\\s*⇢ captured (\\S+)", "captures": { "1": { "name": "variable.other.hurl-log" } } },
+    { "match": "^\\s*\\d+ ms$", "name": "comment.hurl-log" }
+  ]
+}

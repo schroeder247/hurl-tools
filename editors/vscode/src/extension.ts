@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { describeSource, resolveTool, ToolCommand } from './server';
-import { readProfiles } from './profiles';
 import { projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
@@ -26,16 +25,25 @@ export interface HurlExtensionApi {
     lastRun(): import('./run').RunResult | undefined;
     /** Stores a secret for the project that owns `file`, as "Hurl: Set Secret" does. */
     setSecret(file: string, name: string, value: string): Promise<void>;
+    /** Names of the secrets stored for the project that owns `file`. */
+    secretNames(file: string): Promise<string[]>;
+    /** The Hurl profile active for the project that owns `file`. */
+    profileFor(file: string): string | undefined;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<HurlExtensionApi> {
     extensionPath = context.extensionPath;
-    outputChannel = vscode.window.createOutputChannel('Hurl');
+    // Extension and language server messages; requests and responses go to "Hurl".
+    outputChannel = vscode.window.createOutputChannel('Hurl Language Server');
     context.subscriptions.push(outputChannel);
 
     // Editor workflows first, so they work even if the language server fails to start.
     workflows = registerWorkflows(context, () => tool('run'), outputChannel);
     const store = workflows.store;
+
+    // VS Code's built-in dotenv language claims every file named .env by exact name,
+    // which outranks our pattern. Take back only the ones inside a .hurl folder.
+    claimHurlEnvFiles(context);
 
     // Start the language server without blocking activation: commands, tests and
     // CodeLens work without it, and a failure only shows a notification.
@@ -43,9 +51,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
 
     // Register commands
     context.subscriptions.push(
-        vscode.commands.registerCommand('hurl.runFile', () => runHurlFile(false)),
-        vscode.commands.registerCommand('hurl.runFileVerbose', () => runHurlFile(true)),
-        vscode.commands.registerCommand('hurl.runFileWithProfile', runHurlFileWithProfile),
+        vscode.commands.registerCommand('hurl.runFileVerbose', () => runHurlFileInTerminal(true)),
         vscode.commands.registerCommand('hurl.formatFile', formatHurlFile),
         vscode.commands.registerCommand('hurl.restartLsp', () => restartLanguageServer(context))
     );
@@ -56,8 +62,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
         // Hook breakpoints: the adapter announces each hook with the inspector's address,
         // and VS Code's JavaScript debugger attaches to it as a child session.
         vscode.debug.registerDebugConfigurationProvider('hurl', {
-            resolveDebugConfiguration: (_folder, config) => ({ ...config, scriptDebugging: 'event' })
+            // F5 with no launch.json: debug the .hurl file in the editor.
+            resolveDebugConfiguration: (_folder, config) => {
+                if (!config.type && !config.request && !config.name) {
+                    const doc = vscode.window.activeTextEditor?.document;
+                    if (doc?.languageId !== 'hurl') {
+                        return undefined;
+                    }
+                    config = { type: 'hurl', request: 'launch', name: 'Debug current .hurl file', program: doc.uri.fsPath };
+                }
+                return { ...config, scriptDebugging: 'event' };
+            }
         }),
+        // Listed under Run and Debug without a launch.json.
+        vscode.debug.registerDebugConfigurationProvider('hurl', {
+            provideDebugConfigurations: () => [
+                { type: 'hurl', request: 'launch', name: 'Debug current .hurl file', program: '${file}' }
+            ]
+        }, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
         vscode.debug.onDidReceiveDebugSessionCustomEvent((e) => {
             if (e.session.type === 'hurl' && e.event === 'hurlScriptDebug') {
                 void attachScriptDebugger(e.session, e.body as { name?: string; websocketAddress?: string });
@@ -73,7 +95,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     outputChannel.appendLine('Hurl extension activated');
     return {
         lastRun: () => store.last,
-        setSecret: (file, name, value) => workflows.secrets.store(projectRoot(file), name, value)
+        setSecret: (file, name, value) => workflows.secrets.store(projectRoot(file), name, value),
+        secretNames: async (file) => Object.keys(await workflows.secrets.all(projectRoot(file))),
+        profileFor: (file) => workflows.profileFor(file)
     };
 }
 
@@ -84,7 +108,20 @@ export function deactivate(): Thenable<void> | undefined {
     return client.stop();
 }
 
-async function startLanguageServer(context: vscode.ExtensionContext): Promise<void> {
+const HURL_ENV_FILE = /[\\/]\.hurl[\\/]\.env(\.[^\\/]*)?$/;
+
+function claimHurlEnvFiles(context: vscode.ExtensionContext): void {
+    const claim = (doc: vscode.TextDocument) => {
+        if (doc.uri.scheme === 'file' && doc.languageId !== 'hurl-env' && HURL_ENV_FILE.test(doc.uri.fsPath)) {
+            void vscode.languages.setTextDocumentLanguage(doc, 'hurl-env');
+        }
+    };
+    vscode.workspace.textDocuments.forEach(claim);
+    context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(claim));
+}
+
+/** Starts the language server; false (after telling the user) if it could not start. */
+async function startLanguageServer(context: vscode.ExtensionContext): Promise<boolean> {
     const lsp = tool('lsp');
     outputChannel.appendLine(`Starting language server from ${describeSource(lsp)}`);
 
@@ -95,19 +132,26 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<vo
     };
 
     const clientOptions: LanguageClientOptions = {
+        // Run results go to Problems from the extension (source "hurl", code "run");
+        // the server's copy from the cache would list each failure twice.
+        initializationOptions: { runDiagnostics: false },
         documentSelector: [
             { scheme: 'file', language: 'hurl' },
-            { scheme: 'file', language: 'dotenv' }
+            { scheme: 'file', language: 'hurl-env' }
         ],
         synchronize: {
             fileEvents: [
                 vscode.workspace.createFileSystemWatcher('**/*.hurl'),
-                vscode.workspace.createFileSystemWatcher('**/.env*'),
                 vscode.workspace.createFileSystemWatcher('**/.hurl/settings.json'),
                 vscode.workspace.createFileSystemWatcher('**/.hurl/.env*')
             ]
         },
-        outputChannel
+        outputChannel,
+        middleware: {
+            // The extension draws its own CodeLens (Send, Run to here, Debug, last result);
+            // the server's lenses are for editors without one, so drop them here.
+            provideCodeLenses: () => []
+        }
     };
 
     client = new LanguageClient(
@@ -120,65 +164,62 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<vo
     try {
         await client.start();
         outputChannel.appendLine('Hurl language server started');
+        return true;
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         outputChannel.appendLine(`Failed to start language server: ${message}`);
-        const choice = await vscode.window.showErrorMessage(
+        // Not awaited: Restart must not wait for the user to dismiss this.
+        void vscode.window.showErrorMessage(
             `Hurl language server failed to start from ${describeSource(lsp)}: ${message}`,
             'Open Settings',
             'Show Log'
-        );
-        if (choice === 'Open Settings') {
-            void vscode.commands.executeCommand('workbench.action.openSettings', 'hurl.server.path');
-        } else if (choice === 'Show Log') {
-            outputChannel.show();
-        }
+        ).then((choice) => {
+            if (choice === 'Open Settings') {
+                void vscode.commands.executeCommand('workbench.action.openSettings', 'hurl.server.path');
+            } else if (choice === 'Show Log') {
+                outputChannel.show();
+            }
+        });
+        return false;
     }
 }
 
 async function restartLanguageServer(context: vscode.ExtensionContext): Promise<void> {
-    if (client) {
-        await client.stop();
-        client = undefined;
+    const old = client;
+    client = undefined;
+    if (old) {
+        // A client whose start failed (wrong server path, crash) throws on stop();
+        // it holds nothing to stop, so drop it and start a fresh one.
+        try {
+            await old.stop();
+        } catch (error) {
+            outputChannel.appendLine(`Stopping the language server: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        try {
+            await old.dispose();
+        } catch {
+            // Already stopped.
+        }
     }
-    await startLanguageServer(context);
-    vscode.window.showInformationMessage('Hurl language server restarted');
+    if (await startLanguageServer(context)) {
+        vscode.window.setStatusBarMessage('$(check) Hurl language server restarted', 3000);
+    }
 }
 
-async function runHurlFile(verbose: boolean): Promise<void> {
+/** Runs the active file in a terminal task, printing Hurl's own (verbose) output. */
+async function runHurlFileInTerminal(verbose: boolean): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.languageId !== 'hurl') {
-        vscode.window.showWarningMessage('No active Hurl file');
+        vscode.window.showWarningMessage('Open a .hurl file first.');
         return;
     }
-
+    if (!(await ensureTrusted())) {
+        return;
+    }
     await editor.document.save();
     const file = editor.document.fileName;
     const profile = workflows.profileFor(file);
     await vscode.tasks.executeTask(await createRunTask({ type: 'hurl', file, verbose, profile }, path.basename(file)));
-}
-
-async function runHurlFileWithProfile(): Promise<void> {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor || editor.document.languageId !== 'hurl') {
-        vscode.window.showWarningMessage('No active Hurl file');
-        return;
-    }
-
-    const names = readProfiles(projectRoot(editor.document.fileName));
-    const profile = names.length
-        ? await vscode.window.showQuickPick(names, { title: 'Run with profile' })
-        : await vscode.window.showInputBox({ prompt: 'Enter profile name', placeHolder: 'dev, staging, prod' });
-
-    if (!profile) {
-        return;
-    }
-
-    await editor.document.save();
-    const file = editor.document.fileName;
-    await vscode.tasks.executeTask(
-        await createRunTask({ type: 'hurl', file, profile }, `${path.basename(file)} (${profile})`)
-    );
 }
 
 interface HurlTaskDefinition extends vscode.TaskDefinition {

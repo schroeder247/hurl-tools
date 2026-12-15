@@ -90,8 +90,41 @@ function tsType(value: unknown): string {
     return 'string';
 }
 
+/** The TypeScript type of a JSON value, for typed `steps.<name>.response.json()`. */
+export function jsonType(value: unknown, depth = 0): string {
+    if (value === null) {
+        return 'null';
+    }
+    if (Array.isArray(value)) {
+        if (!value.length || depth > 6) {
+            return 'unknown[]';
+        }
+        const items = [...new Set(value.slice(0, 20).map((v) => jsonType(v, depth + 1)))];
+        return items.length === 1 ? `${items[0]}[]` : `(${items.join(' | ')})[]`;
+    }
+    if (typeof value === 'object') {
+        if (depth > 6) {
+            return 'Record<string, unknown>';
+        }
+        const fields = Object.entries(value as Record<string, unknown>).map(
+            ([k, v]) => `${/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)}: ${jsonType(v, depth + 1)}`
+        );
+        return fields.length ? `{ ${fields.join('; ')} }` : 'Record<string, unknown>';
+    }
+    if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string') {
+        return typeof value;
+    }
+    return 'unknown';
+}
+
+/** A named request's response body as cached: what `steps.<name>` is typed from. */
+export interface NamedStepBody {
+    name: string;
+    body: unknown;
+}
+
 /** `.hurl/types/project.d.ts`: the project's variable and secret names for hook completion. */
-export function projectTypes(vars: Record<string, unknown>, secrets: string[]): string {
+export function projectTypes(vars: Record<string, unknown>, secrets: string[], steps: NamedStepBody[] = []): string {
     const quote = (s: string) => JSON.stringify(s);
     const names = Object.keys(vars).sort();
     const lines = [
@@ -103,9 +136,63 @@ export function projectTypes(vars: Record<string, unknown>, secrets: string[]): 
         '}',
         '',
         `type HurlProjectSecretName = ${secrets.length ? [...secrets].sort().map(quote).join(' | ') : 'string'};`,
+        '',
+        '/** Requests with a `# @name`, typed from their last cached JSON response. */',
+        'interface HurlProjectSteps {',
+        ...stepLines(steps),
+        '}',
         ''
     ];
     return lines.join('\n');
+}
+
+/** Named requests' cached JSON bodies, from every file's `.hurl/cache/` results. */
+export function collectSteps(root: string): NamedStepBody[] {
+    const out: NamedStepBody[] = [];
+    const walk = (dir: string): void => {
+        let names: fs.Dirent[] = [];
+        try {
+            names = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+            return;
+        }
+        for (const d of names) {
+            const full = path.join(dir, d.name);
+            if (d.isDirectory()) {
+                walk(full);
+            } else if (d.name.endsWith('.json')) {
+                try {
+                    const cache = JSON.parse(fs.readFileSync(full, 'utf8')) as {
+                        entries?: { name?: string; response?: { body?: unknown } }[];
+                    };
+                    for (const e of cache.entries ?? []) {
+                        if (e.name) {
+                            const body = e.response?.body;
+                            out.push({ name: e.name, body: body !== null && typeof body === 'object' ? body : undefined });
+                        }
+                    }
+                } catch {
+                    // Not a results file.
+                }
+            }
+        }
+    };
+    walk(path.join(root, '.hurl', 'cache'));
+    return out;
+}
+
+function stepLines(steps: NamedStepBody[]): string[] {
+    const byName = new Map<string, Set<string>>();
+    for (const s of steps) {
+        const types = byName.get(s.name) ?? new Set<string>();
+        types.add(s.body === undefined ? 'any' : jsonType(s.body));
+        byName.set(s.name, types);
+    }
+    return [...byName.keys()].sort().map((name) => {
+        const types = [...byName.get(name)!];
+        const body = types.includes('any') ? 'any' : types.join(' | ');
+        return `    ${JSON.stringify(name)}: HurlStep<${body}>;`;
+    });
 }
 
 /** Parses dotenv text into name/value pairs (quotes removed). */
@@ -147,6 +234,43 @@ export function hookTemplate(phase: 'before' | 'after'): string {
         ].join('\n');
 }
 
+/** A hook export with no JSDoc type, so its context (`steps`, `vars`, ...) is `any`. */
+export interface UntypedHook {
+    /** 0-based line of the `export function` declaration. */
+    line: number;
+    phase: 'before' | 'after';
+    /** Leading whitespace of the declaration, for the inserted comment. */
+    indent: string;
+}
+
+/** Finds `export function before/after` declarations without a `@param {Hurl...Context}`. */
+export function untypedHooks(text: string): UntypedHook[] {
+    const lines = text.split(/\r?\n/);
+    const out: UntypedHook[] = [];
+    lines.forEach((l, i) => {
+        const m = /^(\s*)export\s+(?:async\s+)?function\s*\*?\s*(before|after)\s*\(/.exec(l);
+        if (!m) {
+            return;
+        }
+        // The JSDoc block (if any) right above the declaration.
+        let j = i - 1;
+        let doc = '';
+        while (j >= 0 && /^\s*(\/\*\*|\*|\*\/)/.test(lines[j]) ) {
+            doc = lines[j] + '\n' + doc;
+            j--;
+        }
+        if (!/@param\s*\{\s*Hurl(Before|After)?Context\s*\}/.test(doc) && !/@type\s*\{/.test(doc)) {
+            out.push({ line: i, phase: m[2] as 'before' | 'after', indent: m[1] });
+        }
+    });
+    return out;
+}
+
+/** The JSDoc line that types a hook's context. */
+export function hookTypeComment(phase: 'before' | 'after'): string {
+    return `/** @param {${phase === 'before' ? 'HurlBeforeContext' : 'HurlAfterContext'}} ctx */`;
+}
+
 /** Proxy settings that VS Code users configure once (`http.proxy`, `http.noProxy`). */
 export interface ProxySettings {
     proxy?: string;
@@ -172,4 +296,19 @@ export function proxyEnvFrom(settings: ProxySettings, env: NodeJS.ProcessEnv): R
         out.NO_PROXY = noProxy.join(',');
     }
     return out;
+}
+
+/**
+ * Default base name for a new hook script: the request's `# @name`, else the file name and
+ * the request's number (`orders-2`). Never a URL segment, which may hold an id or a secret.
+ */
+export function hookScriptBase(text: string, entry: { index: number; line: number }, fileBase: string): string {
+    const lines = text.split(/\r?\n/);
+    for (let i = entry.line - 1; i >= 0 && lines[i].trim().startsWith('#'); i--) {
+        const m = /^\s*#\s*@name\s+(\S+)/.exec(lines[i]);
+        if (m) {
+            return m[1].replace(/[^A-Za-z0-9_-]/g, '-');
+        }
+    }
+    return `${fileBase.replace(/[^A-Za-z0-9_-]/g, '-') || 'request'}-${entry.index}`;
 }
