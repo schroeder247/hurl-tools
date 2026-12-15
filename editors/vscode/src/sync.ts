@@ -280,7 +280,9 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         const planned = writes(plan);
         const done = planned.filter((c) => {
             const file = path.join(root, ...c.path.split('/'));
-            return c.action === 'delete' ? !fs.existsSync(file) : readText(file) === (c.content ?? '');
+            // VS Code writes new files with the platform's line endings (CRLF on Windows).
+            const lf = (t: string) => t.replace(/\r\n/g, '\n');
+            return c.action === 'delete' ? !fs.existsSync(file) : lf(readText(file)) === lf(c.content ?? '');
         }).length;
         if (!ok || done === 0) {
             this.log.appendLine(`${title}: nothing applied (${planned.length} change(s) offered${preview ? ', none ticked in the Refactor Preview' : ''})`);
