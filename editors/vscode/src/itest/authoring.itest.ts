@@ -286,9 +286,16 @@ describe('Authoring with IntelliSense', function () {
             assert.notStrictEqual(tab, 'off', 'Hurl files default editor.tabCompletion to onlySnippets');
             await keys('assert200');
             await vscode.commands.executeCommand('hideSuggestWidget');
-            // Tab with tabCompletion on runs insertBestCompletion.
+            // Tab runs `insertSnippet` (tabCompletion: onlySnippets, the snippet prefix
+            // before the cursor) or `insertBestCompletion` (tabCompletion: on).
+            const known = new Set(await vscode.commands.getCommands(false));
+            const tabCommands = ['insertSnippet', 'insertBestCompletion'].filter((c) => known.has(c));
             await eventuallyAsync('assert200 + Tab expands', async () => {
-                await vscode.commands.executeCommand('insertBestCompletion');
+                for (const c of tabCommands) {
+                    if (!/status < 300/.test(ed.document.getText())) {
+                        await vscode.commands.executeCommand(c);
+                    }
+                }
                 await sleep(300);
                 return /status < 300/.test(ed.document.getText()) ? true : undefined;
             }, 20000).catch(async (e: Error) => {
