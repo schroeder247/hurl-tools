@@ -11,7 +11,7 @@ import { dataFlowOf, PipelinePanel } from './pipeline';
 import { ProfilePicker } from './profiles';
 import { ResponsePanel } from './response';
 import { contextValue, responseAssert, responseQuery, ResponseValueContext, suggestedCaptureName } from './responseQuery';
-import { projectRoot, ResultStore, RunOptions, runHurl, setRunEnvironment, setSecretSaver } from './run';
+import { entryFailed, projectRoot, ResultStore, RunOptions, runHurl, setRunEnvironment, setSecretSaver } from './run';
 import { ProjectSecrets } from './secrets';
 import { ScriptTypes } from './scripts';
 import { newProject } from './newProject';
@@ -214,8 +214,8 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             void failedToRun(`${name} did not run`, result.stderr);
             return;
         }
-        // Show the first failure, or else the last response.
-        const shown = entries.find((e) => e.calls.length === 0 || e.asserts.some((a) => !a.success)) ?? entries[entries.length - 1];
+        // Show the first failure, or else the last response that was sent.
+        const shown = entries.find(entryFailed) ?? [...entries].reverse().find((e) => e.calls.length > 0) ?? entries[entries.length - 1];
         if (vscode.workspace.getConfiguration('hurl.response').get<boolean>('showAfterRun', true)) {
             ResponsePanel.show({ file, line: shown.line, result: shown });
         }

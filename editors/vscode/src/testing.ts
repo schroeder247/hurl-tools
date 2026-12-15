@@ -2,7 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { entryLabel, parseEntries } from './model';
 import { formatRun } from './logFormat';
-import { findHurlFiles } from './discovery';
+import { findHurlFiles, isLibraryFile } from './discovery';
 import { firstError, HurlEntryResult, projectRoot, ResultStore, runHurl, RunResult } from './run';
 import { ToolCommand } from './server';
 import { ensureTrusted, RESTRICTED_MESSAGE } from './trust';
@@ -89,7 +89,8 @@ export class HurlTestController implements vscode.Disposable {
     }
 
     private async discover(): Promise<void> {
-        const uris = await findHurlFiles();
+        // Library files (`_x.hurl`, `# @library`) are run by hooks, not as tests.
+        const uris = (await findHurlFiles()).filter((u) => !isLibraryFile(u.fsPath));
         this.controller.items.replace([]);
         this.files.clear();
         await Promise.all(uris.map(async (uri) => {
@@ -104,6 +105,16 @@ export class HurlTestController implements vscode.Disposable {
         }
         const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
         const text = open ? open.getText() : Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+        if (isLibraryFile(uri.fsPath, text)) {
+            // It just became a library: it is no longer a test.
+            if (item.parent) {
+                item.parent.children.delete(item.id);
+            } else {
+                this.controller.items.delete(item.id);
+            }
+            this.files.delete(uri.toString());
+            return;
+        }
         this.updateFromText(item, text);
     }
 

@@ -55,6 +55,11 @@ describe('request log', () => {
         assert.match(text, /✗ Nothing ran \(exit code 2\)/);
         assert.deepStrictEqual(summarize(run({ files: [] })), { requests: 0, failed: 0, time: 0 });
     });
+    it('does not count a skipped request as failed', () => {
+        const skipped = { line: 5, calls: [], captures: [], asserts: [], time: 0, skipped: 'feature off' };
+        const sent = { line: 1, calls: [], captures: [], asserts: [{ line: 2, success: false }], time: 3 };
+        assert.deepStrictEqual(summarize(run({ files: [{ entries: [skipped, sent] }] })), { requests: 2, failed: 1, time: 3 });
+    });
 });
 
 describe('run problems', () => {

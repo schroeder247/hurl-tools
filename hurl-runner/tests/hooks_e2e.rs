@@ -413,6 +413,8 @@ fn on_error_handlers_retry_skip_and_abort() {
         .unwrap()
         .clone();
     assert_eq!(entries.len(), 4);
+    assert_eq!(entries[0]["retries"], json!(1));
+    assert_eq!(entries[2]["retries"], json!(2));
 }
 
 #[test]

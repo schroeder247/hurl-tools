@@ -169,12 +169,12 @@ export function onError({ event, vars, hurl }) {
 ### What is built
 
 - `# @onError x.js` above a request, and `scripts.onError` in settings for every request.
-- The event: `kind` (`hookError`, `httpError`, `assertFailed`), `attempt`, `maxRetries`,
-  `status`, `message`, `failures`, `path`, `line`; plus the request and response.
+- The event: `kind` (`hookError`, `httpError`, `assertFailed`), `attempt` (1 for the first
+  try), `maxRetries`, `retries`, `retriesLeft`, `canRetry`, `status`, `message`, `failures`, `path`, `line`; plus the request and response.
 - Decisions: `retry` (with `vars`), `skip` (counts as passed, marked skipped in the report,
   cache and Test Explorer), `continue`, `abort` (stops the file). A bare string works too.
 - `scripts.maxRetries` (default 2) and `scripts.maxDepth` (default 16) bound retries and
-  `hurl.run` nesting. A retried attempt leaves no result of its own.
+  `hurl.run` nesting. A retried attempt leaves no result of its own; the report entry records `retries`.
 - Trace events: `call.start`, `call.return`, `error.handled`, `retry`, `step.skipped`,
   `run.stop`. Nested requests carry their run-time path, such as
   `main.hurl#1 > items/get.hurl[2] > items/get.hurl#1`.

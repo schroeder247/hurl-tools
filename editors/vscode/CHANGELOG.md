@@ -167,6 +167,20 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
+- A request skipped by a hook shows as **skipped** in the editor (decoration, log, response
+  banner) instead of "error · 0 ms", and doesn't count as a failure.
+- `workspace.variables` is filled in hooks (VS Code and CLI) and typed for completion.
+- `hurl-tools run apis/pets/pets.hurl` from the repository root uses the nearest `.hurl/`
+  for each file, also when the files belong to several projects.
+- A `requiredSecrets` entry inherited from the workspace is satisfied by the workspace's
+  stored secret.
+- Helper files called with `hurl.run` are not tests: name them `_x.hurl` or put
+  `# @library` before the first request.
+- Tab expands snippets (`assert200` + Tab): `.hurl` files default `editor.tabCompletion`
+  to `onlySnippets`.
+- The retry log counts attempts correctly, the JSON report records `retries`, onError
+  handlers get `canRetry`/`retriesLeft`, the pipeline counts every hook value, and
+  `hurl.run` calls are drawn in the pipeline and its Mermaid export.
 - `.hurl/.env.local` now overrides `.hurl/.env` in `hurl-tools run`, as documented (the
   files were passed to Hurl in the wrong order).
 - In files with hooks, results of earlier requests are kept when one of them was not sent

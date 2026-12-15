@@ -136,7 +136,7 @@ export interface NamedStepBody {
 }
 
 /** `.hurl/types/project.d.ts`: the project's variable and secret names for hook completion. */
-export function projectTypes(vars: Record<string, unknown>, secrets: string[], steps: NamedStepBody[] = []): string {
+export function projectTypes(vars: Record<string, unknown>, secrets: string[], steps: NamedStepBody[] = [], workspaceVars: Record<string, unknown> = {}): string {
     const quote = (s: string) => JSON.stringify(s);
     const names = Object.keys(vars).sort();
     const lines = [
@@ -145,6 +145,11 @@ export function projectTypes(vars: Record<string, unknown>, secrets: string[], s
         '',
         'interface HurlProjectVariables {',
         ...names.map((n) => `    ${quote(n)}: ${tsType(vars[n])};`),
+        '}',
+        '',
+        '/** What the project inherits from the levels above it. */',
+        'interface HurlWorkspaceVariables {',
+        ...Object.keys(workspaceVars).sort().map((n) => `    ${quote(n)}: ${tsType(workspaceVars[n])};`),
         '}',
         '',
         `type HurlProjectSecretName = ${secrets.length ? [...secrets].sort().map(quote).join(' | ') : 'string'};`,
@@ -235,7 +240,7 @@ export function hookTemplate(phase: HookPhase): string {
             '/** Runs when the request fails. Return "retry", "skip", "continue" or "abort". */',
             '/** @param {HurlErrorContext} ctx */',
             'export function onError({ event }) {',
-            '    if (event.status === 503 && event.attempt <= event.maxRetries) return "retry";',
+            '    if (event.status === 503 && event.canRetry) return "retry";',
             '    return "continue";',
             '}',
             ''

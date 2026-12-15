@@ -21,6 +21,35 @@ function enabledGlobs(section: string, key: string): string[] {
     return Object.entries(value).filter(([, on]) => on === true).map(([glob]) => glob);
 }
 
+/**
+ * A library file holds requests other files run with `hurl.run()`: its name starts with
+ * `_` (`_item.hurl`), or a `# @library` comment comes before its first request. It is not
+ * a test of its own, so test runs and Test Explorer leave it out.
+ */
+export function isLibraryFile(file: string, text?: string): boolean {
+    if (path.basename(file).startsWith('_')) {
+        return true;
+    }
+    let content = text;
+    if (content === undefined) {
+        try {
+            content = fs.readFileSync(file, 'utf8');
+        } catch {
+            return false;
+        }
+    }
+    for (const line of content.split(/\r?\n/)) {
+        const t = line.trim();
+        if (/^#\s*@library\b/.test(t)) {
+            return true;
+        }
+        if (t && !t.startsWith('#')) {
+            return false;
+        }
+    }
+    return false;
+}
+
 /** True when `file` sits in a Hurl project: a folder with a `.hurl/` directory. */
 export function inHurlProject(file: string): boolean {
     return fs.existsSync(path.join(projectRoot(file), '.hurl'));

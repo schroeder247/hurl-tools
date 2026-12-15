@@ -288,35 +288,44 @@ pub struct EntryRunner {
     has_file_root: bool,
 }
 
-/// The top `.hurl/` level above `root`, as hooks see it in `workspace`: its own env files
-/// and inline settings. `None` when `root` is the only level.
+/// What hooks see as `workspace`: the levels above project `root`, with the variables
+/// the project inherits from them (each level's env files, then its inline settings; the
+/// nearest level winning). `None` when `root` is the only level.
 fn workspace_info(root: &Path) -> Option<ProjectInfo> {
     let lv = crate::levels::levels(root);
-    let top = lv.first().filter(|_| lv.len() > 1)?;
+    let upper = &lv[..lv.len().checked_sub(1)?];
+    let top = upper.first()?;
     let hurl_env = std::env::var("HURL_ENV").ok();
+    let shown = |p: &Path| p.display().to_string().replace('\\', "/");
     let mut variables = BTreeMap::new();
     let mut sources = BTreeMap::new();
-    for f in top.env_files(hurl_env.as_deref()) {
-        let label = crate::levels::shown_from(&f, root);
-        for (k, v) in read_dotenv_files(std::slice::from_ref(&f)) {
-            sources.insert(k.clone(), label.clone());
-            variables.insert(k, v);
+    let mut levels = Vec::new();
+    for level in upper {
+        let mut own = BTreeMap::new();
+        for f in level.env_files(hurl_env.as_deref()) {
+            let label = crate::levels::shown_from(&f, root);
+            for (k, v) in read_dotenv_files(std::slice::from_ref(&f)) {
+                sources.insert(k.clone(), label.clone());
+                own.insert(k, v);
+            }
         }
-    }
-    if let Some(inline) = top.settings()["variables"]["inline"].as_object() {
-        let label = crate::levels::shown_from(&top.settings_path(), root);
-        for (k, v) in inline {
-            sources.insert(k.clone(), label.clone());
-            variables.insert(k.clone(), v.clone());
+        if let Some(inline) = level.settings()["variables"]["inline"].as_object() {
+            let label = crate::levels::shown_from(&level.settings_path(), root);
+            for (k, v) in inline {
+                sources.insert(k.clone(), label.clone());
+                own.insert(k.clone(), v.clone());
+            }
         }
+        variables.extend(own.clone());
+        levels.push(serde_json::json!({"root": shown(&level.dir), "variables": own}));
     }
-    let shown = |p: &Path| p.display().to_string().replace('\\', "/");
     Some(ProjectInfo {
         root: shown(&top.dir),
         scope: ".".into(),
         profile: None,
         variables,
         sources,
+        levels,
     })
 }
 
@@ -380,6 +389,7 @@ impl EntryRunner {
             profile: run.profile.clone(),
             variables: run.vars.clone(),
             sources: run.sources.clone(),
+            levels: Vec::new(),
         };
         let run_info = RunInfo {
             id: RUN.0.clone(),
@@ -691,6 +701,10 @@ impl EntryRunner {
         loop {
             let mut outcome = self.run_entry_once(index, last)?;
             outcome.retries = attempt;
+            if attempt > 0 {
+                // The report keeps only this attempt: say how many came before it.
+                set_last_entry_field(&self.report, "retries", attempt.into())?;
+            }
             let failed = outcome.exit_code != 0 && outcome.skipped.is_none();
             let entry = self.entries.iter().find(|e| e.index == index).cloned();
             let Some(entry) = entry.filter(|e| failed && !e.on_error.is_empty()) else {
@@ -708,6 +722,9 @@ impl EntryRunner {
                 "kind": kind,
                 "attempt": attempt + 1,
                 "maxRetries": max,
+                "retries": attempt,
+                "retriesLeft": max.saturating_sub(attempt),
+                "canRetry": attempt < max,
                 "status": outcome.response.as_ref().map(|r| r.status),
                 "failures": outcome.failures.iter().map(|(l, m)| serde_json::json!({"line": l, "message": m})).collect::<Vec<_>>(),
                 "message": outcome.failures.first().map(|(_, m)| m.clone()).unwrap_or_else(|| format!("request failed (exit code {})", outcome.exit_code)),
@@ -1845,6 +1862,20 @@ fn record_skipped(report: &Path, file: &Path, entry: &EntryHooks, reason: &str) 
     }));
     write_report(report, &files)?;
     Ok(entry_json)
+}
+
+/// Sets `key` on the last request of the report.
+fn set_last_entry_field(report: &Path, key: &str, value: Value) -> Result<()> {
+    let mut files = read_report(report);
+    if let Some(entry) = files
+        .last_mut()
+        .and_then(|f| f["entries"].as_array_mut())
+        .and_then(|e| e.last_mut())
+    {
+        entry[key] = value;
+        write_report(report, &files)?;
+    }
+    Ok(())
 }
 
 /// Removes the last file result of the report: an attempt that an `onError` handler

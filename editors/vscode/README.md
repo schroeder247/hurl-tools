@@ -197,7 +197,7 @@ next.
 ```js
 /** @param {HurlErrorContext} ctx */
 export function onError({ event }) {
-  return event.status === 503 && event.attempt <= event.maxRetries ? "retry" : "continue";
+  return event.status === 503 && event.canRetry ? "retry" : "continue";
 }
 ```
 
