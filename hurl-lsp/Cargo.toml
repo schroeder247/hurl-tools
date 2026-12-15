@@ -34,3 +34,4 @@ tikv-jemallocator.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "sync", "time", "rt-multi-thread"] }

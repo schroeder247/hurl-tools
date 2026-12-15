@@ -78,6 +78,8 @@ across minor versions. Release tags are `vscode-v<version>`.
 - Releases include CycloneDX SBOMs, SHA-256 checksums and signed build provenance.
 
 ### Fixed
+- The language server no longer hangs when many files are saved at once (for example by
+  an API sync), which stopped diagnostics, Outline and formatting until a restart.
 - Outline and breadcrumbs no longer fail with "Request textDocument/documentSymbol failed"
   while typing (a request's symbol range now always contains its selection).
 - A new line after `[Asserts]` or another section header is no longer indented, and a blank
