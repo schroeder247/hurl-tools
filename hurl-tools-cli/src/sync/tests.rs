@@ -163,6 +163,29 @@ fn resync_keeps_hand_edits_for_every_spec() {
                 .all(|(_, a)| matches!(a, Action::Conflict | Action::Removed)),
             "{spec}: {left:?}"
         );
+        // Removed requests stay reported (and fail --check) until their file is deleted.
+        let removed: Vec<String> = changed
+            .changes
+            .iter()
+            .filter(|c| c.action == Action::Removed)
+            .map(|c| c.path.clone())
+            .collect();
+        for p in &removed {
+            assert!(
+                left.iter().any(|(q, a)| q == p && *a == Action::Removed),
+                "{spec}: {p} still reported after the sync: {left:?}"
+            );
+        }
+        assert!(settled.drifted(), "{spec}: --check still fails");
+        apply(root, &settled).unwrap();
+        for p in &removed {
+            fs::remove_file(root.join(p)).unwrap();
+        }
+        let cleaned = plan(root, &sources);
+        assert!(
+            !cleaned.changes.iter().any(|c| c.action == Action::Removed),
+            "{spec}: deleting the file clears the report"
+        );
 
         // "Keep mine" resolves the conflict until the operation changes again.
         let kept = plan_accepting(root, &sources, std::slice::from_ref(&edited), |_| false);

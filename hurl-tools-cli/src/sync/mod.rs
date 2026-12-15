@@ -462,6 +462,8 @@ pub fn plan_accepting(
             .filter(|(p, e)| e.source == source.name && !seen.contains(*p))
         {
             if root.join(path).exists() {
+                // Stays in the lock, so it is reported until the file is deleted.
+                new_lock.files.insert(path.clone(), entry.clone());
                 changes.push(Change {
                     path: path.clone(),
                     action: Action::Removed,
@@ -479,6 +481,7 @@ pub fn plan_accepting(
         .filter(|(_, e)| !sources.iter().any(|s| s.name == e.source))
     {
         if root.join(path).exists() {
+            new_lock.files.insert(path.clone(), entry.clone());
             changes.push(Change {
                 path: path.clone(),
                 action: Action::Removed,

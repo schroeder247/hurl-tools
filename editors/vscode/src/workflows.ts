@@ -67,7 +67,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         tests,
         new ResultDecorations(store),
         vscode.languages.registerCodeLensProvider({ language: 'hurl', scheme: 'file' }, lenses),
-        registerSnippets(context.extensionPath),
+        registerSnippets(),
         registerQuickFixes(),
         ...registerNotebook(tool, store, profile),
         scriptTypes,

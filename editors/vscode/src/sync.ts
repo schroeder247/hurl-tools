@@ -38,6 +38,15 @@ interface ProjectState {
  * after a local edit, or left the description, show in Problems with quick fixes. Local
  * description files are checked in the background (no network, no commands).
  */
+/** The real path, with symlinks resolved (macOS /var vs /private/var), or the path itself. */
+function real(p: string): string {
+    try {
+        return fs.realpathSync.native(p);
+    } catch {
+        return p;
+    }
+}
+
 export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vscode.TextDocumentContentProvider {
     static readonly kinds = [vscode.CodeActionKind.QuickFix];
     private readonly diagnostics = vscode.languages.createDiagnosticCollection('hurl-sync');
@@ -50,9 +59,13 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
     constructor(private readonly tool: () => ToolCommand, private readonly log: vscode.OutputChannel) {
         const watcher = vscode.workspace.createFileSystemWatcher('**/.hurl/{settings.json,sync.lock}');
         const onFile = (u: vscode.Uri) => this.schedule(path.dirname(path.dirname(u.fsPath)));
+        // Local API descriptions, changed in the editor or by another tool (git pull, a build).
+        const specs = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml}', true, false, false);
+        const onSpec = (u: vscode.Uri) => !/[\\/](node_modules|\.git)[\\/]/.test(u.fsPath) && this.onSaved(u.fsPath);
         this.disposables.push(
             this.diagnostics,
             watcher, watcher.onDidChange(onFile), watcher.onDidCreate(onFile), watcher.onDidDelete(onFile),
+            specs, specs.onDidChange(onSpec), specs.onDidDelete(onSpec),
             vscode.workspace.onDidSaveTextDocument((d) => this.onSaved(d.uri.fsPath)),
             vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration('hurl.sync.enabled') && this.checkAll()),
             vscode.workspace.registerTextDocumentContentProvider(UPSTREAM, this),
@@ -189,7 +202,7 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
 
     /** Applies a plan's writes (and an optional settings.json change) as one undoable edit. */
     private async apply(root: string, plan: SyncPlan, title: string, extra?: { file: string; text: string }): Promise<boolean> {
-        const preview = vscode.workspace.getConfiguration('hurl.sync').get<boolean>('previewChanges', true);
+        const preview = vscode.workspace.getConfiguration('hurl.sync').get<boolean>('previewChanges', false);
         const edit = new vscode.WorkspaceEdit();
         const touched: vscode.Uri[] = [];
         const setText = async (file: string, text: string, label: string) => {
@@ -218,13 +231,26 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         if (!edit.size) {
             return true;
         }
-        this.log.appendLine(`${title}: ${summary(plan)} (${writes(plan).length} file change(s))`);
         const ok = await vscode.workspace.applyEdit(edit);
         if (ok) {
             const want = new Set(touched.map((u) => u.toString()));
             await Promise.all(vscode.workspace.textDocuments.filter((d) => want.has(d.uri.toString()) && d.isDirty).map((d) => d.save()));
         }
-        return ok;
+        // Report what was written, not what was planned: in the Refactor Preview the
+        // person picks which changes to apply.
+        const planned = writes(plan);
+        const done = planned.filter((c) => {
+            const file = path.join(root, ...c.path.split('/'));
+            // VS Code writes new files with the platform's line endings (CRLF on Windows).
+            const lf = (t: string) => t.replace(/\r\n/g, '\n');
+            return c.action === 'delete' ? !fs.existsSync(file) : lf(readText(file)) === lf(c.content ?? '');
+        }).length;
+        if (!ok || done === 0) {
+            this.log.appendLine(`${title}: nothing applied (${planned.length} change(s) offered${preview ? ', none ticked in the Refactor Preview' : ''})`);
+            return false;
+        }
+        this.log.appendLine(`${title}: ${summary(plan)} (${done} of ${planned.length} file change(s) applied)`);
+        return true;
     }
 
     private reportErrors(plan: SyncPlan): void {
@@ -327,7 +353,8 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         }
         for (const root of this.state.keys()) {
             const inProject = file.startsWith(root + path.sep);
-            const isSource = readSources(readText(settingsFile(root))).some((s) => isLocal(s) && path.resolve(root, s.from!) === file);
+            const same = (a: string, b: string) => a === b || real(a) === real(b);
+            const isSource = readSources(readText(settingsFile(root))).some((s) => isLocal(s) && same(path.resolve(root, s.from!), file));
             if (isSource || (inProject && (file.endsWith('.hurl') && this.byFile.has(file)))) {
                 this.schedule(root);
             }
