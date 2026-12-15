@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { registerSnippets } from './snippets';
@@ -7,7 +8,7 @@ import { HurlCodeLensProvider, ResultDecorations } from './codelens';
 import { dataFlowToMermaid } from './dataFlow';
 import { entryAtLine, parseEntries, sectionInsertion } from './model';
 import { NOTEBOOK_TYPE, registerNotebook } from './notebook';
-import { dataFlowOf, PipelinePanel } from './pipeline';
+import { dataFlowOf, openAt, PipelinePanel } from './pipeline';
 import { ProfilePicker } from './profiles';
 import { ResponsePanel } from './response';
 import { contextValue, responseAssert, responseQuery, ResponseValueContext, suggestedCaptureName } from './responseQuery';
@@ -368,9 +369,9 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             ? vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString())
             : vscode.window.activeTextEditor?.document;
         if (doc?.languageId === 'hurl') {
-            PipelinePanel.show(doc, store);
+            PipelinePanel.show(doc, store, (r) => profiles.forRoot(r), profiles.onDidChange);
         } else if (uri instanceof vscode.Uri) {
-            void vscode.workspace.openTextDocument(uri).then((d) => PipelinePanel.show(d, store));
+            void vscode.workspace.openTextDocument(uri).then((d) => PipelinePanel.show(d, store, (r) => profiles.forRoot(r), profiles.onDidChange));
         } else {
             void vscode.window.showWarningMessage('Open a .hurl file to see its pipeline.');
         }
@@ -381,8 +382,29 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         if (!doc) {
             return;
         }
-        await vscode.env.clipboard.writeText('```mermaid\n' + dataFlowToMermaid(dataFlowOf(doc.getText(), doc.uri.fsPath, store)) + '```\n');
+        const flow = dataFlowOf(doc.getText(), doc.uri.fsPath, store, profiles.forFile(doc.uri.fsPath));
+        await vscode.env.clipboard.writeText('```mermaid\n' + dataFlowToMermaid(flow, path.basename(doc.uri.fsPath)) + '```\n');
         vscode.window.setStatusBarMessage('Copied pipeline as Mermaid', 2000);
+    });
+
+    // Right-click on anything in the pipeline: the webview passes its path and line.
+    type PipelineItem = { path?: string; line?: number };
+    reg('hurl.pipeline.openInEditor', async (item?: PipelineItem) => {
+        const target = item?.path ?? vscode.window.activeTextEditor?.document.uri.fsPath;
+        if (!target) {
+            return;
+        }
+        if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
+            await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(target));
+        } else {
+            await openAt(target, item?.line);
+        }
+    });
+    reg('hurl.pipeline.revealInExplorer', async (item?: PipelineItem) => {
+        const target = item?.path ?? vscode.window.activeTextEditor?.document.uri.fsPath;
+        if (target) {
+            await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(target));
+        }
     });
 
     reg('hurl.openAsNotebook', async (uri?: vscode.Uri) => {
