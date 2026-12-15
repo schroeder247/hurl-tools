@@ -89,6 +89,15 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
+- 28 snippets (`get`, `post`, `put`, `delete`, ...) wrote `{{host}` instead of `{{host}}`;
+  every snippet is now expanded and parsed in CI. Snippets are contributed to VS Code, so
+  `editor.tabCompletion` expands them with Tab.
+- Accepting a completion replaces everything typed for it: `{{ho` or an auto-closed `{{}}`
+  gives `{{host}}`, picking another variable inside `{{user}}` replaces it, `user-ag` gives
+  `User-Agent: `, `application/js` gives `application/json`, and the `]`, `"` or `}` the
+  editor auto-closed is no longer left behind (`[Asserts]]`, a doubled JSON body brace).
+- Typing `{{` opens the variable list. Typing a ```` ``` ```` fence no longer adds a second one.
+- An empty assert line lists queries (`jsonpath`, `status`, ...) instead of predicates first.
 - The language server no longer hangs when many files are saved at once (for example by
   an API sync), which stopped diagnostics, Outline and formatting until a restart.
 - Outline and breadcrumbs no longer fail with "Request textDocument/documentSymbol failed"
