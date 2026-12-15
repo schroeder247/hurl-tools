@@ -303,7 +303,7 @@
       },
       {
         "command": "hurl.showPipeline",
-        "title": "Show Request Pipeline",
+        "title": "Show Request Pipeline and Data Flow",
         "category": "Hurl",
         "icon": "$(type-hierarchy)"
       },
