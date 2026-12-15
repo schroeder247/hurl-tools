@@ -1845,6 +1845,85 @@ fn json_body_start_end(line: &str, position: Position) -> Position {
     }
 }
 
+/// Makes accepting an item replace what was typed for it, as the editor would
+/// otherwise replace only its own idea of a word (which stops at `-`, `/`, `[`
+/// and `"`): `Content-Ty` becomes `Content-Type: `, not `Content-Content-Type: `.
+/// Also takes in the `]` or `"` the editor auto-closed right after the edit.
+fn fix_typed_prefixes(line: &str, position: Position, items: &mut [CompletionItem]) {
+    let units: Vec<u16> = line.encode_utf16().collect();
+    let cursor = (position.character as usize).min(units.len());
+    let before = String::from_utf16_lossy(&units[..cursor]);
+    for item in items.iter_mut() {
+        let (range, new_text) = match &item.text_edit {
+            Some(CompletionTextEdit::Edit(e))
+                if e.range.start.line == position.line && e.range.end.line == position.line =>
+            {
+                (e.range, e.new_text.clone())
+            }
+            Some(_) => continue,
+            None => (
+                Range::new(position, position),
+                item.insert_text
+                    .clone()
+                    .unwrap_or_else(|| item.label.clone()),
+            ),
+        };
+        if new_text.contains('\n') {
+            // Multi-line snippets set their own ranges.
+            if item.text_edit.is_none() {
+                continue;
+            }
+        }
+        let lower = new_text.to_lowercase();
+        // The longest text before the cursor that the item starts with.
+        let typed = before
+            .char_indices()
+            .map(|(i, _)| &before[i..])
+            .find(|t| {
+                !t.trim_start().is_empty()
+                    && t == &t.trim_start()
+                    && lower.starts_with(&t.to_lowercase())
+            })
+            .unwrap_or("");
+        let typed_start = (cursor - typed.encode_utf16().count()) as u32;
+        let mut start = range.start.character.min(position.character);
+        let had_edit = item.text_edit.is_some();
+        // Without an edit, the editor already replaces a plain word.
+        let past_word = typed.chars().any(|c| !(c.is_alphanumeric() || c == '_'));
+        if typed_start < start && (had_edit || past_word) {
+            start = typed_start;
+        } else if !had_edit {
+            // The editor's own word range is right for this one.
+            continue;
+        }
+        let end = range.end.character as usize;
+        let mut end_col = range.end.character;
+        if let Some(close) = new_text
+            .chars()
+            .last()
+            .filter(|c| matches!(c, ']' | '"' | ')'))
+        {
+            let next = units.get(end).and_then(|u| char::from_u32(*u as u32));
+            if next == Some(close) && end >= cursor {
+                end_col += 1;
+            }
+        }
+        if start == range.start.character && end_col == range.end.character && had_edit {
+            continue;
+        }
+        if item.filter_text.is_none() {
+            item.filter_text = Some(new_text.clone());
+        }
+        item.text_edit = Some(CompletionTextEdit::Edit(TextEdit {
+            range: Range::new(
+                Position::new(position.line, start),
+                Position::new(position.line, end_col),
+            ),
+            new_text,
+        }));
+    }
+}
+
 fn fix_variable_edits(line: &str, position: Position, items: &mut [CompletionItem]) {
     let units: Vec<u16> = line.encode_utf16().collect();
     let cursor = (position.character as usize).min(units.len());
@@ -8111,6 +8190,7 @@ impl LanguageServer for HurlLanguageServer {
         }
         if let Some(line) = content.lines().nth(position.line as usize) {
             fix_variable_edits(line, position, &mut items);
+            fix_typed_prefixes(line, position, &mut items);
         }
 
         Ok(Some(CompletionResponse::Array(items)))
@@ -8507,6 +8587,64 @@ mod tests {
         assert_eq!(json_body_start_end("{ } ", p).character, 4);
         assert_eq!(json_body_start_end("{", p).character, 1);
         assert_eq!(json_body_start_end("{\"a\": 1}", p).character, 1);
+    }
+
+    #[test]
+    fn accepting_replaces_what_was_typed_and_the_auto_closed_bracket() {
+        let apply = |line: &str, col: u32, item: CompletionItem| {
+            let mut items = vec![item];
+            fix_typed_prefixes(line, Position::new(0, col), &mut items);
+            let units: Vec<u16> = line.encode_utf16().collect();
+            match &items[0].text_edit {
+                Some(CompletionTextEdit::Edit(e)) => format!(
+                    "{}{}{}",
+                    String::from_utf16_lossy(&units[..e.range.start.character as usize]),
+                    e.new_text,
+                    String::from_utf16_lossy(&units[e.range.end.character as usize..])
+                ),
+                _ => "word".into(),
+            }
+        };
+        let plain = |label: &str, insert: Option<&str>| CompletionItem {
+            label: label.into(),
+            insert_text: insert.map(Into::into),
+            ..Default::default()
+        };
+        let edit = |from: u32, to: u32, text: &str| CompletionItem {
+            label: text.into(),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                range: Range::new(Position::new(0, from), Position::new(0, to)),
+                new_text: text.into(),
+            })),
+            ..Default::default()
+        };
+        let header = || plain("Content-Type", Some("Content-Type: "));
+        assert_eq!(apply("Content-Ty", 10, header()), "Content-Type: ");
+        assert_eq!(apply("content-ty", 10, header()), "Content-Type: ");
+        // A plain word, or a fuzzy one, is left to the editor.
+        assert_eq!(apply("Cont", 4, header()), "word");
+        assert_eq!(apply("cnt", 3, header()), "word");
+        assert_eq!(
+            apply(
+                "Content-Type: application/js",
+                28,
+                plain("application/json", None)
+            ),
+            "Content-Type: application/json"
+        );
+        assert_eq!(apply("[]", 1, edit(0, 1, "[Asserts]")), "[Asserts]");
+        assert_eq!(apply("[As]", 3, edit(2, 3, "[Asserts]")), "[Asserts]");
+        assert_eq!(apply("[As", 3, edit(2, 3, "[Asserts]")), "[Asserts]");
+        assert_eq!(
+            apply("  \"na", 5, edit(5, 5, "\"name\": \"${1:Rex}\"")),
+            "  \"name\": \"${1:Rex}\""
+        );
+        assert_eq!(
+            apply("  \"na\"", 5, edit(5, 6, "\"name\": \"$1\"")),
+            "  \"name\": \"$1\""
+        );
+        // A JSONPath key inside a quoted query keeps the quotes around it.
+        assert_eq!(apply("jsonpath \"$.na\"", 14, plain("name", None)), "word");
     }
 
     #[test]
