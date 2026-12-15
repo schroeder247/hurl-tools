@@ -66,6 +66,30 @@ Design sketch:
 - **Accessibility and themes.** Built with VS Code's webview UI toolkit styles
   and theme variables, keyboard-only operable, with screen reader labels.
 
+**Payload editors.** Each body and parameter type gets a basic editor in the
+card, styled like the API clients people know, and each one stays in two-way sync
+with the `.hurl` text (it edits only that section's lines):
+
+- **Key/value grid** for headers, `[Query]`, `[Form]`, `[Cookies]` and
+  `[BasicAuth]`: one row per pair with an enable checkbox (a disabled row becomes
+  a `#` comment), `{{variable}}` completion and value preview, bulk-edit as text.
+- **Multipart editor** for `[Multipart]`: rows of text fields and files, with a
+  file picker that writes `file,path;` relative to the request and an optional
+  content type per file.
+- **JSON body**: a text editor with schema completion and validation, plus a tree
+  or schema-driven form when an operation schema matches (from API sync).
+- **XML body**: a text editor with well-formedness checks, a tree view, and XSD
+  validation when a schema is available.
+- **GraphQL**: a query editor and a JSON variables editor side by side, completed
+  from a synced GraphQL schema.
+- **Binary and file bodies**: a file picker for `file,path;` and a base64/hex
+  viewer for inline `base64,`/`hex,` bodies, with size and content type shown.
+- **Raw and text bodies**: a plain editor with a language picker for highlighting
+  (multiline strings with a language hint stay as they are).
+
+These map to what Hurl supports today; text the editors can't represent stays a
+raw block.
+
 **Notebook view to match.** Hooks show as their own cells between request
 cells (a read-only "before" cell above the request and an "after" cell below,
 opening the script on click), so the data flow from step to step is visible.
@@ -83,6 +107,6 @@ how much of `[Options]` to expose as forms versus a raw block.
 
 ## Later
 
-- Import from Postman, Insomnia and OpenAPI collections (deliberately not a
-  priority).
+- One-time import from Postman, Insomnia, `.http` files and HAR (phase F; OpenAPI
+  and Swagger are covered by API sync).
 - Zed extension parity.

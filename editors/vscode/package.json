@@ -217,6 +217,16 @@
           ],
           "default": "auto",
           "markdownDescription": "Whether `.hurl` files outside Hurl projects (such as fixtures of the app's own tests) count as requests and tests."
+        },
+        "hurl.sync.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Generate and refresh requests from OpenAPI and Swagger descriptions (`sync.sources` in .hurl/settings.json), and report requests that changed upstream in Problems. Turn off to hide the commands and stop the background checks."
+        },
+        "hurl.sync.previewChanges": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the files an API sync writes in the Refactor Preview before applying them."
         }
       }
     },
@@ -518,6 +528,18 @@
         "title": "Add CI Workflow...",
         "category": "Hurl",
         "icon": "$(github-action)"
+      },
+      {
+        "command": "hurl.sync.pull",
+        "title": "Pull from OpenAPI/Swagger...",
+        "category": "Hurl",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "hurl.sync.run",
+        "title": "Sync API Schemas",
+        "category": "Hurl",
+        "icon": "$(sync)"
       }
     ],
     "menus": {
@@ -725,6 +747,14 @@
         {
           "command": "hurl.showPipeline",
           "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.sync.pull",
+          "when": "config.hurl.sync.enabled"
+        },
+        {
+          "command": "hurl.sync.run",
+          "when": "config.hurl.sync.enabled && hurl.workspaceHasHurl"
         }
       ],
       "editor/title/run": [
@@ -826,6 +856,11 @@
           "submenu": "hurl.explorer",
           "when": "explorerResourceIsFolder",
           "group": "hurl@1"
+        },
+        {
+          "command": "hurl.sync.pull",
+          "when": "config.hurl.sync.enabled && resourceExtname =~ /^\\.(json|ya?ml)$/ && resourceFilename =~ /openapi|swagger|api-docs/i",
+          "group": "hurl@3"
         }
       ],
       "testing/item/context": [
@@ -947,6 +982,16 @@
           "command": "hurl.addCi",
           "when": "view == hurl.requests",
           "group": "1_project@3"
+        },
+        {
+          "command": "hurl.sync.pull",
+          "when": "view == hurl.requests && config.hurl.sync.enabled",
+          "group": "1_project@4"
+        },
+        {
+          "command": "hurl.sync.run",
+          "when": "view == hurl.requests && config.hurl.sync.enabled",
+          "group": "1_project@5"
         }
       ],
       "view/item/context": [
@@ -1130,6 +1175,11 @@
         {
           "command": "hurl.initProject",
           "group": "2_new@2"
+        },
+        {
+          "command": "hurl.sync.pull",
+          "when": "config.hurl.sync.enabled",
+          "group": "2_new@3"
         }
       ]
     },
@@ -1285,6 +1335,10 @@
       {
         "fileMatch": "**/.hurl/cache/**/*.hurl.json",
         "url": "./schemas/hurl.cache.schema.json"
+      },
+      {
+        "fileMatch": "**/.hurl/schemas/operations.json",
+        "url": "./schemas/hurl.operations.schema.json"
       }
     ],
     "submenus": [
