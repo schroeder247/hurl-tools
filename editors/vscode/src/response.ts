@@ -5,6 +5,7 @@ import { assertRows } from './assertText';
 import { HurlEntryResult } from './run';
 import { bodyFileName, bodyKind, formatBytes, hexDump, responseBytes } from './responseBody';
 import { openResponseInEditor, responseDocs } from './responseDocs';
+import { queryRows } from './responseText';
 
 /**
  * The editor group for Hurl's panels (responses, pipeline, response diffs): the group that
@@ -442,6 +443,7 @@ function renderHtml(webview: vscode.Webview, s: ResponseSource, pinned: boolean)
         : '<span class="status s5">no response</span>';
     const cookies = (res?.cookies ?? []).map((c) => [String(c.name ?? ''), String(c.value ?? '')] as [string, string]);
     const captures = s.result.captures.map((c) => [c.name, typeof c.value === 'string' ? c.value : JSON.stringify(c.value)] as [string, string]);
+    const query = queryRows(call?.request);
     const reqHeaders = (call?.request.headers ?? []).map((h) => [h.name, h.value] as [string, string]);
     const resHeaders = (res?.headers ?? []).map((h) => [h.name, h.value] as [string, string]);
     // On a failure, open on what went wrong instead of the body.
@@ -501,11 +503,12 @@ ${firstFailure ? `<div class="banner">✗ <a data-line="${firstFailure.line}">li
 ${!res && s.result.skipped ? `<div class="banner skipped">Skipped: ${esc(s.result.skipped)}. The request was not sent.</div>` : !res ? '<div class="banner">✗ No response. <a id="showLog">Show the log</a> for Hurl\'s error.</div>' : ''}
 <nav>
 <button data-tab="body"${on('body')}>Body</button><button data-tab="headers">Headers (${resHeaders.length})</button>
-<button data-tab="cookies">Cookies (${cookies.length})</button><button data-tab="timings">Timings</button>
+${query.length ? `<button data-tab="query">Query (${query.length})</button>` : ''}<button data-tab="cookies">Cookies (${cookies.length})</button><button data-tab="timings">Timings</button>
 <button data-tab="asserts"${on('asserts')}>Asserts (${s.result.asserts.length}${failed ? `, ${failed} failed` : ''})</button><button data-tab="captures">Captures (${captures.length})</button>
 <button data-tab="curl">cURL</button></nav>
 <section id="body"${on('body')}>${bodyHtml(s)}</section>
 <section id="headers"><h4>Response</h4>${table(resHeaders)}<h4>Request</h4>${table(reqHeaders)}</section>
+${query.length ? `<section id="query">${table(query)}</section>` : ''}
 <section id="cookies">${table(cookies)}</section>
 <section id="timings">${timingsHtml(s)}</section>
 <section id="asserts"${on('asserts')}>${assertsHtml(s)}</section>

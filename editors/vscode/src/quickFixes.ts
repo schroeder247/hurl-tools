@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { capturedNames, closest, predicateTypo } from './fixes';
+import { capturedNames, closest, moveQueryToSection, predicateTypo } from './fixes';
 import { projectRoot } from './run';
 import { collectVariables } from './scripts';
 
@@ -11,10 +11,15 @@ const UNDEFINED = /^Variable `([^`]+)` is used but not defined/;
  * misspelled predicate ("Change to exists").
  */
 export class HurlQuickFixes implements vscode.CodeActionProvider {
-    static readonly kinds = [vscode.CodeActionKind.QuickFix];
+    static readonly kinds = [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.RefactorRewrite];
 
-    provideCodeActions(doc: vscode.TextDocument, _range: vscode.Range, context: vscode.CodeActionContext): vscode.CodeAction[] {
+    provideCodeActions(doc: vscode.TextDocument, range: vscode.Range, context: vscode.CodeActionContext): vscode.CodeAction[] {
         const actions: vscode.CodeAction[] = [];
+        const encoding = context.diagnostics.filter((d) => d.code === 'L006' || /Move the query parameters to \[Query\]/.test(d.message));
+        const move = moveQueryAction(doc, range.start.line, encoding);
+        if (move) {
+            actions.push(move);
+        }
         for (const d of context.diagnostics) {
             const undefinedVar = UNDEFINED.exec(d.message);
             if (undefinedVar) {
@@ -62,6 +67,34 @@ export class HurlQuickFixes implements vscode.CodeActionProvider {
         );
         return actions;
     }
+}
+
+/** "Move query parameters to [Query]": a quick fix for L006, otherwise a rewrite on any request line with a query. */
+function moveQueryAction(doc: vscode.TextDocument, line: number, diagnostics: vscode.Diagnostic[]): vscode.CodeAction | undefined {
+    const lines = doc.getText().split(/\r?\n/);
+    const edits = moveQueryToSection(lines, line);
+    if (!edits) {
+        return undefined;
+    }
+    const fix = diagnostics.length > 0;
+    const a = new vscode.CodeAction('Move query parameters to [Query]', fix ? vscode.CodeActionKind.QuickFix : vscode.CodeActionKind.RefactorRewrite);
+    a.edit = new vscode.WorkspaceEdit();
+    const eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+    for (const e of edits) {
+        const text = e.text.split('\n').join(eol);
+        if (!e.insert) {
+            a.edit.replace(doc.uri, doc.lineAt(e.line).range, text);
+        } else if (e.line < doc.lineCount) {
+            a.edit.insert(doc.uri, new vscode.Position(e.line, 0), text + eol);
+        } else {
+            a.edit.insert(doc.uri, doc.lineAt(doc.lineCount - 1).range.end, eol + text);
+        }
+    }
+    if (fix) {
+        a.diagnostics = diagnostics;
+        a.isPreferred = true;
+    }
+    return a;
 }
 
 export function registerQuickFixes(): vscode.Disposable {

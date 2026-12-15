@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { explainError } from './logFormat';
 import { ToolCommand } from './server';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 
@@ -223,7 +224,11 @@ export class ResultStore {
 /** First line of Hurl's error output for an entry, for short failure messages. */
 export function firstError(stderr: string): string | undefined {
     const line = stderr.split('\n').map((l) => l.trim()).find((l) => l.startsWith('error:'));
-    return line?.replace(/^error:\s*/, '');
+    if (line === undefined) {
+        return undefined;
+    }
+    // The cause ("URL rejected: Malformed input…") is on a detail line, not the title.
+    return /URL rejected|Malformed input/i.test(stderr) ? explainError(`${line.replace(/^error:\s*/, '')}: URL rejected`) : line.replace(/^error:\s*/, '');
 }
 
 /**
