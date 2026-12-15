@@ -377,8 +377,23 @@ const XML_TREE_SCRIPT = `
     ctx(sum, path);
     d.append(sum);
     const ul = document.createElement('ul');
-    for (const k of kids) {
+    // Mixed content: text between child elements is shown in place, as \`text()[n]\`.
+    let textIndex = 0;
+    for (const k of Array.from(el.childNodes)) {
       if (count >= MAX) { ul.append(span('muted', '… more nodes: see Raw')); break; }
+      if (k.nodeType === 3 || k.nodeType === 4) {
+        textIndex++;
+        const text = k.nodeValue.replace(/[ \t\r\n]+/g, ' ').trim();
+        if (!text) continue;
+        const li = document.createElement('li');
+        const t = span('s', text);
+        li.append(t);
+        const at = path + '/text()[' + textIndex + ']';
+        ctx(t, at, text, 'normalize-space(' + at + ')');
+        ul.append(li);
+        continue;
+      }
+      if (k.nodeType !== 1) continue;
       const li = document.createElement('li');
       if (skip(k)) {
         for (const g of Array.from(k.children)) {

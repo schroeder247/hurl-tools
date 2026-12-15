@@ -150,6 +150,32 @@ pub fn hurl_request(op: &Operation, style: &Style) -> String {
     if basic {
         out.push_str("[BasicAuth]\n{{username}}: {{password}}\n");
     }
+    // Defaults for the parameters the request uses, so it runs as generated. An edit
+    // here, or a variable from .env or a profile, takes over.
+    let defaults: Vec<String> = op
+        .parameters
+        .iter()
+        .filter(|p| p.location == "path" || p.required)
+        .map(|p| {
+            // Generic placeholders ("string", 0) make poor ids: use the name, or 1.
+            let value = match example(&p.schema, 0) {
+                Value::String(s) if s.is_empty() || s == "string" => {
+                    format!("\"{}\"", var_name(&p.name))
+                }
+                Value::Number(n) if n.as_f64() == Some(0.0) => "1".to_string(),
+                v @ (Value::Bool(_) | Value::Number(_)) => v.to_string(),
+                v => Value::String(scalar_literal(&v).trim_matches('"').to_string()).to_string(),
+            };
+            format!("variable: {}={}", var_name(&p.name), value)
+        })
+        .collect();
+    if !defaults.is_empty() {
+        out.push_str("[Options]\n");
+        for d in &defaults {
+            out.push_str(d);
+            out.push('\n');
+        }
+    }
 
     if let Some(body) = &op.request {
         let value = body
@@ -590,6 +616,8 @@ GET {{host}}/pets/{{petId}}\n\
 Authorization: Bearer {{token}}\n\
 [Query]\n\
 # fields: name\n\
+[Options]\n\
+variable: petId=\"petId\"\n\
 HTTP 200\n\
 [Asserts]\n\
 header \"Content-Type\" contains \"application/json\"\n\
@@ -630,7 +658,7 @@ jsonpath \"$.name\" isString\n"
         let bin = hurl_request(&ops[1], &style);
         assert!(
             bin.contains(
-                "Content-Type: application/octet-stream\nfile,uploadPhoto.bin;\nHTTP 204\n"
+                "Content-Type: application/octet-stream\n[Options]\nvariable: id=1\nfile,uploadPhoto.bin;\nHTTP 204\n"
             ),
             "{bin}"
         );

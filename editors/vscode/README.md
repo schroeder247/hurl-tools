@@ -233,7 +233,7 @@ with IntelliSense from a published schema):
 - `hurl.codeLens.enabled` - Show Send, Run to Here, Debug and Copy as cURL above each request
 - `hurl.trace.server` - LSP tracing level (off, messages, verbose)
 - `hurl.sync.enabled` - API sync commands and the upstream-change checks in Problems
-- `hurl.sync.previewChanges` - Show API sync changes in the Refactor Preview before applying them
+- `hurl.sync.previewChanges` - Review API sync changes in the Refactor Preview, ticking the ones to write (off by default: a sync applies as one edit that Undo reverts)
 
 ## Snippets
 

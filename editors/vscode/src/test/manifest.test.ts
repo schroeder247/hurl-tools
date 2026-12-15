@@ -91,4 +91,12 @@ describe('snippets', () => {
         assert.ok(hurl, 'contributes.snippets has hurl');
         assert.ok(fs.existsSync(path.resolve(__dirname, '../..', hurl.path)), hurl.path);
     });
+    it('have word prefixes, so none is picked over a completion after a symbol like {{', () => {
+        const snippets = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../snippets/hurl.json'), 'utf8')) as Record<string, { prefix?: string | string[] }>;
+        for (const [name, def] of Object.entries(snippets)) {
+            for (const prefix of [def.prefix ?? []].flat()) {
+                assert.match(prefix, /^[A-Za-z][\w-]*$/, `${name}: "${prefix}"`);
+            }
+        }
+    });
 });

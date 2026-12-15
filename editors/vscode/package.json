@@ -231,8 +231,8 @@
         },
         "hurl.sync.previewChanges": {
           "type": "boolean",
-          "default": true,
-          "description": "Show the files an API sync writes in the Refactor Preview before applying them."
+          "default": false,
+          "description": "Review the files an API sync writes in the Refactor Preview before applying them, ticking the ones to write. Off: the sync applies them as one edit that Undo reverts."
         }
       }
     },
