@@ -512,6 +512,11 @@
                 "type": "string",
                 "default": "host",
                 "description": "Variable used for the base URL in generated requests."
+              },
+              "headers": {
+                "type": "object",
+                "description": "Headers sent when downloading a URL description, e.g. {\"Authorization\": \"Bearer {{spec_token}}\"}. {{name}} is read from a stored secret (Hurl: Set Secret), HURL_<name>, .hurl/.env.local or .hurl/.env.",
+                "additionalProperties": { "type": "string" }
               }
             }
           }

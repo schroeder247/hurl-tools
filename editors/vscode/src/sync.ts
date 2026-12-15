@@ -10,7 +10,8 @@ import {
     changeLabel, errorSource, Finding, findings, hasWrites, isLocal, isValidSourceName, looksLikeSpec, nameFrom,
     parsePlan, pendingBySource, readSources, serverFor, sourceSpan, summary, SyncPlan, SyncSource, withSource, writes
 } from './syncPlan';
-import { ensureTrusted, proxyEnv } from './trust';
+import { runEnvironment } from './run';
+import { ensureTrusted } from './trust';
 
 const SOURCE = 'Hurl sync';
 const UPSTREAM = 'hurl-sync-upstream';
@@ -229,11 +230,13 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         }
     }
 
-    private exec(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
+    private async exec(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
         const t = this.tool();
         const command = t.source === 'legacy-setting' ? 'hurl-tools' : t.command;
+        // The project's keychain secrets, for `{{name}}` in a source's download headers.
+        const env = await runEnvironment(cwd);
         return new Promise((resolve) => {
-            execFile(command, args, { cwd, env: { ...process.env, ...proxyEnv() }, maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+            execFile(command, args, { cwd, env, maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
                 resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? '') + (err && !stdout ? `\n${err.message}` : '') });
             });
         });
