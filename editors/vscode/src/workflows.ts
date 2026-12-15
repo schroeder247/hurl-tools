@@ -125,6 +125,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         'hurl.responses.rerun': (n) => responsesView.rerun(n),
         'hurl.responses.openFile': (n) => responsesView.openFile(n),
         'hurl.responses.pin': (n) => responsesView.pin(n, true),
+        'hurl.responses.openTrace': (n) => responsesView.openTrace(n),
         'hurl.responses.unpin': (n) => responsesView.pin(n, false),
         'hurl.responses.delete': (n) => responsesView.delete(n)
     };

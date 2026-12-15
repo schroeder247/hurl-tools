@@ -122,6 +122,38 @@ See [docs/CONTROL-FLOW.md](docs/CONTROL-FLOW.md):
 - **Tracing and typed errors across the binary**: `--log-level`, `--trace`, a log file per
   run, and the Output channel.
 
+## Auth methods
+
+These come after workspaces. See [docs/AUTH.md](docs/AUTH.md). Auth is set per workspace,
+project or profile (and inherited), with credentials in the keychain. The methods:
+
+- Basic, bearer and API key
+- OAuth 2: client credentials, password, auth code with PKCE (VS Code URI handler), and
+  device code. Tokens are cached and refreshed automatically.
+- SigV4, Digest, NTLM and Negotiate
+- mTLS
+- JWT
+- custom auth through hooks
+
+Auth is derived from OpenAPI `securitySchemes`. VS Code gets an Auth node in the sidebar,
+palette commands and a status-bar state.
+
+## Reference workspace
+
+This comes after workspaces and control flow land. `examples/workspace/` is a realistic
+workspace that CI runs and that every Mac round uses as its benchmark. It has:
+
+- **Several nested projects** at different levels. Each is synced from a real public
+  OpenAPI spec (httpbin, PokeAPI, Petstore, GitHub read-only), plus a local mock server
+  for write and auth flows.
+- **Multiple profiles per project**, with auth and secrets shared at the workspace level,
+  and `@export` across levels.
+- **Complex scripts**: `hurl.run` loops and branches, and data-driven runs over CSV and
+  JSON datasets.
+- **Errors and state**: `@onError` retries, and cookies shared across files.
+- **The full trace** of every run.
+- **A test matrix** that runs in CI.
+
 ## Later
 
 - One-time import from Postman, Insomnia, `.http` files and HAR (phase F; OpenAPI

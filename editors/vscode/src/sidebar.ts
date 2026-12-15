@@ -676,6 +676,9 @@ function signature(e: HurlEntryResult): string {
     return `${e.time}|${res?.status}|${res?.bodyText ?? res?.bodyBase64 ?? ''}`;
 }
 
+/** The trace hurl-tools writes next to a recorded run: `<stamp>.trace.jsonl`. */
+export const runTracePath = (runFile: string) => runFile.replace(/\.json$/, '.trace.jsonl');
+
 const pinsFile = (root: string) => path.join(root, '.hurl', 'history', 'pins.json');
 const historyRel = (root: string, file: string) => path.relative(path.join(root, '.hurl', 'history'), file).split(path.sep).join('/');
 
@@ -1174,6 +1177,21 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             { viewColumn: hurlColumn(), preview: true });
     }
 
+    /** Opens the trace of a recorded run: every step, hook, variable, cookie and error, in order. */
+    async openTrace(node?: ResponseNode): Promise<void> {
+        node ??= await this.pickRun('Open the trace of a run', (r) => fs.existsSync(runTracePath(r.file)));
+        if (node?.type !== 'historyRun') {
+            return;
+        }
+        const trace = runTracePath(node.file);
+        if (!fs.existsSync(trace)) {
+            void vscode.window.showInformationMessage('This run has no trace: it was recorded by an older hurl-tools.');
+            return;
+        }
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(trace));
+        await vscode.window.showTextDocument(doc, { preview: true, viewColumn: hurlColumn() });
+    }
+
     async pin(node?: ResponseNode, pinned = true): Promise<void> {
         node ??= await this.pickRun(pinned ? 'Pin a run' : 'Unpin a run', (r) => r.pinned !== pinned);
         if (node?.type !== 'historyRun') {
@@ -1205,6 +1223,9 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             const target = node.type === 'historyRun' ? node.file : path.join(node.root, '.hurl', 'history', node.dir);
             const rel = historyRel(node.root, target);
             await vscode.workspace.fs.delete(vscode.Uri.file(target), { recursive: true });
+            if (node.type === 'historyRun') {
+                fs.rmSync(runTracePath(node.file), { force: true });
+            }
             const pins = readPins(node.root);
             const left = pins.filter((p) => p !== rel && !p.startsWith(`${rel}/`));
             if (left.length !== pins.length) {

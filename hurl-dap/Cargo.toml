@@ -20,6 +20,7 @@ hurl-script = { path = "../hurl-script", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+tracing.workspace = true
 once_cell = "1.19"
 smallvec = "1.13"
 jsonpath-rust = "0.5"

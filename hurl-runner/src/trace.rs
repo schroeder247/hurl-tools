@@ -1,0 +1,134 @@
+//! The run trace: one ordered record of what a run did, for `--trace <file>`, history
+//! and editors.
+//!
+//! Each event has a timestamp, a sequence number, the run-time path of the step
+//! (`api.hurl#login`), the `.hurl` file and line, the hook script when one is involved,
+//! and a small payload. Every event is also logged through `tracing` at `debug`.
+//! Secret values never enter the trace: only names.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use serde::Serialize;
+use serde_json::Value;
+
+/// Version of the trace file format.
+pub const TRACE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TraceEvent {
+    pub seq: u64,
+    /// RFC 3339 with microseconds.
+    pub ts: String,
+    pub kind: String,
+    /// Run-time path of the step, e.g. `api.hurl#login` or `api.hurl#2`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// The `.hurl` file and 1-based line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hurl: Option<Location>,
+    /// The hook script, when one is involved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub js: Option<String>,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub data: Value,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Location {
+    pub file: String,
+    pub line: u32,
+}
+
+static EVENTS: Mutex<Vec<TraceEvent>> = Mutex::new(Vec::new());
+
+/// The run-time path of a request: its file and `# @name`, or its index.
+pub fn step_path(file: &Path, name: Option<&str>, index: u32) -> String {
+    let file = file.display().to_string().replace('\\', "/");
+    match name {
+        Some(n) => format!("{file}#{n}"),
+        None => format!("{file}#{index}"),
+    }
+}
+
+/// Records an event (and logs it at `debug`).
+pub fn event(kind: &str, path: &str, hurl: Option<(&Path, u32)>, js: Option<&str>, data: Value) {
+    let hurl = hurl.map(|(f, line)| Location {
+        file: f.display().to_string().replace('\\', "/"),
+        line,
+    });
+    tracing::debug!(
+        target: "hurl_tools::trace",
+        kind,
+        path,
+        at = hurl.as_ref().map(|l| format!("{}:{}", l.file, l.line)).unwrap_or_default(),
+        js = js.unwrap_or(""),
+        data = %data,
+    );
+    let mut events = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+    let seq = events.len() as u64 + 1;
+    events.push(TraceEvent {
+        seq,
+        ts: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        kind: kind.to_string(),
+        path: path.to_string(),
+        hurl,
+        js: js.map(str::to_string),
+        data,
+    });
+}
+
+/// Every event recorded so far, in order.
+pub fn events() -> Vec<TraceEvent> {
+    EVENTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The trace as a JSON document: `{ version, run, events }`.
+pub fn document(run: Value) -> Value {
+    serde_json::json!({ "version": TRACE_VERSION, "run": run, "events": events() })
+}
+
+/// Writes the trace to `path`.
+pub fn write(path: &Path, run: Value) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&document(run))?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_events_in_order_with_where_they_happened() {
+        let before = events().len();
+        event(
+            "step.start",
+            "a.hurl#login",
+            Some((Path::new("a.hurl"), 3)),
+            None,
+            Value::Null,
+        );
+        event(
+            "hook.enter",
+            "a.hurl#login",
+            Some((Path::new("a.hurl"), 2)),
+            Some("sign.js"),
+            serde_json::json!({"phase": "before"}),
+        );
+        let all = events();
+        let new = &all[before..];
+        assert_eq!(new.len(), 2);
+        assert!(new[1].seq > new[0].seq);
+        assert_eq!(new[1].js.as_deref(), Some("sign.js"));
+        let doc = serde_json::to_value(&new[0]).unwrap();
+        assert_eq!(
+            doc["hurl"],
+            serde_json::json!({"file": "a.hurl", "line": 3})
+        );
+        assert!(doc.get("js").is_none());
+        assert_eq!(step_path(Path::new("x/a.hurl"), None, 2), "x/a.hurl#2");
+    }
+}

@@ -362,6 +362,24 @@ describe('Every Hurl command', function () {
                 assert.deepStrictEqual(pins(), ['api.hurl/' + path.basename(runs[0])]);
             }
         }],
+        ['hurl.responses.openTrace', {
+            how: 'Responses view, open the trace of a history run; then from the Command Palette',
+            run: async () => {
+                const runs = await eventually('recorded runs with traces', () => {
+                    const r = historyRuns().filter((p) => fs.existsSync(p.replace(/\.json$/, '.trace.jsonl')));
+                    return r.length ? r : undefined;
+                });
+                await exec('hurl.responses.openTrace', historyNode(runs[0]));
+                const shown = await eventually('the trace in an editor', () => (active()?.uri.fsPath.endsWith('.trace.jsonl') ? active() : undefined));
+                const first = JSON.parse(shown.getText().split('\n')[0]);
+                assert.strictEqual(first.kind, 'run.start');
+                await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+                await open('api.hurl', 2);
+                prompts.answer(historyStamp(runs[0]));
+                await exec('hurl.responses.openTrace');
+                await eventually('the trace from the palette', () => (active()?.uri.fsPath.endsWith('.trace.jsonl') ? true : undefined));
+            }
+        }],
         ['hurl.responses.unpin', {
             how: 'Responses view, unpin it; then pin and unpin from the Command Palette',
             run: async () => {

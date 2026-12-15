@@ -97,9 +97,15 @@ export async function saveHookSecrets(root: string, file: string): Promise<strin
     return saved;
 }
 
+/** `HURL_TOOLS_LOG` from the `hurl.logLevel` setting, for every hurl-tools process. */
+export function logEnv(): Record<string, string> {
+    const level = vscode.workspace.getConfiguration('hurl').get<string>('logLevel', 'warn');
+    return { HURL_TOOLS_LOG: level };
+}
+
 /** Process environment for running Hurl in the project at `root`. */
 export async function runEnvironment(root: string): Promise<NodeJS.ProcessEnv> {
-    return { ...process.env, ...proxyEnv(), ...(await envProvider(root)) };
+    return { ...process.env, ...proxyEnv(), ...logEnv(), ...(await envProvider(root)) };
 }
 
 /** Runs `hurl-tools run --json` on `file` and parses its result document. */
