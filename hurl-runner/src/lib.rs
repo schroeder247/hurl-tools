@@ -357,7 +357,15 @@ struct ReportsConfig {
 struct CookiesConfig {
     input: Option<PathBuf>,
     output: Option<PathBuf>,
+    /// Keep cookies between runs and files in the project's jar ([`COOKIE_JAR`]), so a
+    /// login in one file serves the others. On unless `"persist": false`, or `input` /
+    /// `output` name files of their own.
+    persist: Option<bool>,
 }
+
+/// The project's cookie jar (Netscape format, as Hurl reads and writes it). Under
+/// `.hurl/cache/`, so it is never committed and Clear Cache leaves it alone.
+pub const COOKIE_JAR: &str = ".hurl/cache/cookies.txt";
 
 /// File handling configuration.
 #[derive(Debug, Default, Deserialize)]
@@ -816,6 +824,14 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     if let Some(ref v) = config.cookies.output {
         builder.option_path("--cookie-jar", v);
     }
+    let own_files = config.cookies.input.is_some() || config.cookies.output.is_some();
+    if config.cookies.persist.unwrap_or(true) && !own_files {
+        let jar = Path::new(COOKIE_JAR);
+        if jar.is_file() {
+            builder.option_path("--cookie", jar);
+        }
+        builder.option_path("--cookie-jar", jar);
+    }
 
     // Files
     if let Some(ref v) = config.files.root {
@@ -1113,6 +1129,16 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     let report_dir = std::env::temp_dir().join(format!("hurl-runner-{}", std::process::id()));
     let _ = fs::create_dir_all(&report_dir);
 
+    // The project's cookie jar exists before the run, so every request (also when hooks run
+    // them one by one) reads what the previous ones set, and Hurl can write it at the end.
+    if config.cookies.persist.unwrap_or(true)
+        && config.cookies.input.is_none()
+        && config.cookies.output.is_none()
+        && !Path::new(COOKIE_JAR).exists()
+    {
+        let _ = fs::create_dir_all(Path::new(COOKIE_JAR).parent().unwrap_or(Path::new(".")));
+        let _ = fs::write(COOKIE_JAR, "# Netscape HTTP Cookie File\n");
+    }
     // Build args with --report-json
     let mut hurl_args = build_hurl_args(&config, &args.files);
     hurl_args.push("--report-json".to_string());
