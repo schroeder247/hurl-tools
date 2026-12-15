@@ -159,13 +159,3 @@ workspace that CI runs and that every Mac round uses as its benchmark. It has:
 - One-time import from Postman, Insomnia, `.http` files and HAR (phase F; OpenAPI
   and Swagger are covered by API sync).
 - Zed extension parity.
-
-## Shelved / later
-
-These were considered and set aside for now, not planned:
-
-- A bridge to the app's own code (calling into the project's code from hooks).
-- npm packages and OS access (file system, processes) in scripts.
-- "Convert to Hurl" from client code (fetch, axios, HttpClient, ...).
-- Recording traffic into `.hurl` files.
-- CodeLens on route handlers that generates requests.
