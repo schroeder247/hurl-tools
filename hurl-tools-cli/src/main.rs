@@ -8,6 +8,7 @@
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+mod check;
 mod config;
 mod init;
 mod profiles;
@@ -104,6 +105,16 @@ enum Command {
         #[arg(long)]
         offline: bool,
     },
+    /// Check the project's configuration under .hurl/ (settings.json, .env files,
+    /// schemas, sync lock, cache) and report problems. Exits 1 on an error (for CI).
+    Check {
+        /// Folder to check, with every project below it (default: current folder)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Print findings as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage JSON schemas for body validation
     Schemas {
         #[command(subcommand)]
@@ -176,6 +187,7 @@ fn main() -> Result<()> {
             })?;
             std::process::exit(code);
         }
+        Command::Check { root, json } => check::run(root, json),
         Command::Schemas { action } => match action {
             SchemasCommand::Pull { from, output } => schemas::pull_schemas(&from, &output),
             SchemasCommand::List => schemas::list_schemas(),

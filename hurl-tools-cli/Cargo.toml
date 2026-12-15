@@ -22,6 +22,7 @@ clap.workspace = true
 anyhow.workspace = true
 openapiv3.workspace = true
 serde_yaml.workspace = true
+jsonschema.workspace = true
 
 # Optional: link libcurl (built from source, with HTTP/2) and OpenSSL statically, so the
 # binary bundled in the VS Code extension runs without system libcurl. Feature
