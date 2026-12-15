@@ -454,6 +454,16 @@
         "additionalProperties": false
       }
     },
+    "history": {
+      "type": "object",
+      "description": "Run history in .hurl/history/: the last runs of each file, to compare responses. Never commit it.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true, "description": "Record each run." },
+        "maxRuns": { "type": "integer", "minimum": 0, "default": 10, "description": "Runs kept per .hurl file (pinned runs come on top)." },
+        "maxSizeMb": { "type": "number", "minimum": 0, "default": 50, "description": "Size cap for the whole history, in MB; the oldest unpinned runs go first." }
+      }
+    },
     "sync": {
       "type": "object",
       "description": "API descriptions (OpenAPI 3 or Swagger 2) that `hurl-tools sync` turns into requests and schemas. Run Hurl: Sync API Schemas or `hurl-tools sync` to refresh them; hand edits to generated requests are kept.",

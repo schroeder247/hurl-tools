@@ -12,6 +12,7 @@ const SETTINGS_SCHEMA: &str =
 const HURL_GITIGNORE: &str = "\
 # Per-user Hurl files (auto-generated or local overrides)\n\
 cache/\n\
+history/\n\
 .env.cache\n\
 .env.local\n\
 .env.*.local\n\
@@ -112,8 +113,9 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
         .is_some_and(|p| p.ancestors().any(|a| a.join(".git").exists()));
     if !gitignore_path.exists() && !in_repo {
         let gitignore_content = "\
-# Hurl cache (auto-generated)\n\
+# Hurl cache and run history (auto-generated)\n\
 .hurl/cache/\n\
+.hurl/history/\n\
 .hurl/.env.cache\n\
 .hurl/.env.local\n";
         fs::write(&gitignore_path, gitignore_content)?;

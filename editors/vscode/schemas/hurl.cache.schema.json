@@ -59,7 +59,8 @@
                   "properties": { "name": { "type": "string" }, "value": { "type": "string" } }
                 }
               },
-              "body": { "description": "JSON bodies as JSON, other text as a string. Binary bodies and bodies over 1 MB are left out." }
+              "body": { "description": "JSON bodies as JSON, other text as a string. Binary bodies and bodies over 1 MB are left out." },
+              "body_ref": { "type": "string", "pattern": "^[0-9a-f]{16}$", "description": "In run history (.hurl/history/): the body, stored once in .hurl/history/bodies/<hash>.json." }
             }
           }
         }
