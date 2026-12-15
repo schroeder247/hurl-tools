@@ -2,18 +2,20 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { findHurlFiles } from './discovery';
 import { HurlEntry, parseEntries } from './model';
+import { inheritedLevels, levelValueCount } from './project';
 import { entryFailed, HurlEntryResult, projectRoot, ResultStore } from './run';
 
 
 type RequestNode =
+    | { kind: 'workspace'; dir: string; projects: [string, string[]][] }
     | { kind: 'project'; root: string; files: string[] }
     | { kind: 'folder'; root: string; dir: string; files: string[] }
     | { kind: 'file'; file: string; root: string }
     | { kind: 'request'; file: string; entry: HurlEntry };
 
 /**
- * The Requests view: every .hurl file in the workspace, grouped by the project (`.hurl/`
- * folder) that owns it, with its requests and their last result.
+ * The Requests view: every .hurl file in the workspace, grouped by the workspace levels
+ * and the project (`.hurl/` folders) that own it, with its requests and their last result.
  */
 export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscode.Disposable {
     private readonly changed = new vscode.EventEmitter<RequestNode | undefined>();
@@ -62,11 +64,15 @@ export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscod
                 const root = projectRoot(f);
                 byRoot.set(root, [...(byRoot.get(root) ?? []), f]);
             }
-            if (byRoot.size === 1) {
-                const [[root, files]] = [...byRoot];
+            const projects = [...byRoot].sort(([a], [b]) => a.localeCompare(b));
+            if (byRoot.size === 1 && inheritedLevels(projects[0][0]).length === 0) {
+                const [[root, files]] = projects;
                 return level(root, root, files);
             }
-            return [...byRoot].sort(([a], [b]) => a.localeCompare(b)).map(([root, files]) => ({ kind: 'project', root, files }));
+            return group(projects, undefined);
+        }
+        if (node.kind === 'workspace') {
+            return group(node.projects, node.dir);
         }
         if (node.kind === 'project') {
             return level(node.root, node.root, node.files);
@@ -83,6 +89,16 @@ export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscod
     }
 
     getTreeItem(node: RequestNode): vscode.TreeItem {
+        if (node.kind === 'workspace') {
+            const item = new vscode.TreeItem(`${path.basename(node.dir)} (workspace)`, vscode.TreeItemCollapsibleState.Expanded);
+            const n = levelValueCount(node.dir);
+            item.description = [vscode.workspace.asRelativePath(node.dir, true), n ? `${n} value${n === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+            item.iconPath = new vscode.ThemeIcon('layers');
+            item.tooltip = `Workspace level at ${node.dir}: the projects below inherit its settings, profiles and .env.`;
+            item.contextValue = 'hurlWorkspace';
+            item.resourceUri = vscode.Uri.file(node.dir);
+            return item;
+        }
         if (node.kind === 'project') {
             const item = new vscode.TreeItem(path.basename(node.root), vscode.TreeItemCollapsibleState.Expanded);
             item.description = vscode.workspace.asRelativePath(node.root, true);
@@ -136,6 +152,27 @@ export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscod
     }
 }
 
+/**
+ * Projects grouped under their workspace levels: below `at` (a level, or the top when
+ * undefined), the next level each project inherits from, else the project itself.
+ */
+function group(projects: [string, string[]][], at: string | undefined): RequestNode[] {
+    const levels = new Map<string, [string, string[]][]>();
+    const out: RequestNode[] = [];
+    // A project others inherit from is a workspace too, and sits inside its own node.
+    const isLevel = new Set(projects.flatMap(([root]) => inheritedLevels(root)));
+    for (const [root, files] of projects) {
+        const chain = [...inheritedLevels(root), ...(isLevel.has(root) ? [root] : [])];
+        const next = at === undefined ? chain[0] : chain[chain.indexOf(at) + 1];
+        if (next) {
+            levels.set(next, [...(levels.get(next) ?? []), [root, files]]);
+        } else {
+            out.push({ kind: 'project', root, files });
+        }
+    }
+    return [...[...levels].map(([dir, ps]): RequestNode => ({ kind: 'workspace', dir, projects: ps })), ...out];
+}
+
 /** The folders and files directly in `dir`, from `files` (all under it), folders first. */
 function level(root: string, dir: string, files: string[]): RequestNode[] {
     const folders = new Map<string, string[]>();
@@ -168,6 +205,9 @@ export function nodeFile(node: unknown): vscode.Uri | undefined {
     }
     if (n?.kind === 'project') {
         return vscode.Uri.file(n.root);
+    }
+    if (n?.kind === 'workspace') {
+        return vscode.Uri.file(n.dir);
     }
     if (n?.kind === 'folder') {
         return vscode.Uri.file(n.dir);

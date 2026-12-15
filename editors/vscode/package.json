@@ -1262,7 +1262,7 @@
         },
         {
           "command": "hurl.runFolder",
-          "when": "view == hurl.requests && viewItem =~ /^hurl(Project|Folder)$/",
+          "when": "view == hurl.requests && viewItem =~ /^hurl(Workspace|Project|Folder)$/",
           "group": "inline@1"
         },
         {

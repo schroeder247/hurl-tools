@@ -38,6 +38,7 @@ export interface Workflows {
     secrets: ProjectSecrets;
     /** Active profile for the project that owns `file`. */
     profileFor(file: string): string | undefined;
+    tests: HurlTestController;
 }
 
 export function registerWorkflows(context: vscode.ExtensionContext, tool: () => ToolCommand, output: vscode.OutputChannel): Workflows {
@@ -500,7 +501,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         }
     });
 
-    return { store, secrets, profileFor: profile };
+    return { store, secrets, profileFor: profile, tests };
 }
 
 /**

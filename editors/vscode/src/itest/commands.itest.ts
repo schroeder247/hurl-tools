@@ -640,6 +640,13 @@ describe('Every Hurl command', function () {
                     const shown = prompts.shown.filter((p) => p.kind === 'quickPick').pop();
                     assert.match(shown?.text ?? '', /levels/);
                     await eventually('the workspace settings', () => (active()?.uri.fsPath === f('.hurl', 'settings.json') ? true : undefined));
+                    // Testing shows the workspace level with the nested project under it.
+                    await exec('testing.refreshTests');
+                    const tree = await eventuallyAsync('the workspace node in Testing', async () => {
+                        const t = await api.testTree();
+                        return /^\S.* \(workspace\)/m.test(t) && /^ {2}levels\b/m.test(t) ? t : undefined;
+                    });
+                    assert.match(tree, /^ {4}a\.hurl/m, 'the file sits under the project, under the workspace');
                 } finally {
                     await closeAll();
                     fs.rmSync(f('levels'), { recursive: true, force: true });
