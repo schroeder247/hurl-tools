@@ -6899,11 +6899,21 @@ impl LanguageServer for HurlLanguageServer {
 
             CompletionContext::Section => {
                 let start_col = position.character.saturating_sub(1);
+                // Under a status line, `[Asserts]` is what people want: it stays selected
+                // over snippets that also match the typed letters.
+                let above: Vec<&str> = content.lines().take(position.line as usize).collect();
+                let in_response = above
+                    .iter()
+                    .rev()
+                    .take_while(|l| !is_http_method_line(l.trim()))
+                    .any(|l| l.trim_start().starts_with("HTTP"));
                 for (section, desc) in REQUEST_SECTIONS.iter().chain(RESPONSE_SECTIONS.iter()) {
                     items.push(CompletionItem {
                         label: section.to_string(),
                         kind: Some(CompletionItemKind::MODULE),
                         detail: Some(desc.to_string()),
+                        sort_text: Some(format!("0{section}")),
+                        preselect: (in_response && *section == "[Asserts]").then_some(true),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                             range: Range {
                                 start: Position {
