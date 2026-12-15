@@ -170,13 +170,28 @@ operation changes upstream it shows in Problems with **Compare with Upstream**, 
 Version** and **Keep My Version**, and operations removed upstream offer **Delete This Request**.
 Local description files are rechecked when they change; URLs are only fetched when you sync.
 
+The base URL comes from the description's first server, resolved against the description's
+own URL when it is relative (petstore3's `/api/v3` becomes
+`https://petstore3.swagger.io/api/v3`); sync offers to set it as `{{host}}` when the project has
+none. A description behind auth takes `headers`, with `{{name}}` read from a secret stored by
+**Hurl: Set Secret** (or `HURL_SECRET_<name>` in CI), `.hurl/.env.local` or `.hurl/.env`:
+
+```json
+{ "name": "internal", "from": "https://api.internal/openapi.json",
+  "headers": { "Authorization": "Bearer {{spec_token}}" } }
+```
+
 From a terminal or CI:
 
 ```bash
 hurl-tools sync --from https://petstore3.swagger.io/api/v3/openapi.json --save   # add a source
 hurl-tools sync                                                                  # refresh all
 hurl-tools sync --check                                                          # exit 1 on drift
+hurl-tools sync --from https://api.internal/openapi.json -H "Authorization: Bearer {{spec_token}}"
 ```
+
+`--check` exits 1 when requests or schemas would change (and names the schema files), and 2
+when a description can't be read, so CI can tell drift from an unreachable server.
 
 `.hurl/sync.lock` records what sync wrote; commit it with the requests. Turn the feature off
 with `hurl.sync.enabled`.

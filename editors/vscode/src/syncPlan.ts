@@ -22,6 +22,10 @@ export interface SyncPlan {
     root: string;
     changes: SyncChange[];
     errors: string[];
+    /** Things to look at that don't stop a sync (no usable server, plain http). */
+    warnings?: string[];
+    /** Each synced source: its server, the host variable its requests use, the auth variables they need. */
+    sources?: { name: string; title?: string; server?: string | null; hostVariable?: string; authVariables?: string[] }[];
 }
 
 export interface SyncSource {
@@ -193,13 +197,31 @@ function detectIndent(text: string): number {
     return m ? m[1].length : 4;
 }
 
-/** A source name from a file name or URL, as `hurl-tools sync` derives it: `petstore` for `.../petstore.yaml`. */
+const GENERIC = new Set(['openapi-spec', 'api-docs', 'apidocs', 'api', 'apis', 'doc', 'docs', 'latest', 'master', 'main', 'raw', 'www',
+    'githubusercontent', 'operation', 'description', 'descriptions', 'public', 'static', 'assets', 'refs', 'heads', 'json', 'yaml', 'com',
+    'org', 'io', 'net', 'dev', 'co', 'app', 'gist', 'cdn', 'jsdelivr', 'gh', 'unpkg', 'schema', 'schemas', 'definition', 'definitions']);
+const generic = (part: string) => {
+    const p = part.toLowerCase();
+    return !p || GENERIC.has(p) || /^(v|spec|specs|openapi|swagger)[\d.-]*$/.test(p);
+};
+const slug = (part: string) => part.replace(/\./g, '-').replace(/[^A-Za-z0-9_-]/g, '-').replace(/^-+|-+$/g, '');
+
+/**
+ * A source name from a file name or URL, as `hurl-tools sync` derives it: `petstore` for
+ * `.../petstore.yaml`. Generic parts (`openapi.json`, `v3`, `api`, `master`, a file host)
+ * are skipped: `https://petstore3.swagger.io/api/v3/openapi.json` gives `petstore3`.
+ */
 export function nameFrom(from: string): string {
-    const last = from.replace(/\/+$/, '').split(/[/\\]/).pop() || 'api';
-    const file = last.split('?')[0];
-    const stem = file.replace(/\.(json|ya?ml)$/i, '').replace(/\./g, '-');
-    const clean = stem.replace(/[^A-Za-z0-9_-]/g, '-').replace(/^-+|-+$/g, '') || 'operation';
-    return ['openapi', 'swagger', 'api-docs', 'v3', 'v2', 'operation'].includes(clean) ? 'api' : clean;
+    const url = from.split(/[?#]/)[0];
+    const m = /^[a-z][a-z0-9+.-]*:\/\/([^/]*)(.*)$/i.exec(url);
+    const host = m ? m[1].split(':')[0] : '';
+    const parts = (m ? m[2] : url).split(/[/\\]/).filter(Boolean);
+    if (parts.length) {
+        parts[parts.length - 1] = parts[parts.length - 1].replace(/\.(json|ya?ml)$/i, '');
+    }
+    const candidates = [...parts.reverse(), ...host.split('.')];
+    const found = candidates.find((c) => !generic(c) && !generic(slug(c)));
+    return found ? slug(found) : 'api';
 }
 
 /** Valid as a source name (it becomes a folder and a file prefix). */

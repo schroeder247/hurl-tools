@@ -46,6 +46,15 @@ pub struct Source {
     /// Variable for the base URL in requests. Default `host`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_variable: Option<String>,
+    /// Headers sent when downloading `from`, e.g. `{"Authorization": "Bearer {{spec_token}}"}`.
+    /// `{{name}}` is read from the secret `HURL_SECRET_<name>` (the VS Code extension's
+    /// keychain secrets), `HURL_<name>`, `.hurl/.env.local`, then `.hurl/.env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, String>>,
+    /// A source being added: when `host` already belongs to something else, it gets its
+    /// own `<name>_host` variable instead of silently sharing it.
+    #[serde(skip)]
+    pub new: bool,
 }
 
 impl Source {
@@ -116,6 +125,13 @@ pub struct Plan {
     pub changes: Vec<Change>,
     /// Problems with individual sources; the other sources still sync.
     pub errors: Vec<String>,
+    /// Things to look at that don't stop a sync (no usable server, plain http).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// Each synced source: name, title, server, the host variable its requests use, and
+    /// the auth variables they need.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Value>,
 }
 
 impl Plan {
@@ -236,7 +252,11 @@ fn load(root: &Path, source: &Source) -> Result<Value> {
     let text = match (text, &source.from) {
         (Some(t), _) => t,
         (None, Some(from)) if from.starts_with("http://") || from.starts_with("https://") => {
-            fetch(from)?
+            let mut headers = Vec::new();
+            for (name, value) in source.headers.iter().flatten() {
+                headers.push(format!("{name}: {}", expand(root, value)?));
+            }
+            fetch(from, &headers)?
         }
         (None, Some(from)) => {
             fs::read_to_string(root.join(from)).with_context(|| format!("Could not read {from}"))?
@@ -258,12 +278,122 @@ fn shell(cmd: &str) -> std::process::Command {
     }
 }
 
+/// Replaces `{{name}}` in a source header with a secret or variable of the project.
+fn expand(root: &Path, text: &str) -> Result<String> {
+    let files = [root.join(".hurl/.env"), root.join(".hurl/.env.local")];
+    let dotenv = hurl_runner::hooks::read_dotenv_files(&files);
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = rest[start + 2..].find("}}") else {
+            break;
+        };
+        let name = rest[start + 2..start + 2 + len].trim();
+        let value = std::env::var(format!("HURL_SECRET_{name}"))
+            .or_else(|_| std::env::var(format!("HURL_{name}")))
+            .ok()
+            .or_else(|| dotenv.get(name).and_then(Value::as_str).map(str::to_string));
+        let Some(value) = value else {
+            bail!("{{{{{name}}}}} is not set: store it as a secret (Hurl: Set Secret, or HURL_SECRET_{name}) or in .hurl/.env.local");
+        };
+        out.push_str(&rest[..start]);
+        out.push_str(&value);
+        rest = &rest[start + 2 + len + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// The base URL of a description: its first server, with server variables set to their
+/// defaults, resolved against the description's own URL when relative (petstore3 says
+/// "/api/v3"). A description with no server is served from its own origin.
+pub fn base_url(doc: &Value, from: Option<&str>) -> Option<String> {
+    let mut server = spec::server_url(doc);
+    if let (Some(s), Some(vars)) = (
+        server.as_mut(),
+        doc.pointer("/servers/0/variables")
+            .and_then(Value::as_object),
+    ) {
+        for (name, v) in vars {
+            if let Some(d) = v.get("default").and_then(Value::as_str) {
+                *s = s.replace(&format!("{{{name}}}"), d);
+            }
+        }
+    }
+    let from = from.filter(|f| f.starts_with("http://") || f.starts_with("https://"));
+    let Some(from) = from else {
+        return server;
+    };
+    let scheme_end = from.find("://").map(|i| i + 3).unwrap_or(0);
+    let origin_end = from[scheme_end..]
+        .find('/')
+        .map(|i| scheme_end + i)
+        .unwrap_or(from.len());
+    let origin = &from[..origin_end];
+    // A description kept on a file host (GitHub raw, a CDN) is not served by its API: a
+    // missing or relative server can't be resolved against it.
+    let relative = server
+        .as_deref()
+        .is_none_or(|s| s.is_empty() || !s.contains("://"));
+    if relative && is_file_host(origin) {
+        return server.filter(|s| !s.is_empty() && !s.starts_with('/') && s.contains("://"));
+    }
+    let resolved = match server.as_deref() {
+        None | Some("") => origin.to_string(),
+        Some(s) if s.contains("://") => s.to_string(),
+        // Protocol-relative: //host/path.
+        Some(s) if s.starts_with("//") => format!("{}{s}", &from[..scheme_end - 2]),
+        Some(s) if s.starts_with('/') => format!("{origin}{s}"),
+        // Relative to the folder of the description.
+        Some(s) => {
+            let path = from[origin_end..].split(['?', '#']).next().unwrap_or("");
+            let dir = &path[..path.rfind('/').map(|i| i + 1).unwrap_or(0)];
+            format!(
+                "{origin}{}{}",
+                if dir.is_empty() { "/" } else { dir },
+                s.trim_start_matches("./")
+            )
+        }
+    };
+    Some(resolved.trim_end_matches('/').to_string())
+}
+
+/// Hosts that serve files, not APIs.
+fn is_file_host(origin: &str) -> bool {
+    let host = origin.split("://").nth(1).unwrap_or(origin);
+    let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    [
+        "raw.githubusercontent.com",
+        "gist.githubusercontent.com",
+        "github.com",
+        "gitlab.com",
+        "bitbucket.org",
+        "cdn.jsdelivr.net",
+        "unpkg.com",
+        "api.apis.guru",
+        "apis.guru",
+    ]
+    .iter()
+    .any(|h| host == *h)
+        || host.ends_with(".s3.amazonaws.com")
+        || host.ends_with(".github.io")
+        || host.ends_with(".blob.core.windows.net")
+        || host.ends_with(".storage.googleapis.com")
+}
+
 /// Downloads a description with libcurl (already linked for Hurl), honouring proxy
 /// environment variables.
-fn fetch(url: &str) -> Result<String> {
+fn fetch(url: &str, headers: &[String]) -> Result<String> {
     let mut body = Vec::new();
     let mut easy = curl::easy::Easy::new();
     easy.url(url)?;
+    if !headers.is_empty() {
+        let mut list = curl::easy::List::new();
+        for h in headers {
+            list.append(h)?;
+        }
+        easy.http_headers(list)?;
+    }
     easy.follow_location(true)?;
     easy.useragent(concat!("hurl-tools/", env!("CARGO_PKG_VERSION")))?;
     easy.timeout(std::time::Duration::from_secs(60))?;
@@ -309,6 +439,7 @@ pub fn plan_accepting(
         .unwrap_or_default();
     let mut changes = Vec::new();
     let mut errors = Vec::new();
+    let mut warnings = Vec::new();
     let mut new_lock = Lock {
         version: FORMAT_VERSION,
         files: BTreeMap::new(),
@@ -338,20 +469,67 @@ pub fn plan_accepting(
             }
         };
         synced_sources.insert(source.name.clone());
+        let server = base_url(&doc, source.from.as_deref());
+        let host_var = host_variable(root, source, sources, server.as_deref());
+        match server.as_deref() {
+            Some(s) if s.starts_with("https://") => {}
+            Some(s) if s.starts_with("http://") => {
+                let local = ["//localhost", "//127.", "//[::1]", "//0.0.0.0"]
+                    .iter()
+                    .any(|l| s.contains(l));
+                if !local {
+                    warnings.push(format!(
+                        "{}: the server is plain http ({s}). If it redirects to https, set {{{{{host_var}}}}} to {}.",
+                        source.name,
+                        s.replacen("http://", "https://", 1)
+                    ));
+                }
+            }
+            _ => warnings.push(format!(
+                "{}: the description names no server{}. Set {{{{{host_var}}}}} to the API's base URL.",
+                source.name,
+                doc.pointer("/servers/0/url")
+                    .and_then(Value::as_str)
+                    .filter(|b| !b.is_empty())
+                    .map(|b| format!(" (paths are relative to {b})"))
+                    .unwrap_or_default()
+            )),
+        }
+        let mut auth = BTreeSet::new();
+        let operations_of_source = spec::operations(&doc);
+        for op in &operations_of_source {
+            for sec in &op.security {
+                match sec {
+                    spec::Security::Bearer => {
+                        auth.insert("token".to_string());
+                    }
+                    spec::Security::Basic => {
+                        auth.insert("username".to_string());
+                        auth.insert("password".to_string());
+                    }
+                    spec::Security::ApiKeyHeader(n)
+                    | spec::Security::ApiKeyQuery(n)
+                    | spec::Security::ApiKeyCookie(n) => {
+                        auth.insert(generate::var_name(n));
+                    }
+                }
+            }
+        }
         source_info.push(json!({
             "name": source.name,
             "title": doc.pointer("/info/title"),
             "version": doc.pointer("/info/version"),
-            "server": spec::server_url(&doc),
-            "hostVariable": source.host_variable.as_deref().unwrap_or("host"),
+            "server": server,
+            "hostVariable": host_var,
+            "authVariables": auth,
         }));
         let style = generate::Style {
             source: &source.name,
-            host_var: source.host_variable.as_deref().unwrap_or("host"),
+            host_var: &host_var,
         };
         let out_dir = source.output();
         let mut seen = BTreeSet::new();
-        for op in spec::operations(&doc) {
+        for op in operations_of_source {
             let folder = op
                 .tags
                 .first()
@@ -492,6 +670,12 @@ pub fn plan_accepting(
         }
     }
 
+    let source_info_for_plan = source_info.clone();
+    for info in &mut source_info {
+        if let Some(o) = info.as_object_mut() {
+            o.remove("authVariables");
+        }
+    }
     // Files sync owns.
     let mut owned: Vec<(String, String)> = schemas.into_iter().collect();
     if !synced_sources.is_empty() || !operations.is_empty() {
@@ -573,11 +757,64 @@ pub fn plan_accepting(
         }
     }
 
+    // operations.json keeps only what it records; the plan also carries auth variables.
     Plan {
         version: FORMAT_VERSION,
         root: rel(root),
         changes,
         errors,
+        warnings,
+        sources: source_info_for_plan,
+    }
+}
+
+/// The value the project gives `var` (in .hurl/.env, .env.local or settings variables),
+/// `Some("")` when it is defined some other way, or `None`.
+fn defined(root: &Path, var: &str) -> Option<String> {
+    let files = [root.join(".hurl/.env"), root.join(".hurl/.env.local")];
+    if let Some(v) = hurl_runner::hooks::read_dotenv_files(&files).get(var) {
+        return Some(v.as_str().unwrap_or_default().to_string());
+    }
+    if std::env::var(format!("HURL_{var}")).is_ok() {
+        return Some(String::new());
+    }
+    let settings = fs::read_to_string(root.join(".hurl/settings.json")).unwrap_or_default();
+    let settings: Value = serde_json::from_str(&strip_jsonc(&settings)).unwrap_or(Value::Null);
+    if let Some(v) = settings.pointer(&format!("/variables/inline/{var}")) {
+        return Some(v.as_str().unwrap_or_default().to_string());
+    }
+    settings["profiles"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .any(|(_, p)| p.pointer(&format!("/variables/{var}")).is_some())
+        .then(String::new)
+}
+
+/// The variable a source's requests use for the base URL. A source being added keeps
+/// `host` unless something else already uses it: another source, or a value that isn't
+/// this API's server. Then it gets `<name>_host`, so its requests never hit another API.
+fn host_variable(root: &Path, source: &Source, all: &[Source], server: Option<&str>) -> String {
+    if let Some(v) = &source.host_variable {
+        return v.clone();
+    }
+    if !source.new {
+        return "host".into();
+    }
+    let shared = all
+        .iter()
+        .any(|o| o.name != source.name && o.host_variable.as_deref().unwrap_or("host") == "host");
+    let taken =
+        defined(root, "host").is_some_and(|v| server.is_none_or(|s| v.trim_end_matches('/') != s));
+    if shared || taken {
+        format!(
+            "{}_host",
+            generate::var_name(&source.name)
+                .to_ascii_lowercase()
+                .replace('-', "_")
+        )
+    } else {
+        "host".into()
     }
 }
 
@@ -655,29 +892,100 @@ pub fn add_source(root: &Path, source: &Source) -> Result<()> {
     Ok(())
 }
 
-/// A source name from a file name or URL: `petstore` for `.../petstore.yaml`.
+/// A source name from a file name or URL: `petstore` for `.../petstore.yaml`. Generic
+/// parts (`openapi.json`, `v3`, `api`, `master`, a file host) are skipped, so
+/// `https://petstore3.swagger.io/api/v3/openapi.json` gives `petstore3` and
+/// `https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json` gives
+/// `stripe`.
 pub fn name_from(from: &str) -> String {
-    let last = from
-        .trim_end_matches('/')
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("api");
-    let file = last.split('?').next().unwrap_or(last);
-    let lower = file.to_ascii_lowercase();
-    let stem = [".json", ".yaml", ".yml"]
-        .iter()
-        .find(|ext| lower.ends_with(*ext))
-        .map(|ext| &file[..file.len() - ext.len()])
-        .unwrap_or(file);
-    let stem = generate::file_stem(&stem.replace('.', "-"));
-    if matches!(
-        stem.as_str(),
-        "openapi" | "swagger" | "api-docs" | "v3" | "v2" | "operation"
-    ) {
-        "api".into()
-    } else {
-        stem
+    fn generic(part: &str) -> bool {
+        let p = part.to_ascii_lowercase();
+        let versioned = |prefix: &str| {
+            p.strip_prefix(prefix).is_some_and(|rest| {
+                rest.chars()
+                    .all(|c| c.is_ascii_digit() || c == '-' || c == '.')
+            })
+        };
+        p.is_empty()
+            || versioned("v")
+            || versioned("spec")
+            || versioned("specs")
+            || versioned("openapi")
+            || versioned("swagger")
+            || matches!(
+                p.as_str(),
+                "openapi-spec"
+                    | "api-docs"
+                    | "apidocs"
+                    | "api"
+                    | "apis"
+                    | "doc"
+                    | "docs"
+                    | "latest"
+                    | "master"
+                    | "main"
+                    | "raw"
+                    | "www"
+                    | "githubusercontent"
+                    | "operation"
+                    | "description"
+                    | "descriptions"
+                    | "public"
+                    | "static"
+                    | "assets"
+                    | "refs"
+                    | "heads"
+                    | "json"
+                    | "yaml"
+                    | "com"
+                    | "org"
+                    | "io"
+                    | "net"
+                    | "dev"
+                    | "co"
+                    | "app"
+                    | "gist"
+                    | "cdn"
+                    | "jsdelivr"
+                    | "gh"
+                    | "unpkg"
+                    | "schema"
+                    | "schemas"
+                    | "definition"
+                    | "definitions"
+            )
     }
+    let slug = |part: &str| generate::file_stem(&part.replace('.', "-"));
+    let strip_ext = |file: &str| -> String {
+        let lower = file.to_ascii_lowercase();
+        [".json", ".yaml", ".yml"]
+            .iter()
+            .find(|ext| lower.ends_with(*ext))
+            .map(|ext| file[..file.len() - ext.len()].to_string())
+            .unwrap_or_else(|| file.to_string())
+    };
+    let url = from.split(['?', '#']).next().unwrap_or(from);
+    let (host, path) = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').unwrap_or((rest, "")),
+        None => ("", url),
+    };
+    let mut parts: Vec<String> = path
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty())
+        .map(|p| p.to_string())
+        .collect();
+    if let Some(last) = parts.last_mut() {
+        *last = strip_ext(last);
+    }
+    // The file, then its folders from the nearest up, then the host's names.
+    let mut candidates: Vec<String> = parts.iter().rev().cloned().collect();
+    let host = host.split(':').next().unwrap_or(host);
+    candidates.extend(host.split('.').map(str::to_string));
+    candidates
+        .iter()
+        .find(|c| !generic(c) && !generic(&slug(c)))
+        .map(|c| slug(c))
+        .unwrap_or_else(|| "api".into())
 }
 
 /// Options of `hurl-tools sync`.
@@ -693,6 +1001,8 @@ pub struct Options {
     pub offline: bool,
     /// Requests whose conflict is resolved by keeping the local version.
     pub accept: Vec<String>,
+    /// Headers for downloading --from (`Name: value`, `{{secret}}` allowed).
+    pub headers: Vec<String>,
 }
 
 /// Runs `hurl-tools sync`; returns the process exit code.
@@ -704,16 +1014,29 @@ pub fn run(opts: Options) -> Result<i32> {
     };
     let mut sources = configured_sources(&root)?;
     if let Some(from) = &opts.from {
-        let source = Source {
-            name: opts.name.clone().unwrap_or_else(|| name_from(from)),
-            from: Some(from.clone()),
-            command: None,
-            output: None,
-            host_variable: None,
+        let name = opts.name.clone().unwrap_or_else(|| name_from(from));
+        let existing = sources.iter().find(|s| s.name == name).cloned();
+        let headers = parse_headers(&opts.headers)?;
+        // An existing source keeps its settings (host variable, headers, output).
+        let source = match existing {
+            Some(mut s) => {
+                s.from = Some(from.clone());
+                s.command = None;
+                if headers.is_some() {
+                    s.headers = headers;
+                }
+                s
+            }
+            None => Source {
+                name,
+                from: Some(from.clone()),
+                command: None,
+                output: None,
+                host_variable: None,
+                headers,
+                new: true,
+            },
         };
-        if opts.save && !opts.dry_run && !opts.check {
-            add_source(&root, &source)?;
-        }
         sources.retain(|s| s.name != source.name);
         sources.push(source);
     }
@@ -728,21 +1051,104 @@ pub fn run(opts: Options) -> Result<i32> {
     let plan = plan_accepting(&root, &sources, &opts.accept, |s| {
         only.as_ref().is_some_and(|o| *o != s.name) || (opts.offline && !s.is_local())
     });
+    // A new source keeps the host variable the plan chose for it.
+    for s in sources.iter_mut().filter(|s| s.new) {
+        let chosen = plan
+            .sources
+            .iter()
+            .find(|x| x["name"] == s.name.as_str())
+            .and_then(|x| x["hostVariable"].as_str());
+        if let Some(v) = chosen.filter(|v| *v != "host") {
+            s.host_variable = Some(v.to_string());
+        }
+    }
+    if opts.save && !opts.dry_run && !opts.check {
+        if let Some(s) = sources.last().filter(|_| opts.from.is_some()) {
+            add_source(&root, s)?;
+        }
+    }
     if !opts.dry_run && !opts.check {
         apply(&root, &plan)?;
+        if !opts.json {
+            seed_hosts(&root, &sources, &only);
+        }
     }
     if opts.json {
         println!("{}", serde_json::to_string(&plan)?);
     } else {
         print_summary(&plan, opts.dry_run || opts.check);
     }
-    Ok(if opts.check && plan.drifted() {
-        1
-    } else if !plan.errors.is_empty() {
+    // A description that could not be read is not drift: CI should tell them apart.
+    Ok(if !plan.errors.is_empty() {
         2
+    } else if opts.check && plan.drifted() {
+        1
     } else {
         0
     })
+}
+
+/// `--header "Name: value"` flags as a source's headers.
+fn parse_headers(flags: &[String]) -> Result<Option<BTreeMap<String, String>>> {
+    if flags.is_empty() {
+        return Ok(None);
+    }
+    let mut out = BTreeMap::new();
+    for h in flags {
+        let Some((name, value)) = h.split_once(':') else {
+            bail!("--header {h:?}: expected \"Name: value\"");
+        };
+        out.insert(name.trim().to_string(), value.trim().to_string());
+    }
+    Ok(Some(out))
+}
+
+/// After a sync from the terminal, sets each source's base URL variable in `.hurl/.env`
+/// when the project defines it nowhere yet. Existing values are never changed.
+fn seed_hosts(root: &Path, sources: &[Source], only: &Option<String>) {
+    let Some(doc) = fs::read_to_string(root.join(OPERATIONS))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return;
+    };
+    let env = root.join(".hurl/.env");
+    let settings = fs::read_to_string(root.join(".hurl/settings.json")).unwrap_or_default();
+    for s in sources
+        .iter()
+        .filter(|s| only.as_ref().is_none_or(|o| *o == s.name))
+    {
+        let var = s.host_variable.as_deref().unwrap_or("host");
+        let Some(server) = doc["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|x| x["name"] == s.name.as_str())
+            .and_then(|x| x["server"].as_str())
+        else {
+            continue;
+        };
+        if !(server.starts_with("http://") || server.starts_with("https://"))
+            || server.contains('{')
+        {
+            continue;
+        }
+        let files = [env.clone(), root.join(".hurl/.env.local")];
+        let defined = hurl_runner::hooks::read_dotenv_files(&files).contains_key(var)
+            || std::env::var(format!("HURL_{var}")).is_ok()
+            || settings.contains(&format!("\"{var}\""));
+        if defined {
+            continue;
+        }
+        let mut text = fs::read_to_string(&env).unwrap_or_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("{var}={server}\n"));
+        if fs::create_dir_all(root.join(".hurl")).is_ok() && fs::write(&env, text).is_ok() {
+            println!("Set {var}={server} in .hurl/.env");
+        }
+    }
 }
 
 fn print_summary(plan: &Plan, preview: bool) {
@@ -782,6 +1188,37 @@ fn print_summary(plan: &Plan, preview: bool) {
         .filter(|c| matches!(c.action, Action::Conflict | Action::Removed))
     {
         println!("  {:?}: {}", c.action, c.path);
+    }
+    // Schemas and the operation index change without any request changing.
+    let schemas: Vec<&Change> = plan
+        .changes
+        .iter()
+        .filter(|c| {
+            c.operation.is_none()
+                && c.path != LOCK
+                && matches!(c.action, Action::Write | Action::Delete)
+        })
+        .collect();
+    if !schemas.is_empty() {
+        let verb = if preview { "would change" } else { "changed" };
+        println!(
+            "{:>4} schema file{} {verb}",
+            schemas.len(),
+            if schemas.len() == 1 { "" } else { "s" }
+        );
+        for c in schemas {
+            let what = if c.action == Action::Delete {
+                "delete"
+            } else if fs::metadata(Path::new(&plan.root).join(&c.path)).is_ok() {
+                "update"
+            } else {
+                "create"
+            };
+            println!("  {what}: {}", c.path);
+        }
+    }
+    for w in &plan.warnings {
+        eprintln!("warning: {w}");
     }
     for e in &plan.errors {
         eprintln!("error: {e}");
