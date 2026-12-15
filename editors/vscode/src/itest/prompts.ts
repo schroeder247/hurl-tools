@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 export type Answer = string | string[] | vscode.Uri[] | undefined;
 
 export interface Shown {
-    kind: 'input' | 'quickPick' | 'info' | 'warning' | 'error' | 'openDialog' | 'workspaceFolderPick';
+    kind: 'input' | 'quickPick' | 'info' | 'warning' | 'error' | 'openDialog' | 'saveDialog' | 'workspaceFolderPick';
     text: string;
     /** A modal dialog, which waits for an answer. */
     modal?: boolean;
@@ -22,7 +22,7 @@ export class Prompts {
 
     install(): void {
         const w = vscode.window as unknown as Record<string, unknown>;
-        for (const k of ['showInputBox', 'showQuickPick', 'showInformationMessage', 'showWarningMessage', 'showErrorMessage', 'showOpenDialog', 'showWorkspaceFolderPick'] as const) {
+        for (const k of ['showInputBox', 'showQuickPick', 'showInformationMessage', 'showWarningMessage', 'showErrorMessage', 'showOpenDialog', 'showSaveDialog', 'showWorkspaceFolderPick'] as const) {
             (this.saved as Record<string, unknown>)[k] = w[k];
         }
         w.showInputBox = async (o?: vscode.InputBoxOptions) => {
@@ -76,6 +76,11 @@ export class Prompts {
             this.shown.push({ kind: 'openDialog', text: o?.openLabel ?? o?.title ?? '' });
             const a = this.next();
             return Array.isArray(a) && a[0] instanceof vscode.Uri ? (a as vscode.Uri[]) : undefined;
+        };
+        w.showSaveDialog = async (o?: vscode.SaveDialogOptions) => {
+            this.shown.push({ kind: 'saveDialog', text: o?.saveLabel ?? o?.title ?? '' });
+            const a = this.next();
+            return Array.isArray(a) && a[0] instanceof vscode.Uri ? (a[0] as vscode.Uri) : undefined;
         };
         w.showWorkspaceFolderPick = async () => {
             this.shown.push({ kind: 'workspaceFolderPick', text: '' });
