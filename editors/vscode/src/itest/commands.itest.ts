@@ -616,7 +616,8 @@ describe('Every Hurl command', function () {
                 fs.writeFileSync(f('levels', 'a.hurl'), 'GET {{host}}/x\n');
                 try {
                     await open('levels/a.hurl');
-                    prompts.answer('workspace');
+                    // The workspace level is the test workspace's own folder.
+                    prompts.answer(path.basename(ws()));
                     await exec('hurl.vars.showLevels');
                     const shown = prompts.shown.filter((p) => p.kind === 'quickPick').pop();
                     assert.match(shown?.text ?? '', /levels/);
