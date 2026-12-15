@@ -26,12 +26,17 @@ fn input(phase: Phase) -> HookInput {
             line: 3,
             method: "GET".into(),
             url: "{{host}}/users".into(),
+            ..Default::default()
         },
         response: None,
         vars: BTreeMap::from([("host".to_string(), json!("http://x"))]),
         secrets: BTreeMap::from([("token".to_string(), "s3cret".to_string())]),
         profile: Some("dev".into()),
         steps: vec![],
+        project: Default::default(),
+        run: Default::default(),
+        cookies: vec![],
+        env: Default::default(),
     }
 }
 
@@ -86,6 +91,7 @@ fn after_hook_reads_the_response_and_records_tests() {
             value: "application/json".into(),
         }],
         body: Some(r#"{"users":[{"id":7}]}"#.into()),
+        ..Default::default()
     });
     let out = host(&tmp).run(Path::new("scripts/check.js"), &i).unwrap();
     assert_eq!(out.vars["first"], json!(7));
@@ -205,8 +211,10 @@ fn hooks_read_earlier_steps_by_name_and_index() {
                 value: "application/json".into(),
             }],
             body: Some(r#"{"token":"abc"}"#.into()),
+            ..Default::default()
         }),
         from_cache: true,
+        ..Default::default()
     }];
     let out = host(&tmp).run(Path::new("use.js"), &i).unwrap();
     assert_eq!(out.vars["token"], json!("abc"));
@@ -214,4 +222,125 @@ fn hooks_read_earlier_steps_by_name_and_index() {
     assert_eq!(out.vars["type"], json!("application/json"));
     assert_eq!(out.vars["cached"], json!(true));
     assert_eq!(out.vars["missing"], json!(true));
+}
+
+#[test]
+fn before_hooks_change_the_request_and_reach_project_data() {
+    let tmp = project(&[(
+        "edit.js",
+        r#"export function before({ request, project, vars, secrets, cookies, hurl, run }) {
+            request.headers.set("X-Sig", project.variables.host + "|" + project.sources.host);
+            request.headers.delete("X-Old");
+            request.query.set("page", 2);
+            request.body.set({ id: hurl.newUuid().length, env: hurl.getEnv("HOME_X") });
+            vars.set("auth", request.headers.get("authorization"));
+            vars.set("from", vars.source("host"));
+            vars.set("os", run.os + ":" + run.phase + ":" + run.id);
+            vars.persist("saved", 5, { local: true });
+            project.variables.direct = "yes";
+            secrets.set("api_key", "k-1");
+            vars.set("sid", cookies.get("sid"));
+            cookies.set("theme", "dark", { domain: "example.com" });
+            cookies.delete("old");
+            vars.set("query", request.query.toObject());
+        }"#,
+    )]);
+    let mut i = input(Phase::Before);
+    i.request.headers = vec![
+        Header {
+            name: "Authorization".into(),
+            value: "Bearer t".into(),
+        },
+        Header {
+            name: "X-Old".into(),
+            value: "1".into(),
+        },
+    ];
+    i.request.query = vec![Header {
+        name: "q".into(),
+        value: "a".into(),
+    }];
+    i.project.sources = BTreeMap::from([("host".to_string(), ".env".to_string())]);
+    i.run.os = "linux".into();
+    i.run.id = "r1".into();
+    i.env = BTreeMap::from([("HOME_X".to_string(), "/h".to_string())]);
+    i.cookies = vec![hurl_script::JarCookie {
+        domain: "example.com".into(),
+        path: "/".into(),
+        name: "sid".into(),
+        value: "abc".into(),
+        ..Default::default()
+    }];
+    let out = host(&tmp).run(Path::new("edit.js"), &i).unwrap();
+    let edits = out.request.expect("request edits");
+    assert_eq!(edits.headers[0].op, "set");
+    assert_eq!(edits.headers[0].value.as_deref(), Some("http://x|.env"));
+    assert_eq!(edits.headers[1].op, "delete");
+    assert_eq!(edits.query[0].value.as_deref(), Some("2"));
+    assert_eq!(edits.content_type.as_deref(), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_str(edits.body.as_deref().unwrap()).unwrap();
+    assert_eq!(body, json!({"id": 36, "env": "/h"}));
+    assert_eq!(out.vars["auth"], json!("Bearer t"));
+    assert_eq!(out.vars["from"], json!(".env"));
+    assert_eq!(out.vars["os"], json!("linux:before:r1"));
+    assert_eq!(out.vars["direct"], json!("yes"));
+    assert_eq!(out.vars["sid"], json!("abc"));
+    assert_eq!(out.vars["query"], json!({"q": "a", "page": "2"}));
+    assert_eq!(out.persist[0].name, "saved");
+    assert!(out.persist[0].local);
+    assert_eq!(out.secrets["api_key"], "k-1");
+    assert_eq!(out.cookies.len(), 2);
+}
+
+#[test]
+fn after_hooks_read_the_whole_response_and_cannot_edit_the_request() {
+    let tmp = project(&[(
+        "read.js",
+        r#"export function after({ request, response, vars }) {
+            vars.set("values", response.headers.getAll("x-a"));
+            vars.set("version", response.version);
+            vars.set("cookie", response.cookies[0].name);
+            vars.set("total", response.timings.total);
+            vars.set("redirect", response.redirects[0].status);
+            vars.set("bytes", Array.from(response.bytes()));
+            vars.set("sent", request.sent && request.headers.get("x-req"));
+            vars.set("canEdit", typeof request.headers.set);
+        }"#,
+    )]);
+    let mut i = input(Phase::After);
+    i.request.sent = true;
+    i.request.headers = vec![Header {
+        name: "X-Req".into(),
+        value: "hi".into(),
+    }];
+    i.response = Some(ResponseInfo {
+        status: 200,
+        headers: vec![
+            Header {
+                name: "X-A".into(),
+                value: "1".into(),
+            },
+            Header {
+                name: "X-A".into(),
+                value: "2".into(),
+            },
+        ],
+        body: None,
+        body_base64: Some("AAEC/w==".into()),
+        version: Some("HTTP/2".into()),
+        cookies: vec![json!({"name": "sid", "value": "abc"})],
+        timings: Some(json!({"total": 397})),
+        redirects: vec![json!({"url": "http://x/r", "status": 302, "headers": []})],
+        ..Default::default()
+    });
+    let out = host(&tmp).run(Path::new("read.js"), &i).unwrap();
+    assert_eq!(out.vars["values"], json!(["1", "2"]));
+    assert_eq!(out.vars["version"], json!("HTTP/2"));
+    assert_eq!(out.vars["cookie"], json!("sid"));
+    assert_eq!(out.vars["total"], json!(397));
+    assert_eq!(out.vars["redirect"], json!(302));
+    assert_eq!(out.vars["bytes"], json!([0, 1, 2, 255]));
+    assert_eq!(out.vars["sent"], json!("hi"));
+    assert_eq!(out.vars["canEdit"], json!("undefined"));
+    assert!(out.request.is_none());
 }

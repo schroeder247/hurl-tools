@@ -622,6 +622,7 @@ impl HurlDebugSession {
                 report_dir: report_dir.clone(),
                 host,
                 vars,
+                sources: Default::default(),
                 secrets,
                 profile: self.profile.clone(),
                 from_entry: None,
