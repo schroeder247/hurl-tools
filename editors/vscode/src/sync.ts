@@ -424,7 +424,10 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
                 if (!fs.existsSync(file)) {
                     continue;
                 }
-                const d = new vscode.Diagnostic(new vscode.Range(0, 0, 0, Number.MAX_SAFE_INTEGER), f.message,
+                // The request line (or the first line): a real range, which VS Code requires.
+                const lines = readText(file).split(/\r?\n/);
+                const at = Math.max(lines.findIndex((l) => /^[A-Z]+\s+\S/.test(l)), 0);
+                const d = new vscode.Diagnostic(new vscode.Range(at, 0, at, lines[at]?.length ?? 0), f.message,
                     f.kind === 'conflict' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Information);
                 d.source = SOURCE;
                 d.code = f.kind === 'conflict' ? 'changed-upstream' : 'removed-upstream';
