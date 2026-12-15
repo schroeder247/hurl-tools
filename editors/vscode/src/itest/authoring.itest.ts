@@ -89,8 +89,10 @@ describe('Authoring with IntelliSense', function () {
     });
 
     it('offers the whole request body from the synced schema after typing {', async () => {
-        const ed = vscode.window.activeTextEditor!;
-        await type(ed, 'host}}/pets\n{');
+        // Its own file: Enter typed while the previous test's suggestion list is still open
+        // would accept a suggestion instead of starting a new line.
+        const ed = await openNew('body.hurl', 'POST {{host}}/pets\n');
+        await type(ed, '{');
         const item = await completesWith(ed, /"species"/);
         assert.match(text(item), /"name"/, 'the snippet has the required fields');
     });
