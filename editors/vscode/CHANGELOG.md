@@ -9,6 +9,15 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Configuration checks.** Problems in a project's own `.hurl/` files show in Problems
+  (source "Hurl config"): unknown settings with a did-you-mean quick fix, wrong types,
+  missing files (variables files, certificates, scripts, API descriptions), duplicate sync
+  sources, a `$schema` that can't be loaded (quick fix: use Hurl's built-in schema),
+  malformed or repeated `.env` lines, `.env.<name>` files without a profile, body schemas
+  that claim the same requests, and broken schema registry references. New schemas cover
+  `.hurl/sync.lock`, `.hurl/schemas/schemas.json` and the `x-` fields of body schemas.
+  **Hurl: Check Project Configuration** runs it on demand, `hurl.configCheck.enabled` turns
+  it off, and `hurl-tools check` runs the same check in CI (exit 1 on an error).
 - **API sync from OpenAPI 3 and Swagger 2.** **Hurl: Pull from OpenAPI/Swagger...** turns a
   description file or URL into one request per operation (path, query, headers, auth, an
   example body, and asserts from the response schema), plus request and response schemas
@@ -89,6 +98,8 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
+- `hurl-tools init` no longer writes a `verbose` profile with a setting profiles don't
+  support.
 - Typing `{{` and pressing Enter picks a variable, not a `{{variable}}` snippet.
 - API sync applies its changes directly (one edit that Undo reverts). The Refactor Preview,
   where you tick the changes to write, is opt-in (`hurl.sync.previewChanges`), and the log

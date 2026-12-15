@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/schroeder247/hurl-tools/main/editors/vscode/schemas/hurl.schema-registry.schema.json",
+  "title": "Hurl schema registry (.hurl/schemas/schemas.json)",
+  "description": "Index of the project's JSON schemas, by `$ref`. Each `$ref` is a path relative to .hurl/schemas/.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "$id": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "$defs": {
+      "type": "object",
+      "description": "Schema name \u2192 reference.",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "$ref"
+        ],
+        "properties": {
+          "$ref": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Path of the schema file, relative to .hurl/schemas/ (e.g. request/users.schema.json)."
+          }
+        }
+      }
+    }
+  }
+}

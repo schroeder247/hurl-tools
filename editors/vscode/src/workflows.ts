@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { registerSnippets } from './snippets';
+import { ConfigCheck } from './configCheck';
 import { registerQuickFixes } from './quickFixes';
 import { HurlCodeLensProvider, ResultDecorations } from './codelens';
 import { buildPipeline, entryAtLine, parseEntries, pipelineToMermaid, sectionInsertion } from './model';
@@ -77,6 +78,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         store.onDidRecord((r) => log.append(r)),
         new RunDiagnostics(store),
         new ApiSync(tool, log.channel),
+        new ConfigCheck(tool),
         requestsView,
         vscode.window.createTreeView('hurl.requests', { treeDataProvider: requestsView, showCollapseAll: true })
     );

@@ -65,9 +65,9 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
         "host": "http://localhost:3000"
       }}
     }},
-    "verbose": {{
-      "output": {{
-        "verbose": true
+    "staging": {{
+      "variables": {{
+        "host": "https://staging.example.com"
       }}
     }}
   }}
@@ -235,6 +235,14 @@ mod tests {
 
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn an_initialized_project_passes_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        init_project(tmp.path(), "http://x", true).unwrap();
+        let findings = crate::check::check_project(tmp.path());
+        assert!(findings.is_empty(), "{findings:#?}");
+    }
 
     #[test]
     fn init_creates_hurl_dir() {

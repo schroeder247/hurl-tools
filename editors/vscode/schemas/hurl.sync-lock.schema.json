@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/schroeder247/hurl-tools/main/editors/vscode/schemas/hurl.sync-lock.schema.json",
+  "title": "Hurl sync lock (.hurl/sync.lock)",
+  "description": "What `hurl-tools sync` last wrote, so it can tell your edits from upstream changes. Written by sync: commit it, don't edit it.",
+  "type": "object",
+  "required": [
+    "version",
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Lock format version."
+    },
+    "files": {
+      "type": "object",
+      "description": "Request file (relative to the project root) \u2192 what sync wrote there.",
+      "propertyNames": {
+        "pattern": "^[^/\\\\].*\\.hurl$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "source",
+          "operation",
+          "hash"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The sync source (`sync.sources[].name` in settings.json)."
+          },
+          "operation": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The operation id in the API description."
+          },
+          "hash": {
+            "type": "string",
+            "pattern": "^fnv1a64:[0-9a-f]{16}$",
+            "description": "Hash of the content sync wrote (line endings normalized)."
+          }
+        }
+      }
+    }
+  }
+}
