@@ -384,6 +384,13 @@ fn is_file_host(origin: &str) -> bool {
 /// Downloads a description with libcurl (already linked for Hurl), honouring proxy
 /// environment variables.
 fn fetch(url: &str, headers: &[String]) -> Result<String> {
+    // Header values can hold credentials: log only their names.
+    let names: Vec<&str> = headers
+        .iter()
+        .map(|h| h.split(':').next().unwrap_or(""))
+        .collect();
+    tracing::debug!(url, headers = ?names, "downloading API description");
+    let started = std::time::Instant::now();
     let mut body = Vec::new();
     let mut easy = curl::easy::Easy::new();
     easy.url(url)?;
@@ -408,6 +415,13 @@ fn fetch(url: &str, headers: &[String]) -> Result<String> {
             .with_context(|| format!("Could not download {url}"))?;
     }
     let code = easy.response_code()?;
+    tracing::debug!(
+        url,
+        status = code,
+        bytes = body.len(),
+        ms = started.elapsed().as_millis() as u64,
+        "downloaded"
+    );
     if !(200..300).contains(&code) {
         bail!("{url} answered HTTP {code}");
     }
@@ -846,6 +860,7 @@ pub fn apply(root: &Path, plan: &Plan) -> Result<()> {
                 }
                 fs::write(&path, c.content.as_deref().unwrap_or(""))
                     .with_context(|| format!("Could not write {}", c.path))?;
+                tracing::info!(path = %c.path, action = ?c.action, "sync wrote");
             }
             Action::Delete => {
                 let _ = fs::remove_file(&path);
@@ -1007,11 +1022,12 @@ pub struct Options {
 
 /// Runs `hurl-tools sync`; returns the process exit code.
 pub fn run(opts: Options) -> Result<i32> {
-    let cwd = std::env::current_dir()?;
+    let cwd = std::env::current_dir().context("reading the working directory")?;
     let root = match &opts.root {
         Some(r) => r.clone(),
         None => find_root(&cwd).unwrap_or(cwd),
     };
+    tracing::debug!(root = %root.display(), from = ?opts.from, check = opts.check, dry_run = opts.dry_run, "sync started");
     let mut sources = configured_sources(&root)?;
     if let Some(from) = &opts.from {
         let name = opts.name.clone().unwrap_or_else(|| name_from(from));

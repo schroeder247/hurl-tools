@@ -23,7 +23,9 @@
 pub mod cookie_jar;
 pub mod history;
 pub mod hooks;
+pub mod logging;
 pub mod request_edit;
+pub mod trace;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -140,6 +142,14 @@ struct RunArgs {
     /// bodies (used by editors: entries, asserts, captures, timings, bodies)
     #[arg(long)]
     json: bool,
+
+    /// Log level: off, error, warn (default), info, debug, trace (also HURL_TOOLS_LOG)
+    #[arg(long, value_name = "LEVEL")]
+    log_level: Option<String>,
+
+    /// Write the run's trace (every step, hook, variable, cookie and error, in order) as JSON
+    #[arg(long, value_name = "FILE")]
+    trace: Option<PathBuf>,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -979,12 +989,17 @@ where
         secret: Vec::new(),
         secrets_file: None,
         json: false,
+        log_level: None,
+        trace: None,
     });
     run_hurl(run_args)
 }
 
 fn run_hurl(mut args: RunArgs) -> Result<()> {
-    let mut config = HurlConfig::load(args.config.as_deref())?;
+    logging::init(args.log_level.as_deref());
+    let mut config = HurlConfig::load(args.config.as_deref())
+        .context("loading the project settings (.hurl/settings.json)")?;
+    tracing::debug!(config = ?args.config, cwd = %std::env::current_dir().unwrap_or_default().display(), "settings loaded");
 
     // Discover and add .env files (including .env.cache if it exists)
     let discovered_env_files = discover_env_files();
@@ -1017,7 +1032,10 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
 
     // Apply profile if specified
     if let Some(ref profile) = args.profile {
-        config.apply_profile(profile)?;
+        config
+            .apply_profile(profile)
+            .with_context(|| format!("applying profile {profile:?}"))?;
+        tracing::debug!(profile, "profile applied");
     }
 
     // Override verbose from CLI
@@ -1049,6 +1067,7 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         let missing =
             missing_required_secrets(&config.variables, |k| std::env::var_os(k).is_some());
         if !missing.is_empty() {
+            tracing::warn!(missing = ?missing, "required secrets not set");
             eprintln!(
                 "warning: required secrets not set: {}. Set them in the editor (Hurl: Set Secret) or as HURL_SECRET_<name>.",
                 missing.join(", ")
@@ -1116,7 +1135,7 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         }
     }
 
-    // Debug output
+    tracing::debug!(env_files = ?config.variables.files, files = ?args.files, from_entry = ?config.run.from_entry, to_entry = ?config.run.to_entry, "run planned");
     if std::env::var("HURL_RUNNER_DEBUG").is_ok() {
         eprintln!("Loaded env files: {:?}", config.variables.files);
     }
@@ -1129,7 +1148,17 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
 fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path) -> Result<()> {
     // Create temp directory for report
     let report_dir = std::env::temp_dir().join(format!("hurl-runner-{}", std::process::id()));
-    let _ = fs::create_dir_all(&report_dir);
+    if let Err(e) = fs::create_dir_all(&report_dir) {
+        tracing::warn!(dir = %report_dir.display(), error = %e, "could not create the report folder");
+    }
+    let started = std::time::Instant::now();
+    trace::event(
+        "run.start",
+        "",
+        None,
+        None,
+        serde_json::json!({"files": args.files, "profile": args.profile}),
+    );
 
     // The project's cookie jar exists before the run, so every request (also when hooks run
     // them one by one) reads what the previous ones set, and Hurl can write it at the end.
@@ -1184,6 +1213,9 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     // A server can echo a secret back (in a body or header). Hurl only redacts what it
     // prints itself, so mask secret values in the report before the cache and `--json`.
     redact_report(&report_dir, &secret_values(&config));
+    // Files run by Hurl in one go: their steps, from its report.
+    let scripted_paths: Vec<&PathBuf> = scripted.iter().map(|(f, _)| f).collect();
+    trace_report_steps(&report_dir, &scripted_paths);
 
     // Parse and cache results
     let workspace_root = std::env::current_dir().unwrap_or_default();
@@ -1205,10 +1237,22 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
             // History keeps this run as it ran (before merging older results in).
             if let Ok(run) = serde_json::to_value(&file_results) {
                 let stamp = Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
-                if let Err(e) =
-                    history::record(&workspace_root, &cache_path, &run, &config.history, &stamp)
-                {
-                    eprintln!("hurl-runner: could not record run history: {e}");
+                match history::record(
+                    &workspace_root,
+                    &cache_path,
+                    &run,
+                    &config.history,
+                    &stamp,
+                    &trace::events(),
+                ) {
+                    Ok(Some(path)) => {
+                        tracing::info!(run = %path.display(), "run recorded in history")
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::error!(error = %e, file = %hurl_file.display(), "could not record run history");
+                        eprintln!("hurl-runner: could not record run history: {e}");
+                    }
                 }
             }
 
@@ -1268,6 +1312,27 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     }
 
     let code = exit_code;
+    trace::event(
+        "run.end",
+        "",
+        None,
+        None,
+        serde_json::json!({"exitCode": code, "ms": started.elapsed().as_millis() as u64}),
+    );
+    if let Some(ref path) = args.trace {
+        let run =
+            serde_json::json!({"files": args.files, "profile": args.profile, "exitCode": code});
+        match trace::write(path, run) {
+            Ok(()) => tracing::info!(trace = %path.display(), "trace written"),
+            Err(e) => {
+                tracing::error!(trace = %path.display(), error = %e, "could not write the trace");
+                eprintln!(
+                    "hurl-runner: could not write the trace to {}: {e:#}",
+                    path.display()
+                );
+            }
+        }
+    }
     if args.json {
         let doc = json_results(&report_dir, code)?;
         println!("{}", serde_json::to_string(&doc)?);
@@ -1277,6 +1342,54 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     let _ = fs::remove_dir_all(&report_dir);
 
     std::process::exit(code);
+}
+
+/// Trace events for the requests of files Hurl ran in one go (files with hooks trace
+/// their requests as they run): when each started and ended, its status and failures.
+fn trace_report_steps(report_dir: &Path, skip: &[&PathBuf]) {
+    let report = report_dir.join("report.json");
+    let Some(files) = fs::read_to_string(&report)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return;
+    };
+    for f in files.as_array().into_iter().flatten() {
+        let Some(name) = f["filename"].as_str() else {
+            continue;
+        };
+        let file = Path::new(name);
+        if skip.iter().any(|s| s.as_path() == file) {
+            continue;
+        }
+        for e in f["entries"].as_array().into_iter().flatten() {
+            let index = e["index"].as_u64().unwrap_or(0) as u32;
+            let line = e["line"].as_u64().unwrap_or(0) as u32;
+            let path = trace::step_path(file, None, index);
+            let calls = e["calls"].as_array().cloned().unwrap_or_default();
+            let last = calls.last();
+            let failed: Vec<&Value> = e["asserts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|a| a["success"] == Value::Bool(false))
+                .collect();
+            trace::event(
+                "step.end",
+                &path,
+                Some((file, line)),
+                None,
+                serde_json::json!({
+                    "status": last.map(|c| c["response"]["status"].clone()),
+                    "url": last.map(|c| c["request"]["url"].clone()),
+                    "startedAt": calls.first().map(|c| c["timings"]["begin_call"].clone()),
+                    "ms": e["time"],
+                    "failed": failed.iter().map(|a| serde_json::json!({"line": a["line"], "message": a["message"]})).collect::<Vec<_>>(),
+                    "ran": !calls.is_empty(),
+                }),
+            );
+        }
+    }
 }
 
 /// Files among `files` whose requests have hooks, with their parsed hook bindings.

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { describeSource, resolveTool, ToolCommand } from './server';
-import { projectRoot } from './run';
+import { logEnv, projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 import {
@@ -127,8 +127,8 @@ async function startLanguageServer(context: vscode.ExtensionContext): Promise<bo
 
     const serverOptions: ServerOptions = {
         // No transport option: the client then talks over stdio without adding --stdio.
-        run: { command: lsp.command, args: lsp.args },
-        debug: { command: lsp.command, args: lsp.args }
+        run: { command: lsp.command, args: lsp.args, options: { env: { ...process.env, ...logEnv() } } },
+        debug: { command: lsp.command, args: lsp.args, options: { env: { ...process.env, ...logEnv() } } }
     };
 
     const clientOptions: LanguageClientOptions = {
@@ -305,7 +305,7 @@ class HurlDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
         const program = typeof session.configuration.program === 'string' ? session.configuration.program : undefined;
         const root = program && path.isAbsolute(program) ? projectRoot(program) : session.workspaceFolder?.uri.fsPath;
         // Merged into the adapter's environment; its Hurl child inherits them.
-        const env = root ? await secretEnvFor(root) : {};
+        const env = { ...logEnv(), ...(root ? await secretEnvFor(root) : {}) };
         return new vscode.DebugAdapterExecutable(dap.command, dap.args, Object.keys(env).length ? { env } : undefined);
     }
 }
