@@ -347,44 +347,79 @@ pub fn resolve(doc: &Value, value: &Value) -> Value {
     current
 }
 
-/// A schema with every local `$ref` replaced by its target. A schema that refers to
-/// itself stops at the second visit with an empty schema, so the result is finite.
+/// How deep `$ref`s are followed when a schema is inlined: the operation's own schema,
+/// and up to this many levels of the schemas it refers to.
+const INLINE_DEPTH: usize = 4;
+/// How much schema text one inlined schema may copy in through `$ref`s. Stripe's spec
+/// refers from almost every object to almost every other (`expandable` fields): without a
+/// budget one schema grows to gigabytes. The first levels, which completion and validation
+/// use most, always fit.
+const INLINE_BUDGET: usize = 16 * 1024;
+
+/// A schema with local `$ref`s replaced by their targets, so the generated file stands on
+/// its own. A schema that refers to itself stops at the second visit; past
+/// [`INLINE_DEPTH`] levels or [`INLINE_BUDGET`] expansions a `$ref` becomes an open schema
+/// that names it, so the result stays small for any description.
 pub fn inline(doc: &Value, schema: &Value) -> Value {
-    fn go(doc: &Value, v: &Value, stack: &mut Vec<String>) -> Value {
-        if stack.len() > 32 {
-            return json!({});
-        }
+    struct State {
+        stack: Vec<String>,
+        budget: usize,
+        sizes: std::collections::HashMap<String, usize>,
+    }
+    fn stub(r: &str, why: &str) -> Value {
+        let name = r.rsplit('/').next().unwrap_or(r);
+        json!({ "description": format!("({why}: {name})") })
+    }
+    fn go(doc: &Value, v: &Value, st: &mut State) -> Value {
         match v {
             Value::Object(map) => {
                 if let Some(r) = map.get("$ref").and_then(Value::as_str) {
-                    if stack.iter().any(|s| s == r) {
-                        return json!({ "description": format!("(recursive: {r})") });
+                    if st.stack.iter().any(|s| s == r) {
+                        return stub(r, "recursive");
                     }
                     let Some(target) = r.strip_prefix('#').and_then(|p| doc.pointer(p)) else {
                         return v.clone();
                     };
-                    stack.push(r.to_string());
-                    let mut out = go(doc, target, stack);
-                    stack.pop();
+                    let size = *st
+                        .sizes
+                        .entry(r.to_string())
+                        .or_insert_with(|| target.to_string().len());
+                    // The operation's own schema is always expanded.
+                    if !st.stack.is_empty() && (st.stack.len() >= INLINE_DEPTH || size > st.budget)
+                    {
+                        return stub(r, "not expanded");
+                    }
+                    st.budget = st.budget.saturating_sub(size);
+                    st.stack.push(r.to_string());
+                    let mut out = go(doc, target, st);
+                    st.stack.pop();
                     // Sibling keywords next to $ref (allowed in 3.1) are kept.
                     if let Value::Object(o) = &mut out {
                         for (k, val) in map.iter().filter(|(k, _)| *k != "$ref") {
-                            o.insert(k.clone(), go(doc, val, stack));
+                            o.insert(k.clone(), go(doc, val, st));
                         }
                     }
                     return out;
                 }
                 Value::Object(
                     map.iter()
-                        .map(|(k, val)| (k.clone(), go(doc, val, stack)))
+                        .map(|(k, val)| (k.clone(), go(doc, val, st)))
                         .collect(),
                 )
             }
-            Value::Array(items) => Value::Array(items.iter().map(|i| go(doc, i, stack)).collect()),
+            Value::Array(items) => Value::Array(items.iter().map(|i| go(doc, i, st)).collect()),
             other => other.clone(),
         }
     }
-    go(doc, schema, &mut Vec::new())
+    go(
+        doc,
+        schema,
+        &mut State {
+            stack: Vec::new(),
+            budget: INLINE_BUDGET,
+            sizes: Default::default(),
+        },
+    )
 }
 
 /// The server URL of a normalized document, if it names one.
@@ -538,10 +573,13 @@ fn upgrade_swagger2(doc: Value) -> Value {
 
     let host = doc.get("host").and_then(Value::as_str);
     let base = doc.get("basePath").and_then(Value::as_str).unwrap_or("");
-    let scheme = strings(doc.get("schemes"))
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| "https".into());
+    // https when the API offers it, whatever order `schemes` lists.
+    let protocols = strings(doc.get("schemes"));
+    let scheme = if protocols.is_empty() || protocols.iter().any(|s| s == "https") {
+        "https".to_string()
+    } else {
+        protocols[0].clone()
+    };
     let servers = host
         .map(|h| json!([{ "url": format!("{scheme}://{h}{base}") }]))
         .unwrap_or_else(|| json!([{ "url": base }]));
@@ -676,6 +714,34 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("recursive"));
+    }
+
+    #[test]
+    fn inlining_stays_small_when_every_schema_refers_to_every_other() {
+        // Stripe-like: 30 objects, each with an expandable field to each of the others.
+        let mut schemas = serde_json::Map::new();
+        for i in 0..30 {
+            let props: serde_json::Map<String, Value> = (0..30)
+                .filter(|j| *j != i)
+                .map(|j| {
+                    (
+                        format!("f{j}"),
+                        json!({ "anyOf": [{ "type": "string" }, { "$ref": format!("#/components/schemas/S{j}") }] }),
+                    )
+                })
+                .collect();
+            schemas.insert(
+                format!("S{i}"),
+                json!({ "type": "object", "properties": props }),
+            );
+        }
+        let doc = json!({ "components": { "schemas": schemas } });
+        let s = inline(&doc, &json!({ "$ref": "#/components/schemas/S0" }));
+        let size = s.to_string().len();
+        assert!(size < 2_000_000, "{size} bytes");
+        // The first levels are there for completion and validation.
+        assert_eq!(s["properties"]["f1"]["anyOf"][1]["type"], "object");
+        assert!(s.to_string().contains("not expanded"));
     }
 
     #[test]
