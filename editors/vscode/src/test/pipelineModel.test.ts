@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { dataFlowToMermaid } from '../dataFlow';
-import { pipelineFlow, variableSources } from '../pipelineModel';
+import { pipelineFlow, runVars, variableSources } from '../pipelineModel';
 import { renderGroupedPipeline } from '../pipelineRender';
 
 /** ws (.git, .hurl) → apis/pets (.hurl), with a helper file and a hook that loops over it. */
@@ -26,6 +26,11 @@ function fixture(): { root: string; pets: string; file: string } {
 }
 
 describe('grouped pipeline', () => {
+    it('reads the variables a hurl.run call passes', () => {
+        assert.deepStrictEqual(runVars(', { vars: { id, "name": n, count: 2 }, key: id })'), ['id', 'name', 'count']);
+        assert.deepStrictEqual(runVars(')'), []);
+    });
+
     it('tells which workspace level and profile each input comes from', () => {
         const { root, pets } = fixture();
         const env = {};
@@ -71,6 +76,13 @@ describe('grouped pipeline', () => {
         assert.doesNotMatch(folded, /host · profile dev/, 'levels start folded, as a count');
         assert.match(folded, /2 values ▸/);
         assert.match(folded, new RegExp(`data-folder="${root.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}/\\.hurl"`), 'a level without settings reveals its .hurl folder');
+
+        // The helper file alone: `id` comes from the caller's hurl.run vars.
+        const item = path.join(pets, '_item.hurl');
+        const alone = pipelineFlow(fs.readFileSync(item, 'utf8'), item, pets);
+        const id = alone.inputs.find((i) => i.name === 'id');
+        assert.strictEqual(id?.where?.source, 'from pets.hurl (hurl.run)');
+        assert.strictEqual(id?.where?.line, 2);
 
         const m = dataFlowToMermaid(flow, 'pets.hurl');
         assert.match(m, /subgraph lvl0\["workspace /);

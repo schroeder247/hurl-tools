@@ -77,6 +77,102 @@ pub fn set_variables(content: &str, scripts_dir: &Path) -> HashSet<String> {
     names
 }
 
+static HURL_RUN: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"hurl\.run\(\s*["'`]([^"'`]+)["'`]"#).unwrap());
+static RUN_VARS: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^[^)]*?\bvars\s*:\s*\{([^}]*)\}").unwrap());
+
+/// The variable names a `hurl.run(target, { vars: { a, b: 1 } })` call passes, from the
+/// text right after the target.
+pub fn run_vars(after: &str) -> Vec<String> {
+    let head: String = after.chars().take(400).collect();
+    let Some(c) = RUN_VARS.captures(&head) else {
+        return Vec::new();
+    };
+    c[1].split(',')
+        .map(|p| {
+            p.split(':')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(|ch| ch == '"' || ch == '\'' || ch == '`')
+                .to_string()
+        })
+        .filter(|k| {
+            let mut chars = k.chars();
+            matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+        })
+        .collect()
+}
+
+/// Variables other files of the project pass to `file` with `hurl.run(..., { vars })`, so a
+/// helper file's inputs are not reported as undefined.
+pub fn caller_variables(file: &Path, root: &Path) -> HashSet<String> {
+    const SKIP: [&str; 6] = ["node_modules", ".git", ".hurl", "target", "out", "dist"];
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            if out.len() >= 500 {
+                return;
+            }
+            let p = e.path();
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if p.is_dir() {
+                if !SKIP.contains(&name.as_ref()) {
+                    walk(&p, out);
+                }
+            } else if name.ends_with(".hurl") {
+                out.push(p);
+            }
+        }
+    }
+    let mut names = HashSet::new();
+    let Ok(target) = file.canonicalize() else {
+        return names;
+    };
+    let scripts_dir = root.join(SCRIPTS_DIR);
+    let mut files = Vec::new();
+    walk(root, &mut files);
+    for caller in files {
+        if caller.canonicalize().ok().as_deref() == Some(target.as_path()) {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&caller) else {
+            continue;
+        };
+        let dir = caller.parent().unwrap_or(root);
+        let mut seen = HashSet::new();
+        for line in content.lines() {
+            let Some(d) = parse_directive(line) else {
+                continue;
+            };
+            if !seen.insert(d.name.clone()) {
+                continue;
+            }
+            let Some(source) =
+                resolve(&scripts_dir, &d.name).and_then(|p| fs::read_to_string(p).ok())
+            else {
+                continue;
+            };
+            for m in HURL_RUN.captures_iter(&source) {
+                let called = &m[1];
+                let hits = [dir.join(called), root.join(called)]
+                    .iter()
+                    .any(|p| p.canonicalize().ok().as_deref() == Some(target.as_path()));
+                if hits {
+                    let end = m.get(0).map(|x| x.end()).unwrap_or(0);
+                    names.extend(run_vars(&source[end..]));
+                }
+            }
+        }
+    }
+    names
+}
+
 /// Resolves a script name the way the runner does: relative to the scripts folder,
 /// optionally written with a leading `./` or `scripts/`, and never outside it.
 pub fn resolve(scripts_dir: &Path, name: &str) -> Option<PathBuf> {
@@ -267,6 +363,19 @@ mod tests {
             fs::write(p, body).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn a_helper_file_gets_its_inputs_from_hurl_run_callers() {
+        let root = scripts(&[
+            (".hurl/scripts/loop.js", "export async function before({ hurl }) {\n  for (const id of [1, 2]) await hurl.run(\"item.hurl\", { vars: { id, \"page\": 2 } });\n}\n"),
+            ("flow.hurl", "# @before loop.js\nGET http://x\n"),
+            ("item.hurl", "GET http://x/{{id}}?p={{page}}\n"),
+        ]);
+        let names = caller_variables(&root.path().join("item.hurl"), root.path());
+        assert_eq!(names, HashSet::from(["id".to_string(), "page".to_string()]));
+        assert!(caller_variables(&root.path().join("flow.hurl"), root.path()).is_empty());
+        assert_eq!(run_vars(", { vars: { a, b: 1 }, key: a })"), vec!["a", "b"]);
     }
 
     #[test]

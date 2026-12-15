@@ -4708,6 +4708,10 @@ impl HurlLanguageServer {
                 content,
                 &workspace_root.join(script_hooks::SCRIPTS_DIR),
             );
+            // A helper file called with `hurl.run(file, { vars })` gets its inputs from the caller.
+            if let Ok(path) = uri.to_file_path() {
+                hook_variables.extend(script_hooks::caller_variables(&path, &workspace_root));
+            }
             if self
                 .cache_diagnostics
                 .load(std::sync::atomic::Ordering::Relaxed)

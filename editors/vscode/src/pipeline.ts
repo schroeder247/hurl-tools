@@ -38,14 +38,14 @@ export class PipelinePanel {
             this.subs.forEach((s) => s.dispose());
             PipelinePanel.current = undefined;
         });
-        panel.webview.onDidReceiveMessage(async (m: { type: string; line?: number; file?: string; folder?: string; cmd?: string; key?: string; opt?: string; value?: string }) => {
+        panel.webview.onDidReceiveMessage(async (m: { type: string; line?: number; character?: number; file?: string; folder?: string; cmd?: string; key?: string; opt?: string; value?: string }) => {
             if (m.type === 'open') {
                 if (m.cmd) {
                     await vscode.commands.executeCommand(m.cmd);
                 } else if (m.folder) {
                     await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(m.folder));
                 } else if (m.file) {
-                    await openAt(m.file, m.line);
+                    await openAt(m.file, m.line, m.character);
                 }
             } else if (m.type === 'toggle' && m.key) {
                 if (!this.expanded.delete(m.key)) {
@@ -125,10 +125,10 @@ export class PipelinePanel {
 }
 
 /** Opens a file at a 0-based line, beside the pipeline. */
-export async function openAt(file: string, line?: number): Promise<void> {
+export async function openAt(file: string, line?: number, character = 0): Promise<void> {
     const ed = await vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: vscode.ViewColumn.One });
     if (line !== undefined) {
-        const pos = new vscode.Position(line, 0);
+        const pos = new vscode.Position(line, character);
         ed.selection = new vscode.Selection(pos, pos);
         ed.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
     }
