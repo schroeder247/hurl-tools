@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { formatRun, LogRun, MAX_BODY, parseProblems, runProblems, summarize } from '../logFormat';
+import { explainError, formatRun, LogRun, MAX_BODY, parseProblems, runProblems, summarize } from '../logFormat';
 
 const run = (over: Partial<LogRun> = {}): LogRun => ({
     file: '/p/api.hurl',
@@ -90,5 +90,12 @@ describe('run problems', () => {
     it('falls back to failed asserts from the JSON result', () => {
         const problems = runProblems(run());
         assert.deepStrictEqual(problems, [{ line: 3, column: 0, message: 'actual: 1' }]);
+    });
+
+    it('explains a URL that needs encoding', () => {
+        const stderr = ['error: HTTP connection', '  --> a.hurl:1:5', '   |', '   | GET {{host}}/pets?b={{user}}', '   |     ^^^^^^^^^^^^^^^^^^^^^^^^^ (3) URL rejected: Malformed input to a URL function', '   |'].join('\n');
+        const [p] = parseProblems(stderr);
+        assert.match(p.message, /Move the query parameters to \[Query\]/);
+        assert.strictEqual(explainError('Assert status code'), 'Assert status code');
     });
 });

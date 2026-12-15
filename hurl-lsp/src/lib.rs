@@ -15,6 +15,7 @@
 //! Optimized with jemalloc, lazy statics, and memchr SIMD search.
 
 mod payloads;
+mod query_params;
 mod script_hooks;
 
 use dashmap::DashMap;
@@ -1365,12 +1366,14 @@ impl VariableInfo {
             return;
         }
 
-        // Insert maintaining descending priority order
+        // Insert maintaining descending priority order. Among sources of the same kind
+        // the one added last wins: levels load from the workspace down, so the nearest
+        // level wins, as in the runner (and `.env.local` over `.env`).
         let priority = loc.source.priority();
         let pos = self
             .sources
             .iter()
-            .position(|s| s.source.priority() < priority)
+            .position(|s| s.source.priority() <= priority)
             .unwrap_or(self.sources.len());
         self.sources.insert(pos, loc);
     }
@@ -1384,6 +1387,66 @@ impl VariableInfo {
     fn all_sources(&self) -> &[VariableLocation] {
         &self.sources
     }
+}
+
+/// Characters a variable's value can't carry inside a URL's query string as-is.
+fn needs_query_encoding(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| !c.is_ascii() || c.is_ascii_whitespace() || "'\"#&+%<>`{}|\\^[]".contains(c))
+}
+
+/// Warns about `{{var}}` in a request line's inline query string when the variable's known
+/// value needs encoding: Hurl inserts it as-is and curl rejects the URL ("Malformed input").
+/// `[Query]` encodes values, so the client offers "Move query parameters to [Query]".
+fn inline_query_diagnostics(
+    lines: &[&str],
+    workspace_vars: &HashMap<String, VariableInfo>,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for (line_num, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        if !is_http_method_line(trimmed) {
+            continue;
+        }
+        let Some(q) = line.find('?') else { continue };
+        for cap in VAR_REGEX.captures_iter(&line[q..]) {
+            let name = &cap[1];
+            let Some(value) = workspace_vars
+                .get(name)
+                .and_then(|v| v.effective())
+                .map(|l| l.value.as_str())
+            else {
+                continue;
+            };
+            if !needs_query_encoding(value) {
+                continue;
+            }
+            let m = cap.get(0).expect("whole match");
+            out.push(Diagnostic {
+                range: Range {
+                    start: Position {
+                        line: line_num as u32,
+                        character: (q + m.start()) as u32,
+                    },
+                    end: Position {
+                        line: line_num as u32,
+                        character: (q + m.end()) as u32,
+                    },
+                },
+                severity: Some(DiagnosticSeverity::WARNING),
+                source: Some("hurl-lsp".to_string()),
+                code: Some(NumberOrString::String("L006".to_string())),
+                message: format!(
+                    "`{{{{{name}}}}}` is {value:?}, which a URL can't carry as-is: the request \
+                     will fail with \"URL rejected: Malformed input\". Move the query \
+                     parameters to [Query], which encodes them."
+                ),
+                ..Default::default()
+            });
+        }
+    }
+    out
 }
 
 // ============================================================================
@@ -2735,6 +2798,12 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
     if trimmed == "[" {
         return CompletionContext::Section;
     }
+    // `[Qu` (with or without the auto-closed `]` after the cursor): still a section name.
+    if let Some(name) = trimmed.strip_prefix('[') {
+        if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic()) {
+            return CompletionContext::Section;
+        }
+    }
 
     // Empty line or just starting to type
     if trimmed.is_empty() {
@@ -3492,6 +3561,7 @@ impl HurlLanguageServer {
         &self,
         hurl_file: &hurl_core::ast::HurlFile,
         workspace_root: &Path,
+        lines: &[&str],
     ) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
 
@@ -3520,6 +3590,26 @@ impl HurlLanguageServer {
                         .eq_ignore_ascii_case("content-type")
                 })
                 .map(|h| h.value.to_source().to_string());
+
+            // [Query] against the operation's parameters in the synced API description.
+            let ops = query_params::operations(workspace_root);
+            if let Some(op) = query_params::match_operation(&ops, &method, &url) {
+                let request_line = request.source_info.start.line.saturating_sub(1) as u32;
+                let section_line = request
+                    .sections
+                    .iter()
+                    .find(|s| matches!(s.value, hurl_core::ast::SectionValue::QueryParams(..)))
+                    .map(|s| s.source_info.start.line.saturating_sub(1) as u32);
+                let written = section_line
+                    .map(|l| query_params::written_in_section(lines, l as usize))
+                    .unwrap_or_default();
+                diagnostics.extend(query_params::diagnostics(
+                    op,
+                    &written,
+                    &url,
+                    section_line.unwrap_or(request_line),
+                ));
+            }
 
             // [Form] and [Multipart] fields against a schema for that media type.
             let sections: Vec<hurl_core::ast::SectionValue> =
@@ -4208,6 +4298,49 @@ impl HurlLanguageServer {
 
     /// Field names from the schema of the current request's form or multipart body,
     /// leaving out fields already written.
+    /// `[Query]` parameters of the request's operation in the synced API description
+    /// (`.hurl/schemas/operations.json`) that the section doesn't have yet.
+    fn query_param_completions(
+        &self,
+        uri: &Url,
+        lines: &[&str],
+        position: Position,
+    ) -> Vec<CompletionItem> {
+        let line = position.line as usize;
+        let current = lines.get(line).copied().unwrap_or("");
+        if current[..(position.character as usize).min(current.len())].contains(':') {
+            return Vec::new();
+        }
+        let Some(root) = self.get_workspace_root(uri) else {
+            return Vec::new();
+        };
+        let (Some(url), Some(method)) = (
+            find_current_entry_url(lines, line),
+            find_current_entry_method(lines, line),
+        ) else {
+            return Vec::new();
+        };
+        let ops = query_params::operations(&root);
+        let Some(op) = query_params::match_operation(&ops, &method, &url) else {
+            return Vec::new();
+        };
+        let written = payloads::section_keys(lines, line);
+        op.query
+            .iter()
+            .filter(|p| !written.contains(&p.name))
+            .map(|p| CompletionItem {
+                label: p.name.clone(),
+                kind: Some(CompletionItemKind::FIELD),
+                detail: Some(format!("{} ({})", query_params::describe(p), op.id)),
+                documentation: p.description.clone().map(Documentation::String),
+                insert_text: Some(payloads::form_field_snippet(&p.name, &p.schema, false)),
+                insert_text_format: Some(InsertTextFormat::SNIPPET),
+                sort_text: Some(format!("0{}{}", if p.required { 0 } else { 1 }, p.name)),
+                ..Default::default()
+            })
+            .collect()
+    }
+
     fn form_field_completions(
         &self,
         uri: &Url,
@@ -4737,7 +4870,7 @@ impl HurlLanguageServer {
 
                 // Validate JSON bodies against schemas
                 if let Some(workspace_root) = self.get_workspace_root(uri) {
-                    diagnostics.extend(self.validate_bodies(&hurl_file, &workspace_root));
+                    diagnostics.extend(self.validate_bodies(&hurl_file, &workspace_root, &lines));
                 }
                 // `file,` references Hurl could not read.
                 if let Some(file_root) = self.file_root_for(uri) {
@@ -5281,6 +5414,7 @@ impl HurlLanguageServer {
             }
         }
 
+        diagnostics.extend(inline_query_diagnostics(lines, workspace_vars));
         diagnostics
     }
 
@@ -6965,7 +7099,24 @@ impl HurlLanguageServer {
             }
 
             CompletionContext::Section => {
-                let start_col = position.character.saturating_sub(1);
+                // Replace from the `[` through any auto-closed `]` right after the cursor.
+                let line_text = content.lines().nth(position.line as usize).unwrap_or("");
+                let before: String = line_text
+                    .chars()
+                    .take(position.character as usize)
+                    .collect();
+                let start_col = before
+                    .rfind('[')
+                    .map(|i| before[..i].chars().count() as u32)
+                    .unwrap_or(position.character.saturating_sub(1));
+                let closes = line_text
+                    .chars()
+                    .nth(position.character as usize)
+                    .is_some_and(|c| c == ']');
+                let end = Position {
+                    line: position.line,
+                    character: position.character + u32::from(closes),
+                };
                 // Under a status line, `[Asserts]` is what people want: it stays selected
                 // over snippets that also match the typed letters.
                 let above: Vec<&str> = content.lines().take(position.line as usize).collect();
@@ -6981,13 +7132,14 @@ impl HurlLanguageServer {
                         detail: Some(desc.to_string()),
                         sort_text: Some(format!("0{section}")),
                         preselect: (in_response && *section == "[Asserts]").then_some(true),
+                        filter_text: Some(section.to_string()),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                             range: Range {
                                 start: Position {
                                     line: position.line,
                                     character: start_col,
                                 },
-                                end: position,
+                                end,
                             },
                             new_text: section.to_string(),
                         })),
@@ -7562,6 +7714,10 @@ impl HurlLanguageServer {
                 ) {
                     let lines: Vec<&str> = content.lines().collect();
                     items.extend(self.form_field_completions(uri, &lines, position, multipart));
+                }
+                if matches!(context, CompletionContext::InQueryParams) {
+                    let lines: Vec<&str> = content.lines().collect();
+                    items.extend(self.query_param_completions(uri, &lines, position));
                 }
                 // Variables for these sections
                 let vars = self.get_variables(uri).await;
@@ -9164,6 +9320,11 @@ mod tests {
         assert!(undefined(server.get_diagnostics(&pets, src).await).is_empty());
         let vars = server.load_all_variables(&root.join("pets"));
         assert!(vars.contains_key("TOKEN") || vars.contains_key("token"));
+        assert_eq!(
+            vars["host"].effective().map(|l| l.value.as_str()),
+            Some("pets"),
+            "the nearest level's value wins, as in the runner"
+        );
         let alone = Url::from_file_path(root.join("alone/a.hurl")).unwrap();
         assert_eq!(
             undefined(server.get_diagnostics(&alone, src).await).len(),
@@ -11156,6 +11317,51 @@ mod tests {
             get_completion_context(content, pos(2, 0)),
             CompletionContext::InOptions
         ));
+    }
+
+    #[test]
+    fn a_partly_typed_section_name_is_still_a_section() {
+        for (content, col) in [
+            ("GET url\n[Qu]", 3),
+            ("GET url\n[Qu", 3),
+            ("GET url\nHTTP 200\n[As]", 3),
+        ] {
+            let line = content.lines().count() as u32 - 1;
+            assert!(
+                matches!(
+                    get_completion_context(content, pos(line, col)),
+                    CompletionContext::Section
+                ),
+                "{content:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_inline_query_value_that_needs_encoding_is_flagged() {
+        let mut vars = HashMap::new();
+        for (name, value) in [("user", "o'brien x"), ("limit", "10")] {
+            let mut info = VariableInfo::new();
+            info.add_source(VariableLocation {
+                uri: Url::parse("file:///p/.hurl/.env").unwrap(),
+                line: 0,
+                column: 0,
+                value: value.to_string(),
+                source: VariableSource::EnvFile,
+                file_name: ".env".to_string(),
+            });
+            vars.insert(name.to_string(), info);
+        }
+        let lines = [
+            "GET {{host}}/pets?b={{user}}&limit={{limit}}",
+            "b: {{user}}",
+            "GET {{user}}/x",
+        ];
+        let d = inline_query_diagnostics(&lines, &vars);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].range.start, pos(0, 20));
+        assert_eq!(d[0].range.end, pos(0, 28));
+        assert!(d[0].message.contains("[Query]"));
     }
 
     #[test]

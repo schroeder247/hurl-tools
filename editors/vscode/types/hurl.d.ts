@@ -368,9 +368,12 @@ interface HurlExpectation {
     toBeTruthy(): void;
     toBeFalsy(): void;
     toBeDefined(): void;
+    toBeUndefined(): void;
     toBeNull(): void;
     toBeGreaterThan(n: number): void;
     toBeLessThan(n: number): void;
+    toBeGreaterThanOrEqual(n: number): void;
+    toBeLessThanOrEqual(n: number): void;
     toContain(item: unknown): void;
     toMatch(pattern: RegExp | string): void;
     toHaveLength(n: number): void;

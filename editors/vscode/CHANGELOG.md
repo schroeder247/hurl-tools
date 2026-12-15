@@ -9,6 +9,8 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Query parameters.** A query value in the URL that needs encoding (a space or quote in `{{user}}`) gets a warning and a "Move query parameters to [Query]" quick fix, which is also offered on any request line with a query. The run error explains the fix. `[Query]` suggests and checks parameters from a synced API description (type, enum, range, required). The response viewer has a Query tab. Typing `[Qu` suggests `[Query]`.
+- **More hook expectations.** `expect(x).toBeUndefined()`, `toBeGreaterThanOrEqual()` and `toBeLessThanOrEqual()`.
 - **Workspaces in Testing and Requests.** Each workspace level is a node, "<name> (workspace)", with its projects nested under it. Running a workspace runs every project with its own settings. The node shows the number of workspace values, and each project shows its profile. Runs started from the editor now appear in Test Results too.
 - **Quieter pipeline graph.** At rest it shows the requests, the trunks between them, and folded levels and called files with counts. Hovering lights up a value's whole path, clicking a stub pins it, and a toolbar turns layers on and off.
 - **Grouped pipeline graph.** The pipeline draws the workspace levels, the project and the
@@ -177,6 +179,7 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
+- Hover now shows the value the run uses when a variable is set at several levels: the nearest level's.
 - A request skipped by a hook shows as **skipped** in the editor (decoration, log, response
   banner) instead of "error · 0 ms", and doesn't count as a failure.
 - `workspace.variables` is filled in hooks (VS Code and CLI) and typed for completion.

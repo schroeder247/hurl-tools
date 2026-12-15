@@ -63,3 +63,76 @@ export function capturedNames(text: string): string[] {
     }
     return names;
 }
+
+const METHOD_LINE = /^(\s*[A-Z]+\s+)(\S+)(.*)$/;
+const SECTION = /^\s*\[[A-Za-z]+\]\s*$/;
+const HEADER = /^\s*[^\s:#[{"]+\s*:/;
+
+/** One line edit of a request: replace `line` with `text`, or insert `text` before `line` (`insert`). */
+export interface LineEdit { line: number; text: string; insert?: boolean }
+
+function decode(s: string): string {
+    try {
+        return decodeURIComponent(s);
+    } catch {
+        return s;
+    }
+}
+
+/**
+ * Moves a request line's inline query string (`GET {{host}}/pets?b={{user}}&limit=10`) to its
+ * [Query] section, which encodes the values: into the section the request already has, or a new
+ * one after the request's headers. Percent-encoded text is decoded, since [Query] encodes it again.
+ * `lines` is the whole file and `at` the request line; undefined when the URL has no query.
+ */
+export function moveQueryToSection(lines: string[], at: number): LineEdit[] | undefined {
+    const m = isRequest(lines[at] ?? '') ? METHOD_LINE.exec(lines[at]) : null;
+    if (!m) {
+        return undefined;
+    }
+    const url = m[2];
+    const q = url.indexOf('?');
+    if (q < 0) {
+        return undefined;
+    }
+    const hash = url.indexOf('#', q);
+    const query = url.slice(q + 1, hash < 0 ? undefined : hash);
+    const params = query
+        .split('&')
+        .filter((p) => p !== '')
+        .map((p) => {
+            const eq = p.indexOf('=');
+            return eq < 0 ? `${decode(p)}: ` : `${decode(p.slice(0, eq))}: ${decode(p.slice(eq + 1))}`;
+        });
+    const edits: LineEdit[] = [{ line: at, text: m[1] + url.slice(0, q) + (hash < 0 ? '' : url.slice(hash)) + m[3] }];
+    if (params.length === 0) {
+        return edits;
+    }
+    // The request part ends at the response line or the next request.
+    let end = at + 1;
+    while (end < lines.length && !/^\s*HTTP(\/[\d.]+)?\s/.test(lines[end]) && !isRequest(lines[end])) {
+        end++;
+    }
+    let headersEnd = at + 1;
+    while (headersEnd < end && HEADER.test(lines[headersEnd]) && !SECTION.test(lines[headersEnd])) {
+        headersEnd++;
+    }
+    const existing = lines.slice(at + 1, end).findIndex((l) => /^\s*\[(Query|QueryStringParams)\]\s*$/.test(l));
+    if (existing >= 0) {
+        let after = at + 1 + existing + 1;
+        while (after < end && HEADER.test(lines[after]) && !SECTION.test(lines[after])) {
+            after++;
+        }
+        edits.push({ line: after, text: params.join('\n'), insert: true });
+    } else {
+        edits.push({ line: headersEnd, text: ['[Query]', ...params].join('\n'), insert: true });
+    }
+    return edits;
+}
+
+const METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS', 'CONNECT', 'TRACE', 'QUERY']);
+
+function isRequest(line: string): boolean {
+    const w = /^\s*([A-Z]+)\s+\S/.exec(line);
+    return !!w && METHODS.has(w[1]);
+}
