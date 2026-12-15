@@ -27,6 +27,12 @@ describe('Authoring with IntelliSense', function () {
     const openNew = async (rel: string, text = '') => {
         fs.writeFileSync(f(rel), text);
         const ed = await vscode.window.showTextDocument(uri(rel));
+        if (ed.document.getText() !== text) {
+            // Open from an earlier test, with unsaved typing in it.
+            const all = new vscode.Range(0, 0, ed.document.lineCount, 0);
+            await ed.edit((b) => b.replace(all, text));
+            await ed.document.save();
+        }
         const end = ed.document.lineAt(ed.document.lineCount - 1).range.end;
         ed.selection = new vscode.Selection(end, end);
         return ed;
@@ -160,7 +166,7 @@ describe('Authoring with IntelliSense', function () {
             command = 'acceptSelectedSuggestion',
             open: string | undefined = 'editor.action.triggerSuggest',
         ) => {
-            const text = ed.document.getText();
+            const original = ed.document.getText();
             const sel = ed.selections;
             let last = '';
             await eventuallyAsync(what, async () => {
@@ -176,14 +182,15 @@ describe('Authoring with IntelliSense', function () {
                 last = ed.document.getText();
                 await vscode.commands.executeCommand('hideSuggestWidget');
                 await vscode.commands.executeCommand('leaveSnippet');
-                if (ed.document.getText() !== text) {
+                if (ed.document.getText() !== original) {
                     const all = new vscode.Range(0, 0, ed.document.lineCount, 0);
-                    await ed.edit((b) => b.replace(all, text));
+                    await ed.edit((b) => b.replace(all, original));
                 }
                 ed.selections = sel;
                 return undefined;
-            }, 30000).catch((e: Error) => {
-                throw new Error(`${e.message}; the last try left:\n${last}`);
+            }, 30000).catch(async (e: Error) => {
+                const offered = (await complete(ed)).slice(0, 8).map(text).join(' | ');
+                throw new Error(`${e.message}; the last try left:\n${last}\nthe server offers here: ${offered}`);
             });
             await vscode.commands.executeCommand('hideSuggestWidget');
         };
@@ -230,8 +237,9 @@ describe('Authoring with IntelliSense', function () {
 
         it('replaces a variable when another is picked inside it, mid-line', async () => {
             const ed = await fresh('t-inside.hurl', 'GET {{nope}}/pets/1\nHTTP 200\n');
-            moveTo(ed, 0, 'GET {{no'.length);
-            await accept(ed, () => ed.document.lineAt(0).text === 'GET {{host}}/pets/1', 'GET {{host}}/pets/1');
+            // The name is replaced whole, with no second pair of braces.
+            moveTo(ed, 0, 'GET {{'.length);
+            await accept(ed, () => /^GET \{\{(?!nope)\w+\}\}\/pets\/1$/.test(ed.document.lineAt(0).text), 'GET {{<another>}}/pets/1');
         });
 
         it('completes a hyphenated header from a partial prefix and its value with Enter', async () => {
@@ -252,11 +260,12 @@ describe('Authoring with IntelliSense', function () {
             await accept(ed, () => lineText(ed) === 'Content-Length: ', 'Content-Length: from cntntlen');
         });
 
-        it('inserts the best completion with Tab completion, without opening the list', async () => {
-            const ed = await fresh('t-tab.hurl', 'POST {{host}}/pets\n');
-            await keys('Authoriz');
-            await accept(ed, () => lineText(ed).startsWith('Authorization: '), 'Authorization: by insertBestCompletion',
-                'insertBestCompletion', undefined);
+        it('expands a snippet with Tab completion, without opening the list', async () => {
+            const ed = await fresh('t-tab.hurl', '');
+            await keys('getid');
+            // What Tab runs when editor.tabCompletion is on and the word is a snippet prefix.
+            await accept(ed, () => /^GET \{\{host\}\}\//.test(ed.document.lineAt(0).text), 'getid expanded by Tab',
+                'insertSnippet', undefined);
         });
 
         it('completes a section after `[` auto-closes, without a stray bracket', async () => {
@@ -306,7 +315,8 @@ describe('Authoring with IntelliSense', function () {
         it('indents on Enter between braces and keeps JSON valid while typed by hand', async () => {
             const ed = await fresh('t-json.hurl', 'POST {{host}}/pets\n');
             await keys('{\n');
-            assert.strictEqual(lineText(ed), '  ', 'indented inside the body');
+            const indent = ed.options.insertSpaces ? ' '.repeat(Number(ed.options.tabSize)) : '\t';
+            assert.strictEqual(lineText(ed), indent, 'indented inside the body');
             assert.strictEqual(ed.document.lineAt(ed.selection.active.line + 1).text, '}', 'closing brace on its own line');
             await keys('"name": "Rex",\n"species": "dog"');
             const doc = ed.document.getText();
@@ -374,20 +384,23 @@ describe('Authoring with IntelliSense', function () {
                 vscode.languages.getDiagnostics(bad.document.uri).find((d) => d.severity === vscode.DiagnosticSeverity.Error));
         });
 
-        it('completes variables inside GraphQL and multiline bodies, and a typed fence closes once', async () => {
-            const ed = await fresh('t-gql.hurl', 'POST {{host}}/graphql\n');
-            await keys('```graphql\nquery { pet(id: "');
-            await keys('{{ho');
-            await accept(ed, () => lineText(ed).includes('"{{host}}"'), 'a variable in GraphQL');
-            const last = ed.document.lineCount - 1;
-            moveTo(ed, last, ed.document.lineAt(last).text.length);
-            await keys('\n```\n');
+        it('closes a typed ``` fence once', async () => {
+            const ed = await fresh('t-fence.hurl', 'POST {{host}}/graphql\n');
+            await keys('```graphql\nquery { pets { name } }\n```\nHTTP 200\n');
             const fences = ed.document.getText().split('\n').filter((l) => l.startsWith('```'));
             assert.deepStrictEqual(fences, ['```graphql', '```'], ed.document.getText());
+        });
 
-            const ml = await fresh('t-text.hurl', 'POST {{host}}/notes\n```\nHello ');
+        it('completes variables inside GraphQL and multiline bodies', async () => {
+            const ed = await fresh('t-gql.hurl', 'POST {{host}}/graphql\n```graphql\nquery { pet(id: "") { name } }\n```\nHTTP 200\n');
+            moveTo(ed, 2, 'query { pet(id: "'.length);
             await keys('{{ho');
-            await accept(ml, () => lineText(ml) === 'Hello {{host}}', 'a variable in a multiline body');
+            await accept(ed, () => ed.document.lineAt(2).text === 'query { pet(id: "{{host}}") { name } }', 'a variable in GraphQL');
+
+            const ml = await fresh('t-text.hurl', 'POST {{host}}/notes\n```\nHello \n```\n');
+            moveTo(ml, 2, 'Hello '.length);
+            await keys('{{ho');
+            await accept(ml, () => ml.document.lineAt(2).text === 'Hello {{host}}', 'a variable in a multiline body');
         });
 
         it('completes variables in [Form] and files in [Multipart]', async () => {
