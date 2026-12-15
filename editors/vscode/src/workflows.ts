@@ -11,7 +11,7 @@ import { dataFlowOf, PipelinePanel } from './pipeline';
 import { ProfilePicker } from './profiles';
 import { ResponsePanel } from './response';
 import { contextValue, responseAssert, responseQuery, ResponseValueContext, suggestedCaptureName } from './responseQuery';
-import { projectRoot, ResultStore, RunOptions, runHurl, setRunEnvironment } from './run';
+import { projectRoot, ResultStore, RunOptions, runHurl, setRunEnvironment, setSecretSaver } from './run';
 import { ProjectSecrets } from './secrets';
 import { ScriptTypes } from './scripts';
 import { newProject } from './newProject';
@@ -43,6 +43,10 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     const store = new ResultStore();
     const secrets = new ProjectSecrets(context.secrets);
     setRunEnvironment((root) => secrets.env(root));
+    setSecretSaver(async (root, name, value) => {
+        await secrets.store(root, name, value);
+        output.appendLine(`Saved secret ${name} from a script hook to the keychain.`);
+    });
     const profiles = new ProfilePicker(context.workspaceState);
     const profile = (file: string) => profiles.forFile(file);
     const tests = new HurlTestController(tool, store, profile);

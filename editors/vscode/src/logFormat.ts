@@ -13,7 +13,7 @@ export interface LogEntry {
     line: number;
     calls: LogCall[];
     captures: { name: string; value: unknown }[];
-    asserts: { line: number; success: boolean; message?: string }[];
+    asserts: { line: number; success: boolean; message?: string; test?: string }[];
     time: number;
 }
 export interface LogRun {
@@ -61,7 +61,8 @@ export function formatRun(run: LogRun, label: string, opts: { headers?: boolean;
                 }
             }
             for (const a of e.asserts) {
-                out.push(a.success ? `  ✓ assert, line ${a.line}` : `  ✗ assert, line ${a.line}: ${a.message ?? 'failed'}`);
+                const what = a.test !== undefined ? `test "${a.test}"` : 'assert';
+                out.push(a.success ? `  ✓ ${what}, line ${a.line}` : `  ✗ ${what}, line ${a.line}: ${a.message ?? 'failed'}`);
             }
             for (const c of e.captures) {
                 out.push(`  ⇢ captured ${c.name} = ${short(c.value)}`);

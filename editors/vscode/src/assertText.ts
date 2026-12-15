@@ -12,10 +12,15 @@ export interface AssertRow {
  * Labels Hurl's assert results with their source line. Hurl checks a status line such as
  * `HTTP 200` twice, the version and then the status, so those two get told apart.
  */
-export function assertRows(asserts: { line: number; success: boolean; message?: string }[], source: string): AssertRow[] {
+export function assertRows(asserts: { line: number; success: boolean; message?: string; test?: string }[], source: string): AssertRow[] {
     const lines = source.split(/\r?\n/);
     const seen = new Map<number, number>();
     return asserts.map((a) => {
+        if (a.test !== undefined) {
+            // A script hook's test(): named by the hook, at its `# @after` line.
+            const hook = /@(?:before|after)\s+(\S+)/.exec(lines[a.line - 1] ?? '')?.[1];
+            return { line: a.line, success: a.success, text: `test "${a.test}"${hook ? ` (${hook})` : ''}`, message: a.success ? undefined : a.message };
+        }
         const raw = (lines[a.line - 1] ?? '').trim();
         const nth = seen.get(a.line) ?? 0;
         seen.set(a.line, nth + 1);

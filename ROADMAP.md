@@ -105,6 +105,23 @@ body, so the sent body is not cached yet.
 Open questions: whether notebooks and the visual editor share a cell model, and
 how much of `[Options]` to expose as forms versus a raw block.
 
+## Next: workspaces, control flow and tracing
+
+See [docs/CONTROL-FLOW.md](docs/CONTROL-FLOW.md):
+
+- **Workspace, then Project, then Profile.** Nested `.hurl/` levels have the same
+  capabilities. Variables inherit, and the nearest level wins. Captures can be exported
+  upward with `# @export`. Scripts can read steps across files and levels. The trees show
+  every level, with each item's origin.
+- **Rust-owned control flow** from hooks: `hurl.run`, keys and a run-time path, with no
+  `goto` and no new DSL.
+- **Event hooks**: `@onError`, `@onEvent` and `ctx.on(...)`, which can retry, skip,
+  continue or abort, with limits.
+- **One ordered trace per run**, which history, Test Explorer, the debugger and CI all
+  read. Seeded values with `--seed` replay.
+- **Tracing and typed errors across the binary**: `--log-level`, `--trace`, a log file per
+  run, and the Output channel.
+
 ## Later
 
 - One-time import from Postman, Insomnia, `.http` files and HAR (phase F; OpenAPI

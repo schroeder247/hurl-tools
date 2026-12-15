@@ -17,4 +17,15 @@ describe('assertRows', () => {
     it('falls back to the line number when the source is unavailable', () => {
         assert.strictEqual(assertRows([{ line: 9, success: true }], '')[0].text, 'line 9');
     });
+
+    it('names a script hook test by its name and hook', () => {
+        const hooked = '# @after check.js\nGET https://example.org\nHTTP 200\n';
+        const rows = assertRows([
+            { line: 1, success: true, message: "check.js: test 'ok' passed", test: 'ok' },
+            { line: 1, success: false, message: "check.js: test 'bad' failed: no", test: 'bad' }
+        ], hooked);
+        assert.deepStrictEqual(rows.map((r) => r.text), ['test "ok" (check.js)', 'test "bad" (check.js)']);
+        assert.strictEqual(rows[0].message, undefined);
+        assert.match(rows[1].message ?? '', /failed: no/);
+    });
 });

@@ -146,6 +146,35 @@ export function before({ steps, vars }) {
 }
 ```
 
+#### What a hook can read and change
+
+| In the context | Read | Change |
+|---|---|---|
+| `request` | method, url, headers, query, cookies, body (`text()`, `json()`, `bytes()`); after sending, what Hurl actually sent | in `before`: `headers.set/add/delete`, `query.set/add/delete`, `body.set(obj or text)`, `method`, `url` |
+| `response` (after) | status, version, url, `headers.get/getAll`, cookies, `text()`/`json()`/`bytes()`, timings, redirects, certificate | read-only: it is what the server sent |
+| `project` | `project.variables.host` (current value), `project.sources.host` (where it comes from), root, scope, profile | assigning `project.variables.x` is `vars.set` |
+| `vars` | `get`, `has`, `all`, `source` | `set` (this run), `persist(name, value, { local })` (saved to `.hurl/.env` or `.env.local`) |
+| `secrets` | `get`, `has`, `names` (values are masked in logs, reports and output) | `set`: saved to the keychain when run from VS Code, this run only from a terminal or CI |
+| `cookies` | the project's jar: `get`, `find`, `all` | `set`, `delete`, `clear` (used by the next request, kept in `.hurl/cache/cookies.txt`) |
+| `hurl` | `newUuid()`, `newDate()`, `getEnv(name)`, `version` | |
+| `run` | id, file, phase, os, arch, ci, startedAt, Hurl and tools versions | |
+| `steps` | other requests of the file: request, response, captures | |
+
+```js
+/** @param {HurlBeforeContext} ctx */
+export function before({ request, project, secrets, hurl }) {
+  request.headers.set("X-Request-Id", hurl.newUuid());
+  request.headers.set("Authorization", `Bearer ${secrets.get("API_KEY")}`);
+  request.query.set("region", project.variables.region ?? "eu");
+  request.body.set({ ...request.body.json(), sentAt: hurl.newDate() });
+}
+```
+
+Every `test()` shows as a check, passed or failed: in the response's Asserts tab, under the
+request in Test Explorer, in the Output log and, when it fails, in Problems on the hook's line.
+Saved variables and secrets are logged in the Output view. Response history and the cache are
+never changed by hooks.
+
 The `@param` line types the hook's context; without it VS Code shows a hint with an
 **Add Hurl types** quick fix. After a run, `steps.login.response.json()` is typed from the cached body, so `.token` completes
 and a wrong type is flagged. In `.hurl` files, `jsonpath "$.`, `xpath "/` and `header "` in
