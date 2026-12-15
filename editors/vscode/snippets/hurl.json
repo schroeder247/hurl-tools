@@ -463,7 +463,7 @@
   "// ==================== VARIABLES ====================": {},
 
   "Variable": {
-    "prefix": ["var", "{{"],
+    "prefix": ["var"],
     "body": [
       "{{${1:variable}}}"
     ],

@@ -3056,6 +3056,76 @@ fn json_preview(value: &serde_json::Value) -> String {
 }
 
 /// Completion items for the keys under the typed path, from the entry's last response body.
+/// A JSON value with the shape a schema describes: each object property, one item
+/// per array, and a sample scalar of each type. Local `$ref`s, `allOf` and the first
+/// `oneOf`/`anyOf` branch are followed.
+fn schema_skeleton(
+    schema: &serde_json::Value,
+    root: &serde_json::Value,
+    depth: usize,
+) -> serde_json::Value {
+    use serde_json::{json, Map, Value};
+    if depth > 10 {
+        return Value::Null;
+    }
+    if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
+        if let Some(target) = r.strip_prefix('#').and_then(|p| root.pointer(p)) {
+            return schema_skeleton(target, root, depth + 1);
+        }
+        return Value::Null;
+    }
+    if let Some(all) = schema.get("allOf").and_then(Value::as_array) {
+        let mut merged = Map::new();
+        for part in all {
+            if let Value::Object(m) = schema_skeleton(part, root, depth + 1) {
+                merged.extend(m);
+            }
+        }
+        if let Value::Object(m) = schema_skeleton(
+            &json!({"properties": schema.get("properties").cloned().unwrap_or(Value::Null)}),
+            root,
+            depth + 1,
+        ) {
+            merged.extend(m);
+        }
+        return Value::Object(merged);
+    }
+    for key in ["oneOf", "anyOf"] {
+        if let Some(first) = schema
+            .get(key)
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+        {
+            return schema_skeleton(first, root, depth + 1);
+        }
+    }
+    let ty = schema.get("type").and_then(|t| match t {
+        Value::String(s) => Some(s.as_str()),
+        Value::Array(a) => a.iter().filter_map(Value::as_str).find(|s| *s != "null"),
+        _ => None,
+    });
+    match ty {
+        Some("array") => Value::Array(vec![schema_skeleton(
+            schema.get("items").unwrap_or(&Value::Null),
+            root,
+            depth + 1,
+        )]),
+        Some("string") => Value::String(String::new()),
+        Some("integer") | Some("number") => json!(0),
+        Some("boolean") => Value::Bool(true),
+        _ => match schema.get("properties").and_then(Value::as_object) {
+            Some(props) => Value::Object(
+                props
+                    .iter()
+                    .map(|(k, v)| (k.clone(), schema_skeleton(v, root, depth + 1)))
+                    .collect(),
+            ),
+            None if ty == Some("object") => Value::Object(Map::new()),
+            None => Value::Null,
+        },
+    }
+}
+
 fn jsonpath_completions(body: &serde_json::Value, typed: &str) -> Vec<CompletionItem> {
     let Some((steps, _partial)) = parse_typed_jsonpath(typed) else {
         return Vec::new();
@@ -4462,8 +4532,80 @@ impl HurlLanguageServer {
         })();
         match items {
             Some(items) if !items.is_empty() => Some(items),
-            _ => fallback,
+            _ => match query {
+                // Before a run: the shape the API description gives this response.
+                Query::JsonPath(typed) => self
+                    .schema_jsonpath_completions(uri, content, position, typed)
+                    .filter(|items| !items.is_empty())
+                    .or(fallback),
+                _ => fallback,
+            },
         }
+    }
+
+    /// JSONPath key completion from the response schema matching the entry at `position`
+    /// (by URL, method and the status in its `HTTP` line).
+    fn schema_jsonpath_completions(
+        &self,
+        uri: &Url,
+        content: &str,
+        position: Position,
+        typed: &str,
+    ) -> Option<Vec<CompletionItem>> {
+        let root = self.get_workspace_root(uri)?;
+        let lines: Vec<&str> = content.lines().collect();
+        let at = position.line as usize;
+        let url = self.find_current_entry_url(&lines, at)?;
+        let method = find_current_entry_method(&lines, at);
+        let status = lines[..=at.min(lines.len().saturating_sub(1))]
+            .iter()
+            .rev()
+            .take_while(|l| !is_http_method_line(l.trim_start()))
+            .find_map(|l| {
+                let rest = l.trim_start().strip_prefix("HTTP")?;
+                let rest =
+                    rest.trim_start_matches(|c: char| c == '/' || c == '.' || c.is_ascii_digit());
+                rest.split_whitespace().next().map(str::to_string)
+            });
+        let root_key = root.to_string_lossy().to_string();
+        let schemas = self
+            .schemas
+            .entry(root_key)
+            .or_insert_with(|| self.load_schemas(&root));
+        let candidates: Vec<&(SchemaMapping, LoadedSchema)> = schemas
+            .response_schemas
+            .iter()
+            .filter(|(_, s)| {
+                match (
+                    &status,
+                    s.schema_json.get("x-status").and_then(|v| v.as_str()),
+                ) {
+                    (Some(want), Some(have)) => want == have || want == "*",
+                    _ => true,
+                }
+            })
+            .collect();
+        let schema = candidates.iter().find_map(|pair| {
+            self.find_schema(
+                std::slice::from_ref(*pair),
+                &url,
+                Some("application/json"),
+                method.as_deref(),
+            )
+        })?;
+        let skeleton = schema_skeleton(&schema.schema_json, &schema.schema_json, 0);
+        let mut items = jsonpath_completions(&skeleton, typed);
+        for item in &mut items {
+            item.documentation = Some(Documentation::String(format!(
+                "From the response schema {}",
+                schema
+                    .path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            )));
+        }
+        Some(items)
     }
 
     async fn get_variables(&self, uri: &Url) -> HashMap<String, VariableInfo> {
@@ -8803,6 +8945,24 @@ mod tests {
         assert_eq!(
             body_file_candidates(root),
             vec!["photo.png", "fixtures/doc.pdf", "fixtures/img/cat.jpg"]
+        );
+    }
+
+    #[test]
+    fn schema_skeleton_follows_refs_all_of_and_arrays() {
+        let schema = serde_json::json!({
+            "allOf": [{ "$ref": "#/$defs/Base" }, { "properties": { "tags": { "type": "array", "items": { "type": "string" } } } }],
+            "$defs": { "Base": { "type": "object", "properties": { "id": { "type": "integer" }, "owner": { "oneOf": [{ "type": "object", "properties": { "name": { "type": "string" } } }] } } } }
+        });
+        let v = schema_skeleton(&schema, &schema, 0);
+        assert_eq!(
+            v,
+            serde_json::json!({ "id": 0, "owner": { "name": "" }, "tags": [""] })
+        );
+        let items = jsonpath_completions(&v, "$.owner.");
+        assert_eq!(
+            items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+            vec!["name"]
         );
     }
 

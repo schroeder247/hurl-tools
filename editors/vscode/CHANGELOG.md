@@ -89,6 +89,18 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
+- Typing `{{` and pressing Enter picks a variable, not a `{{variable}}` snippet.
+- API sync applies its changes directly (one edit that Undo reverts). The Refactor Preview,
+  where you tick the changes to write, is opt-in (`hurl.sync.previewChanges`), and the log
+  reports what was actually applied.
+- Generated requests define their path and required parameters in `[Options]`
+  (`variable: petId="petId"`), so they run and show no undefined variables out of the box.
+- `jsonpath "$.` completes from the API's response schema before the first run.
+- Editing a local API description (in VS Code or outside it) rechecks drift right away.
+- A request whose operation was removed upstream stays reported (and fails `sync --check`)
+  until you delete it.
+- `file,` bodies and multipart parts list the project's real files, images and PDFs included.
+- The XML tree shows text between child elements (mixed content).
 - 28 snippets (`get`, `post`, `put`, `delete`, ...) wrote `{{host}` instead of `{{host}}`;
   every snippet is now expanded and parsed in CI. Snippets are contributed to VS Code, so
   `editor.tabCompletion` expands them with Tab.
