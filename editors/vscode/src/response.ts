@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import { assertRows } from './assertText';
 import { HurlEntryResult } from './run';
 import { bodyFileName, bodyKind, formatBytes, hexDump, responseBytes } from './responseBody';
+import { openResponseInEditor, responseDocs } from './responseDocs';
 
 /**
  * The editor group for Hurl's panels (responses, pipeline, response diffs): the group that
@@ -64,6 +65,8 @@ export class ResponsePanel {
                 void vscode.window.setStatusBarMessage('Copied cURL command', 2000);
             } else if (m.type === 'saveBody') {
                 void this.saveBody();
+            } else if (m.type === 'openInEditor') {
+                void this.openInEditor();
             }
         });
         this.render();
@@ -129,6 +132,18 @@ export class ResponsePanel {
             await vscode.workspace.fs.writeFile(target, body);
             vscode.window.setStatusBarMessage(`Saved ${path.basename(target.fsPath)} (${formatBytes(body.length)})`, 3000);
         }
+    }
+
+    /**
+     * Opens the body in a read-only editor in its own language. It follows new runs of the
+     * request unless this panel is pinned; "Save As…" gives an editable copy.
+     */
+    async openInEditor(): Promise<vscode.TextEditor> {
+        const { file, line, result } = this.source;
+        const uri = this.pinned
+            ? responseDocs.add(`${path.basename(file)}:${line} response (pinned)`, result, false)
+            : responseDocs.follow(file, line, result);
+        return openResponseInEditor(uri, hurlColumn());
     }
 
     private pin(): void {
@@ -212,7 +227,9 @@ function jsonTree(value: unknown, p: string, key?: string): string {
 /** Above this size the XML tree is not built (the raw text still shows). */
 const XML_TREE_LIMIT = 2 * 1024 * 1024;
 
-const SAVE_BUTTON = '<button class="save" data-save title="Save the body to a file">Save Body…</button>';
+/** Binary bodies have no text to open, only bytes to save. */
+const SAVE_ONLY = '<button class="save" data-save title="Save the body to a file">Save Body…</button>';
+const SAVE_BUTTON = '<button class="save" data-open title="Open the body in a read-only editor: search, fold, Save As…">Open in Editor</button><button data-save title="Save the body to a file">Save Body…</button>';
 
 function bodyHtml(s: ResponseSource): string {
     const res = s.result.calls.at(-1)?.response;
@@ -225,10 +242,10 @@ function bodyHtml(s: ResponseSource): string {
         const bytes = Buffer.from(res.bodyBase64, 'base64');
         const size = `${formatBytes(bytes.length)}${type ? `, ${esc(type)}` : ''}`;
         if (kind === 'image') {
-            return `<div class="sub">${SAVE_BUTTON}<span class="muted">${size}</span></div><img class="img" src="data:${esc(type)};base64,${res.bodyBase64}" alt="Response image">`;
+            return `<div class="sub">${SAVE_ONLY}<span class="muted">${size}</span></div><img class="img" src="data:${esc(type)};base64,${res.bodyBase64}" alt="Response image">`;
         }
         const shown = bytes.length > 4096 ? ` First 4 KB shown.` : '';
-        return `<div class="sub">${SAVE_BUTTON}<span class="muted">Binary body, ${size}.${shown}</span></div><pre class="hex">${esc(hexDump(bytes))}</pre>`;
+        return `<div class="sub">${SAVE_ONLY}<span class="muted">Binary body, ${size}.${shown}</span></div><pre class="hex">${esc(hexDump(bytes))}</pre>`;
     }
     const text = res.bodyText ?? '';
     if (text === '') {
@@ -511,6 +528,7 @@ document.getElementById('unpin')?.addEventListener('click', () => vscode.postMes
 document.getElementById('copyCurl')?.addEventListener('click', () => vscode.postMessage({type:'copyCurl'}));
 document.getElementById('showLog')?.addEventListener('click', () => vscode.postMessage({type:'showLog'}));
 for (const b of document.querySelectorAll('[data-save]')) b.onclick = () => vscode.postMessage({type:'saveBody'});
+for (const b of document.querySelectorAll('[data-open]')) b.onclick = () => vscode.postMessage({type:'openInEditor'});
 ${XML_TREE_SCRIPT}
 </script></body></html>`;
 }

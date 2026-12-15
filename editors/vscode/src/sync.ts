@@ -55,17 +55,26 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
     private readonly byFile = new Map<string, { root: string; finding: Finding }>();
     private readonly timers = new Map<string, NodeJS.Timeout>();
     private readonly disposables: vscode.Disposable[] = [];
+    /** OpenAPI/Swagger files in the workspace, by content, for the Explorer's "Pull from OpenAPI/Swagger". */
+    private readonly specFiles = new Set<string>();
+    private specTimer: NodeJS.Timeout | undefined;
 
     constructor(private readonly tool: () => ToolCommand, private readonly log: vscode.OutputChannel) {
         const watcher = vscode.workspace.createFileSystemWatcher('**/.hurl/{settings.json,sync.lock}');
         const onFile = (u: vscode.Uri) => this.schedule(path.dirname(path.dirname(u.fsPath)));
         // Local API descriptions, changed in the editor or by another tool (git pull, a build).
-        const specs = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml}', true, false, false);
-        const onSpec = (u: vscode.Uri) => !/[\\/](node_modules|\.git)[\\/]/.test(u.fsPath) && this.onSaved(u.fsPath);
+        const specs = vscode.workspace.createFileSystemWatcher('**/*.{json,yaml,yml}');
+        const ignored = (u: vscode.Uri) => /[\\/](node_modules|\.git)[\\/]/.test(u.fsPath);
+        const onSpec = (u: vscode.Uri) => {
+            if (!ignored(u)) {
+                this.noteSpec(u.fsPath);
+                this.onSaved(u.fsPath);
+            }
+        };
         this.disposables.push(
             this.diagnostics,
             watcher, watcher.onDidChange(onFile), watcher.onDidCreate(onFile), watcher.onDidDelete(onFile),
-            specs, specs.onDidChange(onSpec), specs.onDidDelete(onSpec),
+            specs, specs.onDidChange(onSpec), specs.onDidDelete(onSpec), specs.onDidCreate((u) => !ignored(u) && this.noteSpec(u.fsPath)),
             vscode.workspace.onDidSaveTextDocument((d) => this.onSaved(d.uri.fsPath)),
             vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration('hurl.sync.enabled') && this.checkAll()),
             vscode.workspace.registerTextDocumentContentProvider(UPSTREAM, this),
@@ -74,9 +83,39 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
             vscode.commands.registerCommand('hurl.sync.pull', (arg?: unknown) => this.pull(arg))
         );
         setTimeout(() => this.checkAll(), 2000);
+        void this.findSpecs();
+    }
+
+    /** Finds the API descriptions in the workspace by what they say, not what they are called. */
+    private async findSpecs(): Promise<void> {
+        for (const u of await vscode.workspace.findFiles('**/*.{json,yaml,yml}', '{**/node_modules/**,**/.git/**}', 5000)) {
+            if (looksLikeSpec(head(u.fsPath))) {
+                this.specFiles.add(u.fsPath);
+            }
+        }
+        this.publishSpecs();
+    }
+
+    private noteSpec(file: string): void {
+        const was = this.specFiles.has(file);
+        const is = fs.existsSync(file) && looksLikeSpec(head(file));
+        if (was !== is) {
+            if (is) {
+                this.specFiles.add(file);
+            } else {
+                this.specFiles.delete(file);
+            }
+            clearTimeout(this.specTimer);
+            this.specTimer = setTimeout(() => this.publishSpecs(), 300);
+        }
+    }
+
+    private publishSpecs(): void {
+        void vscode.commands.executeCommand('setContext', 'hurl.apiDescriptions', [...this.specFiles]);
     }
 
     dispose(): void {
+        clearTimeout(this.specTimer);
         this.timers.forEach((t) => clearTimeout(t));
         this.disposables.forEach((d) => d.dispose());
     }

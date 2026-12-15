@@ -112,7 +112,16 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         'hurl.responses.openResponse': (n) => responsesView.open(n),
         'hurl.responses.compare': (n) => responsesView.compare(n),
         'hurl.responses.clearSession': () => responsesView.clearSession(),
-        'hurl.responses.clearCache': () => responsesView.clearCache()
+        'hurl.responses.clearCache': () => responsesView.clearCache(),
+        'hurl.responses.clearHistory': () => responsesView.clearHistory(),
+        'hurl.responses.openInEditor': (n) => responsesView.openInEditor(n),
+        'hurl.responses.compareWith': (n) => responsesView.compareWith(n),
+        'hurl.responses.compareRuns': (n) => responsesView.compareRuns(n),
+        'hurl.responses.rerun': (n) => responsesView.rerun(n),
+        'hurl.responses.openFile': (n) => responsesView.openFile(n),
+        'hurl.responses.pin': (n) => responsesView.pin(n, true),
+        'hurl.responses.unpin': (n) => responsesView.pin(n, false),
+        'hurl.responses.delete': (n) => responsesView.delete(n)
     };
     for (const [id, fn] of Object.entries(viewCommands)) {
         context.subscriptions.push(vscode.commands.registerCommand(id, fn));
@@ -448,6 +457,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     });
 
     reg('hurl.response.saveBody', () => ResponsePanel.current()?.saveBody());
+    reg('hurl.response.openInEditor', () => ResponsePanel.current()?.openInEditor());
 
     reg('hurl.testing.copyAsCurl', async (item?: vscode.TestItem) => {
         if (item?.uri && item.range) {
