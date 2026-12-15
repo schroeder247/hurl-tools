@@ -29,6 +29,7 @@ fn input() -> HookInput {
         run: Default::default(),
         cookies: vec![],
         env: Default::default(),
+        event: None,
     }
 }
 

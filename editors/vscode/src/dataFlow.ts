@@ -15,7 +15,7 @@ export interface VariableSource {
 }
 
 export interface FlowHook {
-    phase: 'before' | 'after';
+    phase: 'before' | 'after' | 'onError';
     script: string;
     /** 0-based line of the `# @before x.js` comment. */
     line: number;
@@ -70,7 +70,7 @@ export interface FlowResult {
     captures: { name: string; value: unknown }[];
 }
 
-const HOOK = /^\s*#\s*@(before|after)\s+(\S+)/;
+const HOOK = /^\s*#\s*@(before|after|onError)\s+(\S+)/;
 const SECTION = /^\s*\[([A-Za-z]+)\]\s*$/;
 const KEY = /^\s*([A-Za-z_][\w.-]*)\s*:/;
 
@@ -122,7 +122,7 @@ export function buildDataFlow(
         for (let i = e.line - 1; i >= 0 && /^\s*#/.test(lines[i]); i--) {
             const m = HOOK.exec(lines[i]);
             if (m) {
-                hooks.unshift({ phase: m[1] as 'before' | 'after', script: m[2], line: i, ...scriptUse(script(m[2]) ?? '') });
+                hooks.unshift({ phase: m[1] as FlowHook['phase'], script: m[2], line: i, ...scriptUse(script(m[2]) ?? '') });
             }
         }
         // [Cookies] names and capture lines from the entry's sections.

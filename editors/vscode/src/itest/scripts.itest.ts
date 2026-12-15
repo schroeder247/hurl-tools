@@ -16,6 +16,7 @@ describe('Automating API tests with scripts', function () {
     this.timeout(180000);
     let server: http.Server;
     let api: HurlExtensionApi;
+    let flakyHits = 0;
 
     const ws = () => vscode.workspace.workspaceFolders![0].uri.fsPath;
     const f = (...p: string[]) => path.join(ws(), ...p);
@@ -27,6 +28,13 @@ describe('Automating API tests with scripts', function () {
             req.on('data', (c: Buffer) => chunks.push(c));
             req.on('end', () => {
                 res.setHeader('content-type', 'application/json');
+                if (req.url?.startsWith('/flaky')) {
+                    // Fails the first time, then works: for onError retries.
+                    flakyHits++;
+                    res.statusCode = flakyHits === 1 ? 503 : 200;
+                    res.end(JSON.stringify({ hit: flakyHits }));
+                    return;
+                }
                 if (req.url?.startsWith('/login')) {
                     res.setHeader('set-cookie', 'sid=s-1; Path=/');
                     res.end(JSON.stringify({ user: { id: 42, name: 'Ada' } }));
@@ -175,6 +183,62 @@ describe('Automating API tests with scripts', function () {
             const run = api.lastRun()!;
             const asserts = run.files[0]?.entries[0]?.asserts ?? [];
             assert.ok(asserts.length > 0 && asserts.every((a) => a.success), `${JSON.stringify(asserts)}\n${run.stderr}`);
+        });
+
+        it('loops over another file, retries a flaky request and skips one by choice', async () => {
+            fs.writeFileSync(f('.hurl/scripts/loop.js'), [
+                '/** @param {HurlAfterContext} ctx */',
+                'export async function after({ hurl, test, expect, vars }) {',
+                '    const seen = [];',
+                '    for (const n of [1, 2, 3]) {',
+                '        const r = hurl.run("item.hurl", { vars: { n }, key: n });',
+                '        seen.push(r.captures.url);',
+                '        await test(`item ${n}`, () => expect(r.passed).toBe(true));',
+                '    }',
+                '    vars.set("seen", seen.join(","));',
+                '}',
+                ''
+            ].join('\n'));
+            fs.writeFileSync(f('.hurl/scripts/retry.js'), [
+                '/** @param {HurlErrorContext} ctx */',
+                'export function onError({ event }) {',
+                '    return event.status === 503 ? "retry" : "continue";',
+                '}',
+                ''
+            ].join('\n'));
+            fs.writeFileSync(f('.hurl/scripts/gate.js'), 'export function before({ skip }) { skip("not on this server"); }\n');
+            fs.writeFileSync(f('item.hurl'), 'GET {{host}}/items/{{n}}\nHTTP 200\n[Captures]\nurl: jsonpath "$.url"\n');
+            fs.writeFileSync(f('control.hurl'), [
+                '# @after loop.js',
+                'GET {{host}}/start',
+                'HTTP 200',
+                '',
+                '# @onError retry.js',
+                'GET {{host}}/flaky',
+                'HTTP 200',
+                '',
+                '# @before gate.js',
+                'GET {{host}}/optional',
+                'HTTP 200',
+                '',
+                'GET {{host}}/echo?seen={{seen}}',
+                'HTTP 200',
+                '[Asserts]',
+                'jsonpath "$.url" contains "items/3"',
+                ''
+            ].join('\n'));
+            await vscode.commands.executeCommand('hurl.runFile', uri('control.hurl'));
+            const run = api.lastRun()!;
+            const entries = run.files[0]?.entries ?? [];
+            assert.strictEqual(entries.length, 4, `${JSON.stringify(entries.map((e) => e.line))}\n${run.stderr}`);
+            const loopTests = entries[0].asserts.filter((a) => a.test !== undefined);
+            assert.deepStrictEqual(loopTests.map((a) => [a.test, a.success]), [['item 1', true], ['item 2', true], ['item 3', true]]);
+            assert.strictEqual(entries[1].calls[0]?.response.status, 200, 'the retry got through');
+            assert.strictEqual(flakyHits, 2);
+            assert.strictEqual(entries[2].skipped, 'not on this server');
+            assert.strictEqual(entries[2].calls.length, 0);
+            assert.ok(entries[3].asserts.every((a) => a.success), JSON.stringify(entries[3].asserts));
+            assert.strictEqual(run.exitCode, 0, run.stderr);
         });
     });
 });

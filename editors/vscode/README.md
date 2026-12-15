@@ -156,7 +156,7 @@ export function before({ steps, vars }) {
 | `vars` | `get`, `has`, `all`, `source` | `set` (this run), `persist(name, value, { local })` (saved to `.hurl/.env` or `.env.local`) |
 | `secrets` | `get`, `has`, `names` (values are masked in logs, reports and output) | `set`: saved to the keychain when run from VS Code, this run only from a terminal or CI |
 | `cookies` | the project's jar: `get`, `find`, `all` | `set`, `delete`, `clear` (used by the next request, kept in `.hurl/cache/cookies.txt`) |
-| `hurl` | `newUuid()`, `newDate()`, `getEnv(name)`, `version` | |
+| `hurl` | `newUuid()`, `newDate()`, `getEnv(name)`, `version` | `run(file, { vars, key })` runs another file; `stop(reason)` ends this one |
 | `run` | id, file, phase, os, arch, ci, startedAt, Hurl and tools versions | |
 | `steps` | other requests of the file: request, response, captures | |
 
@@ -179,6 +179,29 @@ The `@param` line types the hook's context; without it VS Code shows a hint with
 **Add Hurl types** quick fix. After a run, `steps.login.response.json()` is typed from the cached body, so `.token` completes
 and a wrong type is flagged. In `.hurl` files, `jsonpath "$.`, `xpath "/` and `header "` in
 asserts and captures complete from the request's last cached response.
+
+#### Control flow: loops, retries and skips
+
+The `.hurl` files stay plain Hurl; the runner does the running and hooks decide what runs
+next.
+
+- `hurl.run("items/get.hurl", { vars: { id }, key: id })` runs another file now, with this
+  run's variables, secrets and cookies, and returns its captures, steps and tests. Loops and
+  conditions are ordinary JavaScript around it.
+- `skip("reason")` in a `before` hook leaves the request unsent; it shows as skipped in Test
+  Explorer. `hurl.stop("reason")` runs no more requests of the file.
+- `# @onError retry.js` above a request runs `onError({ event })` when it fails. Return
+  `"retry"` (or `{ action: "retry", vars }`), `"skip"`, `"continue"` or `"abort"`. Retries
+  stop at `scripts.maxRetries` (2), nesting at `scripts.maxDepth` (16).
+
+```js
+/** @param {HurlErrorContext} ctx */
+export function onError({ event }) {
+  return event.status === 503 && event.attempt <= event.maxRetries ? "retry" : "continue";
+}
+```
+
+Every call, retry and skip is in the run's trace, under its run-time path.
 
 ### Logs and run traces
 
