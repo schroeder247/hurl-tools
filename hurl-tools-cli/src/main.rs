@@ -24,6 +24,11 @@ use std::path::PathBuf;
 #[command(about = "Hurl tooling: language server, debug adapter, runner, and project commands")]
 #[command(version)]
 struct Args {
+    /// Log level for this command: off, error, warn (default), info, debug or trace; or
+    /// module directives such as `hurl_runner=trace`. Also HURL_TOOLS_LOG.
+    #[arg(long, global = true, value_name = "LEVEL")]
+    log_level: Option<String>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -149,6 +154,9 @@ enum SchemasCommand {
 
 fn main() -> Result<()> {
     hurl_embedded::dispatch_self_hurl();
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    hurl_runner::logging::init(hurl_runner::logging::level_from_args(&argv).as_deref());
+    tracing::debug!(args = ?argv.iter().skip(1).collect::<Vec<_>>(), version = env!("CARGO_PKG_VERSION"), "hurl-tools started");
     let args = Args::parse();
 
     match args.command {

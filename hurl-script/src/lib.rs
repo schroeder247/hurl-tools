@@ -420,7 +420,16 @@ impl ScriptHost {
                 .enable_all()
                 .build()
                 .context("starting the script runtime")?;
-            let mut output = rt.block_on(self.run_async(&root, &script, input))?;
+            let started = std::time::Instant::now();
+            let result = rt.block_on(self.run_async(&root, &script, input));
+            tracing::debug!(
+                script = %display_name(&root, &script),
+                phase = input.phase.as_str(),
+                ms = started.elapsed().as_millis() as u64,
+                ok = result.is_ok(),
+                "hook ran"
+            );
+            let mut output = result?;
             redact(&mut output, &input.secrets);
             Ok(output)
         }

@@ -385,7 +385,7 @@ impl HurlDebugSession {
             }
         }
 
-        eprintln!(
+        tracing::debug!(
             "Parsed {} entries from {}",
             self.entries.len(),
             path.display()
@@ -424,7 +424,7 @@ impl HurlDebugSession {
             std::env::current_dir().unwrap_or_default()
         };
 
-        eprintln!("Workspace root for variables: {}", root.display());
+        tracing::debug!("Workspace root for variables: {}", root.display());
         self.root = root.clone();
         self.profile = profile.map(str::to_string);
         self.scripts = ScriptsConfig::default();
@@ -437,7 +437,7 @@ impl HurlDebugSession {
         for pattern in ENV_PATTERNS {
             let path = root.join(pattern);
             if path.exists() {
-                eprintln!("Found env file: {}", path.display());
+                tracing::debug!("Found env file: {}", path.display());
                 self.env_files.push(path);
             }
         }
@@ -446,7 +446,7 @@ impl HurlDebugSession {
         if let Ok(env) = std::env::var("HURL_ENV") {
             let env_specific = root.join(format!(".hurl/.env.{}", env));
             if env_specific.exists() {
-                eprintln!("Found env-specific file: {}", env_specific.display());
+                tracing::debug!("Found env-specific file: {}", env_specific.display());
                 self.env_files.push(env_specific);
             }
         }
@@ -454,13 +454,13 @@ impl HurlDebugSession {
         // 2. Load settings.json if it exists
         let config_path = root.join(CONFIG_FILE);
         if config_path.exists() {
-            eprintln!("Loading settings from: {}", config_path.display());
+            tracing::debug!("Loading settings from: {}", config_path.display());
             if let Ok(content) = fs::read_to_string(&config_path) {
                 if let Ok(settings) = serde_json::from_str::<Value>(&content) {
                     if let Some(scripts) = settings.get("scripts") {
                         match serde_json::from_value::<ScriptsConfig>(scripts.clone()) {
                             Ok(cfg) => self.scripts = cfg,
-                            Err(e) => eprintln!("Warning: invalid scripts settings: {e}"),
+                            Err(e) => tracing::warn!("Warning: invalid scripts settings: {e}"),
                         }
                     }
                     // Extract variables.files
@@ -473,7 +473,7 @@ impl HurlDebugSession {
                             if let Some(file_str) = file_val.as_str() {
                                 let file_path = root.join(file_str);
                                 if file_path.exists() && !self.env_files.contains(&file_path) {
-                                    eprintln!(
+                                    tracing::debug!(
                                         "Found settings variable file: {}",
                                         file_path.display()
                                     );
@@ -505,7 +505,7 @@ impl HurlDebugSession {
                         if let Some(profile_cfg) =
                             settings.get("profiles").and_then(|p| p.get(profile_name))
                         {
-                            eprintln!("Applying profile: {}", profile_name);
+                            tracing::debug!("Applying profile: {}", profile_name);
                             if let Some(vars) =
                                 profile_cfg.get("variables").and_then(|v| v.as_object())
                             {
@@ -520,10 +520,7 @@ impl HurlDebugSession {
                                 }
                             }
                         } else {
-                            eprintln!(
-                                "Warning: profile '{}' not found in settings.json",
-                                profile_name
-                            );
+                            tracing::warn!("profile '{}' not found in settings.json", profile_name);
                         }
                     }
                 }
@@ -533,7 +530,7 @@ impl HurlDebugSession {
         // 3. Add .env.cache if it exists (after settings files, before inline vars)
         let cache_path = root.join(".hurl/.env.cache");
         if cache_path.exists() && !self.env_files.contains(&cache_path) {
-            eprintln!("Found env cache: {}", cache_path.display());
+            tracing::debug!("Found env cache: {}", cache_path.display());
             self.env_files.push(cache_path);
         }
 
@@ -550,7 +547,7 @@ impl HurlDebugSession {
             }
         }
 
-        eprintln!(
+        tracing::debug!(
             "Loaded {} env files, {} inline variables",
             self.env_files.len(),
             self.inline_variables.len()
@@ -651,7 +648,7 @@ impl HurlDebugSession {
         if entry_index >= self.entries.len() {
             return false;
         }
-        eprintln!(
+        tracing::debug!(
             "Executing entry {} of {}",
             entry_index + 1,
             self.entries.len()
@@ -1310,7 +1307,7 @@ impl HurlDebugAdapter {
             .and_then(|c| c.as_str())
             .unwrap_or("watch");
 
-        eprintln!("Evaluate '{}' in context '{}'", expression, context);
+        tracing::debug!("Evaluate '{}' in context '{}'", expression, context);
 
         // Only evaluate JSONPath expressions (starting with $)
         if !expression.starts_with('$') {
@@ -1488,7 +1485,7 @@ fn request_script_debugging(target: &hurl_script::DebugTarget, as_event: bool) {
     let mut out = stdout.lock();
     let mut buf = Vec::new();
     if let Err(e) = send_message(&mut out, &mut buf, &message) {
-        eprintln!("Could not ask the client to debug {}: {e}", target.script);
+        tracing::warn!("Could not ask the client to debug {}: {e}", target.script);
     }
 }
 
@@ -1564,7 +1561,7 @@ fn send_message<W: Write>(writer: &mut W, buf: &mut Vec<u8>, msg: &impl Serializ
     writer.write_all(&final_buf)?;
     writer.flush()?;
 
-    eprintln!("Sent: {}", String::from_utf8_lossy(&buf[json_start..]));
+    tracing::trace!("Sent: {}", String::from_utf8_lossy(&buf[json_start..]));
     Ok(())
 }
 
@@ -1574,7 +1571,7 @@ fn send_message<W: Write>(writer: &mut W, buf: &mut Vec<u8>, msg: &impl Serializ
 
 /// Runs the debug adapter over stdio.
 pub fn main() -> Result<()> {
-    eprintln!("hurl-dap: Starting Debug Adapter Protocol server");
+    tracing::debug!("hurl-dap: Starting Debug Adapter Protocol server");
 
     let mut adapter = HurlDebugAdapter::new();
     let stdin = std::io::stdin();
@@ -1613,7 +1610,7 @@ pub fn main() -> Result<()> {
         reader.read_exact(&mut body)?;
 
         let body_str = String::from_utf8(body)?;
-        eprintln!("Received: {}", body_str);
+        tracing::trace!("Received: {}", body_str);
 
         // Parse and handle request
         let request: Request =
@@ -1635,12 +1632,12 @@ pub fn main() -> Result<()> {
 
         // Check if we should exit
         if adapter.session.terminated {
-            eprintln!("Session terminated, exiting");
+            tracing::debug!("Session terminated, exiting");
             break;
         }
     }
 
-    eprintln!("hurl-dap: Exiting");
+    tracing::debug!("hurl-dap: Exiting");
     Ok(())
 }
 

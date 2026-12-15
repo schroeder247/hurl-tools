@@ -24,7 +24,7 @@ use hurl_script::{
     RunInfo, ScriptHost, StepInfo,
 };
 
-use crate::{cookie_jar, request_edit};
+use crate::{cookie_jar, request_edit, trace};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -367,7 +367,48 @@ impl EntryRunner {
             cookies: cookie_jar::read(&self.jar),
             env: std::env::vars().collect(),
         };
-        let out = self.run.host.run(Path::new(&binding.script), &input)?;
+        let path = trace::step_path(
+            &self.file,
+            request_name(&self.entries, request.index),
+            request.index,
+        );
+        let at = Some((self.file.as_path(), binding.line));
+        trace::event(
+            "hook.enter",
+            &path,
+            at,
+            Some(&binding.script),
+            serde_json::json!({"phase": phase.as_str()}),
+        );
+        let started = std::time::Instant::now();
+        let out = match self.run.host.run(Path::new(&binding.script), &input) {
+            Ok(out) => out,
+            Err(e) => {
+                let message = redact_secrets(&format!("{e:#}"), &self.run.secrets);
+                tracing::error!(script = %binding.script, line = binding.line, file = %self.file.display(), error = %message, "hook failed");
+                trace::event(
+                    "error",
+                    &path,
+                    at,
+                    Some(&binding.script),
+                    serde_json::json!({"phase": phase.as_str(), "message": message, "ms": started.elapsed().as_millis() as u64}),
+                );
+                return Err(e);
+            }
+        };
+        trace::event(
+            "hook.exit",
+            &path,
+            at,
+            Some(&binding.script),
+            serde_json::json!({
+                "phase": phase.as_str(),
+                "ms": started.elapsed().as_millis() as u64,
+                "tests": {"passed": out.tests.iter().filter(|t| t.passed).count(), "failed": out.tests.iter().filter(|t| !t.passed).count()},
+                "varsSet": out.vars.keys().collect::<Vec<_>>(),
+                "requestEdited": out.request.is_some(),
+            }),
+        );
         logs.extend(
             out.logs
                 .iter()
@@ -379,6 +420,7 @@ impl EntryRunner {
     /// Takes in what a hook did: variables, saved variables, secrets and cookie changes.
     fn absorb(
         &mut self,
+        step: &str,
         binding: &Binding,
         out: &hurl_script::HookOutput,
         logs: &mut Vec<(String, String, String)>,
@@ -386,27 +428,54 @@ impl EntryRunner {
         let mut note = |level: &str, message: String| {
             logs.push((binding.script.clone(), level.to_string(), message));
         };
+        let at = Some((self.file.as_path(), binding.line));
+        let js = Some(binding.script.as_str());
         for (k, v) in &out.vars {
             self.vars.insert(k.clone(), v.clone());
             self.dynamic.insert(k.clone(), v.clone());
         }
+        if !out.vars.is_empty() {
+            let shown: serde_json::Map<String, Value> = out
+                .vars
+                .iter()
+                .map(|(k, v)| (k.clone(), redact_value(v, &self.run.secrets)))
+                .collect();
+            trace::event("var.set", step, at, js, Value::Object(shown));
+        }
         let root = PathBuf::from(&self.project.root);
         for p in &out.persist {
             match persist_variable(&root, &p.name, &p.value, p.local) {
-                Ok(path) => note(
-                    "info",
-                    format!(
-                        "saved {} to {}",
-                        p.name,
-                        path.strip_prefix(&root).unwrap_or(&path).display()
-                    ),
-                ),
+                Ok(path) => {
+                    tracing::info!(name = %p.name, file = %path.display(), "variable saved");
+                    trace::event(
+                        "var.persist",
+                        "",
+                        at,
+                        js,
+                        serde_json::json!({"name": p.name, "file": path.display().to_string()}),
+                    );
+                    note(
+                        "info",
+                        format!(
+                            "saved {} to {}",
+                            p.name,
+                            path.strip_prefix(&root).unwrap_or(&path).display()
+                        ),
+                    )
+                }
                 Err(e) => note("error", format!("could not save {}: {e:#}", p.name)),
             }
         }
         let out_file = std::env::var_os(SECRETS_OUT_ENV).map(PathBuf::from);
         for (name, value) in &out.secrets {
             self.run.secrets.insert(name.clone(), value.clone());
+            trace::event(
+                "secret.set",
+                "",
+                at,
+                js,
+                serde_json::json!({"name": name, "keychain": out_file.is_some()}),
+            );
             match &out_file {
                 Some(path) => {
                     let line = serde_json::json!({"name": name, "value": value}).to_string();
@@ -427,6 +496,18 @@ impl EntryRunner {
             }
         }
         if !out.cookies.is_empty() {
+            for c in &out.cookies {
+                let data = match c {
+                    hurl_script::CookieEdit::Set { cookie } => {
+                        serde_json::json!({"op": "set", "name": cookie.name, "domain": cookie.domain})
+                    }
+                    hurl_script::CookieEdit::Delete { name, domain } => {
+                        serde_json::json!({"op": "delete", "name": name, "domain": domain})
+                    }
+                    hurl_script::CookieEdit::Clear => serde_json::json!({"op": "clear"}),
+                };
+                trace::event("cookie.edit", step, at, js, data);
+            }
             let mut jar = cookie_jar::read(&self.jar);
             cookie_jar::apply(&mut jar, &out.cookies);
             if let Some(dir) = self.jar.parent() {
@@ -471,6 +552,17 @@ impl EntryRunner {
             .cloned()
             .with_context(|| format!("no request {index} in {}", self.file.display()))?;
         let (mut request, written) = self.written(&entry);
+        let step = trace::step_path(&self.file, entry.name.as_deref(), index);
+        let file = self.file.clone();
+        let at = Some((file.as_path(), entry.line));
+        trace::event(
+            "step.start",
+            &step,
+            at,
+            None,
+            serde_json::json!({"method": request.method, "url": redact_secrets(&request.url, &self.run.secrets)}),
+        );
+        let step_started = std::time::Instant::now();
         let mut checks: Vec<HookCheck> = Vec::new();
         let mut failures: Vec<(u32, String)> = Vec::new();
         let mut logs: Vec<(String, String, String)> = Vec::new();
@@ -483,7 +575,7 @@ impl EntryRunner {
             match self.call(b, Phase::Before, &request, None, &steps, &mut logs) {
                 Ok(out) => {
                     hooks.push(hook_record(Phase::Before, b, Ok(&out), &self.run.secrets));
-                    self.absorb(b, &out, &mut logs);
+                    self.absorb(&step, b, &out, &mut logs);
                     if let Some(e) = &out.request {
                         merge_edits(&mut edits, e);
                         edit_info(&mut request, e);
@@ -499,6 +591,13 @@ impl EntryRunner {
         }
         if before_threw {
             // The request would run with missing variables: record the failure instead.
+            trace::event(
+                "step.skipped",
+                &step,
+                at,
+                None,
+                serde_json::json!({"reason": "a before hook failed"}),
+            );
             record_hook_only_failure(&self.report, &self.file, &entry, &failures)?;
             let entry_json = attach_hooks_to_last(&self.report, &hooks)?;
             return Ok(EntryOutcome {
@@ -518,6 +617,23 @@ impl EntryRunner {
             (Some(w), false) => Some(request_edit::apply(&self.content, w, &edits)),
             _ => None,
         };
+        if edited.is_some() {
+            trace::event(
+                "request.edited",
+                &step,
+                at,
+                None,
+                serde_json::json!({
+                    "headers": edits.headers.iter().map(|e| format!("{} {}", e.op, e.name)).collect::<Vec<_>>(),
+                    "query": edits.query.iter().map(|e| format!("{} {}", e.op, e.name)).collect::<Vec<_>>(),
+                    "body": edits.body.is_some(),
+                    "method": edits.method,
+                    "url": edits.url.is_some(),
+                }),
+            );
+        } else if written.is_none() && !edits.is_empty() {
+            tracing::warn!(file = %self.file.display(), index, "a hook changed a request that could not be read; the change was not applied");
+        }
         let input = match &edited {
             Some(e) => {
                 let path = self
@@ -663,7 +779,7 @@ impl EntryRunner {
                 ) {
                     Ok(out) => {
                         hooks.push(hook_record(Phase::After, b, Ok(&out), &self.run.secrets));
-                        self.absorb(b, &out, &mut logs);
+                        self.absorb(&step, b, &out, &mut logs);
                         take_checks(b, &out, &mut checks, &mut failures);
                     }
                     Err(e) => {
@@ -679,6 +795,20 @@ impl EntryRunner {
         let report_entry = attach_hooks_to_last(&self.report, &hooks)?;
 
         let hook_code = if failures.is_empty() { 0 } else { 4 };
+        trace::event(
+            "step.end",
+            &step,
+            at,
+            None,
+            serde_json::json!({
+                "status": response.as_ref().map(|r| r.status),
+                "url": redact_secrets(&request.url, &self.run.secrets),
+                "ms": step_started.elapsed().as_millis() as u64,
+                "exitCode": worst(entry_code, hook_code),
+                "failed": failures.iter().map(|(l, m)| serde_json::json!({"line": l, "message": m})).collect::<Vec<_>>(),
+                "ran": response.is_some(),
+            }),
+        );
         Ok(EntryOutcome {
             exit_code: worst(entry_code, hook_code),
             report_entry,
@@ -729,6 +859,14 @@ pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result
     }
     runner.finish()?;
     Ok(code)
+}
+
+/// The `# @name` of request `index`, if it has one.
+fn request_name(entries: &[EntryHooks], index: u32) -> Option<&str> {
+    entries
+        .iter()
+        .find(|e| e.index == index)
+        .and_then(|e| e.name.as_deref())
 }
 
 /// Records a hook's tests: all of them as checks, the failed ones also as failures.

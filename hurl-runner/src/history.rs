@@ -63,16 +63,33 @@ pub fn dir_for(root: &Path, cache_path: &Path) -> PathBuf {
     root.join(DIR).join(name.trim_end_matches(".json"))
 }
 
-/// Records one run (a cache document for one file) and prunes the history.
+/// The run's trace next to a run file: `<stamp>.trace.jsonl`, one event per line.
+pub fn trace_path(run_file: &Path) -> PathBuf {
+    let stem = run_file
+        .file_name()
+        .map(|n| n.to_string_lossy().trim_end_matches(".json").to_string())
+        .unwrap_or_default();
+    run_file.with_file_name(format!("{stem}.trace.jsonl"))
+}
+
+/// Removes a run and its trace.
+fn remove_run(p: &Path) {
+    let _ = fs::remove_file(p);
+    let _ = fs::remove_file(trace_path(p));
+}
+
+/// Records one run (a cache document for one file) and its trace, and prunes the
+/// history. Returns the run file, if history is on.
 pub fn record(
     root: &Path,
     cache_path: &Path,
     run: &Value,
     config: &HistoryConfig,
     stamp: &str,
-) -> std::io::Result<()> {
+    trace: &[crate::trace::TraceEvent],
+) -> std::io::Result<Option<PathBuf>> {
     if !config.enabled || config.max_runs == 0 {
-        return Ok(());
+        return Ok(None);
     }
     let dir = dir_for(root, cache_path);
     fs::create_dir_all(&dir)?;
@@ -104,11 +121,20 @@ pub fn record(
         n += 1;
         name = format!("{stamp}-{n}.json");
     }
+    let file = dir.join(name);
     fs::write(
-        dir.join(name),
+        &file,
         serde_json::to_string_pretty(&run).unwrap_or_default(),
     )?;
-    prune(root, config)
+    if !trace.is_empty() {
+        let lines: Vec<String> = trace
+            .iter()
+            .filter_map(|e| serde_json::to_string(e).ok())
+            .collect();
+        fs::write(trace_path(&file), lines.join("\n") + "\n")?;
+    }
+    prune(root, config)?;
+    Ok(Some(file))
 }
 
 /// Run files of the project, oldest first, with whether each is pinned.
@@ -180,7 +206,7 @@ pub fn prune(root: &Path, config: &HistoryConfig) -> std::io::Result<()> {
             .collect();
         if unpinned.len() > config.max_runs {
             for p in &unpinned[..unpinned.len() - config.max_runs] {
-                let _ = fs::remove_file(p);
+                remove_run(p);
             }
         }
     }
@@ -192,7 +218,7 @@ pub fn prune(root: &Path, config: &HistoryConfig) -> std::io::Result<()> {
     while size > cap && i < remaining.len() {
         if !remaining[i].1 {
             let p = remaining[i].0.clone();
-            let _ = fs::remove_file(&p);
+            remove_run(&p);
             gc_bodies(root)?;
             size = dir_size(&base);
             remaining.remove(i);
@@ -296,6 +322,7 @@ mod tests {
                 &run(if i < 4 { "same" } else { "new" }),
                 &config,
                 &format!("2026121{i}T000000000Z"),
+                &[],
             )
             .unwrap();
             if i == 0 {
@@ -354,6 +381,7 @@ mod tests {
                 &run(&format!("{big}{i}")),
                 &config,
                 &format!("2026121{i}T000000000Z"),
+                &[],
             )
             .unwrap();
         }
@@ -379,6 +407,7 @@ mod tests {
             &run("b"),
             &config,
             "s",
+            &[],
         )
         .unwrap();
         assert!(!dir.path().join(DIR).exists());
