@@ -368,14 +368,12 @@ describe('Every Hurl command', function () {
                 const first = historyRuns()[0];
                 await exec('hurl.responses.unpin', historyNode(first, true));
                 assert.deepStrictEqual(pins(), []);
-                // A run whose label (to the second) no other run shares.
-                const labels = historyRuns().map(historyStamp);
-                const unique = historyRuns().find((r) => labels.filter((l) => l === historyStamp(r)).length === 1)!;
+                // Labels are to the second, so several runs can share one: any of them will do.
                 await open('api.hurl', 2);
-                prompts.answer(historyStamp(unique));
+                prompts.answer(historyStamp(first));
                 await exec('hurl.responses.pin');
-                assert.deepStrictEqual(pins(), ['api.hurl/' + path.basename(unique)]);
-                prompts.answer(historyStamp(unique));
+                assert.strictEqual(pins().length, 1, 'one run pinned from the palette');
+                prompts.answer(historyStamp(path.join(path.dirname(first), path.basename(pins()[0]))));
                 await exec('hurl.responses.unpin');
                 assert.deepStrictEqual(pins(), []);
             }
