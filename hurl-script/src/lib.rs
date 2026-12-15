@@ -218,6 +218,9 @@ pub struct HookInput {
     /// Every request of the file that has data, this one included once it has a response.
     pub steps: Vec<StepInfo>,
     pub project: ProjectInfo,
+    /// The top level of the workspace, when the project sits under one (`workspace.variables`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<ProjectInfo>,
     pub run: RunInfo,
     /// The project's cookie jar as it is now.
     pub cookies: Vec<JarCookie>,

@@ -9,6 +9,12 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Workspaces.** Nested `.hurl/` folders inherit settings, profiles and `.env` files from
+  the levels above them, up to the repository root; the nearest level wins, and
+  `"inherit": false` makes a project standalone. The runner, the language server
+  (completion, undefined-variable checks), hook types and the Variables view (**Inherited
+  from …**, overrides marked) all follow it. Scripts get `workspace.variables` and
+  `project.scope`. New command: **Hurl: Show Workspace Levels**.
 - **Control flow from hooks.** `hurl.run("x.hurl", { vars, key })` runs another file now and
   returns its captures, steps and tests, so loops and conditions are plain JavaScript while
   the runner does the running. `skip()` in a `before` hook leaves a request unsent (skipped in
@@ -161,6 +167,8 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
+- `.hurl/.env.local` now overrides `.hurl/.env` in `hurl-tools run`, as documented (the
+  files were passed to Hurl in the wrong order).
 - In files with hooks, results of earlier requests are kept when one of them was not sent
   (Hurl replaced a report it could not read).
 - A failed hook test in `hurl-tools run` now prints like an assert error, with the file and line.

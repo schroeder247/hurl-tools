@@ -283,8 +283,41 @@ pub struct EntryRunner {
     /// Latest data of each request of the file, for `steps` in hooks.
     steps: BTreeMap<u32, StepInfo>,
     project: ProjectInfo,
+    workspace: Option<ProjectInfo>,
     run_info: RunInfo,
     has_file_root: bool,
+}
+
+/// The top `.hurl/` level above `root`, as hooks see it in `workspace`: its own env files
+/// and inline settings. `None` when `root` is the only level.
+fn workspace_info(root: &Path) -> Option<ProjectInfo> {
+    let lv = crate::levels::levels(root);
+    let top = lv.first().filter(|_| lv.len() > 1)?;
+    let hurl_env = std::env::var("HURL_ENV").ok();
+    let mut variables = BTreeMap::new();
+    let mut sources = BTreeMap::new();
+    for f in top.env_files(hurl_env.as_deref()) {
+        let label = crate::levels::shown_from(&f, root);
+        for (k, v) in read_dotenv_files(std::slice::from_ref(&f)) {
+            sources.insert(k.clone(), label.clone());
+            variables.insert(k, v);
+        }
+    }
+    if let Some(inline) = top.settings()["variables"]["inline"].as_object() {
+        let label = crate::levels::shown_from(&top.settings_path(), root);
+        for (k, v) in inline {
+            sources.insert(k.clone(), label.clone());
+            variables.insert(k.clone(), v.clone());
+        }
+    }
+    let shown = |p: &Path| p.display().to_string().replace('\\', "/");
+    Some(ProjectInfo {
+        root: shown(&top.dir),
+        scope: ".".into(),
+        profile: None,
+        variables,
+        sources,
+    })
 }
 
 /// Takes `--cookie`, `--cookie-jar` and `--secret` out of `args`: the runner passes its
@@ -336,9 +369,14 @@ impl EntryRunner {
         } else {
             std::env::current_dir().unwrap_or_default().join(file)
         };
+        let workspace = workspace_info(&root);
+        let scope = workspace
+            .as_ref()
+            .and_then(|w| root.strip_prefix(&w.root).ok().map(shown))
+            .unwrap_or_else(|| ".".to_string());
         let project = ProjectInfo {
             root: shown(&root),
-            scope: shown(&root),
+            scope,
             profile: run.profile.clone(),
             variables: run.vars.clone(),
             sources: run.sources.clone(),
@@ -365,6 +403,7 @@ impl EntryRunner {
             dynamic: BTreeMap::new(),
             run,
             project,
+            workspace,
             run_info,
             has_file_root,
         }
@@ -430,6 +469,7 @@ impl EntryRunner {
             profile: self.run.profile.clone(),
             steps: steps.to_vec(),
             project: self.project.clone(),
+            workspace: self.workspace.clone(),
             run: self.run_info.clone(),
             cookies: cookie_jar::read(&self.jar),
             env: std::env::vars().collect(),

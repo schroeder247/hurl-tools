@@ -642,6 +642,12 @@
         "title": "Open Run Trace",
         "category": "Hurl",
         "icon": "$(list-tree)"
+      },
+      {
+        "command": "hurl.vars.showLevels",
+        "title": "Show Workspace Levels",
+        "category": "Hurl",
+        "icon": "$(type-hierarchy-super)"
       }
     ],
     "menus": {
@@ -905,6 +911,10 @@
         {
           "command": "hurl.responses.openTrace",
           "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.vars.showLevels",
+          "when": "hurl.workspaceHasHurl"
         }
       ],
       "editor/title/run": [
@@ -1104,9 +1114,14 @@
           "group": "navigation@2"
         },
         {
-          "command": "hurl.vars.refresh",
+          "command": "hurl.vars.showLevels",
           "when": "view == hurl.variables",
           "group": "navigation@3"
+        },
+        {
+          "command": "hurl.vars.refresh",
+          "when": "view == hurl.variables",
+          "group": "navigation@4"
         },
         {
           "command": "hurl.script.new",
@@ -1409,6 +1424,11 @@
           "command": "hurl.responses.openTrace",
           "when": "view == hurl.responses && viewItem =~ /^hurlHistoryRun/",
           "group": "2_compare@9"
+        },
+        {
+          "command": "hurl.vars.showLevels",
+          "when": "view == hurl.variables && viewItem =~ /^(hurlProject|hurlInherited)$/",
+          "group": "1_levels@1"
         }
       ],
       "hurl.explorer": [

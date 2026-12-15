@@ -248,7 +248,7 @@ interface HurlCookieJar {
 interface HurlProject {
     /** The folder that holds .hurl/. */
     readonly root: string;
-    /** The folder of the .hurl/ scope that applies to this file. */
+    /** Where this project sits in its workspace, like "apis/pets"; "." when it is the top level. */
     readonly scope: string;
     /** The active profile from .hurl/settings.json, if any. */
     readonly profile?: string;
@@ -258,6 +258,21 @@ interface HurlProject {
      */
     variables: HurlProjectVariables & Record<string, unknown>;
     /** Where each variable comes from, e.g. `project.sources.host` is ".hurl/.env". */
+    readonly sources: Readonly<Record<string, string>>;
+}
+
+/**
+ * The top `.hurl/` level of the workspace this project sits under. Projects inherit its
+ * settings and .env files; the nearest level wins, so `project.variables` already has
+ * the value in effect. Use `workspace.variables` to read the workspace's own value.
+ * When the project stands alone, this is the project.
+ */
+interface HurlWorkspace {
+    /** The folder that holds the workspace's .hurl/. */
+    readonly root: string;
+    /** The workspace level's own values (read-only). */
+    readonly variables: Readonly<Record<string, unknown>>;
+    /** Where each comes from, e.g. "../../.hurl/.env". */
     readonly sources: Readonly<Record<string, string>>;
 }
 
@@ -366,6 +381,8 @@ interface HurlContext {
     cookies: HurlCookieJar;
     /** Folder, profile and variables: `project.variables.host`. */
     project: HurlProject;
+    /** The workspace level above the project: `workspace.variables.region`. */
+    workspace: HurlWorkspace;
     /** Hurl's built-ins: newUuid(), newDate(), getEnv(). */
     hurl: HurlBuiltins;
     /** This run: id, file, phase, OS, CI. */

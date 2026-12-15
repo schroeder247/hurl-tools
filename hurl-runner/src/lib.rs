@@ -23,6 +23,7 @@
 pub mod cookie_jar;
 pub mod history;
 pub mod hooks;
+pub mod levels;
 pub mod logging;
 pub mod request_edit;
 pub mod trace;
@@ -189,6 +190,9 @@ struct HurlConfig {
     /// Run history (`.hurl/history/`).
     #[serde(default)]
     history: history::HistoryConfig,
+    /// The settings file each inline variable came from, when levels were merged.
+    #[serde(skip)]
+    inline_origins: HashMap<String, PathBuf>,
 }
 
 /// HTTP-related configuration options.
@@ -497,6 +501,26 @@ impl HurlConfig {
     /// 1. `hurl.settings.json`
     /// 2. `hurl.config`
     fn load(path: Option<&Path>) -> Result<Self> {
+        if path.is_none() {
+            // The workspace's and projects' settings, the nearest winning.
+            let lv = levels::levels(&std::env::current_dir()?);
+            if lv.iter().any(|l| l.settings_path().is_file()) {
+                for l in &lv {
+                    let p = l.settings_path();
+                    if let Ok(text) = fs::read_to_string(&p) {
+                        serde_json::from_str::<serde_json::Value>(&text).with_context(|| {
+                            format!("Failed to parse JSON config: {}", p.display())
+                        })?;
+                    }
+                }
+                let (merged, origins) = levels::merged_settings(&lv);
+                let mut config: Self = serde_json::from_value(merged)
+                    .context("Failed to read the merged settings of the workspace")?;
+                config.inline_origins = origins.into_iter().collect();
+                tracing::debug!(levels = ?lv.iter().map(|l| l.dir.display().to_string()).collect::<Vec<_>>(), "settings levels");
+                return Ok(config);
+            }
+        }
         let config_path = match path {
             Some(p) => Some(p.to_path_buf()),
             None => Self::find_config()?,
@@ -921,30 +945,31 @@ fn find_entry_at_line(content: &str, line_number: u32) -> Option<u32> {
 // Environment File Discovery
 // ============================================================================
 
-/// Discovers .env files in the current directory.
-///
-/// # Performance
-///
-/// Uses SmallVec to avoid heap allocation for typical cases (0-3 env files).
+/// Discovers the `.env` files of the workspace and project levels above the current
+/// directory, lowest precedence first: upper levels before lower ones, and in each level
+/// `.env`, `.env.local`, then `.env.<HURL_ENV>`.
 fn discover_env_files() -> SmallVec<[PathBuf; 4]> {
-    let mut env_files = SmallVec::new();
     let current_dir = std::env::current_dir().unwrap_or_default();
-
+    let hurl_env = std::env::var("HURL_ENV").ok();
+    let lv = levels::levels(&current_dir);
+    if !lv.is_empty() {
+        return levels::env_files(&lv, hurl_env.as_deref())
+            .into_iter()
+            .collect();
+    }
+    let mut env_files = SmallVec::new();
     for pattern in ENV_PATTERNS {
         let path = current_dir.join(pattern);
         if path.exists() {
             env_files.push(path);
         }
     }
-
-    // Check for HURL_ENV-specific file
-    if let Ok(env) = std::env::var("HURL_ENV") {
+    if let Some(env) = hurl_env {
         let env_specific = current_dir.join(format!(".hurl/.env.{}", env));
         if env_specific.exists() {
             env_files.push(env_specific);
         }
     }
-
     env_files
 }
 
@@ -1003,11 +1028,14 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
 
     // Discover and add .env files (including .env.cache if it exists)
     let discovered_env_files = discover_env_files();
-    for env_file in &discovered_env_files {
-        if !config.variables.files.contains(env_file) {
-            config.variables.files.insert(0, env_file.clone());
-        }
-    }
+    // Env files first, in order (Hurl lets a later variables file win), then the files
+    // settings name.
+    config
+        .variables
+        .files
+        .retain(|f| !discovered_env_files.contains(f));
+    let named = std::mem::take(&mut config.variables.files);
+    config.variables.files = discovered_env_files.iter().cloned().chain(named).collect();
 
     // Also load .hurl/.env.cache if it exists (for cached captures from previous runs)
     let cache_file = args.cache_file.clone().unwrap_or_else(|| {
@@ -1824,12 +1852,7 @@ fn variable_sources(config: &HurlConfig, profile: Option<&str>) -> BTreeMap<Stri
     }
     let root = std::env::current_dir().unwrap_or_default();
     for file in &config.variables.files {
-        let label = file
-            .strip_prefix(&root)
-            .unwrap_or(file)
-            .display()
-            .to_string()
-            .replace('\\', "/");
+        let label = levels::shown_from(file, &root);
         for name in hooks::read_dotenv_files(std::slice::from_ref(file)).into_keys() {
             sources.insert(name, label.clone());
         }
@@ -1843,7 +1866,11 @@ fn variable_sources(config: &HurlConfig, profile: Option<&str>) -> BTreeMap<Stri
         }
         let source = match (profile, profile_vars) {
             (Some(p), Some(vars)) if vars.contains_key(name) => format!("profile {p}"),
-            _ => "settings.json".to_string(),
+            _ => config
+                .inline_origins
+                .get(name)
+                .map(|p| levels::shown_from(p, &root))
+                .unwrap_or_else(|| "settings.json".to_string()),
         };
         sources.insert(name.clone(), source);
     }

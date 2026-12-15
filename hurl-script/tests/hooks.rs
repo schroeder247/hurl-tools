@@ -34,6 +34,7 @@ fn input(phase: Phase) -> HookInput {
         profile: Some("dev".into()),
         steps: vec![],
         project: Default::default(),
+        workspace: None,
         run: Default::default(),
         cookies: vec![],
         env: Default::default(),
