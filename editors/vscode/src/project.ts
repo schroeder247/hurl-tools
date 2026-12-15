@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 /** What the extension reads from a project's `.hurl/settings.json`. */
@@ -31,6 +32,17 @@ export function parseSettings(text: string): ProjectSettings {
 
 /** Reads `.hurl/settings.json` (or the older `hurl.settings.json`) under `root`. */
 export function readSettings(root: string): ProjectSettings {
+    // Profiles and required secrets of the levels above count too.
+    const own = levelSettings(root);
+    const merged: ProjectSettings = { profiles: [], requiredSecrets: [] };
+    for (const s of [...inheritedLevels(root).map(levelSettings), own]) {
+        merged.profiles.push(...s.profiles.filter((p) => !merged.profiles.includes(p)));
+        merged.requiredSecrets.push(...s.requiredSecrets.filter((n) => !merged.requiredSecrets.includes(n)));
+    }
+    return merged;
+}
+
+function levelSettings(root: string): ProjectSettings {
     for (const candidate of [path.join(root, '.hurl', 'settings.json'), path.join(root, 'hurl.settings.json')]) {
         try {
             return parseSettings(fs.readFileSync(candidate, 'utf8'));
@@ -326,4 +338,38 @@ export function hookScriptBase(text: string, entry: { index: number; line: numbe
         }
     }
     return `${fileBase.replace(/[^A-Za-z0-9_-]/g, '-') || 'request'}-${entry.index}`;
+}
+
+/**
+ * The `.hurl/` levels above project `root` that it inherits from, the workspace first:
+ * up to the repository root (`.git`), the home folder, or a level whose settings say
+ * `"inherit": false`. Empty when `root` itself says so.
+ */
+export function inheritedLevels(root: string): string[] {
+    const standalone = (dir: string): boolean => {
+        try {
+            return (JSON.parse(fs.readFileSync(path.join(dir, '.hurl', 'settings.json'), 'utf8')) as { inherit?: unknown }).inherit === false;
+        } catch {
+            return false;
+        }
+    };
+    const out: string[] = [];
+    if (standalone(root) || fs.existsSync(path.join(root, '.git'))) {
+        return out;
+    }
+    const home = os.homedir();
+    let dir = path.dirname(root);
+    while (dir !== path.dirname(dir) && dir !== home) {
+        if (fs.existsSync(path.join(dir, '.hurl'))) {
+            out.push(dir);
+            if (standalone(dir)) {
+                break;
+            }
+        }
+        if (fs.existsSync(path.join(dir, '.git'))) {
+            break;
+        }
+        dir = path.dirname(dir);
+    }
+    return out.reverse();
 }

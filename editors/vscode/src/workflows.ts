@@ -107,6 +107,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         'hurl.var.openFile': (n) => variablesView.openFile(n),
         'hurl.var.clearCache': (n) => variablesView.clearCache(n),
         'hurl.vars.refresh': () => variablesView.refresh(),
+        'hurl.vars.showLevels': (n) => variablesView.showLevels(n),
         'hurl.profile.add': (n) => variablesView.addProfile(n),
         'hurl.profile.rename': (n) => variablesView.renameProfile(n),
         'hurl.profile.delete': (n) => variablesView.removeProfile(n),

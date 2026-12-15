@@ -26,6 +26,7 @@ fn input() -> HookInput {
         profile: None,
         steps: vec![],
         project: Default::default(),
+        workspace: None,
         run: Default::default(),
         cookies: vec![],
         env: Default::default(),

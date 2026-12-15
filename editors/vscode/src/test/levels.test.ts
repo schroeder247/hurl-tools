@@ -1,0 +1,22 @@
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { inheritedLevels } from '../project';
+
+describe('workspace levels', () => {
+    it('inherits from .hurl folders up to the repository, unless a project stands alone', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hurl-levels-'));
+        const mk = (...p: string[]) => fs.mkdirSync(path.join(root, ...p), { recursive: true });
+        mk('.git');
+        mk('.hurl');
+        mk('apis', '.hurl');
+        mk('apis', 'pets', '.hurl');
+        mk('apis', 'alone', '.hurl');
+        fs.writeFileSync(path.join(root, 'apis', 'alone', '.hurl', 'settings.json'), '{"inherit": false}');
+        assert.deepStrictEqual(inheritedLevels(path.join(root, 'apis', 'pets')), [root, path.join(root, 'apis')]);
+        assert.deepStrictEqual(inheritedLevels(path.join(root, 'apis', 'alone')), []);
+        assert.deepStrictEqual(inheritedLevels(root), []);
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+});

@@ -414,3 +414,59 @@ fn on_error_handlers_retry_skip_and_abort() {
         .clone();
     assert_eq!(entries.len(), 4);
 }
+
+#[test]
+fn hooks_see_the_workspace_level_and_projects_inherit_its_variables() {
+    let p = Project::new(
+        &[(
+            "ws.js",
+            r#"export function before({ workspace, project, vars }) {
+                vars.set("seen", [workspace.variables.region, project.variables.region, project.scope, workspace.sources.region].join("|"));
+            }"#,
+        )],
+        &[(
+            "apis/pets/a.hurl",
+            "# @before ws.js\nGET {{host}}/x\nHTTP 200\n",
+        )],
+    );
+    // The project lives in apis/pets with its own .hurl; the workspace is p.root.
+    std::fs::create_dir_all(p.root.join(".git")).unwrap();
+    std::fs::write(p.root.join(".hurl/.env"), "region=eu\n").unwrap();
+    std::fs::create_dir_all(p.root.join("apis/pets/.hurl/scripts")).unwrap();
+    std::fs::copy(
+        p.root.join(".hurl/scripts/ws.js"),
+        p.root.join("apis/pets/.hurl/scripts/ws.js"),
+    )
+    .unwrap();
+    let file = p.root.join("apis/pets/a.hurl");
+    let content = std::fs::read_to_string(&file).unwrap();
+    let entries = hooks::entry_hooks(&content, &Default::default()).unwrap();
+    let report_dir = p.root.join("report");
+    std::fs::create_dir_all(&report_dir).unwrap();
+    let run = ScriptedRun {
+        base_args: vec!["--variable".into(), format!("host={}", p.host)],
+        report_dir,
+        host: ScriptHost::new(p.root.join("apis/pets/.hurl/scripts")),
+        vars: BTreeMap::from([
+            ("host".to_string(), json!(p.host)),
+            ("region".to_string(), json!("us")),
+        ]),
+        sources: BTreeMap::new(),
+        secrets: BTreeMap::new(),
+        profile: None,
+        from_entry: None,
+        to_entry: None,
+        quiet: true,
+        isolated: false,
+        scripts: Default::default(),
+        call_path: String::new(),
+        depth: 0,
+    };
+    let mut runner = hooks::EntryRunner::new(run, &file, entries);
+    let out = runner.run_entry(1, true).unwrap();
+    assert_eq!(out.exit_code, 0, "{:?}", out.failures);
+    assert_eq!(
+        runner.variables()["seen"],
+        json!("eu|us|apis/pets|../../.hurl/.env")
+    );
+}

@@ -33,6 +33,19 @@ plus `profile`. `sources` and hovers say which level a value came from.
 Every `.hurl/` level has the same capabilities: settings, profiles, env, secrets, schemas,
 scripts, cookies and history. A level differs only in where it sits in the tree.
 
+### What is built
+
+- Levels: every folder with `.hurl/` from the repository root (`.git`) down; the home
+  folder and `"inherit": false` stop the climb.
+- Settings merge from the top down (objects key by key; an upper level's relative
+  `variables.files` resolve from its own folder). Profiles of every level are available.
+- `.env`, `.env.local` and `.env.<HURL_ENV>` of each level apply in that order, upper
+  levels first.
+- Runner, LSP (completion, undefined variables), hook types, the Variables view
+  (**Inherited from …**, overrides marked) and **Hurl: Show Workspace Levels** follow it.
+- Scripts: `workspace.variables`, `workspace.sources`, `project.scope`.
+- Not built yet: `# @export`, `steps.from(...)`, secrets per level, Test Explorer by level.
+
 ### Steps across files and levels
 
 - Scripts can read the steps of any file in the same scope or a scope above it, for
