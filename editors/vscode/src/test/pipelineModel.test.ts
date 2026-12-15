@@ -51,11 +51,12 @@ describe('grouped pipeline', () => {
         assert.deepStrictEqual([call.callers[0].loop, call.callers[0].scriptLine], [true, 2]);
 
         const html = renderGroupedPipeline(flow, {
-            file, fileLabel: 'pets.hurl', profile: 'dev', profiles: ['dev'], state: new Map(), collapsed: new Set(),
+            file, fileLabel: 'pets.hurl', profile: 'dev', profiles: ['dev'], state: new Map(), expanded: new Set([root, pets, 'run:_item.hurl']),
             hasSettings: (d) => fs.existsSync(path.join(d, '.hurl', 'settings.json'))
         }, 'n');
         assert.match(html, /Workspace [^<]*<\/text>/);
-        assert.match(html, /Project pets · profile dev/);
+        assert.match(html, /Project pets · dev/);
+        assert.match(html, /class="trunk"/, 'sources run down one trunk per level');
         assert.match(html, /Profile: dev ▾/);
         assert.match(html, /_item\.hurl ↻/, 'a loop is marked');
         assert.ok(html.includes(`data-file="${call.callers[0].scriptFile}" data-line="2"`), 'the call edge opens the hurl.run line');
@@ -65,9 +66,10 @@ describe('grouped pipeline', () => {
         assert.match(html, /host · profile dev/);
 
         const folded = renderGroupedPipeline(flow, {
-            file, fileLabel: 'pets.hurl', profiles: [], state: new Map(), collapsed: new Set([root]), hasSettings: () => false
+            file, fileLabel: 'pets.hurl', profiles: [], state: new Map(), expanded: new Set(), hasSettings: () => false
         }, 'n');
-        assert.doesNotMatch(folded, /host · profile dev/, 'a folded level hides its values');
+        assert.doesNotMatch(folded, /host · profile dev/, 'levels start folded, as a count');
+        assert.match(folded, /2 values ▸/);
         assert.match(folded, new RegExp(`data-folder="${root.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}/\\.hurl"`), 'a level without settings reveals its .hurl folder');
 
         const m = dataFlowToMermaid(flow, 'pets.hurl');

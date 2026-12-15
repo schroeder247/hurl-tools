@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { DataFlow, FlowResult } from './dataFlow';
 import { pipelineToMermaid } from './model';
 import { pipelineFlow } from './pipelineModel';
-import { renderGroupedPipeline } from './pipelineRender';
+import { DEFAULT_OPTIONS, PipelineOptions, renderGroupedPipeline } from './pipelineRender';
 import { readProfiles } from './profiles';
 import { hurlColumn } from './response';
 import { projectRoot, ResultStore } from './run';
@@ -24,7 +24,8 @@ export type ProfileOf = (root: string) => string | undefined;
 export class PipelinePanel {
     private static current: PipelinePanel | undefined;
     private readonly subs: vscode.Disposable[] = [];
-    private readonly collapsed = new Set<string>();
+    private readonly expanded = new Set<string>();
+    private options: PipelineOptions = { ...DEFAULT_OPTIONS };
 
     private constructor(
         private readonly panel: vscode.WebviewPanel,
@@ -37,7 +38,7 @@ export class PipelinePanel {
             this.subs.forEach((s) => s.dispose());
             PipelinePanel.current = undefined;
         });
-        panel.webview.onDidReceiveMessage(async (m: { type: string; line?: number; file?: string; folder?: string; cmd?: string; key?: string }) => {
+        panel.webview.onDidReceiveMessage(async (m: { type: string; line?: number; file?: string; folder?: string; cmd?: string; key?: string; opt?: string; value?: string }) => {
             if (m.type === 'open') {
                 if (m.cmd) {
                     await vscode.commands.executeCommand(m.cmd);
@@ -47,8 +48,18 @@ export class PipelinePanel {
                     await openAt(m.file, m.line);
                 }
             } else if (m.type === 'toggle' && m.key) {
-                if (!this.collapsed.delete(m.key)) {
-                    this.collapsed.add(m.key);
+                if (!this.expanded.delete(m.key)) {
+                    this.expanded.add(m.key);
+                }
+                this.render();
+            } else if (m.type === 'option' && m.opt) {
+                const o = this.options;
+                if (m.opt === 'flow' || m.opt === 'calls' || m.opt === 'sources' || m.opt === 'focus') {
+                    o[m.opt] = !o[m.opt];
+                } else if (m.opt === 'fit-file' || m.opt === 'fit-workspace') {
+                    o.fit = m.opt === 'fit-file' ? 'file' : 'workspace';
+                } else if (m.opt === 'level') {
+                    o.level = m.value === undefined || m.value === '' ? undefined : Number(m.value);
                 }
                 this.render();
             } else if (m.type === 'profile') {
@@ -106,7 +117,8 @@ export class PipelinePanel {
             profile,
             profiles: readProfiles(root),
             state,
-            collapsed: this.collapsed,
+            expanded: this.expanded,
+            options: this.options,
             hasSettings: (dir) => fs.existsSync(path.join(dir, '.hurl', 'settings.json'))
         }, Math.random().toString(36).slice(2));
     }
