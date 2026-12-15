@@ -894,7 +894,11 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
     }
 
     /** Runs the file again (or, for one response, that request). */
-    async rerun(node: ResponseNode): Promise<void> {
+    async rerun(node?: ResponseNode): Promise<void> {
+        node ??= await this.pickRun('Run again');
+        if (!node) {
+            return;
+        }
         const file = this.sourceOf(node);
         if (!file) {
             return;
@@ -911,7 +915,11 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
     }
 
     /** Opens the .hurl file, at the request for one response. */
-    async openFile(node: ResponseNode): Promise<void> {
+    async openFile(node?: ResponseNode): Promise<void> {
+        node ??= await this.pickRun('Open the file of a run');
+        if (!node) {
+            return;
+        }
         const file = this.sourceOf(node);
         if (!file) {
             return;
@@ -922,7 +930,8 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
     }
 
     /** Opens a response body in a read-only editor, in its language. */
-    async openInEditor(node: ResponseNode): Promise<void> {
+    async openInEditor(node?: ResponseNode): Promise<void> {
+        node ??= await this.atCursor();
         if (node?.type !== 'entry') {
             return;
         }
@@ -968,6 +977,96 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             .sort((a, b) => all.indexOf(a) - all.indexOf(b));
     }
 
+    // ─── Command Palette: no tree item, so the target comes from the editor or a pick ───
+
+    /** The response of the request under the cursor in the active .hurl editor: its newest recorded one. */
+    private async atCursor(): Promise<Extract<ResponseNode, { type: 'entry' }> | undefined> {
+        const ed = vscode.window.activeTextEditor;
+        if (ed?.document.languageId !== 'hurl') {
+            void vscode.window.showInformationMessage('Open a .hurl file and put the cursor on a request.');
+            return undefined;
+        }
+        const cursor = ed.selection.active.line;
+        const entries = parseEntries(ed.document.getText());
+        const e = [...entries].reverse().find((x) => x.line <= cursor) ?? entries[0];
+        if (!e) {
+            void vscode.window.showInformationMessage('This file has no requests.');
+            return undefined;
+        }
+        const file = ed.document.uri.fsPath;
+        const stub = { type: 'entry' as const, file, entry: { line: e.line + 1 } as HurlEntryResult, id: '' };
+        const newest = (await this.responsesOf(stub))[0];
+        if (!newest) {
+            void vscode.window.showInformationMessage(`No response of ${e.method} ${e.url} yet: send it first.`);
+            return undefined;
+        }
+        return { type: 'entry', file, entry: newest.entry, origin: newest.origin, when: newest.when, id: newest.id };
+    }
+
+    /** The active .hurl file, else one picked from those with recorded runs. */
+    private async pickFile(): Promise<string | undefined> {
+        const ed = vscode.window.activeTextEditor;
+        if (ed?.document.languageId === 'hurl') {
+            return ed.document.uri.fsPath;
+        }
+        const files = new Set<string>();
+        for (const h of await this.historyFiles()) {
+            if (h.type === 'historyFile') {
+                files.add(h.source);
+            }
+        }
+        const pick = await vscode.window.showQuickPick([...files].sort().map((f) => ({ label: path.basename(f), description: vscode.workspace.asRelativePath(path.dirname(f), false), f })), { title: 'Which .hurl file?' });
+        return pick?.f;
+    }
+
+    /** A recorded run of a file, picked from its history. */
+    private async pickRun(title: string, filter: (r: Extract<ResponseNode, { type: 'historyRun' }>) => boolean = () => true): Promise<ResponseNode | undefined> {
+        const file = await this.pickFile();
+        if (!file) {
+            return undefined;
+        }
+        const runs: Extract<ResponseNode, { type: 'historyRun' }>[] = [];
+        for (const h of await this.historyFiles()) {
+            if (h.type === 'historyFile' && path.resolve(h.source) === path.resolve(file)) {
+                for (const r of await this.getChildren(h)) {
+                    if (r.type === 'historyRun' && filter(r)) {
+                        runs.push(r);
+                    }
+                }
+            }
+        }
+        if (!runs.length) {
+            void vscode.window.showInformationMessage(`No recorded runs of ${path.basename(file)} for this.`);
+            return undefined;
+        }
+        const pick = await vscode.window.showQuickPick(runs.map((r) => {
+            const entries = this.readHistoryRun(r.root, r.file);
+            const bad = entries.filter(failed).length;
+            return { label: historyStamp(r.file)?.toLocaleString() ?? path.basename(r.file), description: `${entries.length} requests${bad ? `, ${bad} failed` : ''}${r.pinned ? ' · pinned' : ''}`, r };
+        }), { title: `${title}: ${path.basename(file)}` });
+        return pick?.r;
+    }
+
+    /** A run for "Compare Runs...": the active file's newest one. */
+    private async newestRunOfFile(): Promise<ResponseNode | undefined> {
+        const file = await this.pickFile();
+        if (!file) {
+            return undefined;
+        }
+        for (const run of this.runs) {
+            if (run.files.some((f) => path.resolve(path.dirname(run.file), f.filename) === path.resolve(file))) {
+                return { type: 'run', run };
+            }
+        }
+        for (const h of await this.historyFiles()) {
+            if (h.type === 'historyFile' && path.resolve(h.source) === path.resolve(file)) {
+                return (await this.getChildren(h))[0];
+            }
+        }
+        void vscode.window.showInformationMessage(`${path.basename(file)} has no recorded runs yet.`);
+        return undefined;
+    }
+
     private async diff(name: string, older: { entry: HurlEntryResult; when: string }, newer: { entry: HurlEntryResult; when: string }): Promise<void> {
         await vscode.commands.executeCommand('vscode.diff',
             responseDocs.add(`${name} (${older.when})`, older.entry),
@@ -977,7 +1076,8 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
     }
 
     /** Diffs a response with the one before it of the same request (session, history, else cache). */
-    async compare(node: ResponseNode): Promise<void> {
+    async compare(node?: ResponseNode): Promise<void> {
+        node ??= await this.atCursor();
         if (node?.type !== 'entry') {
             return;
         }
@@ -992,7 +1092,8 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
     }
 
     /** Diffs a response with any other recorded response of the same request. */
-    async compareWith(node: ResponseNode): Promise<void> {
+    async compareWith(node?: ResponseNode): Promise<void> {
+        node ??= await this.atCursor();
         if (node?.type !== 'entry') {
             return;
         }
@@ -1039,7 +1140,11 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
     }
 
     /** Diffs a whole run of a file with another run of it. */
-    async compareRuns(node: ResponseNode): Promise<void> {
+    async compareRuns(node?: ResponseNode): Promise<void> {
+        node ??= await this.newestRunOfFile();
+        if (!node) {
+            return;
+        }
         const file = this.sourceOf(node);
         if (!file || node.type === 'entry') {
             return;
@@ -1069,7 +1174,8 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             { viewColumn: hurlColumn(), preview: true });
     }
 
-    async pin(node: ResponseNode, pinned = true): Promise<void> {
+    async pin(node?: ResponseNode, pinned = true): Promise<void> {
+        node ??= await this.pickRun(pinned ? 'Pin a run' : 'Unpin a run', (r) => r.pinned !== pinned);
         if (node?.type !== 'historyRun') {
             return;
         }
@@ -1080,7 +1186,8 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
     }
 
     /** Deletes a cached result file, a history run, or a file's whole history. */
-    async delete(node: ResponseNode): Promise<void> {
+    async delete(node?: ResponseNode): Promise<void> {
+        node ??= await this.pickRun('Delete a run');
         if (node?.type !== 'cacheFile' && node?.type !== 'historyRun' && node?.type !== 'historyFile') {
             return;
         }
