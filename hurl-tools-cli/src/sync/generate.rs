@@ -183,6 +183,23 @@ pub fn hurl_request(op: &Operation, style: &Style) -> String {
         } else if body.content_type.contains("json") {
             out.push_str(&serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into()));
             out.push('\n');
+        } else if is_binary(&body.content_type, &body.schema) {
+            out.push_str(&format!("file,{}.bin;\n", file_stem(&op.id)));
+        } else if body.content_type.contains("xml") {
+            match value.as_str() {
+                Some(s) if s.trim_start().starts_with('<') => out.push_str(s.trim()),
+                _ => {
+                    let root = body
+                        .schema
+                        .pointer("/xml/name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| xml_name(&op.id));
+                    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+                    xml_element(&mut out, &root, &value, &body.schema, 0);
+                }
+            }
+            out.push('\n');
         } else if let Some(s) = value.as_str() {
             out.push_str(&format!("```\n{s}\n```\n"));
         }
@@ -286,6 +303,112 @@ fn type_of(schema: &Value) -> Option<String> {
         _ if schema.get("properties").is_some() => Some("object".into()),
         _ if schema.get("items").is_some() => Some("array".into()),
         _ => None,
+    }
+}
+
+/// A body Hurl should send from a file: octet-stream, images, PDFs, archives, or a
+/// schema of `format: binary`.
+fn is_binary(content_type: &str, schema: &Value) -> bool {
+    let ct = content_type.to_ascii_lowercase();
+    ct == "application/octet-stream"
+        || ct.starts_with("image/")
+        || ct.starts_with("audio/")
+        || ct.starts_with("video/")
+        || ct == "application/pdf"
+        || ct == "application/zip"
+        || schema.get("format").and_then(Value::as_str) == Some("binary")
+}
+
+/// A valid XML element name from an operation id.
+fn xml_name(id: &str) -> String {
+    let s: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if s.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    {
+        s
+    } else {
+        format!("_{s}")
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Writes `value` as XML: object properties become child elements (or attributes, when the
+/// schema says `xml.attribute`), arrays repeat their element.
+fn xml_element(out: &mut String, name: &str, value: &Value, schema: &Value, depth: usize) {
+    let pad = "  ".repeat(depth);
+    match value {
+        Value::Object(map) => {
+            let mut attrs = String::new();
+            let mut children = Vec::new();
+            for (k, v) in map {
+                let prop = schema.pointer(&format!(
+                    "/properties/{}",
+                    k.replace('~', "~0").replace('/', "~1")
+                ));
+                let prop = prop.unwrap_or(&Value::Null);
+                let el = prop
+                    .pointer("/xml/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(k);
+                if prop.pointer("/xml/attribute") == Some(&Value::Bool(true)) {
+                    let text = v
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v.to_string());
+                    attrs.push_str(&format!(
+                        " {}=\"{}\"",
+                        el,
+                        xml_escape(&text).replace('"', "&quot;")
+                    ));
+                } else {
+                    children.push((el.to_string(), v, prop));
+                }
+            }
+            if children.is_empty() {
+                out.push_str(&format!("{pad}<{name}{attrs}/>\n"));
+                return;
+            }
+            out.push_str(&format!("{pad}<{name}{attrs}>\n"));
+            for (el, v, prop) in children {
+                xml_element(out, &el, v, prop, depth + 1);
+            }
+            out.push_str(&format!("{pad}</{name}>\n"));
+        }
+        Value::Array(items) => {
+            let item_schema = schema.get("items").unwrap_or(&Value::Null);
+            let wrapped = schema.pointer("/xml/wrapped") == Some(&Value::Bool(true));
+            let item_name = item_schema
+                .pointer("/xml/name")
+                .and_then(Value::as_str)
+                .unwrap_or(name);
+            if wrapped {
+                out.push_str(&format!("{pad}<{name}>\n"));
+            }
+            for v in items {
+                xml_element(out, item_name, v, item_schema, depth + usize::from(wrapped));
+            }
+            if wrapped {
+                out.push_str(&format!("{pad}</{name}>\n"));
+            }
+        }
+        Value::Null => out.push_str(&format!("{pad}<{name}/>\n")),
+        Value::String(s) => out.push_str(&format!("{pad}<{name}>{}</{name}>\n", xml_escape(s))),
+        other => out.push_str(&format!("{pad}<{name}>{other}</{name}>\n")),
     }
 }
 
@@ -473,6 +596,46 @@ header \"Content-Type\" contains \"application/json\"\n\
 jsonpath \"$.id\" isInteger\n\
 jsonpath \"$.name\" isString\n"
         );
+    }
+
+    #[test]
+    fn writes_xml_and_binary_bodies() {
+        let doc = normalize(json!({
+            "openapi": "3.0.0", "info": { "title": "t", "version": "1" },
+            "paths": {
+                "/pets": { "post": { "operationId": "addPet",
+                    "requestBody": { "content": { "application/xml": { "schema": {
+                        "type": "object", "xml": { "name": "pet" },
+                        "properties": {
+                            "id": { "type": "integer", "xml": { "attribute": true } },
+                            "name": { "type": "string", "example": "Rex & co" },
+                            "tags": { "type": "array", "xml": { "wrapped": true }, "items": { "type": "string", "xml": { "name": "tag" } } }
+                        } } } } },
+                    "responses": { "200": { "description": "ok" } } } },
+                "/pets/{id}/photo": { "put": { "operationId": "uploadPhoto",
+                    "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } } ],
+                    "requestBody": { "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } } },
+                    "responses": { "204": { "description": "ok" } } } }
+            }
+        }))
+        .unwrap();
+        let ops = operations(&doc);
+        let style = Style {
+            source: "pets",
+            host_var: "host",
+        };
+        let xml = hurl_request(&ops[0], &style);
+        assert!(xml.contains("Content-Type: application/xml\n"), "{xml}");
+        assert!(xml.contains("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<pet id=\"0\">\n  <name>Rex &amp; co</name>\n  <tags>\n    <tag>string</tag>\n  </tags>\n</pet>\n"), "{xml}");
+        let bin = hurl_request(&ops[1], &style);
+        assert!(
+            bin.contains(
+                "Content-Type: application/octet-stream\nfile,uploadPhoto.bin;\nHTTP 204\n"
+            ),
+            "{bin}"
+        );
+        hurl_core::parser::parse_hurl_file(&xml).expect("xml request parses");
+        hurl_core::parser::parse_hurl_file(&bin).expect("binary request parses");
     }
 
     #[test]
