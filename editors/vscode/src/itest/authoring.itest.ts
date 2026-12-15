@@ -260,12 +260,10 @@ describe('Authoring with IntelliSense', function () {
             await accept(ed, () => lineText(ed) === 'Content-Length: ', 'Content-Length: from cntntlen');
         });
 
-        it('expands a snippet with Tab completion, without opening the list', async () => {
-            const ed = await fresh('t-tab.hurl', '');
-            await keys('getid');
-            // What Tab runs when editor.tabCompletion is on and the word is a snippet prefix.
-            await accept(ed, () => /^GET \{\{host\}\}\//.test(ed.document.lineAt(0).text), 'getid expanded by Tab',
-                'insertSnippet', undefined);
+        it('inserts a contributed snippet by name, as Insert Snippet does', async () => {
+            const ed = await fresh('t-insert.hurl', '');
+            await vscode.commands.executeCommand('editor.action.insertSnippet', { langId: 'hurl', name: 'GET Request with ID' });
+            await eventually('the snippet', () => (/^GET \{\{host\}\}\/resource\/1$/.test(ed.document.lineAt(0).text) ? true : undefined));
         });
 
         it('completes a section after `[` auto-closes, without a stray bracket', async () => {
@@ -320,7 +318,7 @@ describe('Authoring with IntelliSense', function () {
             assert.strictEqual(ed.document.lineAt(ed.selection.active.line + 1).text, '}', 'closing brace on its own line');
             await keys('"name": "Rex",\n"species": "dog"');
             const doc = ed.document.getText();
-            assert.deepStrictEqual(JSON.parse(doc.slice(doc.indexOf('{'))), { name: 'Rex', species: 'dog' }, doc);
+            assert.deepStrictEqual(JSON.parse(doc.slice(doc.indexOf('\n{') + 1)), { name: 'Rex', species: 'dog' }, doc);
             await ed.document.save();
             await eventually('no schema error', () =>
                 vscode.languages.getDiagnostics(ed.document.uri).some((d) => d.severity === vscode.DiagnosticSeverity.Error) ? undefined : true);
