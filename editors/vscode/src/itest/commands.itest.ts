@@ -435,6 +435,7 @@ describe('Every Hurl command', function () {
                 await open('api.hurl');
                 await exec('hurl.copyPipelineMermaid');
                 assert.match(await clip(), /^```mermaid\n/);
+                assert.match(await clip(), /in_host\(\["host · \.env"\]\)/, 'inputs say where they are defined');
             }
         }],
         ['hurl.openAsNotebook', {

@@ -9,6 +9,12 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Pipeline and data flow.** The pipeline view now shows the data between requests: captures
+  (blue), values set by script hooks (green) and cookies (orange), and each input labelled with
+  where it is defined (`.env`, settings, profile, secret, or not defined). Click a node, edge or
+  input to jump to its line; tooltips show the last captured values. Mermaid export includes
+  the same links. `docs/DATA-FLOW.md` maps every kind of project data: what produces it, what
+  reads it, and where it is kept.
 - **Run history.** Each run is kept in `.hurl/history/` (the last 10 per file within 50 MB,
   bodies stored once), shown under **Run history** in the Responses view. Compare any two
   responses of a request (**Compare with...**) or two whole runs of a file (**Compare

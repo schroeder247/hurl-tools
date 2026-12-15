@@ -16,7 +16,7 @@ Language support for [Hurl](https://hurl.dev) HTTP testing files.
 - **Test Explorer** - Every file and request is a test; failures point at the failing assert line
 - **Response viewer** - Tabs for Body (JSON and XML/HTML trees, raw, HTML and image preview, hex for binary, Open in Editor, Save Body), Headers, Cookies, Timings, Asserts, Captures and cURL; pin a response to keep it open
 - **Right-click actions** - Add an assert or capture from any JSON value or XML/HTML node in the response, copy its JSONPath or XPath, run a folder from the Explorer
-- **Pipeline view** - A graph of each file's requests and how captures flow between them, exportable as Mermaid
+- **Pipeline and data flow** - A graph of each file's requests and the data between them: captures, values set by script hooks, cookies, and inputs labelled with where they are defined (.env, settings, profile, secret, or not defined). Click to jump to the line; export as Mermaid. See [How data flows](https://github.com/schroeder247/hurl-tools/blob/main/docs/DATA-FLOW.md)
 - **Notebooks** - Open a .hurl file as a notebook with each request as a runnable cell; it saves back as plain Hurl
 - **Profiles** - Pick a profile from `.hurl/settings.json` in the status bar; each project remembers its own
 - **Secrets** - Projects list the secret names they need; each person stores values in the OS keychain with **Hurl: Set Secret**, and Hurl redacts them in all output
