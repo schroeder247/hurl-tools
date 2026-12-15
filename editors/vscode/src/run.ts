@@ -38,7 +38,14 @@ export interface HurlEntryResult {
     curl_cmd: string;
     /** Why the request was not sent or counts as skipped: a hook's `skip()`/`hurl.stop()` or an onError handler's `skip`. */
     skipped?: string;
+    /** How many times an onError handler had the request run again before this result. */
+    retries?: number;
 }
+/** A request that failed: not sent (and not skipped by a hook), or with a failed assert. */
+export function entryFailed(e: { calls: unknown[]; asserts: { success: boolean }[]; skipped?: string }): boolean {
+    return !e.skipped && (e.calls.length === 0 || e.asserts.some((a) => !a.success));
+}
+
 export interface HurlFileResult {
     filename: string;
     entries: HurlEntryResult[];

@@ -25,7 +25,12 @@ const SIGN = 'export function before({ vars, steps }) { vars.set("signature", si
 
 describe('data flow', () => {
     it('reads what hook scripts set and read', () => {
-        assert.deepStrictEqual(scriptUse(SIGN), { writes: ['signature'], reads: ['secret', 'steps.login'] });
+        assert.deepStrictEqual(scriptUse(SIGN), { writes: ['signature'], reads: ['secret', 'steps.login'], runs: [] });
+    });
+
+    it('counts project.variables writes, vars.persist and hurl.run calls', () => {
+        const use = scriptUse('export async function after({ project, vars, hurl }) { project.variables.token = "x"; vars.persist("id", 1); if (project.variables.host == "a") {} await hurl.run("lib/_login.hurl", { vars: {} }); }');
+        assert.deepStrictEqual(use, { writes: ['id', 'token'], reads: ['host'], runs: ['lib/_login.hurl'] });
     });
 
     it('links captures, hook values and cookies between requests, and says where inputs live', () => {
@@ -61,5 +66,8 @@ describe('data flow', () => {
         assert.match(m, /e1 -- "token" --> e2/);
         assert.match(m, /e1 == "signature" ==> e2/);
         assert.match(m, /in_tenant\(\["tenant · not defined"\]\)/);
+        const called = dataFlowToMermaid(buildDataFlow('# @after go.js\nGET http://x\n', () => 'hurl.run("_login.hurl")'));
+        assert.match(called, /run__login_hurl\[\["_login.hurl"\]\]/);
+        assert.match(called, /e1 -. "@after hurl.run" .-> run__login_hurl/);
     });
 });

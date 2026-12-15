@@ -197,7 +197,7 @@ next.
 ```js
 /** @param {HurlErrorContext} ctx */
 export function onError({ event }) {
-  return event.status === 503 && event.attempt <= event.maxRetries ? "retry" : "continue";
+  return event.status === 503 && event.canRetry ? "retry" : "continue";
 }
 ```
 
@@ -285,6 +285,20 @@ logs and reports. In CI, set `HURL_SECRET_API_KEY` instead.
 - **Verifiable releases.** Each GitHub release carries the VSIXs, CycloneDX SBOMs for the
   binary and the extension, SHA-256 checksums, and signed build provenance:
   `gh attestation verify hurl-*.vsix -R schroeder247/hurl-tools`.
+
+### Workspaces and projects
+
+Every folder with a `.hurl/` is a level: a workspace at the top, a project per API below
+it, profiles inside each. A project inherits the settings, profiles and `.env` files of the
+levels above it, up to the repository root, and the nearest level wins. So `host` can live
+once in the workspace and `token` in each project.
+
+- The Variables view shows each project's own groups, then **Inherited from …** for every
+  level above, with overridden values marked.
+- **Hurl: Show Workspace Levels** lists the levels a file sees and opens one.
+- Scripts read `project.variables.x` (the value in effect) or `workspace.variables.x` (the
+  workspace's own), and `project.scope` says where the project sits, like `apis/pets`.
+- `"inherit": false` in a project's settings makes it standalone.
 
 ### Configuration
 

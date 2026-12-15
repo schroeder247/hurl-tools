@@ -225,11 +225,11 @@ export function renderPipeline(p: DataFlow, state: Map<number, 'ok' | 'ko'>): st
             n.cookiesSet.length ? `cookie ← ${n.cookiesSet.join(', ')}` : '',
             n.cookiesSent.length ? `cookie → ${n.cookiesSent.join(', ')}` : ''
         ].filter(Boolean).join(' · ');
-        const hooks = n.hooks.map((h) => `@${h.phase} ${h.script}`).join('  ');
+        const hooks = n.hooks.map((h) => `@${h.phase} ${h.script}${h.runs.length ? ` → runs ${h.runs.join(', ')}` : ''}`).join('  ');
         const tip = [
             `${n.index}. ${n.label}`,
             ...Object.entries(n.values).map(([k, v]) => `${k} = ${short(v, 80)}`),
-            ...n.hooks.map((h) => `@${h.phase} ${h.script}${h.writes.length ? `: sets ${h.writes.join(', ')}` : ''}${h.reads.length ? `; reads ${h.reads.join(', ')}` : ''}`)
+            ...n.hooks.map((h) => `@${h.phase} ${h.script}${h.writes.length ? `: sets ${h.writes.join(', ')}` : ''}${h.reads.length ? `; reads ${h.reads.join(', ')}` : ''}${h.runs.length ? `; runs ${h.runs.join(', ')}` : ''}`)
         ].join('\n');
         parts.push(`<g class="node ${cls}" data-line="${n.line}"><title>${esc(tip)}</title><rect x="${left}" y="${y(i)}" width="${nodeW}" height="${nodeH}" rx="6"/>
 <text class="name" x="${left + 12}" y="${y(i) + 17}">${n.index}. ${esc(short(n.label, 40))}</text>
@@ -237,6 +237,9 @@ export function renderPipeline(p: DataFlow, state: Map<number, 'ok' | 'ko'>): st
 <text class="hooks" x="${left + 12}" y="${y(i) + 47}">${esc(short(hooks, 56))}</text></g>`);
     }
     const kinds = (k: string) => p.edges.filter((e) => e.kind === k).length;
+    // Every value a hook sets counts, not only those a later request reads.
+    const hookValues = new Set(p.nodes.flatMap((n) => n.hooks.flatMap((h) => h.writes))).size;
+    const calls = new Set(p.nodes.flatMap((n) => n.hooks.flatMap((h) => h.runs))).size;
     const missing = p.inputs.filter((i) => !i.where).length;
 
     return `<!DOCTYPE html><html><head><meta charset="UTF-8">
@@ -263,7 +266,7 @@ svg{font-size:12px}
 </style></head><body>
 <div class="bar"><b>${plural(p.nodes.length, 'request')}</b>
 <span class="key"><span class="sw" style="background:var(--vscode-charts-blue)"></span>${plural(kinds('capture'), 'capture')}</span>
-<span class="key"><span class="sw" style="background:var(--vscode-charts-green)"></span>${plural(kinds('hook'), 'hook value')}</span>
+<span class="key"><span class="sw" style="background:var(--vscode-charts-green)"></span>${plural(hookValues, 'hook value')}${calls ? `, ${plural(calls, 'called file')}` : ''}</span>
 <span class="key"><span class="sw" style="background:var(--vscode-charts-orange)"></span>${plural(kinds('cookie'), 'cookie')}</span>
 <span class="key"><span class="sw" style="background:var(--vscode-charts-purple)"></span>${plural(p.inputs.length, 'input')}${missing ? `, ${missing} not defined` : ''}</span>
 <button id="m">Copy as Mermaid</button></div>

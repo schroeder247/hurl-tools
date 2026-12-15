@@ -89,6 +89,7 @@ describe('snippets', () => {
         const snippets: { language: string; path: string }[] = pkg.contributes.snippets;
         const hurl = snippets.find((s) => s.language === 'hurl');
         assert.ok(hurl, 'contributes.snippets has hurl');
+        assert.strictEqual(pkg.contributes.configurationDefaults?.['[hurl]']?.['editor.tabCompletion'], 'onlySnippets', 'Tab expands a typed prefix in .hurl files');
         assert.ok(fs.existsSync(path.resolve(__dirname, '../..', hurl.path)), hurl.path);
     });
     it('have word prefixes, so none is picked over a completion after a symbol like {{', () => {

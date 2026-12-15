@@ -1753,6 +1753,41 @@ struct SchemaCache {
 // Pure Functions (extracted for testability)
 // ============================================================================
 
+/// The `.hurl/` levels above project `root` whose variables it inherits, the workspace
+/// first: up to the repository root (`.git`), the home folder, or a level whose settings
+/// say `"inherit": false`. Empty when `root` itself says `"inherit": false`.
+fn inherited_levels(root: &Path) -> Vec<PathBuf> {
+    let standalone = |dir: &Path| {
+        fs::read_to_string(dir.join(".hurl/settings.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .is_some_and(|v| v.get("inherit") == Some(&serde_json::Value::Bool(false)))
+    };
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let mut out = Vec::new();
+    if standalone(root) || root.join(".git").exists() {
+        return out;
+    }
+    for dir in root.ancestors().skip(1) {
+        if home.as_deref() == Some(dir) {
+            break;
+        }
+        if dir.join(".hurl").is_dir() {
+            out.push(dir.to_path_buf());
+            if standalone(dir) {
+                break;
+            }
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    out.reverse();
+    out
+}
+
 /// Check if a line starts with an HTTP method.
 /// Uses first-byte fast path to avoid unnecessary comparisons.
 #[inline]
@@ -3673,53 +3708,14 @@ impl HurlLanguageServer {
             }
         }
 
-        // 1. Load from .env files
-        for pattern in ENV_FILE_PATTERNS {
-            if let Ok(walker) = GlobWalkerBuilder::from_patterns(root, &[*pattern])
-                .max_depth(MAX_SEARCH_DEPTH)
-                .build()
-            {
-                for entry in walker.filter_map(|e| e.ok()) {
-                    if let Ok(content) = fs::read_to_string(entry.path()) {
-                        if let Ok(uri) = Url::from_file_path(entry.path()) {
-                            let file_name = entry
-                                .path()
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_else(|| ".env".to_string());
-                            // Detect .env.cache for special source type
-                            let source = if file_name == ".env.cache" {
-                                VariableSource::EnvCache
-                            } else {
-                                VariableSource::EnvFile
-                            };
-                            self.parse_env_content_into(
-                                &content, &uri, &file_name, source, &mut vars,
-                            );
-                        }
-                    }
-                }
-            }
+        // 1–2. Each level from the workspace down to this project: .env files, the
+        // capture cache, then settings. Later levels win, so the nearest one does.
+        for level in inherited_levels(root)
+            .iter()
+            .chain(std::iter::once(&root.to_path_buf()))
+        {
+            self.load_level_into(level, &mut vars);
         }
-
-        // Also check for .hurl/.env.cache
-        let cache_path = root.join(".hurl/.env.cache");
-        if cache_path.exists() {
-            if let Ok(content) = fs::read_to_string(&cache_path) {
-                if let Ok(uri) = Url::from_file_path(&cache_path) {
-                    self.parse_env_content_into(
-                        &content,
-                        &uri,
-                        ".env.cache",
-                        VariableSource::EnvCache,
-                        &mut vars,
-                    );
-                }
-            }
-        }
-
-        // 2. Load from hurl.config (higher priority)
-        self.load_hurl_config_into(root, &mut vars);
 
         // 3. Extract from hurl files (captures, [Options] variable:)
         if let Ok(walker) = GlobWalkerBuilder::from_patterns(root, &["**/*.hurl"])
@@ -3741,6 +3737,53 @@ impl HurlLanguageServer {
         }
 
         vars
+    }
+
+    /// Variables of one level's `.hurl/`: env files, the capture cache and settings.
+    fn load_level_into(&self, root: &Path, vars: &mut HashMap<String, VariableInfo>) {
+        for pattern in ENV_FILE_PATTERNS {
+            if let Ok(walker) = GlobWalkerBuilder::from_patterns(root, &[*pattern])
+                .max_depth(MAX_SEARCH_DEPTH)
+                .build()
+            {
+                for entry in walker.filter_map(|e| e.ok()) {
+                    if let Ok(content) = fs::read_to_string(entry.path()) {
+                        if let Ok(uri) = Url::from_file_path(entry.path()) {
+                            let file_name = entry
+                                .path()
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| ".env".to_string());
+                            // Detect .env.cache for special source type
+                            let source = if file_name == ".env.cache" {
+                                VariableSource::EnvCache
+                            } else {
+                                VariableSource::EnvFile
+                            };
+                            self.parse_env_content_into(&content, &uri, &file_name, source, vars);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Also check for .hurl/.env.cache
+        let cache_path = root.join(".hurl/.env.cache");
+        if cache_path.exists() {
+            if let Ok(content) = fs::read_to_string(&cache_path) {
+                if let Ok(uri) = Url::from_file_path(&cache_path) {
+                    self.parse_env_content_into(
+                        &content,
+                        &uri,
+                        ".env.cache",
+                        VariableSource::EnvCache,
+                        vars,
+                    );
+                }
+            }
+        }
+
+        self.load_hurl_config_into(root, vars);
     }
 
     /// Parse .env content and add to VariableInfo map.
@@ -9080,6 +9123,47 @@ mod tests {
             )
             .len(),
             2
+        );
+    }
+
+    #[tokio::test]
+    async fn projects_inherit_variables_from_the_workspace_levels_above() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".hurl")).unwrap();
+        std::fs::write(root.join(".hurl/.env"), "token=ws\nhost=ws\n").unwrap();
+        std::fs::write(
+            root.join(".hurl/settings.json"),
+            r#"{"variables": {"inline": {"region": "eu"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("pets/.hurl")).unwrap();
+        std::fs::write(root.join("pets/.hurl/.env"), "host=pets\n").unwrap();
+        std::fs::create_dir_all(root.join("alone/.hurl")).unwrap();
+        std::fs::write(
+            root.join("alone/.hurl/settings.json"),
+            r#"{"inherit": false}"#,
+        )
+        .unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        let undefined = |diags: Vec<Diagnostic>| -> Vec<String> {
+            diags
+                .into_iter()
+                .filter(|d| d.message.contains("not defined"))
+                .map(|d| d.message)
+                .collect()
+        };
+        let src = "GET {{host}}/x?r={{region}}\nAuthorization: {{token}}\n";
+        let pets = Url::from_file_path(root.join("pets/a.hurl")).unwrap();
+        assert!(undefined(server.get_diagnostics(&pets, src).await).is_empty());
+        let vars = server.load_all_variables(&root.join("pets"));
+        assert!(vars.contains_key("TOKEN") || vars.contains_key("token"));
+        let alone = Url::from_file_path(root.join("alone/a.hurl")).unwrap();
+        assert_eq!(
+            undefined(server.get_diagnostics(&alone, src).await).len(),
+            3
         );
     }
 

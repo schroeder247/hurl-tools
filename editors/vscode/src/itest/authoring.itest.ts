@@ -280,6 +280,36 @@ describe('Authoring with IntelliSense', function () {
             assert.ok(first && !/^[=!<>]/.test(text(first)), `an empty assert line starts with a query, not ${first && text(first)}`);
         });
 
+        it('expands a snippet with Tab (editor.tabCompletion) and from the suggest widget', async () => {
+            const ed = await fresh('t-snippet-tab.hurl', 'GET {{host}}/pets/1\nHTTP 200\n');
+            const tab = vscode.workspace.getConfiguration('editor', { languageId: 'hurl' }).get<string>('tabCompletion');
+            assert.notStrictEqual(tab, 'off', 'Hurl files default editor.tabCompletion to onlySnippets');
+            await keys('assert200');
+            await vscode.commands.executeCommand('hideSuggestWidget');
+            // Tab runs `insertSnippet` (tabCompletion: onlySnippets, the snippet prefix
+            // before the cursor) or `insertBestCompletion` (tabCompletion: on).
+            const known = new Set(await vscode.commands.getCommands(false));
+            const tabCommands = ['insertSnippet', 'insertBestCompletion'].filter((c) => known.has(c));
+            await eventuallyAsync('assert200 + Tab expands', async () => {
+                for (const c of tabCommands) {
+                    if (!/status < 300/.test(ed.document.getText())) {
+                        await vscode.commands.executeCommand(c);
+                    }
+                }
+                await sleep(300);
+                return /status < 300/.test(ed.document.getText()) ? true : undefined;
+            }, 20000).catch(async (e: Error) => {
+                const offered = (await complete(ed)).slice(0, 8).map(text).join(' | ');
+                throw new Error(`${e.message}\nthe text: ${JSON.stringify(ed.document.getText())}\noffered: ${offered}`);
+            });
+            assert.match(ed.document.getText(), /\[Asserts\]\nstatus >= 200\nstatus < 300/);
+            await vscode.commands.executeCommand('leaveSnippet');
+            await ed.edit((b) => b.replace(new vscode.Range(2, 0, ed.document.lineCount, 0), ''));
+            ed.selection = new vscode.Selection(2, 0, 2, 0);
+            await keys('assert200');
+            await accept(ed, () => /status < 300/.test(ed.document.getText()), 'assert200 from the widget');
+        });
+
         it('completes a status code', async () => {
             const ed = await fresh('t-status.hurl', 'GET {{host}}/pets/1\n');
             await keys('HTTP 20');

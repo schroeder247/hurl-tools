@@ -9,6 +9,11 @@
       "type": "string",
       "description": "JSON Schema reference"
     },
+    "inherit": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether this project inherits settings, profiles and .env files from the .hurl/ folders above it (up to the repository root). Set false for a standalone project."
+    },
     "http": {
       "type": "object",
       "description": "HTTP request options",
