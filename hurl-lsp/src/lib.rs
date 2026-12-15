@@ -14,6 +14,7 @@
 //!
 //! Optimized with jemalloc, lazy statics, and memchr SIMD search.
 
+mod payloads;
 mod script_hooks;
 
 use dashmap::DashMap;
@@ -144,6 +145,11 @@ const QUERIES: &[(&str, &str, &str)] = &[
     ),
     ("body", "Response body as text", "body contains \"success\""),
     ("bytes", "Response body as bytes", "bytes count == 1024"),
+    (
+        "rawbytes",
+        "Response body as received, before decompression",
+        "rawbytes count > 0",
+    ),
     (
         "xpath",
         "XPath query on HTML/XML",
@@ -310,6 +316,11 @@ const FILTERS: &[(&str, &str, &str)] = &[
         "decode",
         "Decode with specific charset",
         "body decode \"iso-8859-1\"",
+    ),
+    (
+        "charsetDecode",
+        "Decode bytes with a charset",
+        "bytes charsetDecode \"iso-8859-1\"",
     ),
     (
         "location",
@@ -484,6 +495,8 @@ const CERTIFICATE_ATTRIBUTES: &[(&str, &str)] = &[
     ("Start-Date", "Certificate validity start"),
     ("Expire-Date", "Certificate expiration date"),
     ("Serial-Number", "Certificate serial number"),
+    ("Subject-Alt-Name", "Certificate subject alternative names"),
+    ("Value", "Certificate in PEM format"),
 ];
 
 // Template functions
@@ -2006,6 +2019,7 @@ fn is_after_query(text: &str) -> bool {
         "cookie",
         "body",
         "bytes",
+        "rawbytes",
         "xpath",
         "jsonpath",
         "regex",
@@ -2420,15 +2434,16 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
         }
     }
 
-    // File body completion (after file,, base64,, or hex,)
+    // File body completion (after file,). base64, and hex, take inline bytes, not paths.
     if text_before_cursor.ends_with("file,")
-        || text_before_cursor.ends_with("base64,")
-        || text_before_cursor.ends_with("hex,")
         || (text_before_cursor.contains("file,") && !text_before_cursor.contains(';'))
-        || (text_before_cursor.contains("base64,") && !text_before_cursor.contains(';'))
-        || (text_before_cursor.contains("hex,") && !text_before_cursor.contains(';'))
     {
         return CompletionContext::FileBody;
+    }
+    if (text_before_cursor.contains("base64,") || text_before_cursor.contains("hex,"))
+        && !text_before_cursor.contains(';')
+    {
+        return CompletionContext::InlineBytes;
     }
 
     // {{ at line start is not valid Hurl syntax - suppress completions
@@ -3075,8 +3090,10 @@ impl HurlLanguageServer {
             .map(|s| s.to_string())
             .or_else(|| Some("application/json".to_string()));
 
+        // `x-method` is what `hurl-tools sync` writes; `x-http-method` the older name.
         let http_method = schema_value
             .get("x-http-method")
+            .or_else(|| schema_value.get("x-method"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_uppercase());
 
@@ -3190,14 +3207,43 @@ impl HurlLanguageServer {
                 })
                 .map(|h| h.value.to_source().to_string());
 
+            // [Form] and [Multipart] fields against a schema for that media type.
+            let sections: Vec<hurl_core::ast::SectionValue> =
+                request.sections.iter().map(|s| s.value.clone()).collect();
+            if let Some((media, fields)) = payloads::form_fields(&sections) {
+                let section_line = request
+                    .sections
+                    .iter()
+                    .find(|s| {
+                        matches!(
+                            s.value,
+                            hurl_core::ast::SectionValue::FormParams(..)
+                                | hurl_core::ast::SectionValue::MultipartFormData(..)
+                        )
+                    })
+                    .map(|s| s.source_info.start.line.saturating_sub(1) as u32)
+                    .unwrap_or(0);
+                if let Some(schema) =
+                    self.find_schema(&schemas.request_schemas, &url, Some(media), Some(&method))
+                {
+                    diagnostics.extend(payloads::form_field_diagnostics(
+                        &schema.schema_json,
+                        &fields,
+                        section_line,
+                        &payloads::schema_name(&schema.path),
+                    ));
+                }
+            }
+
             // Validate request body
             if let Some(ref body) = request.body {
                 let body_line = body.space0.source_info.start.line;
 
                 match &body.value {
                     // JSON body validation
-                    hurl_core::ast::Bytes::Json(json_value) => {
-                        let json_str = json_value.to_source().to_string();
+                    // Inline JSON and ```json blocks.
+                    value if payloads::json_body_text(value).is_some() => {
+                        let json_str = payloads::json_body_text(value).unwrap_or_default();
 
                         // Skip if contains template variables (can't validate)
                         if json_str.contains("{{") {
@@ -3211,10 +3257,11 @@ impl HurlLanguageServer {
                         match json_result {
                             Ok(json_val) => {
                                 // JSON is valid, now check schema if available
+                                // Hurl sends JSON bodies as application/json when no header says otherwise.
                                 if let Some(schema) = self.find_schema(
                                     &schemas.request_schemas,
                                     &url,
-                                    content_type.as_deref(),
+                                    content_type.as_deref().or(Some("application/json")),
                                     Some(&method),
                                 ) {
                                     let errors: Vec<_> =
@@ -3837,6 +3884,101 @@ impl HurlLanguageServer {
         })
     }
 
+    /// Field names from the schema of the current request's form or multipart body,
+    /// leaving out fields already written.
+    fn form_field_completions(
+        &self,
+        uri: &Url,
+        lines: &[&str],
+        position: Position,
+        multipart: bool,
+    ) -> Vec<CompletionItem> {
+        let line = position.line as usize;
+        let current = lines.get(line).copied().unwrap_or("");
+        // Only at the start of a field, not in its value.
+        if current[..(position.character as usize).min(current.len())].contains(':') {
+            return Vec::new();
+        }
+        let Some(root) = self.get_workspace_root(uri) else {
+            return Vec::new();
+        };
+        let Some(url) = find_current_entry_url(lines, line) else {
+            return Vec::new();
+        };
+        let method = find_current_entry_method(lines, line);
+        let media = if multipart {
+            "multipart/form-data"
+        } else {
+            "application/x-www-form-urlencoded"
+        };
+        let root_key = root.to_string_lossy().to_string();
+        let schemas = self
+            .schemas
+            .entry(root_key)
+            .or_insert_with(|| self.load_schemas(&root));
+        let Some(schema) = self.find_schema(
+            &schemas.request_schemas,
+            &url,
+            Some(media),
+            method.as_deref(),
+        ) else {
+            return Vec::new();
+        };
+        let Some(props) = schema
+            .schema_json
+            .get("properties")
+            .and_then(|p| p.as_object())
+        else {
+            return Vec::new();
+        };
+        let written = payloads::section_keys(lines, line);
+        let required: Vec<&str> = schema
+            .schema_json
+            .get("required")
+            .and_then(|r| r.as_array())
+            .map(|r| r.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let name = payloads::schema_name(&schema.path);
+        props
+            .iter()
+            .filter(|(k, _)| !written.iter().any(|w| w == *k))
+            .map(|(k, prop)| {
+                let req = required.contains(&k.as_str());
+                let file = multipart && payloads::is_file_property(prop);
+                CompletionItem {
+                    label: k.clone(),
+                    kind: Some(CompletionItemKind::FIELD),
+                    detail: Some(format!(
+                        "{}{} ({name})",
+                        if file {
+                            "file"
+                        } else {
+                            prop.get("type").and_then(|t| t.as_str()).unwrap_or("field")
+                        },
+                        if req { ", required" } else { "" }
+                    )),
+                    documentation: prop
+                        .get("description")
+                        .and_then(|d| d.as_str())
+                        .map(|d| Documentation::String(d.to_string())),
+                    insert_text: Some(payloads::form_field_snippet(k, prop, multipart)),
+                    insert_text_format: Some(InsertTextFormat::SNIPPET),
+                    // Required fields first.
+                    sort_text: Some(format!("0{}{k}", if req { 0 } else { 1 })),
+                    ..Default::default()
+                }
+            })
+            .collect()
+    }
+
+    /// Where Hurl resolves `file,` paths of the document at `uri`: `files.root` from
+    /// .hurl/settings.json, else the document's folder.
+    fn file_root_for(&self, uri: &Url) -> Option<PathBuf> {
+        let root = self.get_workspace_root(uri)?;
+        let path = uri.to_file_path().ok()?;
+        Some(payloads::file_root(&root, &path))
+    }
+
     /// Extract file path from a line containing file,path; syntax
     /// Returns (file_path, start_col, end_col) if found at the given position
     fn get_file_path_at_position(line: &str, col: usize) -> Option<(String, usize, usize)> {
@@ -4199,6 +4341,10 @@ impl HurlLanguageServer {
                 if let Some(workspace_root) = self.get_workspace_root(uri) {
                     diagnostics.extend(self.validate_bodies(&hurl_file, &workspace_root));
                 }
+                // `file,` references Hurl could not read.
+                if let Some(file_root) = self.file_root_for(uri) {
+                    diagnostics.extend(payloads::file_diagnostics(&hurl_file, &file_root));
+                }
             }
             Err(e) => {
                 let pos = e.pos;
@@ -4457,7 +4603,7 @@ impl HurlLanguageServer {
             ),
 
             MultilineLanguageHint(attr) => (
-                format!("Invalid multiline language hint `{}`. Valid hints are: base64, hex, json, xml, graphql, raw.", attr),
+                format!("Invalid multiline language hint `{}`. Valid hints are: json, xml, graphql, raw.", attr),
                 "Use a valid multiline type or remove the attribute.".to_string()
             ),
 
@@ -5462,9 +5608,8 @@ impl LanguageServer for HurlLanguageServer {
 
         // File path hover (for file,path; syntax)
         if let Some((file_path, start_col, end_col)) = Self::get_file_path_at_position(line, col) {
-            if let Some(workspace_root) = self.get_workspace_root(uri) {
-                if let Some(hover_text) =
-                    self.get_file_content_preview(&workspace_root, &file_path, 10)
+            if let Some(file_root) = self.file_root_for(uri) {
+                if let Some(hover_text) = self.get_file_content_preview(&file_root, &file_path, 10)
                 {
                     return Ok(Some(Hover {
                         contents: HoverContents::Markup(MarkupContent {
@@ -5618,8 +5763,8 @@ impl LanguageServer for HurlLanguageServer {
 
         // Check for file path (file,path; syntax)
         if let Some((file_path, _, _)) = Self::get_file_path_at_position(line, col) {
-            if let Some(workspace_root) = self.get_workspace_root(uri) {
-                let full_path = workspace_root.join(&file_path);
+            if let Some(file_root) = self.file_root_for(uri) {
+                let full_path = file_root.join(&file_path);
                 if full_path.exists() {
                     if let Ok(file_uri) = Url::from_file_path(&full_path) {
                         let location = Location {
@@ -6513,7 +6658,7 @@ impl LanguageServer for HurlLanguageServer {
                 // Body type keywords
                 let body_types = [
                     ("file,", "File body content", "file,${1:path};"),
-                    ("base64,", "Base64 encoded body", "base64,${1:path};"),
+                    ("base64,", "Base64 encoded body", "base64,${1:SGVsbG8=};"),
                     ("hex,", "Hex encoded body", "hex,${1:content};"),
                 ];
                 for (keyword, desc, snippet) in body_types {
@@ -6953,6 +7098,15 @@ impl LanguageServer for HurlLanguageServer {
             | CompletionContext::InMultipart
             | CompletionContext::InBasicAuth
             | CompletionContext::InCookies => {
+                // Form and multipart fields from a schema for the request's URL.
+                let multipart = matches!(context, CompletionContext::InMultipart);
+                if matches!(
+                    context,
+                    CompletionContext::InFormParams | CompletionContext::InMultipart
+                ) {
+                    let lines: Vec<&str> = content.lines().collect();
+                    items.extend(self.form_field_completions(uri, &lines, position, multipart));
+                }
                 // Variables for these sections
                 let vars = self.get_variables(uri).await;
                 for (name, var_loc) in vars.iter() {
@@ -6965,9 +7119,13 @@ impl LanguageServer for HurlLanguageServer {
                 }
             }
 
+            // base64, and hex, take inline bytes: nothing to suggest.
+            CompletionContext::InlineBytes => {}
+
             CompletionContext::FileBody => {
-                // Show files that can be used as body content
-                if let Some(workspace_root) = self.get_workspace_root(uri) {
+                // Show files that can be used as body content, relative to where Hurl
+                // resolves them.
+                if let Some(workspace_root) = self.file_root_for(uri) {
                     // Common file patterns for body content
                     let patterns = [
                         "*.json",
@@ -7974,6 +8132,7 @@ enum CompletionContext {
     VariableAfterSingleBrace, // After { - show variables
     VariableAfterDoubleBrace, // After {{ - show variables
     FileBody,                 // After file, - show file paths
+    InlineBytes,              // After base64, or hex, - inline bytes, nothing to complete
     JsonBody,                 // In JSON body - show JSON structure
     JsonBodyStart,            // Just typed `{` - offer full schema snippet
     XmlBody,                  // In XML body - show XML structure
@@ -8271,6 +8430,70 @@ mod tests {
             .len(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn checks_form_fields_json_blocks_and_files_against_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".hurl/schemas/request")).unwrap();
+        std::fs::create_dir_all(root.join("api")).unwrap();
+        std::fs::write(root.join("api/cat.png"), [0u8, 1]).unwrap();
+        std::fs::write(
+            root.join(".hurl/schemas/request/upload.schema.json"),
+            json!({"x-url": "**/upload", "x-method": "POST", "x-content-type": "multipart/form-data",
+                "type": "object", "required": ["title", "photo"],
+                "properties": {"title": {"type": "string"}, "tags": {"enum": ["a", "b"]},
+                    "photo": {"type": "string", "format": "binary"}}})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".hurl/schemas/request/users.schema.json"),
+            json!({"x-url": "**/users", "type": "object", "required": ["name"],
+                "properties": {"name": {"type": "string"}}})
+            .to_string(),
+        )
+        .unwrap();
+        let src = "POST http://x/upload\n[Multipart]\nphoto: file,cat.png;\n\n\nPOST http://x/users\n```json\n{\"nom\": 1}\n```\n\nPOST http://x/upload\n[Multipart]\ntitle: t\nphoto: file,dog.png;\n";
+        let uri = Url::from_file_path(root.join("api/a.hurl")).unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let codes: Vec<(u32, String)> = service
+            .inner()
+            .get_diagnostics(&uri, src)
+            .await
+            .into_iter()
+            .filter_map(|d| match d.code {
+                // S001 is also the tab-style hint (source hurl-lsp): keep the schema ones.
+                Some(NumberOrString::String(c))
+                    if c == "F001"
+                        || (c.starts_with('S') && d.source.as_deref() == Some("hurl-schema")) =>
+                {
+                    Some((d.range.start.line, c))
+                }
+                _ => None,
+            })
+            .collect();
+        // Missing `title`; the ```json block fails the users schema; dog.png is missing
+        // next to the .hurl file (cat.png, beside it, is found).
+        assert_eq!(
+            codes,
+            vec![
+                (1, "S004".to_string()),
+                (6, "S001".to_string()),
+                (13, "F001".to_string())
+            ]
+        );
+        let lines: Vec<&str> = src.lines().collect();
+        let mut items =
+            service
+                .inner()
+                .form_field_completions(&uri, &lines, Position::new(3, 0), true);
+        // Required fields sort first; `photo` is already written.
+        items.sort_by(|a, b| a.sort_text.cmp(&b.sort_text));
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, vec!["title", "tags"]);
+        assert_eq!(items[1].insert_text.as_deref(), Some("tags: ${1|a,b|}"));
     }
 
     #[test]
@@ -9757,7 +9980,7 @@ mod tests {
         let content = "POST url\nbase64,";
         assert!(matches!(
             get_completion_context(content, pos(1, 7)),
-            CompletionContext::FileBody
+            CompletionContext::InlineBytes
         ));
     }
 
@@ -9766,7 +9989,7 @@ mod tests {
         let content = "POST url\nhex,";
         assert!(matches!(
             get_completion_context(content, pos(1, 4)),
-            CompletionContext::FileBody
+            CompletionContext::InlineBytes
         ));
     }
 
