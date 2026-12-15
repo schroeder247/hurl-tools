@@ -498,7 +498,7 @@ iframe{width:100%;height:70vh;border:1px solid var(--vscode-panel-border);backgr
 <span class="muted">${s.result.time} ms</span>${failed ? `<span class="status s4">${failed} failed</span>` : ''}
 ${pinned ? '<button id="unpin" title="Let the next response replace this one">Unpin</button>' : '<button id="pin" title="Keep this response open in its own tab">Pin</button>'}</header>
 ${firstFailure ? `<div class="banner">✗ <a data-line="${firstFailure.line}">line ${firstFailure.line}</a>: ${esc(firstFailure.message ?? 'assert failed')}${failed > 1 ? `\n(+${failed - 1} more failed)` : ''}</div>` : ''}
-${!res ? '<div class="banner">✗ No response. <a id="showLog">Show the log</a> for Hurl\'s error.</div>' : ''}
+${!res && s.result.skipped ? `<div class="banner skipped">Skipped: ${esc(s.result.skipped)}. The request was not sent.</div>` : !res ? '<div class="banner">✗ No response. <a id="showLog">Show the log</a> for Hurl\'s error.</div>' : ''}
 <nav>
 <button data-tab="body"${on('body')}>Body</button><button data-tab="headers">Headers (${resHeaders.length})</button>
 <button data-tab="cookies">Cookies (${cookies.length})</button><button data-tab="timings">Timings</button>

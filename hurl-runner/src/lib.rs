@@ -23,6 +23,7 @@
 pub mod cookie_jar;
 pub mod history;
 pub mod hooks;
+pub mod levels;
 pub mod logging;
 pub mod request_edit;
 pub mod trace;
@@ -189,6 +190,9 @@ struct HurlConfig {
     /// Run history (`.hurl/history/`).
     #[serde(default)]
     history: history::HistoryConfig,
+    /// The settings file each inline variable came from, when levels were merged.
+    #[serde(skip)]
+    inline_origins: HashMap<String, PathBuf>,
 }
 
 /// HTTP-related configuration options.
@@ -497,6 +501,26 @@ impl HurlConfig {
     /// 1. `hurl.settings.json`
     /// 2. `hurl.config`
     fn load(path: Option<&Path>) -> Result<Self> {
+        if path.is_none() {
+            // The workspace's and projects' settings, the nearest winning.
+            let lv = levels::levels(&std::env::current_dir()?);
+            if lv.iter().any(|l| l.settings_path().is_file()) {
+                for l in &lv {
+                    let p = l.settings_path();
+                    if let Ok(text) = fs::read_to_string(&p) {
+                        serde_json::from_str::<serde_json::Value>(&text).with_context(|| {
+                            format!("Failed to parse JSON config: {}", p.display())
+                        })?;
+                    }
+                }
+                let (merged, origins) = levels::merged_settings(&lv);
+                let mut config: Self = serde_json::from_value(merged)
+                    .context("Failed to read the merged settings of the workspace")?;
+                config.inline_origins = origins.into_iter().collect();
+                tracing::debug!(levels = ?lv.iter().map(|l| l.dir.display().to_string()).collect::<Vec<_>>(), "settings levels");
+                return Ok(config);
+            }
+        }
         let config_path = match path {
             Some(p) => Some(p.to_path_buf()),
             None => Self::find_config()?,
@@ -921,30 +945,31 @@ fn find_entry_at_line(content: &str, line_number: u32) -> Option<u32> {
 // Environment File Discovery
 // ============================================================================
 
-/// Discovers .env files in the current directory.
-///
-/// # Performance
-///
-/// Uses SmallVec to avoid heap allocation for typical cases (0-3 env files).
+/// Discovers the `.env` files of the workspace and project levels above the current
+/// directory, lowest precedence first: upper levels before lower ones, and in each level
+/// `.env`, `.env.local`, then `.env.<HURL_ENV>`.
 fn discover_env_files() -> SmallVec<[PathBuf; 4]> {
-    let mut env_files = SmallVec::new();
     let current_dir = std::env::current_dir().unwrap_or_default();
-
+    let hurl_env = std::env::var("HURL_ENV").ok();
+    let lv = levels::levels(&current_dir);
+    if !lv.is_empty() {
+        return levels::env_files(&lv, hurl_env.as_deref())
+            .into_iter()
+            .collect();
+    }
+    let mut env_files = SmallVec::new();
     for pattern in ENV_PATTERNS {
         let path = current_dir.join(pattern);
         if path.exists() {
             env_files.push(path);
         }
     }
-
-    // Check for HURL_ENV-specific file
-    if let Ok(env) = std::env::var("HURL_ENV") {
+    if let Some(env) = hurl_env {
         let env_specific = current_dir.join(format!(".hurl/.env.{}", env));
         if env_specific.exists() {
             env_files.push(env_specific);
         }
     }
-
     env_files
 }
 
@@ -997,17 +1022,48 @@ where
 
 fn run_hurl(mut args: RunArgs) -> Result<()> {
     logging::init(args.log_level.as_deref());
+    if args.config.is_none() && !args.files.is_empty() {
+        // Each file runs in its own project: the nearest folder with .hurl/ above it.
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let groups = project_groups(&args.files, &cwd);
+        if groups.len() > 1 {
+            return run_per_project(&args, groups);
+        }
+        if let Some((root, _)) = groups.into_iter().next().filter(|(r, _)| *r != cwd) {
+            let abs = |p: &mut PathBuf| {
+                if p.is_relative() {
+                    *p = cwd.join(&*p);
+                }
+            };
+            args.files.iter_mut().for_each(abs);
+            [
+                &mut args.cache_file,
+                &mut args.output,
+                &mut args.secrets_file,
+                &mut args.trace,
+            ]
+            .into_iter()
+            .flatten()
+            .for_each(abs);
+            tracing::debug!(project = %root.display(), "running in the files' project");
+            std::env::set_current_dir(&root)
+                .with_context(|| format!("entering the project {}", root.display()))?;
+        }
+    }
     let mut config = HurlConfig::load(args.config.as_deref())
         .context("loading the project settings (.hurl/settings.json)")?;
     tracing::debug!(config = ?args.config, cwd = %std::env::current_dir().unwrap_or_default().display(), "settings loaded");
 
     // Discover and add .env files (including .env.cache if it exists)
     let discovered_env_files = discover_env_files();
-    for env_file in &discovered_env_files {
-        if !config.variables.files.contains(env_file) {
-            config.variables.files.insert(0, env_file.clone());
-        }
-    }
+    // Env files first, in order (Hurl lets a later variables file win), then the files
+    // settings name.
+    config
+        .variables
+        .files
+        .retain(|f| !discovered_env_files.contains(f));
+    let named = std::mem::take(&mut config.variables.files);
+    config.variables.files = discovered_env_files.iter().cloned().chain(named).collect();
 
     // Also load .hurl/.env.cache if it exists (for cached captures from previous runs)
     let cache_file = args.cache_file.clone().unwrap_or_else(|| {
@@ -1089,7 +1145,10 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
             .context("Invalid glob patterns in files.patterns")?;
 
         for entry in walker.filter_map(|e| e.ok()) {
-            args.files.push(entry.path().to_path_buf());
+            // Library files are run by hooks (`hurl.run`), not on their own.
+            if !is_library_file(entry.path()) {
+                args.files.push(entry.path().to_path_buf());
+            }
         }
 
         // Sort for deterministic ordering
@@ -1142,6 +1201,114 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
 
     // Always run with --report-json to capture assertion results
     run_hurl_with_report(args, config, &cache_file)
+}
+
+/// A file of requests for `hurl.run()`, not a test: its name starts with `_`, or a
+/// `# @library` comment comes before its first request.
+pub fn is_library_file(file: &Path) -> bool {
+    if file
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with('_'))
+    {
+        return true;
+    }
+    let Ok(text) = fs::read_to_string(file) else {
+        return false;
+    };
+    for line in text.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix('#') {
+            if rest.trim_start().starts_with("@library") {
+                return true;
+            }
+        } else if !line.is_empty() {
+            return false;
+        }
+    }
+    false
+}
+
+/// The folder with `.hurl/` nearest above `file` (`cwd` when there is none).
+fn file_project(file: &Path, cwd: &Path) -> PathBuf {
+    let abs = if file.is_absolute() {
+        file.to_path_buf()
+    } else {
+        cwd.join(file)
+    };
+    abs.ancestors()
+        .skip(1)
+        .find(|d| d.join(".hurl").is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| cwd.to_path_buf())
+}
+
+/// `files` grouped by project, in the order the projects first appear.
+fn project_groups(files: &[PathBuf], cwd: &Path) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    for f in files {
+        let root = file_project(f, cwd);
+        match groups.iter_mut().find(|(r, _)| *r == root) {
+            Some((_, list)) => list.push(f.clone()),
+            None => groups.push((root, vec![f.clone()])),
+        }
+    }
+    groups
+}
+
+/// Files of several projects: each project runs in its own process from its folder, with
+/// the same options. With `--json` the results are merged into one document.
+fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Result<()> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let given: Vec<std::ffi::OsString> = args
+        .files
+        .iter()
+        .map(|f| f.clone().into_os_string())
+        .collect();
+    // The original command line without its files, then each group's files.
+    let mut argv = std::env::args_os();
+    let program = argv.next().unwrap_or_default();
+    let options: Vec<std::ffi::OsString> = argv.filter(|a| !given.contains(a)).collect();
+    let mut code = 0;
+    let mut files = Vec::new();
+    for (root, list) in groups {
+        tracing::info!(project = %root.display(), files = list.len(), "running a project");
+        let mut cmd = std::process::Command::new(
+            std::env::current_exe().unwrap_or_else(|_| program.clone().into()),
+        );
+        cmd.args(&options)
+            .args(list.iter().map(|f| {
+                if f.is_relative() {
+                    cwd.join(f)
+                } else {
+                    f.clone()
+                }
+            }))
+            .current_dir(&root);
+        let status_code = if args.json {
+            let out = cmd
+                .stderr(std::process::Stdio::inherit())
+                .output()
+                .with_context(|| format!("running the project {}", root.display()))?;
+            if let Ok(doc) = serde_json::from_slice::<Value>(&out.stdout) {
+                files.extend(doc["files"].as_array().cloned().unwrap_or_default());
+            }
+            out.status.code().unwrap_or(3)
+        } else {
+            cmd.status()
+                .with_context(|| format!("running the project {}", root.display()))?
+                .code()
+                .unwrap_or(3)
+        };
+        if code == 0 || (code == 4 && status_code != 0) {
+            code = status_code;
+        }
+    }
+    if args.json {
+        println!(
+            "{}",
+            serde_json::json!({"version": JSON_RESULTS_VERSION, "exitCode": code, "files": files})
+        );
+    }
+    std::process::exit(code);
 }
 
 /// Runs hurl with --report-json to capture assertion results and optionally variables.
@@ -1824,12 +1991,7 @@ fn variable_sources(config: &HurlConfig, profile: Option<&str>) -> BTreeMap<Stri
     }
     let root = std::env::current_dir().unwrap_or_default();
     for file in &config.variables.files {
-        let label = file
-            .strip_prefix(&root)
-            .unwrap_or(file)
-            .display()
-            .to_string()
-            .replace('\\', "/");
+        let label = levels::shown_from(file, &root);
         for name in hooks::read_dotenv_files(std::slice::from_ref(file)).into_keys() {
             sources.insert(name, label.clone());
         }
@@ -1843,7 +2005,11 @@ fn variable_sources(config: &HurlConfig, profile: Option<&str>) -> BTreeMap<Stri
         }
         let source = match (profile, profile_vars) {
             (Some(p), Some(vars)) if vars.contains_key(name) => format!("profile {p}"),
-            _ => "settings.json".to_string(),
+            _ => config
+                .inline_origins
+                .get(name)
+                .map(|p| levels::shown_from(p, &root))
+                .unwrap_or_else(|| "settings.json".to_string()),
         };
         sources.insert(name.clone(), source);
     }

@@ -306,6 +306,18 @@
       variables,
       sources: new Proxy(sources, { set: () => false }),
     });
+    // workspace.variables.x: the top level's own values (read-only); the project's when alone.
+    const ws = input.workspace;
+    const workspaceApi = Object.freeze(
+      ws
+        ? {
+            root: ws.root,
+            variables: Object.freeze({ ...(ws.variables ?? {}) }),
+            sources: Object.freeze({ ...(ws.sources ?? {}) }),
+            levels: Object.freeze((ws.levels ?? []).map((l) => Object.freeze({ root: l.root, variables: Object.freeze({ ...l.variables }) }))),
+          }
+        : { root: project.root, variables, sources: projectApi.sources, levels: Object.freeze([]) },
+    );
 
     const jar = (input.cookies ?? []).map((c) => ({ ...c }));
     const matches = (c, name, domain) =>
@@ -433,6 +445,7 @@
       secrets,
       cookies,
       project: projectApi,
+      workspace: workspaceApi,
       hurl,
       run,
       test,

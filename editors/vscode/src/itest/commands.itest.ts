@@ -608,6 +608,26 @@ describe('Every Hurl command', function () {
             }
         }],
         ['hurl.vars.refresh', { how: 'Variables view title', run: async () => { await exec('hurl.vars.refresh'); } }],
+        ['hurl.vars.showLevels', {
+            how: 'palette from a nested project; opens the workspace level\'s settings',
+            run: async () => {
+                fs.mkdirSync(f('levels', '.hurl'), { recursive: true });
+                fs.writeFileSync(f('levels', '.hurl', '.env'), 'host=http://nested\n');
+                fs.writeFileSync(f('levels', 'a.hurl'), 'GET {{host}}/x\n');
+                try {
+                    await open('levels/a.hurl');
+                    // The workspace level is the test workspace's own folder.
+                    prompts.answer(path.basename(ws()));
+                    await exec('hurl.vars.showLevels');
+                    const shown = prompts.shown.filter((p) => p.kind === 'quickPick').pop();
+                    assert.match(shown?.text ?? '', /levels/);
+                    await eventually('the workspace settings', () => (active()?.uri.fsPath === f('.hurl', 'settings.json') ? true : undefined));
+                } finally {
+                    await closeAll();
+                    fs.rmSync(f('levels'), { recursive: true, force: true });
+                }
+            }
+        }],
         ['hurl.profile.add', {
             how: 'palette, names it "qa"',
             run: async () => {

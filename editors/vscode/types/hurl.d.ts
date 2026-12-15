@@ -248,7 +248,7 @@ interface HurlCookieJar {
 interface HurlProject {
     /** The folder that holds .hurl/. */
     readonly root: string;
-    /** The folder of the .hurl/ scope that applies to this file. */
+    /** Where this project sits in its workspace, like "apis/pets"; "." when it is the top level. */
     readonly scope: string;
     /** The active profile from .hurl/settings.json, if any. */
     readonly profile?: string;
@@ -258,6 +258,26 @@ interface HurlProject {
      */
     variables: HurlProjectVariables & Record<string, unknown>;
     /** Where each variable comes from, e.g. `project.sources.host` is ".hurl/.env". */
+    readonly sources: Readonly<Record<string, string>>;
+}
+
+/** Filled in by the generated project.d.ts. */
+interface HurlWorkspaceVariables {}
+
+/**
+ * The `.hurl/` levels of the workspace this project sits under. Projects inherit its
+ * settings and .env files; the nearest level wins, so `project.variables` already has
+ * the value in effect. Use `workspace.variables` to read the workspace's own value.
+ * When the project stands alone, this is the project.
+ */
+interface HurlWorkspace {
+    /** The folder that holds the workspace's .hurl/. */
+    readonly root: string;
+    /** What the project inherits from the levels above it, the nearest winning (read-only). */
+    readonly variables: Readonly<HurlWorkspaceVariables & Record<string, unknown>>;
+    /** Each level above the project, the top first. */
+    readonly levels: readonly { root: string; variables: Readonly<Record<string, unknown>> }[];
+    /** Where each comes from, e.g. "../../.hurl/.env". */
     readonly sources: Readonly<Record<string, string>>;
 }
 
@@ -366,6 +386,8 @@ interface HurlContext {
     cookies: HurlCookieJar;
     /** Folder, profile and variables: `project.variables.host`. */
     project: HurlProject;
+    /** The workspace level above the project: `workspace.variables.region`. */
+    workspace: HurlWorkspace;
     /** Hurl's built-ins: newUuid(), newDate(), getEnv(). */
     hurl: HurlBuiltins;
     /** This run: id, file, phase, OS, CI. */
@@ -395,10 +417,16 @@ interface HurlAfterContext extends HurlContext {
 interface HurlErrorEvent {
     /** hookError: a hook threw; httpError: no response (connection, timeout); assertFailed: an assert or hook test failed. */
     readonly kind: 'hookError' | 'httpError' | 'assertFailed';
-    /** 1 for the first failure, 2 after one retry, and so on. */
+    /** Which try failed: 1 for the first, 2 after one retry, and so on (up to maxRetries + 1). */
     readonly attempt: number;
     /** `scripts.maxRetries` (default 2). */
     readonly maxRetries: number;
+    /** Retries done so far for this request. */
+    readonly retries: number;
+    /** How many more times "retry" is allowed. */
+    readonly retriesLeft: number;
+    /** Whether returning "retry" runs it again; otherwise the request stays failed. */
+    readonly canRetry: boolean;
     /** The response's HTTP status, when there was one. */
     readonly status?: number;
     readonly message: string;

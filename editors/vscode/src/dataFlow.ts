@@ -23,6 +23,8 @@ export interface FlowHook {
     writes: string[];
     /** Variables it reads with `vars.get("name")`, and steps it reads (`steps.login`). */
     reads: string[];
+    /** Files it calls with `hurl.run("login.hurl")`. */
+    runs: string[];
 }
 
 export interface FlowNode {
@@ -74,12 +76,23 @@ const HOOK = /^\s*#\s*@(before|after|onError)\s+(\S+)/;
 const SECTION = /^\s*\[([A-Za-z]+)\]\s*$/;
 const KEY = /^\s*([A-Za-z_][\w.-]*)\s*:/;
 
-/** Variables a hook script sets and reads. */
-export function scriptUse(text: string): { writes: string[]; reads: string[] } {
-    const all = (re: RegExp) => [...new Set([...text.matchAll(re)].map((m) => m[1]))];
+/** Variables a hook script sets and reads, and the files it runs with `hurl.run`. */
+export function scriptUse(text: string): { writes: string[]; reads: string[]; runs: string[] } {
+    const all = (...res: RegExp[]) => [...new Set(res.flatMap((re) => [...text.matchAll(re)].map((m) => m[1])))];
+    const writes = all(
+        /\bvars\.(?:set|persist)\(\s*["'`]([\w.-]+)["'`]/g,
+        /\bvariables\.([A-Za-z_]\w*)\s*=(?!=)/g,
+        /\bvariables\[\s*["'`]([\w.-]+)["'`]\s*\]\s*=(?!=)/g
+    );
+    const reads = all(
+        /\bvars\.get\(\s*["'`]([\w.-]+)["'`]/g,
+        /\bvariables\.([A-Za-z_]\w*)\b(?!\s*=(?!=))/g,
+        /\bvariables\[\s*["'`]([\w.-]+)["'`]\s*\](?!\s*=(?!=))/g
+    );
     return {
-        writes: all(/\bvars\.set\(\s*["'`]([\w.-]+)["'`]/g),
-        reads: [...all(/\bvars\.get\(\s*["'`]([\w.-]+)["'`]/g), ...all(/\bsteps\.([A-Za-z_]\w*)/g).map((s) => `steps.${s}`)]
+        writes,
+        reads: [...reads, ...all(/\bsteps\.([A-Za-z_]\w*)/g).map((s) => `steps.${s}`)],
+        runs: all(/\bhurl\.run\(\s*["'`]([^"'`]+)["'`]/g)
     };
 }
 
@@ -228,6 +241,14 @@ export function dataFlowToMermaid(p: DataFlow): string {
     for (const i of p.inputs) {
         for (const u of i.usedBy) {
             out.push(`    in_${id(i.name)} --> e${u}`);
+        }
+    }
+    for (const n of p.nodes) {
+        for (const h of n.hooks) {
+            for (const f of h.runs) {
+                out.push(`    run_${id(f)}[["${q(f)}"]]`);
+                out.push(`    e${n.index} -. "@${h.phase} hurl.run" .-> run_${id(f)}`);
+            }
         }
     }
     return out.join('\n') + '\n';

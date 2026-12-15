@@ -2,11 +2,28 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { entryAtLine, parseEntries } from './model';
-import { collectSteps, hookScriptBase, hookTemplate, hookTypeComment, JSCONFIG, parseDotenv, projectTypes, readSettings, untypedHooks } from './project';
+import { collectSteps, hookScriptBase, inheritedLevels, hookTemplate, hookTypeComment, JSCONFIG, parseDotenv, projectTypes, readSettings, untypedHooks } from './project';
 import { projectRoot } from './run';
 
-/** Variables a hook can read: env files, settings (base and every profile) and cached captures. */
+/**
+ * Variables a hook can read: env files, settings (base and every profile) and cached
+ * captures, from the workspace level down to this project's, the nearest winning.
+ */
 export function collectVariables(root: string): Record<string, unknown> {
+    return Object.assign(collectWorkspaceVariables(root), levelVariables(root));
+}
+
+/** What a project inherits from the levels above it, the nearest winning (`workspace.variables`). */
+export function collectWorkspaceVariables(root: string): Record<string, unknown> {
+    const vars: Record<string, unknown> = {};
+    for (const level of inheritedLevels(root)) {
+        Object.assign(vars, levelVariables(level));
+    }
+    return vars;
+}
+
+/** The variables of one level's `.hurl/`. */
+function levelVariables(root: string): Record<string, unknown> {
     const dir = path.join(root, '.hurl');
     const vars: Record<string, unknown> = {};
     let files: string[] = [];
@@ -147,7 +164,7 @@ export class ScriptTypes implements vscode.Disposable {
         ignoreTypes(root);
         const api = fs.readFileSync(path.join(this.extensionPath, 'types', 'hurl.d.ts'), 'utf8');
         writeIfChanged(path.join(dir, 'types', 'hurl.d.ts'), api);
-        writeIfChanged(path.join(dir, 'types', 'project.d.ts'), projectTypes(collectVariables(root), readSettings(root).requiredSecrets, collectSteps(root)));
+        writeIfChanged(path.join(dir, 'types', 'project.d.ts'), projectTypes(collectVariables(root), readSettings(root).requiredSecrets, collectSteps(root), collectWorkspaceVariables(root)));
     }
 
     /** Refreshes the project of a file that just ran. */

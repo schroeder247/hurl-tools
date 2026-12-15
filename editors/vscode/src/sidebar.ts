@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { findHurlFiles } from './discovery';
 import { parseEntries } from './model';
-import { hookTemplate, isValidSecretName, parseDotenv, readSettings } from './project';
+import { hookTemplate, isValidSecretName, parseDotenv, inheritedLevels, readSettings } from './project';
 import {
     addProfile, attachHook, removeDotenv, removeProfile, removeSettingsVariable, renameDotenv, renameProfile,
     renameSettingsVariable, requireSecret, setDotenv, unrequireSecret, setSettingsVariable, settingsVariables, typedValue
@@ -12,7 +12,7 @@ import { ProfilePicker } from './profiles';
 import { hurlColumn, ResponsePanel } from './response';
 import { openResponseInEditor, ResponseDocs, responseDocs } from './responseDocs';
 import { runForDiff } from './responseText';
-import { HurlEntryResult, projectRoot, ResultStore, RunResult } from './run';
+import { entryFailed, HurlEntryResult, projectRoot, ResultStore, RunResult } from './run';
 import { ProjectSecrets } from './secrets';
 
 /** Every Hurl project (folder with a `.hurl/` directory) in the workspace. */
@@ -82,8 +82,9 @@ type VarNode =
     | { type: 'project'; root: string }
     | { type: 'profiles'; root: string }
     | { type: 'profile'; root: string; name: string }
-    | { type: 'layer'; layer: Layer }
-    | { type: 'var'; layer: Layer; name: string; value: string }
+    | { type: 'layer'; layer: Layer; under?: string }
+    | { type: 'inherited'; root: string; from: string }
+    | { type: 'var'; layer: Layer; name: string; value: string; overriddenIn?: string; overrides?: string }
     | { type: 'empty'; layer: Layer };
 
 function settingsFile(root: string): string {
@@ -116,6 +117,43 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         this.changed.fire();
     }
 
+    /**
+     * Lists the levels the active file's project sees, nearest first, with how many
+     * variables each defines and how many of those a lower level overrides; the chosen
+     * level's settings (or first env file) opens.
+     */
+    async showLevels(arg?: string | vscode.Uri | VarNode): Promise<void> {
+        const file = arg instanceof vscode.Uri ? arg.fsPath : typeof arg === 'string' ? arg : vscode.window.activeTextEditor?.document.uri.fsPath;
+        const root = arg && typeof arg === 'object' && 'type' in arg && 'root' in arg ? arg.root : file ? projectRoot(file) : (await findProjects())[0];
+        if (!root || !fs.existsSync(path.join(root, '.hurl'))) {
+            void vscode.window.showWarningMessage('Open a file of a Hurl project (a folder with .hurl/) to see its levels.');
+            return;
+        }
+        const chain = [root, ...inheritedLevels(root).reverse()];
+        const items = chain.map((dir, i) => {
+            const own = this.ownNames(dir);
+            const overridden = [...own].filter((n) => chain.slice(0, i).some((lower) => this.ownNames(lower).has(n)));
+            const rel = path.relative(root, path.join(dir, '.hurl')).replace(/\\/g, '/');
+            return {
+                label: i === 0 ? `$(folder-library) ${path.basename(dir)}` : `$(type-hierarchy-super) ${path.basename(dir)}`,
+                description: i === 0 ? 'this project' : i === chain.length - 1 ? `workspace, ${rel}` : rel,
+                detail: `${own.size} variable${own.size === 1 ? '' : 's'}${overridden.length ? `, overridden below: ${overridden.join(', ')}` : ''}`,
+                dir
+            };
+        });
+        const pick = await vscode.window.showQuickPick(items, { title: 'Hurl levels: the nearest wins', placeHolder: 'Open a level\'s settings' });
+        if (!pick) {
+            return;
+        }
+        const settings = settingsFile(pick.dir);
+        const target = fs.existsSync(settings) ? settings : envFiles(pick.dir).map((f) => path.join(pick.dir, '.hurl', f))[0];
+        if (target) {
+            await vscode.window.showTextDocument(vscode.Uri.file(target));
+        } else {
+            await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(path.join(pick.dir, '.hurl')));
+        }
+    }
+
     async getChildren(node?: VarNode): Promise<VarNode[]> {
         if (!node) {
             const roots = await findProjects();
@@ -127,8 +165,15 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         if (node.type === 'profiles') {
             return readSettings(node.root).profiles.map((name) => ({ type: 'profile', root: node.root, name }));
         }
+        if (node.type === 'inherited') {
+            // The upper level's own groups, edited in its files, as this project sees them.
+            return [
+                { type: 'layer', layer: { kind: 'settings', root: node.from }, under: node.root },
+                ...envFiles(node.from).map((f): VarNode => ({ type: 'layer', layer: { kind: 'env', root: node.from, file: f }, under: node.root }))
+            ];
+        }
         if (node.type === 'layer') {
-            const vars = await this.variables(node.layer);
+            const vars = (await this.variables(node.layer)).map((v) => this.flag(v, node.under));
             // An empty layer says how to fill it instead of looking broken.
             return vars.length || node.layer.kind === 'cache' ? vars : [{ type: 'empty', layer: node.layer }];
         }
@@ -146,7 +191,41 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         if (fs.existsSync(path.join(root, '.hurl', '.env.cache'))) {
             layers.push({ type: 'layer', layer: { kind: 'cache', root } });
         }
+        // Levels above, nearest first: what this project inherits.
+        for (const from of inheritedLevels(root).reverse()) {
+            layers.push({ type: 'inherited', root, from });
+        }
         return layers;
+    }
+
+    /** Names a level defines in its settings (base) and env files. */
+    private ownNames(root: string): Set<string> {
+        const names = new Set(Object.keys(settingsVariables(readText(settingsFile(root)), {})));
+        for (const f of envFiles(root)) {
+            Object.keys(parseDotenv(readText(path.join(root, '.hurl', f)))).forEach((n) => names.add(n));
+        }
+        return names;
+    }
+
+    /** Marks a variable that a lower level overrides, or that overrides a level above. */
+    private flag(v: VarNode, under?: string): VarNode {
+        if (v.type !== 'var' || v.layer.kind === 'secrets' || v.layer.kind === 'cache') {
+            return v;
+        }
+        if (under) {
+            // Shown under an inherited level: overridden by the project or a level between?
+            for (const level of [under, ...inheritedLevels(under).reverse()]) {
+                if (level === v.layer.root) {
+                    break;
+                }
+                if (this.ownNames(level).has(v.name)) {
+                    return { ...v, overriddenIn: path.relative(v.layer.root, level).replace(/\\/g, '/') || '.' };
+                }
+            }
+            return v;
+        }
+        const above = inheritedLevels(v.layer.root).reverse().find((l) => this.ownNames(l).has(v.name));
+        return above ? { ...v, overrides: path.relative(v.layer.root, path.join(above, '.hurl')).replace(/\\/g, '/') } : v;
     }
 
     private async variables(layer: Layer): Promise<VarNode[]> {
@@ -217,12 +296,21 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
                 item.command = { command: 'hurl.var.add', title: 'Add Variable', arguments: [{ type: 'layer', layer: node.layer }] };
                 return item;
             }
+            case 'inherited': {
+                const rel = path.relative(node.root, node.from).replace(/\\/g, '/');
+                const item = new vscode.TreeItem(`Inherited from ${path.basename(node.from)}`, vscode.TreeItemCollapsibleState.Collapsed);
+                item.description = `${rel}/.hurl`;
+                item.iconPath = new vscode.ThemeIcon('type-hierarchy-super');
+                item.tooltip = 'Variables of a workspace level above this project. The nearest level wins; this project\'s own values override these.';
+                item.contextValue = 'hurlInherited';
+                return item;
+            }
             case 'var': {
                 const item = new vscode.TreeItem(node.name);
                 const secret = node.layer.kind === 'secrets';
-                item.description = node.value;
-                item.iconPath = new vscode.ThemeIcon(secret ? (node.value === 'set' ? 'lock' : 'warning') : 'symbol-variable');
-                item.tooltip = new vscode.MarkdownString(`\`{{${node.name}}}\`${secret ? '' : ` = \`${node.value}\``}`);
+                item.description = node.overriddenIn ? `${node.value} (overridden in ${node.overriddenIn})` : node.overrides ? `${node.value} (overrides ${node.overrides})` : node.value;
+                item.iconPath = new vscode.ThemeIcon(secret ? (node.value === 'set' ? 'lock' : 'warning') : node.overriddenIn ? 'debug-step-over' : 'symbol-variable');
+                item.tooltip = new vscode.MarkdownString(`\`{{${node.name}}}\`${secret ? '' : ` = \`${node.value}\``}${node.overriddenIn ? `\n\nOverridden in \`${node.overriddenIn}\`.` : ''}${node.overrides ? `\n\nOverrides the value in \`${node.overrides}\`.` : ''}`);
                 item.contextValue = `hurlVar.${node.layer.kind}`;
                 if (node.layer.kind !== 'cache') {
                     item.command = { command: 'hurl.var.edit', title: 'Edit Value', arguments: [node] };
@@ -661,7 +749,7 @@ function fromCache(e: CacheEntry, body = e.response?.body): HurlEntryResult {
 }
 
 function failed(e: HurlEntryResult): boolean {
-    return e.calls.length === 0 || e.asserts.some((a) => !a.success);
+    return entryFailed(e);
 }
 
 /** When a history run was recorded, from its file name (`20261215T010203123Z.json`). */

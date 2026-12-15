@@ -15,6 +15,8 @@ export interface LogEntry {
     captures: { name: string; value: unknown }[];
     asserts: { line: number; success: boolean; message?: string; test?: string }[];
     time: number;
+    skipped?: string;
+    retries?: number;
 }
 export interface LogRun {
     file: string;
@@ -29,7 +31,7 @@ export const MAX_BODY = 8 * 1024;
 
 export function summarize(run: LogRun): { requests: number; failed: number; time: number } {
     const entries = run.files.flatMap((f) => f.entries);
-    const failed = entries.filter((e) => e.calls.length === 0 || e.asserts.some((a) => !a.success)).length;
+    const failed = entries.filter((e) => !e.skipped && (e.calls.length === 0 || e.asserts.some((a) => !a.success))).length;
     return { requests: entries.length, failed, time: entries.reduce((t, e) => t + e.time, 0) };
 }
 
@@ -42,6 +44,10 @@ export function formatRun(run: LogRun, label: string, opts: { headers?: boolean;
     out.push(`━━━ ${label} · ${when} ━━━`);
     for (const f of run.files) {
         for (const e of f.entries) {
+            if (e.skipped) {
+                out.push('');
+                out.push(`- skipped (line ${e.line}): ${e.skipped}`);
+            }
             for (const c of e.calls) {
                 out.push('');
                 out.push(`> ${c.request.method} ${c.request.url}    (line ${e.line})`);
@@ -67,7 +73,7 @@ export function formatRun(run: LogRun, label: string, opts: { headers?: boolean;
             for (const c of e.captures) {
                 out.push(`  ⇢ captured ${c.name} = ${short(c.value)}`);
             }
-            out.push(`  ${e.time} ms`);
+            out.push(`  ${e.time} ms${e.retries ? ` (after ${e.retries} ${e.retries === 1 ? 'retry' : 'retries'})` : ''}`);
         }
     }
     const errors = run.stderr.trim();
@@ -79,10 +85,14 @@ export function formatRun(run: LogRun, label: string, opts: { headers?: boolean;
     out.push(
         requests === 0
             ? `✗ Nothing ran (exit code ${run.exitCode})`
-            : `${failed ? '✗' : '✓'} ${requests} request${requests === 1 ? '' : 's'}, ${failed ? `${failed} failed` : 'all passed'}, ${time} ms`
+            : `${failed ? '✗' : '✓'} ${requests} request${requests === 1 ? '' : 's'}, ${failed ? `${failed} failed` : 'all passed'}${skippedCount(run) ? `, ${skippedCount(run)} skipped` : ''}, ${time} ms`
     );
     out.push('');
     return out.join('\n');
+}
+
+function skippedCount(run: LogRun): number {
+    return run.files.flatMap((f) => f.entries).filter((e) => e.skipped).length;
 }
 
 function bodyOf(r: LogCall['response']): string | undefined {

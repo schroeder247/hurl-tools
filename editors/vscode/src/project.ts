@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 /** What the extension reads from a project's `.hurl/settings.json`. */
@@ -31,6 +32,17 @@ export function parseSettings(text: string): ProjectSettings {
 
 /** Reads `.hurl/settings.json` (or the older `hurl.settings.json`) under `root`. */
 export function readSettings(root: string): ProjectSettings {
+    // Profiles and required secrets of the levels above count too.
+    const own = levelSettings(root);
+    const merged: ProjectSettings = { profiles: [], requiredSecrets: [] };
+    for (const s of [...inheritedLevels(root).map(levelSettings), own]) {
+        merged.profiles.push(...s.profiles.filter((p) => !merged.profiles.includes(p)));
+        merged.requiredSecrets.push(...s.requiredSecrets.filter((n) => !merged.requiredSecrets.includes(n)));
+    }
+    return merged;
+}
+
+function levelSettings(root: string): ProjectSettings {
     for (const candidate of [path.join(root, '.hurl', 'settings.json'), path.join(root, 'hurl.settings.json')]) {
         try {
             return parseSettings(fs.readFileSync(candidate, 'utf8'));
@@ -124,7 +136,7 @@ export interface NamedStepBody {
 }
 
 /** `.hurl/types/project.d.ts`: the project's variable and secret names for hook completion. */
-export function projectTypes(vars: Record<string, unknown>, secrets: string[], steps: NamedStepBody[] = []): string {
+export function projectTypes(vars: Record<string, unknown>, secrets: string[], steps: NamedStepBody[] = [], workspaceVars: Record<string, unknown> = {}): string {
     const quote = (s: string) => JSON.stringify(s);
     const names = Object.keys(vars).sort();
     const lines = [
@@ -133,6 +145,11 @@ export function projectTypes(vars: Record<string, unknown>, secrets: string[], s
         '',
         'interface HurlProjectVariables {',
         ...names.map((n) => `    ${quote(n)}: ${tsType(vars[n])};`),
+        '}',
+        '',
+        '/** What the project inherits from the levels above it. */',
+        'interface HurlWorkspaceVariables {',
+        ...Object.keys(workspaceVars).sort().map((n) => `    ${quote(n)}: ${tsType(workspaceVars[n])};`),
         '}',
         '',
         `type HurlProjectSecretName = ${secrets.length ? [...secrets].sort().map(quote).join(' | ') : 'string'};`,
@@ -223,7 +240,7 @@ export function hookTemplate(phase: HookPhase): string {
             '/** Runs when the request fails. Return "retry", "skip", "continue" or "abort". */',
             '/** @param {HurlErrorContext} ctx */',
             'export function onError({ event }) {',
-            '    if (event.status === 503 && event.attempt <= event.maxRetries) return "retry";',
+            '    if (event.status === 503 && event.canRetry) return "retry";',
             '    return "continue";',
             '}',
             ''
@@ -326,4 +343,38 @@ export function hookScriptBase(text: string, entry: { index: number; line: numbe
         }
     }
     return `${fileBase.replace(/[^A-Za-z0-9_-]/g, '-') || 'request'}-${entry.index}`;
+}
+
+/**
+ * The `.hurl/` levels above project `root` that it inherits from, the workspace first:
+ * up to the repository root (`.git`), the home folder, or a level whose settings say
+ * `"inherit": false`. Empty when `root` itself says so.
+ */
+export function inheritedLevels(root: string): string[] {
+    const standalone = (dir: string): boolean => {
+        try {
+            return (JSON.parse(fs.readFileSync(path.join(dir, '.hurl', 'settings.json'), 'utf8')) as { inherit?: unknown }).inherit === false;
+        } catch {
+            return false;
+        }
+    };
+    const out: string[] = [];
+    if (standalone(root) || fs.existsSync(path.join(root, '.git'))) {
+        return out;
+    }
+    const home = os.homedir();
+    let dir = path.dirname(root);
+    while (dir !== path.dirname(dir) && dir !== home) {
+        if (fs.existsSync(path.join(dir, '.hurl'))) {
+            out.push(dir);
+            if (standalone(dir)) {
+                break;
+            }
+        }
+        if (fs.existsSync(path.join(dir, '.git'))) {
+            break;
+        }
+        dir = path.dirname(dir);
+    }
+    return out.reverse();
 }

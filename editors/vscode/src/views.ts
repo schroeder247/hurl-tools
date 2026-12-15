@@ -2,7 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { findHurlFiles } from './discovery';
 import { HurlEntry, parseEntries } from './model';
-import { HurlEntryResult, projectRoot, ResultStore } from './run';
+import { entryFailed, HurlEntryResult, projectRoot, ResultStore } from './run';
 
 
 type RequestNode =
@@ -176,5 +176,5 @@ export function nodeFile(node: unknown): vscode.Uri | undefined {
 }
 
 function failedEntry(e: HurlEntryResult): boolean {
-    return e.calls.length === 0 || e.asserts.some((a) => !a.success);
+    return entryFailed(e);
 }

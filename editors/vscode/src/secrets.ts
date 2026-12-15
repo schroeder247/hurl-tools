@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { isValidSecretName, missingSecrets, readSettings, secretEnv } from './project';
+import { inheritedLevels, isValidSecretName, missingSecrets, readSettings, secretEnv } from './project';
 import { projectRoot } from './run';
 
 /**
@@ -38,12 +38,22 @@ export class ProjectSecrets implements vscode.Disposable {
         return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     }
 
-    async all(root: string): Promise<Record<string, string>> {
+    /** The secrets stored for the level at `root` itself. */
+    async own(root: string): Promise<Record<string, string>> {
         try {
             return JSON.parse((await this.storage.get(this.key(root))) ?? '{}') as Record<string, string>;
         } catch {
             return {};
         }
+    }
+
+    /** The secrets a project sees: those of the workspace levels above it, then its own (nearest wins). */
+    async all(root: string): Promise<Record<string, string>> {
+        const out: Record<string, string> = {};
+        for (const level of [...inheritedLevels(root), root]) {
+            Object.assign(out, await this.own(level));
+        }
+        return out;
     }
 
     /** Environment variables carrying the project's secrets. */
@@ -60,7 +70,7 @@ export class ProjectSecrets implements vscode.Disposable {
         if (!isValidSecretName(name)) {
             throw new Error(`Invalid secret name: ${name}`);
         }
-        await this.save(root, { ...(await this.all(root)), [name]: value });
+        await this.save(root, { ...(await this.own(root)), [name]: value });
     }
 
     async set(root: string | undefined, name?: string): Promise<void> {
@@ -108,7 +118,7 @@ export class ProjectSecrets implements vscode.Disposable {
 
     /** Removes one stored secret of the project at `root`. */
     async removeName(root: string, name: string): Promise<void> {
-        const stored = await this.all(root);
+        const stored = await this.own(root);
         delete stored[name];
         await this.save(root, stored);
     }
@@ -117,7 +127,7 @@ export class ProjectSecrets implements vscode.Disposable {
         if (!root) {
             return;
         }
-        const stored = await this.all(root);
+        const stored = await this.own(root);
         const names = Object.keys(stored);
         if (names.length === 0) {
             void vscode.window.showInformationMessage('This project has no stored secrets.');
