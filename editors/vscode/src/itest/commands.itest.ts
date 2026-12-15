@@ -528,6 +528,8 @@ describe('Every Hurl command', function () {
                 assert.match(read(list), /# my note/, 'the edited request is kept');
                 const diag = await eventually('a changed-upstream problem', () =>
                     vscode.languages.getDiagnostics(uri(list)).find((d) => d.code === 'changed-upstream'));
+                // Code actions need the document open (VS Code has no model for it otherwise).
+                await vscode.window.showTextDocument(uri(list));
                 const actions = await exec<vscode.CodeAction[]>('vscode.executeCodeActionProvider', uri(list), diag.range);
                 const titles = actions.map((a) => a.title);
                 for (const want of ['Take Upstream Version', 'Keep My Version', 'Compare with Upstream']) {
