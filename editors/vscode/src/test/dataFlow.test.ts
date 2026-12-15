@@ -25,12 +25,12 @@ const SIGN = 'export function before({ vars, steps }) { vars.set("signature", si
 
 describe('data flow', () => {
     it('reads what hook scripts set and read', () => {
-        assert.deepStrictEqual(scriptUse(SIGN), { writes: ['signature'], reads: ['secret', 'steps.login'], runs: [] });
+        assert.deepStrictEqual(scriptUse(SIGN), { writes: ['signature'], reads: ['secret', 'steps.login'], runs: [], cookies: [], persists: [] });
     });
 
     it('counts project.variables writes, vars.persist and hurl.run calls', () => {
         const use = scriptUse('export async function after({ project, vars, hurl }) { project.variables.token = "x"; vars.persist("id", 1); if (project.variables.host == "a") {} await hurl.run("lib/_login.hurl", { vars: {} }); }');
-        assert.deepStrictEqual(use, { writes: ['id', 'token'], reads: ['host'], runs: ['lib/_login.hurl'] });
+        assert.deepStrictEqual(use, { writes: ['id', 'token'], reads: ['host'], runs: ['lib/_login.hurl'], cookies: [], persists: ['id'] });
     });
 
     it('links captures, hook values and cookies between requests, and says where inputs live', () => {

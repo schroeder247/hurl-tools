@@ -454,6 +454,24 @@ describe('Every Hurl command', function () {
                 await exec('hurl.copyPipelineMermaid');
                 assert.match(await clip(), /^```mermaid\n/);
                 assert.match(await clip(), /in_host\(\["host · \.env"\]\)/, 'inputs say where they are defined');
+                assert.match(await clip(), /subgraph lvl\d+\["project /, 'levels are subgraphs');
+            }
+        }],
+        ['hurl.pipeline.openInEditor', {
+            how: 'pipeline right-click on a step (path and line)',
+            run: async () => {
+                const file = (await open('api.hurl')).document.uri.fsPath;
+                await closeAll();
+                await exec('hurl.pipeline.openInEditor', { path: file, line: 0 });
+                await eventually('api.hurl open', () => vscode.window.activeTextEditor?.document.uri.fsPath === file || undefined);
+                assert.strictEqual(vscode.window.activeTextEditor!.selection.active.line, 0);
+            }
+        }],
+        ['hurl.pipeline.revealInExplorer', {
+            how: 'pipeline right-click on a box (path)',
+            run: async () => {
+                const file = (await open('api.hurl')).document.uri.fsPath;
+                await exec('hurl.pipeline.revealInExplorer', { path: file });
             }
         }],
         ['hurl.openAsNotebook', {
@@ -622,6 +640,13 @@ describe('Every Hurl command', function () {
                     const shown = prompts.shown.filter((p) => p.kind === 'quickPick').pop();
                     assert.match(shown?.text ?? '', /levels/);
                     await eventually('the workspace settings', () => (active()?.uri.fsPath === f('.hurl', 'settings.json') ? true : undefined));
+                    // Testing shows the workspace level with the nested project under it.
+                    await exec('testing.refreshTests');
+                    const tree = await eventuallyAsync('the workspace node in Testing', async () => {
+                        const t = await api.testTree();
+                        return /^\S.* \(workspace\)/m.test(t) && /^ {2}levels\b/m.test(t) ? t : undefined;
+                    });
+                    assert.match(tree, /^ {4}a\.hurl/m, 'the file sits under the project, under the workspace');
                 } finally {
                     await closeAll();
                     fs.rmSync(f('levels'), { recursive: true, force: true });

@@ -83,6 +83,8 @@ fn after_hook_reads_the_response_and_records_tests() {
             await test("status is 200", () => expect(response.status).toBe(200));
             await test("json content", () => expect(response.headers.get("content-type")).toContain("json"));
             await test("has two users", () => expect(body.users).toHaveLength(2));
+            await test("no error field", () => expect(body.error).toBeUndefined());
+            await test("id in range", () => { expect(body.users[0].id).toBeGreaterThanOrEqual(7); expect(body.users[0].id).toBeLessThanOrEqual(7); });
         }"#,
     )]);
     let mut i = input(Phase::After);
@@ -107,7 +109,9 @@ fn after_hook_reads_the_response_and_records_tests() {
         vec![
             ("status is 200", true),
             ("json content", true),
-            ("has two users", false)
+            ("has two users", false),
+            ("no error field", true),
+            ("id in range", true)
         ]
     );
     assert!(out.tests[2]

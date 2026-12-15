@@ -111,3 +111,22 @@ export function runForDiff(entries: (TextResult & { line: number; request?: stri
     });
     return { text: parts.join('\n\n'), ext: 'txt' };
 }
+
+/**
+ * The query parameters a request was sent with, decoded: Hurl's `query_string` when the
+ * report has it, else the ones in the URL.
+ */
+export function queryRows(request: { url: string; query_string?: Header[] } | undefined): [string, string][] {
+    if (!request) {
+        return [];
+    }
+    if (request.query_string && request.query_string.length > 0) {
+        return request.query_string.map((q) => [q.name, q.value]);
+    }
+    const q = request.url.indexOf('?');
+    if (q < 0) {
+        return [];
+    }
+    const search = request.url.slice(q + 1).split('#')[0];
+    return [...new URLSearchParams(search)];
+}
