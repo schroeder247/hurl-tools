@@ -22,8 +22,8 @@ use deno_core::error::ModuleLoaderError;
 #[cfg(feature = "v8")]
 use deno_core::{
     resolve_import, FsModuleLoader, JsRuntime, ModuleLoadOptions, ModuleLoadReferrer,
-    ModuleLoadResponse, ModuleLoader, ModuleResolveResponse, ModuleSpecifier, PollEventLoopOptions,
-    ResolutionKind, RuntimeOptions,
+    ModuleLoadResponse, ModuleLoader, ModuleResolveResponse, ModuleSpecifier, OpState,
+    PollEventLoopOptions, ResolutionKind, RuntimeOptions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -45,6 +45,9 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 pub enum Phase {
     Before,
     After,
+    /// An `@onError` handler: runs when a request or its hooks fail, and decides what next.
+    #[serde(rename = "onError")]
+    Error,
 }
 
 impl Phase {
@@ -52,6 +55,7 @@ impl Phase {
         match self {
             Phase::Before => "before",
             Phase::After => "after",
+            Phase::Error => "onError",
         }
     }
 }
@@ -219,6 +223,9 @@ pub struct HookInput {
     pub cookies: Vec<JarCookie>,
     /// The process environment, for `hurl.getEnv()`.
     pub env: BTreeMap<String, String>,
+    /// For `onError`: what failed (kind, message, failures, status, attempt).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -318,7 +325,38 @@ pub struct HookOutput {
     /// Changes to the cookie jar, in order.
     #[serde(default)]
     pub cookies: Vec<CookieEdit>,
+    /// `ctx.skip(reason)` in a before hook: don't send this request.
+    #[serde(default)]
+    pub skip: Option<String>,
+    /// `hurl.stop(reason)`: run no more requests of this file.
+    #[serde(default)]
+    pub stop: Option<String>,
+    /// What an `onError` handler returned: `{ action: "retry" | "skip" | "continue" | "abort", ... }`.
+    #[serde(default)]
+    pub decision: Option<Value>,
 }
+
+/// Runs a `.hurl` file for `hurl.run()` in a hook: gets the request as JSON
+/// (`{ file, vars, key, profile }`) and returns the result as JSON, or an error message.
+pub type RunFn = std::sync::Arc<dyn Fn(&str) -> std::result::Result<String, String> + Send + Sync>;
+
+/// The `hurl.run()` op: hands the request to the runner the call was given.
+#[cfg(feature = "v8")]
+#[deno_core::op2]
+#[string]
+fn op_hurl_run(state: &mut OpState, #[string] request: String) -> String {
+    let result = match state.try_borrow::<RunFn>() {
+        Some(run) => run(&request),
+        None => Err("hurl.run() is not available here".to_string()),
+    };
+    match result {
+        Ok(json) => json,
+        Err(message) => serde_json::json!({ "__error": message }).to_string(),
+    }
+}
+
+#[cfg(feature = "v8")]
+deno_core::extension!(hurl_ops, ops = [op_hurl_run]);
 
 impl HookOutput {
     pub fn failed_tests(&self) -> impl Iterator<Item = &TestOutcome> {
@@ -412,6 +450,16 @@ impl ScriptHost {
 
     /// Runs the `phase` function exported by `script` with `input`.
     pub fn run(&self, script: &Path, input: &HookInput) -> Result<HookOutput> {
+        self.run_with(script, input, None)
+    }
+
+    /// Like [`ScriptHost::run`], with `runner` serving `hurl.run()` calls of the hook.
+    pub fn run_with(
+        &self,
+        script: &Path,
+        input: &HookInput,
+        runner: Option<RunFn>,
+    ) -> Result<HookOutput> {
         let script = self.resolve_script(&script.to_string_lossy())?;
         let root = self.scripts_dir.canonical()?;
         #[cfg(feature = "v8")]
@@ -421,7 +469,7 @@ impl ScriptHost {
                 .build()
                 .context("starting the script runtime")?;
             let started = std::time::Instant::now();
-            let result = rt.block_on(self.run_async(&root, &script, input));
+            let result = rt.block_on(self.run_async(&root, &script, input, runner));
             tracing::debug!(
                 script = %display_name(&root, &script),
                 phase = input.phase.as_str(),
@@ -435,7 +483,7 @@ impl ScriptHost {
         }
         #[cfg(not(feature = "v8"))]
         {
-            let _ = input;
+            let _ = (input, runner);
             bail!(
                 "cannot run {}: this build of hurl-tools has no JavaScript engine",
                 display_name(&root, &script)
@@ -444,15 +492,25 @@ impl ScriptHost {
     }
 
     #[cfg(feature = "v8")]
-    async fn run_async(&self, root: &Path, script: &Path, input: &HookInput) -> Result<HookOutput> {
+    async fn run_async(
+        &self,
+        root: &Path,
+        script: &Path,
+        input: &HookInput,
+        runner: Option<RunFn>,
+    ) -> Result<HookOutput> {
         let mut runtime = JsRuntime::new(RuntimeOptions {
             module_loader: Some(Rc::new(SandboxLoader {
                 root: root.to_path_buf(),
             })),
             inspector: self.debugging.is_some(),
             is_main: true,
+            extensions: vec![hurl_ops::init()],
             ..Default::default()
         });
+        if let Some(runner) = runner {
+            runtime.op_state().borrow_mut().put::<RunFn>(runner);
+        }
         runtime
             .execute_script("hurl:prelude", PRELUDE)
             .map_err(|e| anyhow!("{e}"))?;

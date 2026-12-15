@@ -175,7 +175,8 @@ export class ScriptTypes implements vscode.Disposable {
         const phase = await vscode.window.showQuickPick(
             [
                 { label: 'After the response', description: 'check the response, extract values', value: 'after' as const },
-                { label: 'Before the request', description: 'compute values the request uses', value: 'before' as const }
+                { label: 'Before the request', description: 'compute values the request uses', value: 'before' as const },
+                { label: 'When the request fails', description: 'retry, skip, continue or abort', value: 'onError' as const }
             ],
             { title: 'Add script hook' }
         );

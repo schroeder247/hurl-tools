@@ -38,6 +38,15 @@ pub struct ScriptsConfig {
     /// Per-hook time limit in milliseconds.
     #[serde(default, rename = "timeoutMs", alias = "timeout_ms")]
     pub timeout_ms: Option<u64>,
+    /// `onError` handlers for every request.
+    #[serde(default, rename = "onError", alias = "on_error")]
+    pub on_error: Vec<String>,
+    /// How many times an `onError` handler may retry one request (default 2).
+    #[serde(default, rename = "maxRetries", alias = "max_retries")]
+    pub max_retries: Option<u32>,
+    /// How deep `hurl.run()` calls may nest (default 16).
+    #[serde(default, rename = "maxDepth", alias = "max_depth")]
+    pub max_depth: Option<u32>,
 }
 
 /// A hook bound to a request, and the line its binding is on (for reporting failures).
@@ -58,6 +67,8 @@ pub struct EntryHooks {
     pub name: Option<String>,
     pub before: Vec<Binding>,
     pub after: Vec<Binding>,
+    /// `# @onError` handlers, then those from settings.
+    pub on_error: Vec<Binding>,
 }
 
 /// Hurl's parse error for `content`, as Hurl prints it (`line:column`, the source line and
@@ -107,6 +118,7 @@ pub fn entry_hooks(content: &str, settings: &ScriptsConfig) -> Option<Vec<EntryH
         // Walk up through the comment block directly above the request.
         let mut own_before = Vec::new();
         let mut own_after = Vec::new();
+        let mut own_error = Vec::new();
         let mut name = None;
         let mut l = line as usize - 1;
         while l > 0 {
@@ -125,6 +137,11 @@ pub fn entry_hooks(content: &str, settings: &ScriptsConfig) -> Option<Vec<EntryH
                     script: script.trim().to_string(),
                     line: l as u32,
                 });
+            } else if let Some(script) = directive.strip_prefix("@onError") {
+                own_error.push(Binding {
+                    script: script.trim().to_string(),
+                    line: l as u32,
+                });
             } else if let Some(n) = directive.strip_prefix("@name ") {
                 name = Some(n.trim().to_string()).filter(|n| !n.is_empty());
             }
@@ -132,6 +149,15 @@ pub fn entry_hooks(content: &str, settings: &ScriptsConfig) -> Option<Vec<EntryH
         }
         own_before.reverse();
         own_after.reverse();
+        own_error.reverse();
+        let mut on_error: Vec<Binding> = own_error
+            .into_iter()
+            .filter(|b| !b.script.is_empty())
+            .collect();
+        on_error.extend(settings.on_error.iter().map(|s| Binding {
+            script: s.clone(),
+            line,
+        }));
         before.extend(own_before.into_iter().filter(|b| !b.script.is_empty()));
         after.extend(own_after.into_iter().filter(|b| !b.script.is_empty()));
         out.push(EntryHooks {
@@ -142,6 +168,7 @@ pub fn entry_hooks(content: &str, settings: &ScriptsConfig) -> Option<Vec<EntryH
             name,
             before,
             after,
+            on_error,
         });
     }
     Some(out)
@@ -151,7 +178,7 @@ pub fn entry_hooks(content: &str, settings: &ScriptsConfig) -> Option<Vec<EntryH
 pub fn has_hooks(entries: &[EntryHooks]) -> bool {
     entries
         .iter()
-        .any(|e| !e.before.is_empty() || !e.after.is_empty())
+        .any(|e| !e.before.is_empty() || !e.after.is_empty() || !e.on_error.is_empty())
 }
 
 /// What a scripted run needs from the runner.
@@ -174,6 +201,12 @@ pub struct ScriptedRun {
     /// Run Hurl in a child process with stdout discarded, for callers whose stdout carries
     /// a protocol (the debug adapter).
     pub isolated: bool,
+    /// Hook settings: global hooks, retries and the `hurl.run()` depth limit.
+    pub scripts: ScriptsConfig,
+    /// The run-time path of the `hurl.run()` call that started this run ("" at the top).
+    pub call_path: String,
+    /// How many `hurl.run()` calls deep this run is.
+    pub depth: u32,
 }
 
 /// A hook `test()`: where it is bound, its message, and whether it passed.
@@ -205,12 +238,19 @@ pub struct EntryOutcome {
     pub logs: Vec<(String, String, String)>,
     /// One record per hook call, as cached under `hooks` (see [`hook_record`]).
     pub hooks: Vec<Value>,
+    /// Why the request was not sent, when a before hook called `ctx.skip()` or an
+    /// `onError` handler chose `skip`.
+    pub skipped: Option<String>,
+    /// Why the file stops here, when a hook called `hurl.stop()` or a handler chose `abort`.
+    pub stop: Option<String>,
+    /// How many times `onError` handlers had the request run again.
+    pub retries: u32,
 }
 
 impl EntryOutcome {
     /// Hurl stops a file at a runtime error; later requests should not run.
     pub fn stops_file(&self) -> bool {
-        self.exit_code != 0 && self.exit_code != 4
+        self.stop.is_some() || (self.exit_code != 0 && self.exit_code != 4)
     }
 }
 
@@ -344,6 +384,17 @@ impl EntryRunner {
         &self.vars
     }
 
+    /// The run-time path of request `index`: the file and request, after the path of the
+    /// `hurl.run()` call that started this run.
+    fn step_path(&self, name: Option<&str>, index: u32) -> String {
+        let own = trace::step_path(&self.file, name, index);
+        if self.run.call_path.is_empty() {
+            own
+        } else {
+            format!("{} > {own}", self.run.call_path)
+        }
+    }
+
     /// Calls one hook with everything it can read.
     fn call(
         &self,
@@ -354,7 +405,23 @@ impl EntryRunner {
         steps: &[StepInfo],
         logs: &mut Vec<(String, String, String)>,
     ) -> Result<hurl_script::HookOutput> {
+        self.call_with(binding, phase, request, response, steps, logs, None)
+    }
+
+    /// [`EntryRunner::call`] with the event an `onError` handler gets.
+    #[allow(clippy::too_many_arguments)]
+    fn call_with(
+        &self,
+        binding: &Binding,
+        phase: Phase,
+        request: &RequestInfo,
+        response: Option<ResponseInfo>,
+        steps: &[StepInfo],
+        logs: &mut Vec<(String, String, String)>,
+        event: Option<Value>,
+    ) -> Result<hurl_script::HookOutput> {
         let input = HookInput {
+            event,
             phase,
             request: request.clone(),
             response,
@@ -367,11 +434,7 @@ impl EntryRunner {
             cookies: cookie_jar::read(&self.jar),
             env: std::env::vars().collect(),
         };
-        let path = trace::step_path(
-            &self.file,
-            request_name(&self.entries, request.index),
-            request.index,
-        );
+        let path = self.step_path(request_name(&self.entries, request.index), request.index);
         let at = Some((self.file.as_path(), binding.line));
         trace::event(
             "hook.enter",
@@ -381,7 +444,12 @@ impl EntryRunner {
             serde_json::json!({"phase": phase.as_str()}),
         );
         let started = std::time::Instant::now();
-        let out = match self.run.host.run(Path::new(&binding.script), &input) {
+        let runner = self.nested_runner(&path);
+        let out = match self
+            .run
+            .host
+            .run_with(Path::new(&binding.script), &input, Some(runner))
+        {
             Ok(out) => out,
             Err(e) => {
                 let message = redact_secrets(&format!("{e:#}"), &self.run.secrets);
@@ -415,6 +483,36 @@ impl EntryRunner {
                 .map(|l| (binding.script.clone(), l.level.clone(), l.message.clone())),
         );
         Ok(out)
+    }
+
+    /// Serves `hurl.run()` for a hook of the step at `path`: runs another file with this
+    /// run's settings, variables and cookie jar.
+    fn nested_runner(&self, path: &str) -> hurl_script::RunFn {
+        let mut run = self.run.clone();
+        run.base_args
+            .extend(["--cookie-jar".into(), self.jar.display().to_string()]);
+        run.vars = self.vars.clone();
+        let call = NestedCall {
+            run,
+            dynamic: self.dynamic.clone(),
+            caller_dir: self
+                .file
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default(),
+            root: PathBuf::from(&self.project.root),
+            caller_path: path.to_string(),
+        };
+        std::sync::Arc::new(move |request: &str| {
+            let call = call.clone();
+            let request = request.to_string();
+            // The hook's isolate is busy on this thread: the nested run gets its own.
+            std::thread::spawn(move || call.run(&request))
+                .join()
+                .map_err(|_| "the nested run panicked".to_string())?
+                .map(|v| v.to_string())
+                .map_err(|e| format!("{e:#}"))
+        })
     }
 
     /// Takes in what a hook did: variables, saved variables, secrets and cookie changes.
@@ -544,7 +642,139 @@ impl EntryRunner {
     }
 
     /// Runs the request with 1-based `index`; `last` controls whether its body is printed.
+    /// When it fails and has `onError` handlers, they decide whether it runs again
+    /// (`retry`, up to `maxRetries`), counts as skipped (`skip`), stays failed (`continue`)
+    /// or stops the file (`abort`).
     pub fn run_entry(&mut self, index: u32, last: bool) -> Result<EntryOutcome> {
+        let max = self.run.scripts.max_retries.unwrap_or(2);
+        let mut attempt = 0;
+        loop {
+            let mut outcome = self.run_entry_once(index, last)?;
+            outcome.retries = attempt;
+            let failed = outcome.exit_code != 0 && outcome.skipped.is_none();
+            let entry = self.entries.iter().find(|e| e.index == index).cloned();
+            let Some(entry) = entry.filter(|e| failed && !e.on_error.is_empty()) else {
+                return Ok(outcome);
+            };
+            let step = self.step_path(entry.name.as_deref(), index);
+            let kind = if outcome.hooks.iter().any(|h| h.get("error").is_some()) {
+                "hookError"
+            } else if outcome.response.is_none() {
+                "httpError"
+            } else {
+                "assertFailed"
+            };
+            let event = serde_json::json!({
+                "kind": kind,
+                "attempt": attempt + 1,
+                "maxRetries": max,
+                "status": outcome.response.as_ref().map(|r| r.status),
+                "failures": outcome.failures.iter().map(|(l, m)| serde_json::json!({"line": l, "message": m})).collect::<Vec<_>>(),
+                "message": outcome.failures.first().map(|(_, m)| m.clone()).unwrap_or_else(|| format!("request failed (exit code {})", outcome.exit_code)),
+                "path": step,
+                "line": entry.line,
+            });
+            let (request, _) = self.written(&entry);
+            let mut decision: Option<(Value, Binding)> = None;
+            let mut logs = Vec::new();
+            for b in &entry.on_error {
+                let steps: Vec<StepInfo> = self.steps.values().cloned().collect();
+                match self.call_with(
+                    b,
+                    Phase::Error,
+                    &request,
+                    outcome.response.clone(),
+                    &steps,
+                    &mut logs,
+                    Some(event.clone()),
+                ) {
+                    Ok(out) => {
+                        self.absorb(&step, b, &out, &mut logs);
+                        let d = out
+                            .decision
+                            .clone()
+                            .unwrap_or(serde_json::json!({"action": "continue"}));
+                        if d["action"].as_str().unwrap_or("continue") != "continue" {
+                            decision = Some((d, b.clone()));
+                            break;
+                        }
+                    }
+                    Err(e) => outcome
+                        .failures
+                        .push((b.line, format!("{}: {e:#}", b.script))),
+                }
+            }
+            outcome.logs.extend(logs);
+            let Some((d, b)) = decision else {
+                trace::event(
+                    "error.handled",
+                    &step,
+                    Some((self.file.as_path(), entry.line)),
+                    None,
+                    serde_json::json!({"action": "continue"}),
+                );
+                return Ok(outcome);
+            };
+            let action = d["action"].as_str().unwrap_or("continue").to_string();
+            trace::event(
+                "error.handled",
+                &step,
+                Some((self.file.as_path(), b.line)),
+                Some(&b.script),
+                serde_json::json!({"action": action, "attempt": attempt + 1, "reason": d.get("reason")}),
+            );
+            match action.as_str() {
+                "retry" if attempt < max => {
+                    if let Some(vars) = d.get("vars").and_then(Value::as_object) {
+                        for (k, v) in vars {
+                            self.vars.insert(k.clone(), v.clone());
+                            self.dynamic.insert(k.clone(), v.clone());
+                        }
+                    }
+                    // The failed attempt's result gives way to the next one.
+                    drop_last_file_result(&self.report)?;
+                    attempt += 1;
+                    tracing::info!(file = %self.file.display(), index, attempt, script = %b.script, "retrying a request");
+                    trace::event(
+                        "retry",
+                        &step,
+                        Some((self.file.as_path(), entry.line)),
+                        Some(&b.script),
+                        serde_json::json!({"attempt": attempt}),
+                    );
+                    continue;
+                }
+                "retry" => {
+                    outcome
+                        .failures
+                        .push((b.line, format!("{}: gave up after {max} retries", b.script)));
+                    return Ok(outcome);
+                }
+                "skip" => {
+                    let reason = d["reason"]
+                        .as_str()
+                        .unwrap_or("skipped by onError")
+                        .to_string();
+                    outcome.exit_code = 0;
+                    outcome.skipped = Some(reason.clone());
+                    mark_last_skipped(&self.report, &reason)?;
+                    return Ok(outcome);
+                }
+                "abort" => {
+                    outcome.stop = Some(
+                        d["reason"]
+                            .as_str()
+                            .unwrap_or("aborted by onError")
+                            .to_string(),
+                    );
+                    return Ok(outcome);
+                }
+                _ => return Ok(outcome),
+            }
+        }
+    }
+
+    fn run_entry_once(&mut self, index: u32, last: bool) -> Result<EntryOutcome> {
         let entry = self
             .entries
             .iter()
@@ -552,7 +782,7 @@ impl EntryRunner {
             .cloned()
             .with_context(|| format!("no request {index} in {}", self.file.display()))?;
         let (mut request, written) = self.written(&entry);
-        let step = trace::step_path(&self.file, entry.name.as_deref(), index);
+        let step = self.step_path(entry.name.as_deref(), index);
         let file = self.file.clone();
         let at = Some((file.as_path(), entry.line));
         trace::event(
@@ -570,12 +800,20 @@ impl EntryRunner {
         let mut hooks: Vec<Value> = Vec::new();
         let mut steps: Vec<StepInfo> = self.steps.values().cloned().collect();
         let mut edits = RequestEdits::default();
+        let mut stop: Option<String> = None;
+        let mut skip: Option<String> = None;
 
         for b in &entry.before {
             match self.call(b, Phase::Before, &request, None, &steps, &mut logs) {
                 Ok(out) => {
                     hooks.push(hook_record(Phase::Before, b, Ok(&out), &self.run.secrets));
                     self.absorb(&step, b, &out, &mut logs);
+                    if let Some(s) = &out.stop {
+                        stop = Some(s.clone());
+                    }
+                    if let Some(s) = out.skip.clone().or_else(|| out.stop.clone()) {
+                        skip.get_or_insert(s);
+                    }
                     if let Some(e) = &out.request {
                         merge_edits(&mut edits, e);
                         edit_info(&mut request, e);
@@ -609,6 +847,37 @@ impl EntryRunner {
                 checks,
                 logs,
                 hooks,
+                skipped: None,
+                stop,
+                retries: 0,
+            });
+        }
+        if let Some(reason) = skip {
+            // `ctx.skip()` or `hurl.stop()` in a before hook: the request is not sent.
+            trace::event(
+                "step.skipped",
+                &step,
+                at,
+                None,
+                serde_json::json!({"reason": reason}),
+            );
+            let skipped = record_skipped(&self.report, &self.file, &entry, &reason)?;
+            if !checks.is_empty() || !failures.is_empty() {
+                add_hook_results_to_last(&self.report, &checks, &failures)?;
+            }
+            let entry_json = attach_hooks_to_last(&self.report, &hooks)?.or(Some(skipped));
+            return Ok(EntryOutcome {
+                exit_code: if failures.is_empty() { 0 } else { 4 },
+                report_entry: entry_json,
+                response: None,
+                captures: vec![],
+                failures,
+                checks,
+                logs,
+                hooks,
+                skipped: Some(reason),
+                stop,
+                retries: 0,
             });
         }
 
@@ -697,6 +966,11 @@ impl EntryRunner {
             args.push("--no-output".into());
         }
         args.push(input.display().to_string());
+        // Hurl rewrites the report it adds to and drops what it does not know (hook
+        // records, skipped requests): it gets an empty report, and the earlier results
+        // go back in front of its own after it runs.
+        let earlier = read_report(&self.report);
+        let _ = fs::remove_file(&self.report);
         let entry_code = if self.run.isolated {
             hurl_embedded::self_command()
                 .context("locating the hurl-tools executable")?
@@ -719,6 +993,11 @@ impl EntryRunner {
                     .chain(args.iter().map(std::ffi::OsString::from)),
             ))
         };
+        if !earlier.is_empty() {
+            let mut all = earlier;
+            all.extend(read_report(&self.report));
+            write_report(&self.report, &all)?;
+        }
         if let Some(e) = &edited {
             restore_file(&self.report, &self.file, e)?;
         }
@@ -780,6 +1059,9 @@ impl EntryRunner {
                     Ok(out) => {
                         hooks.push(hook_record(Phase::After, b, Ok(&out), &self.run.secrets));
                         self.absorb(&step, b, &out, &mut logs);
+                        if let Some(s) = &out.stop {
+                            stop = Some(s.clone());
+                        }
                         take_checks(b, &out, &mut checks, &mut failures);
                     }
                     Err(e) => {
@@ -809,6 +1091,15 @@ impl EntryRunner {
                 "ran": response.is_some(),
             }),
         );
+        if let Some(reason) = &stop {
+            trace::event(
+                "run.stop",
+                &step,
+                at,
+                None,
+                serde_json::json!({"reason": reason}),
+            );
+        }
         Ok(EntryOutcome {
             exit_code: worst(entry_code, hook_code),
             report_entry,
@@ -818,12 +1109,157 @@ impl EntryRunner {
             checks,
             logs,
             hooks,
+            skipped: None,
+            stop,
+            retries: 0,
         })
     }
 
     /// Merges the per-request results into one result for the file in the report.
     pub fn finish(self) -> Result<()> {
         merge_file_results(&self.report, self.start)
+    }
+}
+
+/// Numbers the report folders of `hurl.run()` calls.
+static NESTED_RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// What a `hurl.run()` call needs from the run that makes it.
+#[derive(Clone)]
+struct NestedCall {
+    run: ScriptedRun,
+    dynamic: BTreeMap<String, Value>,
+    caller_dir: PathBuf,
+    root: PathBuf,
+    caller_path: String,
+}
+
+#[derive(Deserialize)]
+struct NestedRequest {
+    file: String,
+    #[serde(default)]
+    vars: BTreeMap<String, Value>,
+    #[serde(default)]
+    key: Option<Value>,
+}
+
+impl NestedCall {
+    /// Runs the file `request` names and returns what the hook gets back: its exit code,
+    /// captures, steps and hook tests.
+    fn run(self, request: &str) -> Result<Value> {
+        let req: NestedRequest =
+            serde_json::from_str(request).context("reading the hurl.run() call")?;
+        let max = self.run.scripts.max_depth.unwrap_or(16);
+        if self.run.depth + 1 > max {
+            anyhow::bail!(
+                "hurl.run() calls nest deeper than {max} (scripts.maxDepth): is a file running itself?"
+            );
+        }
+        let wanted = Path::new(&req.file);
+        let file = [self.caller_dir.join(wanted), self.root.join(wanted)]
+            .into_iter()
+            .find(|p| p.is_file())
+            .with_context(|| {
+                format!("no file {} next to the caller or in the project", req.file)
+            })?;
+        let content =
+            fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+        let entries = entry_hooks(&content, &self.run.scripts).with_context(|| {
+            format!(
+                "{} does not parse: {}",
+                file.display(),
+                parse_error(&content).unwrap_or_default()
+            )
+        })?;
+        let shown = file
+            .strip_prefix(&self.root)
+            .unwrap_or(&file)
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let key = match &req.key {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(k)) => format!("[{k}]"),
+            Some(k) => format!("[{k}]"),
+        };
+        let call_path = format!("{} > {shown}{key}", self.caller_path);
+        let n = NESTED_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut run = self.run;
+        run.report_dir = run.report_dir.join(format!("call-{n}"));
+        fs::create_dir_all(&run.report_dir)
+            .with_context(|| format!("creating {}", run.report_dir.display()))?;
+        run.vars.extend(req.vars.clone());
+        run.from_entry = None;
+        run.to_entry = None;
+        run.quiet = true;
+        run.depth += 1;
+        run.call_path = call_path.clone();
+        trace::event(
+            "call.start",
+            &call_path,
+            None,
+            None,
+            serde_json::json!({"file": shown, "vars": req.vars.keys().collect::<Vec<_>>(), "depth": run.depth}),
+        );
+        tracing::info!(file = %file.display(), depth = run.depth, "hurl.run()");
+        let started = std::time::Instant::now();
+        let mut runner = EntryRunner::new(run, &file, entries.clone());
+        runner.dynamic = self.dynamic;
+        runner.dynamic.extend(req.vars);
+        let mut code = 0;
+        let mut captures = serde_json::Map::new();
+        let mut steps = Vec::new();
+        let mut tests = Vec::new();
+        for e in &entries {
+            let t = std::time::Instant::now();
+            let o = runner.run_entry(e.index, false)?;
+            let own: serde_json::Map<String, Value> = o.captures.iter().cloned().collect();
+            captures.extend(own.clone());
+            let status = if o.skipped.is_some() {
+                "skipped"
+            } else if o.exit_code == 0 {
+                "passed"
+            } else {
+                "failed"
+            };
+            steps.push(serde_json::json!({
+                "index": e.index,
+                "name": e.name,
+                "line": e.line,
+                "status": status,
+                "httpStatus": o.response.as_ref().map(|r| r.status),
+                "captures": own,
+                "failures": o.failures.iter().map(|(l, m)| serde_json::json!({"line": l, "message": m})).collect::<Vec<_>>(),
+                "skipped": o.skipped,
+                "retries": o.retries,
+                "ms": t.elapsed().as_millis() as u64,
+            }));
+            tests.extend(o.checks.iter().map(|c| {
+                serde_json::json!({"name": c.name, "passed": c.passed, "message": c.message, "line": c.line})
+            }));
+            code = worst(code, o.exit_code);
+            if o.stops_file() {
+                break;
+            }
+        }
+        runner.finish()?;
+        let ms = started.elapsed().as_millis() as u64;
+        trace::event(
+            "call.return",
+            &call_path,
+            None,
+            None,
+            serde_json::json!({"exitCode": code, "ms": ms, "captures": captures.keys().collect::<Vec<_>>()}),
+        );
+        Ok(serde_json::json!({
+            "file": shown,
+            "path": call_path,
+            "exitCode": code,
+            "captures": captures,
+            "steps": steps,
+            "tests": tests,
+            "ms": ms,
+        }))
     }
 }
 
@@ -844,6 +1280,29 @@ pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result
             eprintln!("[{script} {level}] {message}");
         }
         if !quiet {
+            let line = entries
+                .iter()
+                .find(|e| e.index == index)
+                .map_or(0, |e| e.line);
+            let at = format!("{}:{line}", file.display());
+            if outcome.retries > 0 {
+                let result = if outcome.exit_code == 0 {
+                    "passed"
+                } else {
+                    "still failed"
+                };
+                let n = outcome.retries;
+                eprintln!(
+                    "note: {at} {result} after {n} {}",
+                    if n == 1 { "retry" } else { "retries" }
+                );
+            }
+            if let Some(reason) = &outcome.skipped {
+                eprintln!("note: {at} skipped: {reason}");
+            }
+            if let Some(reason) = &outcome.stop {
+                eprintln!("note: {at} stopped the file: {reason}");
+            }
             // Like Hurl's own assert errors: what failed, then where.
             for (line, message) in &outcome.failures {
                 eprintln!(
@@ -1201,10 +1660,7 @@ fn hook_record(
     secrets: &BTreeMap<String, String>,
 ) -> Value {
     let redact = |text: &str| redact_secrets(text, secrets);
-    let phase = match phase {
-        Phase::Before => "before",
-        Phase::After => "after",
-    };
+    let phase = phase.as_str();
     let mut record = serde_json::json!({
         "phase": phase,
         "script": binding.script,
@@ -1333,6 +1789,46 @@ fn record_hook_only_failure(
     }));
     write_report(report, &files)?;
     Ok(entry_json)
+}
+
+/// Records a request that a hook skipped: it has no calls and counts as passed, with
+/// `skipped` giving the reason.
+fn record_skipped(report: &Path, file: &Path, entry: &EntryHooks, reason: &str) -> Result<Value> {
+    let mut files = read_report(report);
+    let entry_json = serde_json::json!({"index": entry.index, "line": entry.line, "calls": [], "captures": [], "asserts": [], "time": 0, "skipped": reason});
+    files.push(serde_json::json!({
+        "filename": file.display().to_string(),
+        "entries": [entry_json.clone()],
+        "success": true,
+        "time": 0,
+        "cookies": [],
+    }));
+    write_report(report, &files)?;
+    Ok(entry_json)
+}
+
+/// Removes the last file result of the report: an attempt that an `onError` handler
+/// retried.
+fn drop_last_file_result(report: &Path) -> Result<()> {
+    let mut files = read_report(report);
+    if files.pop().is_some() {
+        write_report(report, &files)?;
+    }
+    Ok(())
+}
+
+/// Marks the last request of the report as skipped by an `onError` handler: its failed
+/// asserts stay for reference, but it counts as passed.
+fn mark_last_skipped(report: &Path, reason: &str) -> Result<()> {
+    let mut files = read_report(report);
+    let Some(file) = files.last_mut() else {
+        return Ok(());
+    };
+    file["success"] = Value::Bool(true);
+    if let Some(entry) = file["entries"].as_array_mut().and_then(|e| e.last_mut()) {
+        entry["skipped"] = Value::String(reason.to_string());
+    }
+    write_report(report, &files)
 }
 
 /// Merges the per-request results written since `start` into one result for the file.

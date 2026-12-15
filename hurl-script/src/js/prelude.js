@@ -352,7 +352,32 @@
     });
 
     const env = input.env ?? {};
+    let skip = null;
+    let stop = null;
+    const runFile = (file, options = {}) => {
+      if (typeof file !== "string" || !file) throw new Error("hurl.run(file): give the path of a .hurl file");
+      const ops = globalThis.Deno?.core?.ops;
+      if (!ops?.op_hurl_run) throw new Error("hurl.run() is not available here");
+      const raw = ops.op_hurl_run(
+        JSON.stringify({ file, vars: options.vars ?? {}, key: options.key ?? null }),
+      );
+      const result = JSON.parse(raw);
+      if (result.__error) throw new Error(`hurl.run(${show(file)}): ${result.__error}`);
+      const steps = (result.steps ?? []).map((st) => Object.freeze({ ...st, captures: Object.freeze({ ...(st.captures ?? {}) }) }));
+      return Object.freeze({
+        ...result,
+        passed: result.exitCode === 0,
+        failed: result.exitCode !== 0,
+        captures: Object.freeze({ ...(result.captures ?? {}) }),
+        steps: Object.freeze(steps),
+        step: (nameOrIndex) => steps.find((st) => st.name === nameOrIndex || st.index === nameOrIndex),
+      });
+    };
     const hurl = Object.freeze({
+      run: runFile,
+      stop: (reason) => {
+        stop = String(reason ?? "stopped by a hook");
+      },
       version: input.run?.hurlVersion,
       newUuid: uuid,
       newDate: () => new Date().toISOString(),
@@ -391,10 +416,16 @@
     };
 
     const fn = mod[input.phase] ?? mod.default?.[input.phase];
+    const skipRequest = (reason) => {
+      if (input.phase !== "before") throw new Error("ctx.skip() only works in a before hook");
+      skip = String(reason ?? "skipped by a hook");
+    };
     if (typeof fn !== "function") {
       throw new Error(`${input.script} has no exported ${input.phase}() function`);
     }
-    await fn({
+    const returned = await fn({
+      event: input.event ? Object.freeze({ ...input.event }) : undefined,
+      skip: skipRequest,
       request,
       response,
       steps,
@@ -419,6 +450,9 @@
       persist,
       secrets: secretWrites,
       cookies: cookieEdits,
+      skip,
+      stop,
+      decision: input.phase === "onError" ? (typeof returned === "string" ? { action: returned } : returned ?? { action: "continue" }) : null,
     });
   };
 })();

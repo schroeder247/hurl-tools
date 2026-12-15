@@ -9,6 +9,14 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Control flow from hooks.** `hurl.run("x.hurl", { vars, key })` runs another file now and
+  returns its captures, steps and tests, so loops and conditions are plain JavaScript while
+  the runner does the running. `skip()` in a `before` hook leaves a request unsent (skipped in
+  Test Explorer); `hurl.stop()` ends the file. `# @onError x.js` (or `scripts.onError`) runs
+  when a request fails and returns `retry`, `skip`, `continue` or `abort`, bounded by
+  `scripts.maxRetries` and `scripts.maxDepth`. **Hurl: Add Script Hook** offers *When the
+  request fails*, `# @onError` completes, and everything is typed (`HurlErrorContext`). The
+  trace shows every call, retry and skip under its run-time path.
 - **Logs and run traces.** Every `hurl-tools` command logs through one layer, with
   `--log-level off|error|warn|info|debug|trace` (or `HURL_TOOLS_LOG`; JSON lines with
   `HURL_TOOLS_LOG_FORMAT=json`, to a file with `HURL_TOOLS_LOG_FILE`). In VS Code, set
@@ -153,6 +161,8 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
+- In files with hooks, results of earlier requests are kept when one of them was not sent
+  (Hurl replaced a report it could not read).
 - A failed hook test in `hurl-tools run` now prints like an assert error, with the file and line.
 - Secret values a server echoes back are masked in the response `hurl-tools run` prints.
 - A secret given as `HURL_SECRET_<name>` no longer fails files with hooks ("can't be reassigned").

@@ -1531,6 +1531,9 @@ fn run_with_hooks(
                 to_entry: config.run.to_entry,
                 quiet: args.json,
                 isolated: false,
+                scripts: config.scripts.clone(),
+                call_path: String::new(),
+                depth: 0,
             };
             hooks::run_file(run, file, entries)?
         } else {
@@ -1647,6 +1650,9 @@ struct EntryCacheResult {
     /// The request's `# @name`, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    /// Why a hook or an `onError` handler skipped the request; it then counts as passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skipped: Option<String>,
 }
 
 /// The resolved request of an entry's last call.
@@ -2184,13 +2190,17 @@ fn parse_file_result(
                 record_hook_variables(&mut dynamic, hook, index);
             }
 
+            let skipped = entry
+                .get("skipped")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             entries.push(EntryCacheResult {
                 index,
                 line,
                 end_line,
                 content_hash,
                 request,
-                success: entry_success,
+                success: entry_success || skipped.is_some(),
                 status,
                 time_ms: entry_time,
                 asserts,
@@ -2202,6 +2212,7 @@ fn parse_file_result(
                 variables,
                 hooks,
                 name: entry_name(&file_lines, line),
+                skipped,
             });
         }
     }
@@ -2751,6 +2762,7 @@ mod cache_v2_tests {
             variables: vec![],
             hooks: vec![],
             name: None,
+            skipped: None,
         };
         let file = |entries: Vec<EntryCacheResult>| HurlFileCache {
             version: CACHE_VERSION,

@@ -271,6 +271,58 @@ interface HurlBuiltins {
     newDate(): string;
     /** An environment variable of the process, like `{{getEnv "NAME"}}`. */
     getEnv(name: string): string | undefined;
+    /**
+     * Runs another .hurl file now, with this run's variables, secrets and cookie jar, and
+     * returns its result. The runner executes it; the file stays plain Hurl. The path is
+     * relative to this file, then to the project. Throws when the file is missing, does
+     * not parse, or calls nest deeper than `scripts.maxDepth` (16).
+     * @example for (const id of [1, 2, 3]) hurl.run("items/get.hurl", { vars: { id }, key: id });
+     */
+    run(file: string, options?: HurlRunOptions): HurlRunResult;
+    /** Runs no more requests of this file after this one. In a before hook, this request is not sent either. */
+    stop(reason?: string): void;
+}
+
+interface HurlRunOptions {
+    /** Variables for the file's requests, on top of this run's. */
+    vars?: Record<string, unknown>;
+    /** Tells repeated runs of one file apart in the trace and results, e.g. a loop's item id. */
+    key?: string | number;
+}
+
+/** One request of a file run with `hurl.run()`. */
+interface HurlRunStep {
+    readonly index: number;
+    readonly name?: string;
+    readonly line: number;
+    readonly status: 'passed' | 'failed' | 'skipped';
+    /** The response's HTTP status, when the request was sent. */
+    readonly httpStatus?: number;
+    readonly captures: Readonly<Record<string, unknown>>;
+    readonly failures: readonly { line: number; message: string }[];
+    readonly skipped?: string;
+    /** How many times an onError handler had it run again. */
+    readonly retries: number;
+    readonly ms: number;
+}
+
+/** What `hurl.run()` returns. */
+interface HurlRunResult {
+    /** The file, relative to the project. */
+    readonly file: string;
+    /** Its run-time path, as in the trace: `main.hurl#login > items/get.hurl[2]`. */
+    readonly path: string;
+    readonly exitCode: number;
+    readonly passed: boolean;
+    readonly failed: boolean;
+    /** Every capture of the file, later requests winning. */
+    readonly captures: Readonly<Record<string, unknown>>;
+    readonly steps: readonly HurlRunStep[];
+    /** Hook tests of the file. */
+    readonly tests: readonly { name: string; passed: boolean; message?: string; line: number }[];
+    readonly ms: number;
+    /** A request by `# @name` or 1-based index. */
+    step(nameOrIndex: string | number): HurlRunStep | undefined;
 }
 
 /** The run a hook belongs to. */
@@ -280,7 +332,7 @@ interface HurlRun {
     /** The .hurl file, relative to the project. */
     readonly file: string;
     readonly startedAt: string;
-    readonly phase: 'before' | 'after';
+    readonly phase: 'before' | 'after' | 'onError';
     /** "linux", "macos" or "windows". */
     readonly os: string;
     readonly arch: string;
@@ -328,6 +380,8 @@ interface HurlContext {
 /** What `export function before(ctx)` receives: runs before the request is sent and can change it. */
 interface HurlBeforeContext extends HurlContext {
     request: HurlPendingRequest;
+    /** Does not send this request; it counts as skipped. Later requests still run. */
+    skip(reason?: string): void;
 }
 
 /** What `export function after(ctx)` receives: runs after the response arrives. */
@@ -335,6 +389,41 @@ interface HurlAfterContext extends HurlContext {
     /** The request as Hurl sent it. */
     request: HurlSentRequest;
     response: HurlResponse;
+}
+
+/** What failed, for an onError handler. */
+interface HurlErrorEvent {
+    /** hookError: a hook threw; httpError: no response (connection, timeout); assertFailed: an assert or hook test failed. */
+    readonly kind: 'hookError' | 'httpError' | 'assertFailed';
+    /** 1 for the first failure, 2 after one retry, and so on. */
+    readonly attempt: number;
+    /** `scripts.maxRetries` (default 2). */
+    readonly maxRetries: number;
+    /** The response's HTTP status, when there was one. */
+    readonly status?: number;
+    readonly message: string;
+    readonly failures: readonly { line: number; message: string }[];
+    /** The request's run-time path, as in the trace. */
+    readonly path: string;
+    readonly line: number;
+}
+
+/** What an onError handler decides. A bare string is the action. */
+type HurlErrorDecision =
+    | 'retry'
+    | 'skip'
+    | 'continue'
+    | 'abort'
+    | { action: 'retry'; /** Variables for the next attempt. */ vars?: Record<string, unknown> }
+    | { action: 'skip' | 'abort'; reason?: string }
+    | { action: 'continue' };
+
+/** What `export function onError(ctx)` receives when its request fails. Return what happens next; nothing means continue. */
+interface HurlErrorContext extends HurlContext {
+    event: HurlErrorEvent;
+    request: HurlSentRequest;
+    /** The response, when there was one. */
+    response?: HurlResponse;
 }
 
 /** Console output goes to the Hurl output and test results. */

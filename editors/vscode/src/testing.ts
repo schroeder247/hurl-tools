@@ -296,6 +296,11 @@ export class HurlTestController implements vscode.Disposable {
                 continue;
             }
             this.reportHookTests(run, t, uri, entry);
+            if (entry.skipped) {
+                run.appendOutput(`Skipped line ${line1}: ${entry.skipped}\r\n`, new vscode.Location(uri, new vscode.Position(line1 - 1, 0)), t);
+                run.skipped(t);
+                continue;
+            }
             const failures = entry.asserts.filter((a) => !a.success);
             const duration = entry.time;
             if (failures.length === 0 && entry.calls.length > 0) {

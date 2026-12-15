@@ -13,7 +13,7 @@ use tower_lsp::lsp_types::*;
 pub const SCRIPTS_DIR: &str = ".hurl/scripts";
 
 static DIRECTIVE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(\s*#\s*)@(before|after)(\s+)(\S*)").unwrap());
+    Lazy::new(|| Regex::new(r"^(\s*#\s*)@(before|after|onError)(\s+)(\S*)").unwrap());
 
 /// `vars.set("name", ...)` in a hook script.
 static VARS_SET: Lazy<Regex> = Lazy::new(|| {
@@ -22,7 +22,7 @@ static VARS_SET: Lazy<Regex> = Lazy::new(|| {
 
 static EXPORT: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?m)^\s*export\s+(?:(?:async\s+)?function\s*\*?\s*(before|after)\b|(?:const|let|var)\s+(before|after)\b)",
+        r"(?m)^\s*export\s+(?:(?:async\s+)?function\s*\*?\s*(before|after|onError)\b|(?:const|let|var)\s+(before|after|onError)\b)",
     )
     .unwrap()
 });
@@ -42,10 +42,10 @@ pub struct Directive {
 /// Parses a `# @before name.js` / `# @after name.js` comment.
 pub fn parse_directive(line: &str) -> Option<Directive> {
     let caps = DIRECTIVE.captures(line)?;
-    let phase = if &caps[2] == "before" {
-        "before"
-    } else {
-        "after"
+    let phase = match &caps[2] {
+        "before" => "before",
+        "onError" => "onError",
+        _ => "after",
     };
     let name = caps.get(4)?;
     let start = line[..name.start()].chars().count() as u32;
@@ -149,6 +149,10 @@ pub fn completions(before_cursor: &str, scripts_dir: &Path) -> Option<Vec<Comple
                 [
                     ("before", "Run a script before this request"),
                     ("after", "Run a script after this request"),
+                    (
+                        "onError",
+                        "Run a script when this request fails: retry, skip, continue or abort",
+                    ),
                 ]
                 .into_iter()
                 .filter(|(p, _)| p.starts_with(partial))
@@ -290,6 +294,10 @@ mod tests {
         assert!(parse_directive("# @beforesign.js").is_none());
         assert!(parse_directive("GET http://x # @before a.js").is_none());
         assert_eq!(parse_directive("  #@after ").unwrap().name, "");
+        assert_eq!(
+            parse_directive("# @onError retry.js").unwrap().phase,
+            "onError"
+        );
     }
 
     #[test]
