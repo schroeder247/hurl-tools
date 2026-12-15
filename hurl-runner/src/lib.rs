@@ -20,6 +20,7 @@
 //! - Lazy static initialization for default values
 //! - Minimal string allocations using static strings where possible
 
+pub mod history;
 pub mod hooks;
 
 use anyhow::{Context, Result};
@@ -173,6 +174,9 @@ struct HurlConfig {
     /// JavaScript hooks run around every request (`.hurl/scripts/`).
     #[serde(default)]
     scripts: hooks::ScriptsConfig,
+    /// Run history (`.hurl/history/`).
+    #[serde(default)]
+    history: history::HistoryConfig,
 }
 
 /// HTTP-related configuration options.
@@ -1154,6 +1158,16 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
             let cache_path = cache_path_for(&workspace_root, hurl_file);
             if let Some(parent) = cache_path.parent() {
                 let _ = fs::create_dir_all(parent);
+            }
+
+            // History keeps this run as it ran (before merging older results in).
+            if let Ok(run) = serde_json::to_value(&file_results) {
+                let stamp = Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
+                if let Err(e) =
+                    history::record(&workspace_root, &cache_path, &run, &config.history, &stamp)
+                {
+                    eprintln!("hurl-runner: could not record run history: {e}");
+                }
             }
 
             // A partial run (one request, or up to a line) keeps the latest results of
