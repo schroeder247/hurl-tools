@@ -84,6 +84,10 @@ export class ScriptTypes implements vscode.Disposable {
             vscode.workspace.onDidChangeTextDocument((e) => this.lint(e.document)),
             vscode.workspace.onDidCloseTextDocument((d) => this.hints.delete(d.uri))
         );
+        // Variables and secrets come from these files: keep `project.variables.*` current.
+        const config = vscode.workspace.createFileSystemWatcher('**/.hurl/{.env*,settings.json}');
+        const changed = (u: vscode.Uri) => this.refresh(path.dirname(path.dirname(u.fsPath)));
+        this.subs.push(config, config.onDidCreate(changed), config.onDidChange(changed), config.onDidDelete(changed));
         vscode.workspace.textDocuments.forEach((d) => this.lint(d));
         void this.refreshAll();
     }
