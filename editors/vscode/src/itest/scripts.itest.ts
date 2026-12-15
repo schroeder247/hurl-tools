@@ -46,7 +46,8 @@ describe('Automating API tests with scripts', function () {
     });
 
     describe('typing a hook key by key', () => {
-        const names = (items: vscode.CompletionItem[]) => items.map((i) => (typeof i.label === 'string' ? i.label : i.label.label));
+        // Optional members are listed as `name?`.
+        const names = (items: vscode.CompletionItem[]) => items.map((i) => (typeof i.label === 'string' ? i.label : i.label.label).replace(/\?$/, ''));
         /** Types through the editor's `type` command, so trigger characters apply as for a person. */
         const keys = async (text: string) => {
             for (const ch of text) {
@@ -54,7 +55,8 @@ describe('Automating API tests with scripts', function () {
             }
         };
         let ed: vscode.TextEditor;
-        const bodyLine = (phase: 'before' | 'after') => ed.document.getText().split('\n').findIndex((l) => l.includes(`// ${phase} body`));
+        // The body lines of before() and after() in the file below.
+        const bodyLine = (phase: 'before' | 'after') => (phase === 'before' ? 2 : 6);
 
         before(async () => {
             fs.writeFileSync(f('.hurl/scripts/typed.js'), [
@@ -69,6 +71,15 @@ describe('Automating API tests with scripts', function () {
                 ''
             ].join('\n'));
             ed = await vscode.window.showTextDocument(uri('.hurl/scripts/typed.js'));
+        });
+
+        // Put both bodies back after each probe, whether it passed or not.
+        afterEach(async () => {
+            await vscode.commands.executeCommand('hideSuggestWidget');
+            await ed.edit((b) => {
+                b.replace(ed.document.lineAt(bodyLine('before')).range, '    // before body');
+                b.replace(ed.document.lineAt(bodyLine('after')).range, '    // after body');
+            });
         });
 
         const probes: [phase: 'before' | 'after', typed: string, expected: string[]][] = [
@@ -101,7 +112,6 @@ describe('Automating API tests with scripts', function () {
                     return expected.every((n) => got.includes(n)) ? got : undefined;
                 }, 60000);
                 assert.ok(offered.length > 0);
-                await ed.edit((b) => b.replace(ed.document.lineAt(line).range, `${indent}// ${phase} body`));
             });
         }
 
@@ -112,8 +122,6 @@ describe('Automating API tests with scripts', function () {
             const d = await eventually('a type error on the after hook', () =>
                 vscode.languages.getDiagnostics(ed.document.uri).find((x) => x.range.start.line === line && /set/.test(x.message)), 60000);
             assert.match(d.message, /Property 'set' does not exist/);
-            await ed.edit((b) => b.replace(ed.document.lineAt(line).range, '    // after body'));
-            await ed.document.save();
         });
     });
 
