@@ -248,7 +248,11 @@ describe('Every Hurl command', function () {
                 await exec('hurl.sendRequest', uri('api.hurl'), 2);
                 const run = await newRun(() => exec('hurl.sendRequest', uri('api.hurl'), 2));
                 await exec('hurl.responses.compare', { type: 'entry', file: f('api.hurl'), entry: run.files[0].entries[0], run });
-                await eventually('a diff tab', () => tabs().find((t) => t.input instanceof vscode.TabInputTextDiff));
+                const diff = await eventually('a diff tab', () => tabs().find((t) => t.input instanceof vscode.TabInputTextDiff));
+                const sides = diff.input as vscode.TabInputTextDiff;
+                const firstLine = async (u: vscode.Uri) => (await vscode.workspace.openTextDocument(u)).lineAt(0).text;
+                assert.strictEqual(await firstLine(sides.original), await firstLine(sides.modified), 'both sides format the status line alike');
+                assert.ok(vscode.window.tabGroups.all.length <= 2, 'the diff opens in the response group, not a new one');
             }
         }],
         ['hurl.responses.clearSession', {
@@ -275,6 +279,7 @@ describe('Every Hurl command', function () {
                 await open('api.hurl');
                 await exec('hurl.showPipeline');
                 await eventually('the pipeline tab', () => webview('hurl.pipeline'));
+                assert.ok(vscode.window.tabGroups.all.length <= 2, 'Hurl panels share one group beside the editor');
             }
         }],
         ['hurl.copyPipelineMermaid', {
@@ -494,6 +499,47 @@ describe('Every Hurl command', function () {
                 assert.ok(!fs.existsSync(f('.hurl/scripts/check.js')));
             }
         }],
+        // API description sync
+        ['hurl.sync.pull', {
+            how: 'palette: the OpenAPI file found in the workspace, named "pets"',
+            run: async () => {
+                prompts.answer('petstore.openapi.yaml', 'pets');
+                assert.strictEqual(await exec('hurl.sync.pull'), true);
+                assert.match(read('.hurl/generated/pets/pets/listPets.hurl'), /^GET \{\{host\}\}\/pets$/m);
+                assert.match(read('.hurl/generated/pets/pets/getPet.hurl'), /\{\{host\}\}\/pets\/\{\{id\}\}/);
+                const settings = JSON.parse(read('.hurl/settings.json'));
+                assert.deepStrictEqual(settings.sync.sources, [{ name: 'pets', from: 'petstore.openapi.yaml' }]);
+                assert.ok(settings.profiles.dev, 'the rest of settings.json is kept');
+                const ops = JSON.parse(read('.hurl/schemas/operations.json'));
+                assert.deepStrictEqual(ops.operations.map((o: { id: string }) => o.id).sort(), ['getPet', 'listPets']);
+                assert.ok(fs.existsSync(f('.hurl/sync.lock')));
+            }
+        }],
+        ['hurl.sync.run', {
+            how: 'palette after an upstream change to an edited request, then "Keep My Version"',
+            run: async () => {
+                const list = '.hurl/generated/pets/pets/listPets.hurl';
+                fs.writeFileSync(f(list), read(list) + '# my note\n');
+                fs.writeFileSync(f('petstore.openapi.yaml'), read('petstore.openapi.yaml')
+                    .replace('summary: List pets', 'summary: List all pets')
+                    .replace('components:', '  /health:\n    get:\n      operationId: health\n      responses:\n        \'204\': { description: Up }\ncomponents:'));
+                assert.strictEqual(await exec('hurl.sync.run'), true);
+                assert.match(read('.hurl/generated/pets/default/health.hurl'), /GET \{\{host\}\}\/health/);
+                assert.match(read(list), /# my note/, 'the edited request is kept');
+                const diag = await eventually('a changed-upstream problem', () =>
+                    vscode.languages.getDiagnostics(uri(list)).find((d) => d.code === 'changed-upstream'));
+                const actions = await exec<vscode.CodeAction[]>('vscode.executeCodeActionProvider', uri(list), diag.range);
+                const titles = actions.map((a) => a.title);
+                for (const want of ['Take Upstream Version', 'Keep My Version', 'Compare with Upstream']) {
+                    assert.ok(titles.includes(want), JSON.stringify(titles));
+                }
+                const keep = actions.find((a) => a.title === 'Keep My Version')!.command!;
+                assert.strictEqual(await exec(keep.command, ...(keep.arguments ?? [])), true);
+                await eventually('the problem to clear', () =>
+                    vscode.languages.getDiagnostics(uri(list)).some((d) => d.source === 'Hurl sync') ? undefined : true);
+                assert.match(read(list), /# my note/);
+            }
+        }],
         ['hurl.addCi', {
             how: 'palette: GitHub Actions',
             run: async () => {
@@ -529,6 +575,8 @@ describe('Every Hurl command', function () {
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
         fs.writeFileSync(f('.hurl/.env'), `host=http://127.0.0.1:${(server.address() as { port: number }).port}\n`);
         api = (await vscode.extensions.getExtension('schroeder247.hurl')!.activate()) as HurlExtensionApi;
+        // API sync applies without the Refactor Preview, which waits for a click.
+        await vscode.workspace.getConfiguration('hurl.sync').update('previewChanges', false, vscode.ConfigurationTarget.Global);
         prompts.install();
     });
 

@@ -100,6 +100,9 @@ enum Command {
         /// Keep your version of a request that changed upstream (repeatable)
         #[arg(long, value_name = "REQUEST")]
         accept: Vec<String>,
+        /// Skip URL and command sources; check only local files
+        #[arg(long)]
+        offline: bool,
     },
     /// Manage JSON schemas for body validation
     Schemas {
@@ -158,6 +161,7 @@ fn main() -> Result<()> {
             json,
             root,
             accept,
+            offline,
         } => {
             let code = sync::run(sync::Options {
                 root,
@@ -168,6 +172,7 @@ fn main() -> Result<()> {
                 dry_run,
                 json,
                 accept,
+                offline,
             })?;
             std::process::exit(code);
         }

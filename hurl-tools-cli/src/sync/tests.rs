@@ -165,7 +165,7 @@ fn resync_keeps_hand_edits_for_every_spec() {
         );
 
         // "Keep mine" resolves the conflict until the operation changes again.
-        let kept = plan_accepting(root, &sources, std::slice::from_ref(&edited));
+        let kept = plan_accepting(root, &sources, std::slice::from_ref(&edited), |_| false);
         assert_eq!(
             kept.changes
                 .iter()
@@ -344,4 +344,38 @@ fn url_sources_are_downloaded() {
             .count(),
         4
     );
+}
+
+#[test]
+fn offline_skips_url_and_command_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/specs/todos-3.1.json");
+    let local = Source {
+        name: "todos".into(),
+        from: Some(spec.to_string_lossy().into_owned()),
+        command: None,
+        output: None,
+        host_variable: None,
+    };
+    let remote = Source {
+        name: "remote".into(),
+        from: Some("http://127.0.0.1:1/openapi.json".into()),
+        command: None,
+        output: None,
+        host_variable: None,
+    };
+    let sources = vec![local, remote];
+    let p = plan_accepting(root, &sources, &[], |s| !s.is_local());
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    assert!(p
+        .changes
+        .iter()
+        .any(|c| c.source.as_deref() == Some("todos")));
+    assert!(!p
+        .changes
+        .iter()
+        .any(|c| c.source.as_deref() == Some("remote")));
+    let online = plan_accepting(root, &sources, &[], |_| false);
+    assert_eq!(online.errors.len(), 1);
 }

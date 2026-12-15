@@ -1,0 +1,89 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/schroeder247/hurl-tools/operations.schema.json",
+  "title": "Hurl operations index",
+  "description": "Written by `hurl-tools sync` (.hurl/schemas/operations.json): every operation of the synced API descriptions, with the request each one generated. Do not edit; it is rewritten on every sync.",
+  "type": "object",
+  "required": ["version", "sources", "operations"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "type": "integer", "const": 1, "description": "Format version." },
+    "generator": { "type": "string", "description": "The hurl-tools version that wrote the file." },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "description": "The source's name in settings.json `sync.sources`." },
+          "title": { "type": ["string", "null"], "description": "info.title of the description." },
+          "version": { "type": ["string", "null"], "description": "info.version of the description." },
+          "server": { "type": ["string", "null"], "description": "The first server URL of the description." },
+          "hostVariable": { "type": "string", "description": "Variable for the base URL in the generated requests." }
+        }
+      }
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "source", "method", "path", "file"],
+        "properties": {
+          "id": { "type": "string", "description": "operationId, or one derived from method and path." },
+          "source": { "type": "string" },
+          "method": { "type": "string", "description": "HTTP method, upper case." },
+          "path": { "type": "string", "description": "Path template, e.g. /pets/{petId}." },
+          "file": { "type": "string", "description": "The generated request, relative to the project." },
+          "summary": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "deprecated": { "type": "boolean" },
+          "parameters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "in"],
+              "properties": {
+                "name": { "type": "string" },
+                "in": { "enum": ["path", "query", "header", "cookie"] },
+                "required": { "type": "boolean" },
+                "schema": {},
+                "description": { "type": ["string", "null"] }
+              }
+            }
+          },
+          "security": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["type"],
+              "properties": {
+                "type": { "enum": ["bearer", "basic", "apiKey"] },
+                "in": { "enum": ["header", "query", "cookie"] },
+                "name": { "type": "string" }
+              }
+            }
+          },
+          "request": {
+            "type": "object",
+            "properties": {
+              "contentType": { "type": "string" },
+              "schema": { "type": "string", "description": "Schema file, relative to .hurl/schemas." },
+              "required": { "type": "boolean" }
+            }
+          },
+          "responses": {
+            "type": "object",
+            "description": "By status code (e.g. 200, 4XX, default).",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "contentType": { "type": ["string", "null"] },
+                "schema": { "type": "string", "description": "Schema file, relative to .hurl/schemas." }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

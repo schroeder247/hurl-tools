@@ -5,6 +5,10 @@ import { formatRun } from './logFormat';
 import { findHurlFiles } from './discovery';
 import { firstError, HurlEntryResult, projectRoot, ResultStore, runHurl, RunResult } from './run';
 import { ToolCommand } from './server';
+import { ensureTrusted, RESTRICTED_MESSAGE } from './trust';
+
+/** Shown next to each project in the Testing view while the folder is not trusted. */
+const UNTRUSTED = 'Restricted Mode: trust this folder to run';
 
 /** What a test item stands for. Files and entries are the runnable units. */
 type Kind = 'project' | 'folder' | 'file' | 'entry';
@@ -50,6 +54,7 @@ export class HurlTestController implements vscode.Disposable {
             watcher.onDidDelete(() => this.rediscoverSoon()),
             watcher.onDidChange((uri) => void this.refreshFile(uri)),
             vscode.workspace.onDidChangeWorkspaceFolders(() => this.rediscoverSoon()),
+            vscode.workspace.onDidGrantWorkspaceTrust(() => this.rediscoverSoon()),
             vscode.workspace.onDidChangeConfiguration((e) => {
                 if (e.affectsConfiguration('hurl.testing') || e.affectsConfiguration('files.exclude') || e.affectsConfiguration('search.exclude')) {
                     this.rediscoverSoon();
@@ -121,7 +126,7 @@ export class HurlTestController implements vscode.Disposable {
         let parent = this.child(this.controller.items, `project:${root}`, () => {
             const p = this.make(`project:${root}`, projectName, vscode.Uri.file(root), 'project');
             const rel = folder ? path.relative(folder.uri.fsPath, root) : '';
-            p.description = rel && !rel.startsWith('..') ? rel : undefined;
+            p.description = vscode.workspace.isTrusted ? (rel && !rel.startsWith('..') ? rel : undefined) : UNTRUSTED;
             return p;
         });
         const dirs = path.relative(root, path.dirname(uri.fsPath)).split(path.sep).filter((d) => d && d !== '.');
@@ -202,6 +207,19 @@ export class HurlTestController implements vscode.Disposable {
     async run(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
         const run = this.controller.createTestRun(request);
         const plan = this.plan(request);
+        if (!vscode.workspace.isTrusted) {
+            // One notice for the whole run, not one per file.
+            void ensureTrusted();
+            const msg = new vscode.TestMessage(RESTRICTED_MESSAGE);
+            for (const [file, wanted] of plan) {
+                const entries: vscode.TestItem[] = [];
+                file.children.forEach((c) => entries.push(c));
+                (wanted === 'all' ? entries : wanted).forEach((t) => run.errored(t, msg));
+                run.errored(file, msg);
+            }
+            run.end();
+            return;
+        }
         for (const [file, wanted] of plan) {
             if (token.isCancellationRequested) {
                 break;
