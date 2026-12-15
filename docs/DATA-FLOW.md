@@ -61,13 +61,20 @@ flowchart LR
 
 ## In the pipeline view
 
-- **Purple chips** are inputs from outside the file, each labelled with where it is defined (`.env`, `settings`, `profile dev`, `secret`). A dashed amber chip means **not defined** anywhere. Click a chip to open the line that defines it.
-- **Blue edges** are captured values, **green edges** are values set by a script hook, and **dotted orange edges** are cookies that one response set and a later request sent. Click an edge to go to the capture or hook line.
+- **Nested boxes** are the workspace levels and the project, outermost first. Each box holds the values it defines as chips, labelled with where they are (`.env`, `settings`, `profile dev`, `secret`), and the next level in. The project's box holds the file. Values flow from their box to each request that reads them, in that level's colour. A dashed amber chip means **not defined** anywhere, and ⇅ means another level defines the value too (the tooltip says which one wins). The ▾ on a box folds it.
+- **The profile chip** in the header switches the project's profile, and the graph follows it.
+- **Blue edges** are captured values, **green edges** are values set by a script hook, and **dotted orange edges** are cookies that one response set and a later request sent. **Dashed grey edges** are `hurl.run` calls into the called file's box, which lists its steps; ↻ marks a call made in a loop.
 - **Each request** shows what it reads and sets, the cookies it receives (←) and sends (→), and its hooks. Its tooltip shows the captured values from the last run.
+- **Hover** over anything to light up its lineage and dim the rest. **Click** to open what defines it:
+  - a box opens that level's `.hurl/settings.json` (or reveals its `.hurl/` folder);
+  - a step or edge opens its line;
+  - a value opens its `.env` or settings line at its level, and a secret opens the Variables view;
+  - a `hurl.run` edge opens the call in the hook script.
+- **Right-click** for **Open in Editor** and **Reveal in Explorer**.
+- **Copy as Mermaid** exports the same graph, with the levels and the file as nested subgraphs.
 
 Cookies and captured values come from the last run (the cache). Everything else comes from the text, so the graph updates as you type.
 
 ## Planned
 
-- **API workspaces:** nested `.hurl/` scopes that inherit from their parent. Each synced API gets its own `host` and auth.
 - **A persistent cookie jar per scope:** sessions survive across files and runs, and you can edit cookies from the sidebar.

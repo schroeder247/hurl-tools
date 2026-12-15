@@ -9,6 +9,14 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Grouped pipeline graph.** The pipeline draws the workspace levels, the project and the
+  file as nested boxes. Each box holds the values it defines, and values flow in their level's
+  colour. Files called with `hurl.run` get a box beside the file, with a loop mark. Also:
+  - A profile chip switches the profile, and the graph follows it.
+  - Hovering lights up a value's lineage, and boxes fold.
+  - Everything opens its source on click, and right-click offers **Open in Editor** and
+    **Reveal in Explorer**.
+  - Copy as Mermaid exports nested subgraphs.
 - **Workspaces.** Nested `.hurl/` folders inherit settings, profiles and `.env` files from
   the levels above them, up to the repository root; the nearest level wins, and
   `"inherit": false` makes a project standalone. The runner, the language server

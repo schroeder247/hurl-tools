@@ -454,6 +454,24 @@ describe('Every Hurl command', function () {
                 await exec('hurl.copyPipelineMermaid');
                 assert.match(await clip(), /^```mermaid\n/);
                 assert.match(await clip(), /in_host\(\["host · \.env"\]\)/, 'inputs say where they are defined');
+                assert.match(await clip(), /subgraph lvl\d+\["project /, 'levels are subgraphs');
+            }
+        }],
+        ['hurl.pipeline.openInEditor', {
+            how: 'pipeline right-click on a step (path and line)',
+            run: async () => {
+                const file = (await open('api.hurl')).document.uri.fsPath;
+                await closeAll();
+                await exec('hurl.pipeline.openInEditor', { path: file, line: 0 });
+                await eventually('api.hurl open', () => vscode.window.activeTextEditor?.document.uri.fsPath === file || undefined);
+                assert.strictEqual(vscode.window.activeTextEditor!.selection.active.line, 0);
+            }
+        }],
+        ['hurl.pipeline.revealInExplorer', {
+            how: 'pipeline right-click on a box (path)',
+            run: async () => {
+                const file = (await open('api.hurl')).document.uri.fsPath;
+                await exec('hurl.pipeline.revealInExplorer', { path: file });
             }
         }],
         ['hurl.openAsNotebook', {
