@@ -1342,6 +1342,7 @@ dependencies = [
  "hurl-lsp",
  "hurl-runner",
  "hurl_core",
+ "jsonschema",
  "openapiv3",
  "serde",
  "serde_json",

@@ -61,6 +61,12 @@
     ],
     "languages": [
       {
+        "id": "json",
+        "filenamePatterns": [
+          "**/.hurl/sync.lock"
+        ]
+      },
+      {
         "id": "hurl",
         "aliases": [
           "Hurl",
@@ -223,6 +229,11 @@
           ],
           "default": "auto",
           "markdownDescription": "Whether `.hurl` files outside Hurl projects (such as fixtures of the app's own tests) count as requests and tests."
+        },
+        "hurl.configCheck.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check each project's own configuration (.hurl/settings.json, .env files, schemas, sync lock, cache) and show problems, such as unknown settings, missing files or malformed .env lines, in Problems. The same check runs in CI as `hurl-tools check`."
         },
         "hurl.sync.enabled": {
           "type": "boolean",
@@ -546,6 +557,11 @@
         "title": "Sync API Schemas",
         "category": "Hurl",
         "icon": "$(sync)"
+      },
+      {
+        "command": "hurl.checkConfig",
+        "title": "Check Project Configuration",
+        "category": "Hurl"
       }
     ],
     "menus": {
@@ -761,6 +777,10 @@
         {
           "command": "hurl.sync.run",
           "when": "config.hurl.sync.enabled && hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.checkConfig",
+          "when": "hurl.workspaceHasHurl"
         }
       ],
       "editor/title/run": [
@@ -1341,6 +1361,21 @@
       {
         "fileMatch": "**/.hurl/cache/**/*.hurl.json",
         "url": "./schemas/hurl.cache.schema.json"
+      },
+      {
+        "fileMatch": "**/.hurl/sync.lock",
+        "url": "./schemas/hurl.sync-lock.schema.json"
+      },
+      {
+        "fileMatch": "**/.hurl/schemas/schemas.json",
+        "url": "./schemas/hurl.schema-registry.schema.json"
+      },
+      {
+        "fileMatch": [
+          "**/.hurl/schemas/**/*.schema.json",
+          "!**/.hurl/schemas/settings.schema.json"
+        ],
+        "url": "./schemas/hurl.body-schema.schema.json"
       },
       {
         "fileMatch": "**/.hurl/schemas/operations.json",
