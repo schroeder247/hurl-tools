@@ -1824,6 +1824,83 @@ fn document_symbols(content: &str) -> Vec<DocumentSymbol> {
         .collect()
 }
 
+/// Makes accepting a `{{variable}}` completion write exactly one `{{name}}`: the edit
+/// replaces what was typed from the `{{` (or the partial name) up to the cursor, plus a
+/// closing `}}` the editor auto-inserted after it. Without this, accepting `{{host}}`
+/// after typing `{{ho` gave `{{{{host}}`, and after an auto-closed `{{}}` gave
+/// `{{host}}}}`.
+/// End of the edit for the whole-body JSON snippet: the cursor, or the end of
+/// the line when all that follows the cursor is the `}` the editor auto-closed.
+fn json_body_start_end(line: &str, position: Position) -> Position {
+    let units: Vec<u16> = line.encode_utf16().collect();
+    let cursor = (position.character as usize).min(units.len());
+    let after = String::from_utf16_lossy(&units[cursor..]);
+    if after.trim() == "}" {
+        Position {
+            line: position.line,
+            character: units.len() as u32,
+        }
+    } else {
+        position
+    }
+}
+
+fn fix_variable_edits(line: &str, position: Position, items: &mut [CompletionItem]) {
+    let units: Vec<u16> = line.encode_utf16().collect();
+    let cursor = (position.character as usize).min(units.len());
+    let text = |a: usize, b: usize| String::from_utf16_lossy(&units[a..b]);
+    let before = text(0, cursor);
+    let after = text(cursor, units.len());
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.';
+    let open = before
+        .rfind("{{")
+        .filter(|&i| !before[i..].contains("}}"))
+        .map(|i| before[..i].encode_utf16().count());
+    let start = open.unwrap_or_else(|| {
+        let word = before
+            .chars()
+            .rev()
+            .take_while(|c| is_ident(*c))
+            .collect::<String>();
+        cursor - word.encode_utf16().count()
+    });
+    let rest_ident: String = after.chars().take_while(|c| is_ident(*c)).collect();
+    let end = if open.is_some() && after[rest_ident.len()..].starts_with("}}") {
+        cursor + rest_ident.encode_utf16().count() + 2
+    } else {
+        cursor
+    };
+    let range = Range::new(
+        Position::new(position.line, start as u32),
+        Position::new(position.line, end as u32),
+    );
+    for item in items.iter_mut() {
+        if !matches!(
+            item.kind,
+            Some(CompletionItemKind::VARIABLE) | Some(CompletionItemKind::FUNCTION)
+        ) {
+            continue;
+        }
+        let new_text = match &item.text_edit {
+            Some(CompletionTextEdit::Edit(e)) => e.new_text.clone(),
+            Some(CompletionTextEdit::InsertAndReplace(e)) => e.new_text.clone(),
+            None => item
+                .insert_text
+                .clone()
+                .unwrap_or_else(|| item.label.clone()),
+        };
+        if !(new_text.starts_with("{{") && new_text.ends_with("}}")) {
+            continue;
+        }
+        item.text_edit = Some(CompletionTextEdit::Edit(TextEdit {
+            range,
+            new_text: new_text.clone(),
+        }));
+        item.insert_text = None;
+        item.filter_text = Some(new_text);
+    }
+}
+
 fn url_matches_pattern(url: &str, pattern: &str) -> bool {
     // Extract path from URL for matching
     let path = url.split('?').next().unwrap_or(url);
@@ -7835,14 +7912,21 @@ impl LanguageServer for HurlLanguageServer {
                                 )),
                                 insert_text: Some(snippet),
                                 insert_text_format: Some(InsertTextFormat::SNIPPET),
-                                // Replace the `{` the user typed
+                                // Replace the `{` the user typed, and the `}` the
+                                // editor auto-closed after it
                                 text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                                     range: Range {
                                         start: Position {
                                             line: position.line,
                                             character: 0,
                                         },
-                                        end: position,
+                                        end: json_body_start_end(
+                                            lines
+                                                .get(position.line as usize)
+                                                .copied()
+                                                .unwrap_or(""),
+                                            position,
+                                        ),
                                     },
                                     new_text: schema.generate_snippet(type_defaults_ref),
                                 })),
@@ -8024,6 +8108,9 @@ impl LanguageServer for HurlLanguageServer {
 
         if items.is_empty() {
             return Ok(None);
+        }
+        if let Some(line) = content.lines().nth(position.line as usize) {
+            fix_variable_edits(line, position, &mut items);
         }
 
         Ok(Some(CompletionResponse::Array(items)))
@@ -8408,6 +8495,55 @@ mod tests {
             Ok(true),
             "the server still answers after many saves and edits"
         );
+    }
+
+    #[test]
+    fn json_body_snippet_swallows_the_auto_closed_brace() {
+        let p = Position {
+            line: 3,
+            character: 1,
+        };
+        assert_eq!(json_body_start_end("{}", p).character, 2);
+        assert_eq!(json_body_start_end("{ } ", p).character, 4);
+        assert_eq!(json_body_start_end("{", p).character, 1);
+        assert_eq!(json_body_start_end("{\"a\": 1}", p).character, 1);
+    }
+
+    #[test]
+    fn accepting_a_variable_writes_one_pair_of_braces() {
+        let apply = |line: &str, col: u32| {
+            let mut items = vec![CompletionItem {
+                label: "{{host}}".into(),
+                kind: Some(CompletionItemKind::VARIABLE),
+                ..Default::default()
+            }];
+            fix_variable_edits(line, Position::new(0, col), &mut items);
+            let Some(CompletionTextEdit::Edit(e)) = &items[0].text_edit else {
+                panic!("no edit")
+            };
+            let units: Vec<u16> = line.encode_utf16().collect();
+            let (s, en) = (
+                e.range.start.character as usize,
+                e.range.end.character as usize,
+            );
+            format!(
+                "{}{}{}",
+                String::from_utf16_lossy(&units[..s]),
+                e.new_text,
+                String::from_utf16_lossy(&units[en..])
+            )
+        };
+        assert_eq!(apply("POST {{", 7), "POST {{host}}");
+        assert_eq!(apply("POST {{}}", 7), "POST {{host}}");
+        assert_eq!(apply("POST {{ho", 9), "POST {{host}}");
+        assert_eq!(apply("POST {{ho}}/x", 9), "POST {{host}}/x");
+        assert_eq!(apply("POST {{ho", 8), "POST {{host}}o");
+        assert_eq!(
+            apply("Authorization: Bearer ho", 24),
+            "Authorization: Bearer {{host}}"
+        );
+        assert_eq!(apply("GET {{a}}/{{", 12), "GET {{a}}/{{host}}");
+        assert_eq!(apply("é {{", 4), "é {{host}}");
     }
 
     #[test]
