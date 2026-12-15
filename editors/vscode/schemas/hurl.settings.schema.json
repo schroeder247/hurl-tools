@@ -360,6 +360,11 @@
         "output": {
           "type": "string",
           "description": "Write cookies to this file after requests"
+        },
+        "persist": {
+          "type": "boolean",
+          "default": true,
+          "description": "Keep cookies in the project's jar (.hurl/cache/cookies.txt) between requests, files and runs, so a login in one file serves the others. Ignored when input or output names a file."
         }
       },
       "additionalProperties": false

@@ -254,6 +254,26 @@ export class HurlTestController implements vscode.Disposable {
         run.end();
     }
 
+    /** A script hook's `test()` calls, passed or failed, as children of their request. */
+    private reportHookTests(run: vscode.TestRun, parent: vscode.TestItem, uri: vscode.Uri, entry: HurlEntryResult): void {
+        for (const a of entry.asserts.filter((x) => x.test !== undefined)) {
+            const id = `${parent.id}#test:${a.test}`;
+            let item = parent.children.get(id);
+            if (!item) {
+                item = this.controller.createTestItem(id, `test: ${a.test}`, uri);
+                item.range = new vscode.Range(a.line - 1, 0, a.line - 1, 0);
+                parent.children.add(item);
+            }
+            if (a.success) {
+                run.passed(item);
+            } else {
+                const m = new vscode.TestMessage(a.message ?? 'Hook test failed');
+                m.location = new vscode.Location(uri, new vscode.Position(Math.max(a.line - 1, 0), 0));
+                run.failed(item, m);
+            }
+        }
+    }
+
     private report(run: vscode.TestRun, file: vscode.TestItem, targets: vscode.TestItem[], result: RunResult): void {
         const uri = file.uri!;
         const byLine = new Map<number, HurlEntryResult>();
@@ -275,6 +295,7 @@ export class HurlTestController implements vscode.Disposable {
                 anyFailed = true;
                 continue;
             }
+            this.reportHookTests(run, t, uri, entry);
             const failures = entry.asserts.filter((a) => !a.success);
             const duration = entry.time;
             if (failures.length === 0 && entry.calls.length > 0) {

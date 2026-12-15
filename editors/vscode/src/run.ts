@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { ToolCommand } from './server';
@@ -19,7 +20,13 @@ export interface HurlCall {
     };
     timings: Record<string, number | string>;
 }
-export interface HurlAssert { line: number; success: boolean; message?: string }
+export interface HurlAssert {
+    line: number;
+    success: boolean;
+    message?: string;
+    /** A script hook's `test()`: its name. `line` is the hook's `# @before`/`# @after` line. */
+    test?: string;
+}
 export interface HurlEntryResult {
     index: number;
     /** 1-based line of the entry's request line. */
@@ -61,6 +68,35 @@ export function setRunEnvironment(provider: (root: string) => Promise<Record<str
     envProvider = provider;
 }
 
+/** Where secrets that hooks set (`secrets.set()`) are kept; set once by the extension. */
+let secretSaver: (root: string, name: string, value: string) => Promise<void> = async () => undefined;
+
+export function setSecretSaver(saver: (root: string, name: string, value: string) => Promise<void>): void {
+    secretSaver = saver;
+}
+
+/** Saves the secrets a run's hooks wrote to `file` (one JSON object per line), then removes it. */
+export async function saveHookSecrets(root: string, file: string): Promise<string[]> {
+    let text = '';
+    try {
+        text = fs.readFileSync(file, 'utf8');
+        fs.rmSync(file, { force: true });
+    } catch {
+        return [];
+    }
+    const saved: string[] = [];
+    for (const line of text.split('\n').filter((l) => l.trim())) {
+        try {
+            const { name, value } = JSON.parse(line) as { name: string; value: string };
+            await secretSaver(root, name, value);
+            saved.push(name);
+        } catch {
+            // A torn line: the hook's log already said what it tried.
+        }
+    }
+    return saved;
+}
+
 /** Process environment for running Hurl in the project at `root`. */
 export async function runEnvironment(root: string): Promise<NodeJS.ProcessEnv> {
     return { ...process.env, ...proxyEnv(), ...(await envProvider(root)) };
@@ -88,7 +124,8 @@ export async function runHurl(
     args.push(file);
 
     const cwd = projectRoot(file);
-    const env = await runEnvironment(cwd);
+    const secretsOut = path.join(os.tmpdir(), `hurl-secrets-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
+    const env = { ...(await runEnvironment(cwd)), HURL_TOOLS_SECRETS_OUT: secretsOut };
     return new Promise((resolve, reject) => {
         const child = spawn(tool.command, args, { cwd, env });
         const out: Buffer[] = [];
@@ -100,8 +137,9 @@ export async function runHurl(
             sub?.dispose();
             reject(e);
         });
-        child.on('close', (code) => {
+        child.on('close', async (code) => {
             sub?.dispose();
+            await saveHookSecrets(cwd, secretsOut);
             const stdout = Buffer.concat(out).toString('utf8').trim();
             const stderr = Buffer.concat(err).toString('utf8');
             let doc: { exitCode?: number; files?: HurlFileResult[] } = {};
