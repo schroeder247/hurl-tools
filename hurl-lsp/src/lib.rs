@@ -1849,6 +1849,42 @@ fn json_body_start_end(line: &str, position: Position) -> Position {
 /// otherwise replace only its own idea of a word (which stops at `-`, `/`, `[`
 /// and `"`): `Content-Ty` becomes `Content-Type: `, not `Content-Content-Type: `.
 /// Also takes in the `]` or `"` the editor auto-closed right after the edit.
+/// Files a `file,` body or multipart part can use, relative to `root`: any file
+/// three levels deep at most, nearest first, leaving out hidden folders, build
+/// output and .hurl files.
+fn body_file_candidates(root: &Path) -> Vec<String> {
+    const SKIP: &[&str] = &["node_modules", "target", "dist", "build", "out"];
+    let mut found: Vec<(usize, String)> = Vec::new();
+    let mut dirs = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if depth < 2 && !SKIP.contains(&name.as_str()) {
+                    dirs.push((path, depth + 1));
+                }
+            } else if !name.ends_with(".hurl") {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    found.push((depth, rel));
+                }
+            }
+        }
+    }
+    found.sort();
+    found.into_iter().take(100).map(|(_, p)| p).collect()
+}
+
 fn fix_typed_prefixes(line: &str, position: Position, items: &mut [CompletionItem]) {
     let units: Vec<u16> = line.encode_utf16().collect();
     let cursor = (position.character as usize).min(units.len());
@@ -7327,58 +7363,35 @@ impl LanguageServer for HurlLanguageServer {
                 // Show files that can be used as body content, relative to where Hurl
                 // resolves them.
                 if let Some(workspace_root) = self.file_root_for(uri) {
-                    // Common file patterns for body content
-                    let patterns = [
-                        "*.json",
-                        "*.xml",
-                        "*.txt",
-                        "*.html",
-                        "*.csv",
-                        "*.bin",
-                        "*.dat",
-                        "fixtures/*",
-                        "data/*",
-                        "testdata/*",
-                    ];
-
-                    for pattern in patterns {
-                        if let Ok(walker) =
-                            GlobWalkerBuilder::from_patterns(&workspace_root, &[pattern])
-                                .max_depth(3)
-                                .build()
-                        {
-                            for entry in walker.filter_map(|e| e.ok()).take(20) {
-                                if let Ok(rel_path) = entry.path().strip_prefix(&workspace_root) {
-                                    let path_str = rel_path.display().to_string();
-                                    items.push(CompletionItem {
-                                        label: path_str.clone(),
-                                        kind: Some(CompletionItemKind::FILE),
-                                        detail: Some("File body".to_string()),
-                                        insert_text: Some(format!("{};", path_str)),
-                                        ..Default::default()
-                                    });
-                                }
-                            }
-                        }
+                    for path_str in body_file_candidates(&workspace_root) {
+                        items.push(CompletionItem {
+                            label: path_str.clone(),
+                            kind: Some(CompletionItemKind::FILE),
+                            detail: Some("File body".to_string()),
+                            insert_text: Some(format!("{};", path_str)),
+                            ..Default::default()
+                        });
                     }
                 }
 
-                // Also show common file type suggestions
-                let suggestions = [
-                    ("data.json", "JSON file body"),
-                    ("request.xml", "XML file body"),
-                    ("payload.bin", "Binary file body"),
-                    ("body.txt", "Text file body"),
-                ];
+                // With no files to offer, show the syntax with example names.
+                if items.is_empty() {
+                    let suggestions = [
+                        ("data.json", "JSON file body"),
+                        ("request.xml", "XML file body"),
+                        ("payload.bin", "Binary file body"),
+                        ("body.txt", "Text file body"),
+                    ];
 
-                for (name, desc) in suggestions {
-                    items.push(CompletionItem {
-                        label: name.to_string(),
-                        kind: Some(CompletionItemKind::FILE),
-                        detail: Some(desc.to_string()),
-                        insert_text: Some(format!("{};", name)),
-                        ..Default::default()
-                    });
+                    for (name, desc) in suggestions {
+                        items.push(CompletionItem {
+                            label: name.to_string(),
+                            kind: Some(CompletionItemKind::FILE),
+                            detail: Some(desc.to_string()),
+                            insert_text: Some(format!("{};", name)),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
 
@@ -8768,6 +8781,29 @@ mod tests {
             broken.join("\n---\n")
         );
         assert!(bodies.len() >= 80, "found {} snippets", bodies.len());
+    }
+
+    #[test]
+    fn body_files_list_real_files_nearest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("fixtures/img")).unwrap();
+        std::fs::create_dir_all(root.join(".hurl")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
+        for f in [
+            "photo.png",
+            "a.hurl",
+            "fixtures/doc.pdf",
+            "fixtures/img/cat.jpg",
+            ".hurl/.env",
+            "node_modules/x/y.json",
+        ] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        assert_eq!(
+            body_file_candidates(root),
+            vec!["photo.png", "fixtures/doc.pdf", "fixtures/img/cat.jpg"]
+        );
     }
 
     #[test]
