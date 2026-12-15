@@ -373,6 +373,12 @@
         "category": "Hurl"
       },
       {
+        "command": "hurl.response.openInEditor",
+        "title": "Open Response Body in Editor",
+        "category": "Hurl",
+        "icon": "$(go-to-file)"
+      },
+      {
         "command": "hurl.testing.copyAsCurl",
         "title": "Copy as cURL",
         "category": "Hurl"
@@ -537,6 +543,60 @@
       {
         "command": "hurl.responses.clearCache",
         "title": "Clear Response Cache",
+        "category": "Hurl",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "hurl.responses.clearHistory",
+        "title": "Clear Run History",
+        "category": "Hurl",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "hurl.responses.openInEditor",
+        "title": "Open in Editor",
+        "category": "Hurl",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "hurl.responses.compareWith",
+        "title": "Compare with...",
+        "category": "Hurl",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "hurl.responses.compareRuns",
+        "title": "Compare Runs...",
+        "category": "Hurl",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "hurl.responses.rerun",
+        "title": "Run Again",
+        "category": "Hurl",
+        "icon": "$(debug-rerun)"
+      },
+      {
+        "command": "hurl.responses.openFile",
+        "title": "Open Hurl File",
+        "category": "Hurl",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "hurl.responses.pin",
+        "title": "Pin Run",
+        "category": "Hurl",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "hurl.responses.unpin",
+        "title": "Unpin Run",
+        "category": "Hurl",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "hurl.responses.delete",
+        "title": "Delete",
         "category": "Hurl",
         "icon": "$(trash)"
       },
@@ -781,6 +841,46 @@
         {
           "command": "hurl.checkConfig",
           "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.response.openInEditor",
+          "when": "activeWebviewPanelId == 'hurl.response'"
+        },
+        {
+          "command": "hurl.responses.clearHistory",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.responses.openInEditor",
+          "when": "false"
+        },
+        {
+          "command": "hurl.responses.compareWith",
+          "when": "false"
+        },
+        {
+          "command": "hurl.responses.compareRuns",
+          "when": "false"
+        },
+        {
+          "command": "hurl.responses.rerun",
+          "when": "false"
+        },
+        {
+          "command": "hurl.responses.openFile",
+          "when": "false"
+        },
+        {
+          "command": "hurl.responses.pin",
+          "when": "false"
+        },
+        {
+          "command": "hurl.responses.unpin",
+          "when": "false"
+        },
+        {
+          "command": "hurl.responses.delete",
+          "when": "false"
         }
       ],
       "editor/title/run": [
@@ -885,7 +985,7 @@
         },
         {
           "command": "hurl.sync.pull",
-          "when": "config.hurl.sync.enabled && resourceExtname =~ /^\\.(json|ya?ml)$/ && resourceFilename =~ /openapi|swagger|api-docs/i",
+          "when": "config.hurl.sync.enabled && resourcePath in hurl.apiDescriptions",
           "group": "hurl@3"
         }
       ],
@@ -926,6 +1026,11 @@
           "command": "hurl.response.copyValue",
           "when": "webviewId == 'hurl.response' && webviewSection =~ /^(json|xml)Value$/",
           "group": "2_copy@2"
+        },
+        {
+          "command": "hurl.response.openInEditor",
+          "when": "webviewId == 'hurl.response'",
+          "group": "3_body@0"
         },
         {
           "command": "hurl.response.saveBody",
@@ -993,6 +1098,11 @@
           "command": "hurl.responses.clearCache",
           "when": "view == hurl.responses",
           "group": "1_cache@1"
+        },
+        {
+          "command": "hurl.responses.clearHistory",
+          "when": "view == hurl.responses",
+          "group": "1_cache@2"
         },
         {
           "command": "hurl.showLog",
@@ -1177,14 +1287,99 @@
           "group": "inline@1"
         },
         {
-          "command": "hurl.responses.compare",
+          "command": "hurl.responses.openResponse",
+          "when": "view == hurl.responses && viewItem =~ /^hurlResponse/",
+          "group": "1_view@1"
+        },
+        {
+          "command": "hurl.responses.openInEditor",
           "when": "view == hurl.responses && viewItem =~ /^hurlResponse/",
           "group": "1_view@2"
         },
         {
-          "command": "hurl.responses.openResponse",
+          "command": "hurl.responses.openFile",
           "when": "view == hurl.responses && viewItem =~ /^hurlResponse/",
-          "group": "1_view@1"
+          "group": "1_view@3"
+        },
+        {
+          "command": "hurl.responses.compare",
+          "when": "view == hurl.responses && viewItem =~ /^hurlResponse/",
+          "group": "2_compare@1"
+        },
+        {
+          "command": "hurl.responses.compareWith",
+          "when": "view == hurl.responses && viewItem =~ /^hurlResponse/",
+          "group": "2_compare@2"
+        },
+        {
+          "command": "hurl.responses.rerun",
+          "when": "view == hurl.responses && viewItem =~ /^hurlResponse/",
+          "group": "3_run@1"
+        },
+        {
+          "command": "hurl.responses.rerun",
+          "when": "view == hurl.responses && viewItem =~ /^hurl(Run|CacheFile|HistoryFile|HistoryRun)/",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.responses.rerun",
+          "when": "view == hurl.responses && viewItem =~ /^hurl(Run|CacheFile|HistoryFile|HistoryRun)/",
+          "group": "1_run@1"
+        },
+        {
+          "command": "hurl.responses.openFile",
+          "when": "view == hurl.responses && viewItem =~ /^hurl(Run|CacheFile|HistoryFile|HistoryRun)/",
+          "group": "1_run@2"
+        },
+        {
+          "command": "hurl.responses.compareRuns",
+          "when": "view == hurl.responses && viewItem =~ /^hurl(Run|CacheFile|HistoryRun)/",
+          "group": "2_compare@1"
+        },
+        {
+          "command": "hurl.responses.pin",
+          "when": "view == hurl.responses && viewItem == hurlHistoryRun",
+          "group": "inline@2"
+        },
+        {
+          "command": "hurl.responses.pin",
+          "when": "view == hurl.responses && viewItem == hurlHistoryRun",
+          "group": "3_keep@1"
+        },
+        {
+          "command": "hurl.responses.unpin",
+          "when": "view == hurl.responses && viewItem == hurlHistoryRun.pinned",
+          "group": "inline@2"
+        },
+        {
+          "command": "hurl.responses.unpin",
+          "when": "view == hurl.responses && viewItem == hurlHistoryRun.pinned",
+          "group": "3_keep@1"
+        },
+        {
+          "command": "hurl.responses.delete",
+          "when": "view == hurl.responses && viewItem =~ /^hurl(CacheFile|HistoryFile|HistoryRun)/",
+          "group": "9_delete@1"
+        },
+        {
+          "command": "hurl.responses.clearSession",
+          "when": "view == hurl.responses && viewItem == hurlGroup.session",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.responses.clearSession",
+          "when": "view == hurl.responses && viewItem == hurlGroup.session",
+          "group": "9_clear@1"
+        },
+        {
+          "command": "hurl.responses.clearCache",
+          "when": "view == hurl.responses && viewItem == hurlGroup.cache",
+          "group": "9_clear@1"
+        },
+        {
+          "command": "hurl.responses.clearHistory",
+          "when": "view == hurl.responses && viewItem == hurlGroup.history",
+          "group": "9_clear@1"
         }
       ],
       "hurl.explorer": [

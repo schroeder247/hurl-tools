@@ -10,6 +10,8 @@ import {
 } from './projectEdit';
 import { ProfilePicker } from './profiles';
 import { hurlColumn, ResponsePanel } from './response';
+import { openResponseInEditor, ResponseDocs, responseDocs } from './responseDocs';
+import { runForDiff } from './responseText';
 import { HurlEntryResult, projectRoot, ResultStore, RunResult } from './run';
 import { ProjectSecrets } from './secrets';
 
@@ -588,7 +590,7 @@ export class ScriptsView implements vscode.TreeDataProvider<ScriptNode>, vscode.
     }
 }
 
-// ─── Responses: this session's runs and each project's cached last results ───────────
+// ─── Responses: this session's runs, each project's cached last results, run history ──
 
 interface CacheEntry {
     index: number;
@@ -599,18 +601,45 @@ interface CacheEntry {
     time_ms: number;
     asserts: { line: number; success: boolean; message?: string }[];
     captures: { name: string; value: string }[];
-    response?: { content_type?: string; headers?: { name: string; value: string }[]; body?: unknown };
+    response?: { content_type?: string; headers?: { name: string; value: string }[]; body?: unknown; body_ref?: string };
 }
 
+type Origin = 'session' | 'cache' | 'history';
+
 type ResponseNode =
-    | { type: 'group'; label: 'session' | 'cache' }
+    | { type: 'group'; label: Origin }
     | { type: 'run'; run: RunResult }
     | { type: 'cacheFile'; file: string; source: string }
-    | { type: 'entry'; file: string; entry: HurlEntryResult; run?: RunResult };
+    /** One .hurl file's folder in .hurl/history/. */
+    | { type: 'historyFile'; root: string; dir: string; source: string }
+    /** One recorded run of a file. */
+    | { type: 'historyRun'; root: string; file: string; source: string; pinned: boolean }
+    | { type: 'entry'; file: string; entry: HurlEntryResult; run?: RunResult; origin?: Origin; when?: string; id?: string };
 
-function fromCache(e: CacheEntry): HurlEntryResult {
+/** A recorded response of one request, from any origin, for comparing. */
+interface Recorded { entry: HurlEntryResult; when: string; id: string; origin: Origin; at?: number }
+
+/**
+ * Drops the copies: a session run is also in history, and the latest run is also the cache.
+ * Copies come from different origins, look the same and were recorded within seconds.
+ */
+function distinct<T extends { origin: Origin; at?: number }>(items: T[], sig: (x: T) => string): T[] {
+    const kept: T[] = [];
+    for (const x of items) {
+        const copy = kept.some((y) => y.origin !== x.origin && sig(y) === sig(x)
+            && (x.at === undefined || y.at === undefined || Math.abs(x.at - y.at) < 5000));
+        if (!copy) {
+            kept.push(x);
+        }
+    }
+    return kept;
+}
+
+const HISTORY = `${path.sep}.hurl${path.sep}history${path.sep}`;
+const CACHE = `${path.sep}.hurl${path.sep}cache${path.sep}`;
+
+function fromCache(e: CacheEntry, body = e.response?.body): HurlEntryResult {
     const [method, ...url] = e.request.split(' ');
-    const body = e.response?.body;
     return {
         index: e.index,
         line: e.line,
@@ -620,7 +649,7 @@ function fromCache(e: CacheEntry): HurlEntryResult {
                 http_version: '',
                 status: e.status,
                 headers: e.response?.headers ?? [],
-                bodyText: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body)
+                bodyText: body === undefined || body === null ? undefined : typeof body === 'string' ? body : JSON.stringify(body)
             },
             timings: {}
         }],
@@ -635,31 +664,36 @@ function failed(e: HurlEntryResult): boolean {
     return e.calls.length === 0 || e.asserts.some((a) => !a.success);
 }
 
-/** Response bodies for the diff editor, by id. */
-class ResponseDocs implements vscode.TextDocumentContentProvider {
-    static readonly scheme = 'hurl-response';
-    private readonly docs = new Map<string, string>();
-    private next = 0;
+/** When a history run was recorded, from its file name (`20261215T010203123Z.json`). */
+export function historyStamp(file: string): Date | undefined {
+    const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)(\d{3})Z/.exec(path.basename(file));
+    return m ? new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z`) : undefined;
+}
 
-    add(title: string, entry: HurlEntryResult): vscode.Uri {
-        const res = entry.calls.at(-1)?.response;
-        let body = res?.bodyText ?? '';
-        try {
-            body = JSON.stringify(JSON.parse(body), null, 2);
-        } catch {
-            // Not JSON.
-        }
-        // The cache keeps no HTTP version, so the status line leaves it out on both sides.
-        const head = res ? [`HTTP ${res.status}`, ...res.headers.map((h) => `${h.name}: ${h.value}`), ''] : ['(no response)', ''];
-        const id = String(this.next++);
-        this.docs.set(id, [...head, body].join('\n'));
-        return vscode.Uri.from({ scheme: ResponseDocs.scheme, path: `/${title}`, query: id });
-    }
+/** The same response seen twice (a session run is also in history and the cache) compares equal. */
+function signature(e: HurlEntryResult): string {
+    const res = e.calls.at(-1)?.response;
+    return `${e.time}|${res?.status}|${res?.bodyText ?? res?.bodyBase64 ?? ''}`;
+}
 
-    provideTextDocumentContent(uri: vscode.Uri): string {
-        return this.docs.get(uri.query) ?? '';
+const pinsFile = (root: string) => path.join(root, '.hurl', 'history', 'pins.json');
+const historyRel = (root: string, file: string) => path.relative(path.join(root, '.hurl', 'history'), file).split(path.sep).join('/');
+
+function readPins(root: string): string[] {
+    try {
+        const v = JSON.parse(readText(pinsFile(root))) as { pinned?: unknown };
+        return Array.isArray(v.pinned) ? v.pinned.filter((p): p is string => typeof p === 'string') : [];
+    } catch {
+        return [];
     }
 }
+
+async function writePins(root: string, pinned: string[]): Promise<void> {
+    await writeText(pinsFile(root), `${JSON.stringify({ pinned: [...new Set(pinned)].sort() }, null, 2)}\n`);
+}
+
+/** A run of one file, from any origin, for "Compare Runs…". */
+interface RunChoice { label: string; description: string; entries: HurlEntryResult[]; id: string; origin: Origin; at?: number }
 
 export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vscode.Disposable {
     static readonly HISTORY = 50;
@@ -667,44 +701,68 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
     readonly onDidChangeTreeData = this.changed.event;
     private readonly runs: RunResult[] = [];
     private readonly subs: vscode.Disposable[];
-    readonly docs = new ResponseDocs();
+    readonly docs = responseDocs;
 
     constructor(store: ResultStore) {
-        const watcher = vscode.workspace.createFileSystemWatcher('**/.hurl/cache/**/*.hurl.json');
         const refresh = () => this.changed.fire();
+        const cache = vscode.workspace.createFileSystemWatcher('**/.hurl/cache/**/*.hurl.json');
+        const history = vscode.workspace.createFileSystemWatcher('**/.hurl/history/**');
         this.subs = [
             store.onDidRecord((r) => {
                 this.runs.unshift(r);
                 this.runs.length = Math.min(this.runs.length, ResponsesView.HISTORY);
                 refresh();
             }),
-            watcher, watcher.onDidChange(refresh), watcher.onDidCreate(refresh), watcher.onDidDelete(refresh),
-            vscode.workspace.registerTextDocumentContentProvider(ResponseDocs.scheme, this.docs)
+            cache, cache.onDidChange(refresh), cache.onDidCreate(refresh), cache.onDidDelete(refresh),
+            history, history.onDidCreate(refresh), history.onDidDelete(refresh), history.onDidChange(refresh),
+            vscode.workspace.registerTextDocumentContentProvider(ResponseDocs.scheme, responseDocs),
+            store.onDidChange((file) => responseDocs.refresh(file, (line) => store.get(file, line)))
         ];
     }
 
     async getChildren(node?: ResponseNode): Promise<ResponseNode[]> {
         if (!node) {
-            return [{ type: 'group', label: 'session' }, { type: 'group', label: 'cache' }];
+            return [{ type: 'group', label: 'session' }, { type: 'group', label: 'cache' }, { type: 'group', label: 'history' }];
         }
         if (node.type === 'group' && node.label === 'session') {
             return this.runs.map((run) => ({ type: 'run', run }));
         }
-        if (node.type === 'group') {
+        if (node.type === 'group' && node.label === 'cache') {
             const files = await vscode.workspace.findFiles('**/.hurl/cache/**/*.hurl.json', '**/node_modules/**', 500);
             return files.map((u) => {
-                const rel = u.fsPath.split(`${path.sep}.hurl${path.sep}cache${path.sep}`);
+                const rel = u.fsPath.split(CACHE);
                 const source = path.join(rel[0], rel[1]?.replace(/\.json$/, '') ?? '');
                 return { type: 'cacheFile' as const, file: u.fsPath, source };
             }).sort((a, b) => a.source.localeCompare(b.source));
         }
+        if (node.type === 'group') {
+            return this.historyFiles();
+        }
+        if (node.type === 'historyFile') {
+            const pins = new Set(readPins(node.root));
+            const folder = path.join(node.root, '.hurl', 'history', node.dir);
+            let names: string[] = [];
+            try {
+                names = fs.readdirSync(folder).filter((n) => n.endsWith('.json'));
+            } catch {
+                // Deleted meanwhile.
+            }
+            return names.sort().reverse().map((n) => {
+                const file = path.join(folder, n);
+                return { type: 'historyRun' as const, root: node.root, file, source: node.source, pinned: pins.has(historyRel(node.root, file)) };
+            });
+        }
+        if (node.type === 'historyRun') {
+            const when = historyStamp(node.file)?.toLocaleString() ?? path.basename(node.file);
+            return this.readHistoryRun(node.root, node.file).map((entry) => ({ type: 'entry', file: node.source, entry, origin: 'history', when, id: `h:${node.file}` }));
+        }
         if (node.type === 'run') {
-            return node.run.files.flatMap((f) => f.entries.map((entry) => ({ type: 'entry' as const, file: path.resolve(path.dirname(node.run.file), f.filename), entry, run: node.run })));
+            return node.run.files.flatMap((f) => f.entries.map((entry) => ({ type: 'entry' as const, file: path.resolve(path.dirname(node.run.file), f.filename), entry, run: node.run, origin: 'session' as const, when: node.run.finishedAt.toLocaleTimeString(), id: `s:${+node.run.finishedAt}` })));
         }
         if (node.type === 'cacheFile') {
             try {
                 const doc = JSON.parse(readText(node.file)) as { entries?: CacheEntry[] };
-                return (doc.entries ?? []).map((e) => ({ type: 'entry', file: node.source, entry: fromCache(e) }));
+                return (doc.entries ?? []).map((e) => ({ type: 'entry', file: node.source, entry: fromCache(e), origin: 'cache', when: 'cache', id: 'c' }));
             } catch {
                 return [];
             }
@@ -714,11 +772,18 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
 
     getTreeItem(node: ResponseNode): vscode.TreeItem {
         if (node.type === 'group') {
-            const session = node.label === 'session';
-            const item = new vscode.TreeItem(session ? 'This session' : 'Last results (cache)', vscode.TreeItemCollapsibleState.Expanded);
-            item.description = session ? `${this.runs.length} run${this.runs.length === 1 ? '' : 's'}` : '.hurl/cache/';
-            item.iconPath = new vscode.ThemeIcon(session ? 'history' : 'database');
-            item.contextValue = session ? 'hurlHistory' : 'hurlCache';
+            const [title, description, icon] = {
+                session: ['This session', `${this.runs.length} run${this.runs.length === 1 ? '' : 's'}`, 'history'],
+                cache: ['Last results (cache)', '.hurl/cache/', 'database'],
+                history: ['Run history', '.hurl/history/', 'archive']
+            }[node.label];
+            const item = new vscode.TreeItem(title, node.label === 'history' ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded);
+            item.description = description;
+            item.iconPath = new vscode.ThemeIcon(icon);
+            item.contextValue = `hurlGroup.${node.label}`;
+            if (node.label === 'history') {
+                item.tooltip = 'The last runs of each file (hurl settings: history.maxRuns, history.maxSizeMb). Pinned runs are kept until unpinned.';
+            }
             return item;
         }
         if (node.type === 'run') {
@@ -734,13 +799,24 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             }
             return item;
         }
-        if (node.type === 'cacheFile') {
+        if (node.type === 'cacheFile' || node.type === 'historyFile') {
             const item = new vscode.TreeItem(path.basename(node.source), vscode.TreeItemCollapsibleState.Collapsed);
             const dir = vscode.workspace.asRelativePath(path.dirname(node.source), false);
             item.description = dir && dir !== path.dirname(node.source) ? dir : undefined;
             item.resourceUri = vscode.Uri.file(node.source);
             item.iconPath = vscode.ThemeIcon.File;
-            item.contextValue = 'hurlCacheFile';
+            item.contextValue = node.type === 'cacheFile' ? 'hurlCacheFile' : 'hurlHistoryFile';
+            return item;
+        }
+        if (node.type === 'historyRun') {
+            const entries = this.readHistoryRun(node.root, node.file);
+            const bad = entries.filter(failed).length;
+            const when = historyStamp(node.file);
+            const item = new vscode.TreeItem(when ? when.toLocaleString() : path.basename(node.file), entries.length ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
+            item.description = `${entries.length} request${entries.length === 1 ? '' : 's'}${bad ? `, ${bad} failed` : ''}${node.pinned ? ' · pinned' : ''}`;
+            item.iconPath = node.pinned ? new vscode.ThemeIcon('pinned') : new vscode.ThemeIcon(bad ? 'error' : 'pass', new vscode.ThemeColor(bad ? 'testing.iconFailed' : 'testing.iconPassed'));
+            item.tooltip = vscode.workspace.asRelativePath(node.file, false);
+            item.contextValue = node.pinned ? 'hurlHistoryRun.pinned' : 'hurlHistoryRun';
             return item;
         }
         const call = node.entry.calls.at(-1);
@@ -749,9 +825,66 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         item.description = `${node.entry.time} ms`;
         item.iconPath = new vscode.ThemeIcon(failed(node.entry) ? 'error' : 'pass', new vscode.ThemeColor(failed(node.entry) ? 'testing.iconFailed' : 'testing.iconPassed'));
         item.tooltip = `${path.basename(node.file)}, line ${node.entry.line}`;
-        item.contextValue = node.run ? 'hurlResponse.session' : 'hurlResponse.cache';
+        item.contextValue = `hurlResponse.${this.origin(node)}`;
         item.command = { command: 'hurl.responses.openResponse', title: 'Open Response', arguments: [node] };
         return item;
+    }
+
+    private origin(node: Extract<ResponseNode, { type: 'entry' }>): Origin {
+        return node.origin ?? (node.run ? 'session' : 'cache');
+    }
+
+    private idOf(node: Extract<ResponseNode, { type: 'entry' }>): string {
+        return node.id ?? (node.run ? `s:${+node.run.finishedAt}` : 'c');
+    }
+
+    /** Each .hurl file with recorded runs, from every project's .hurl/history/. */
+    private async historyFiles(): Promise<ResponseNode[]> {
+        const files = await vscode.workspace.findFiles('**/.hurl/history/**/*.json', '**/node_modules/**', 5000);
+        const seen = new Map<string, ResponseNode>();
+        for (const u of files) {
+            const [root, rel] = u.fsPath.split(HISTORY);
+            if (!rel || rel.startsWith(`bodies${path.sep}`) || !rel.includes(path.sep)) {
+                continue;
+            }
+            const dir = path.dirname(rel);
+            const key = path.join(root, dir);
+            if (!seen.has(key)) {
+                seen.set(key, { type: 'historyFile', root, dir, source: path.join(root, dir) });
+            }
+        }
+        return [...seen.values()].sort((a, b) => (a as { source: string }).source.localeCompare((b as { source: string }).source));
+    }
+
+    /** A history run's entries, with each body read back from .hurl/history/bodies/. */
+    private readHistoryRun(root: string, file: string): HurlEntryResult[] {
+        try {
+            const doc = JSON.parse(readText(file)) as { entries?: CacheEntry[] };
+            return (doc.entries ?? []).map((e) => {
+                const ref = e.response?.body_ref;
+                let body = e.response?.body;
+                if (ref && /^[0-9a-f]+$/.test(ref)) {
+                    try {
+                        body = JSON.parse(readText(path.join(root, '.hurl', 'history', 'bodies', `${ref}.json`)));
+                    } catch {
+                        body = undefined;
+                    }
+                }
+                return fromCache(e, body);
+            });
+        } catch {
+            return [];
+        }
+    }
+
+    /** The .hurl file a node is about. */
+    private sourceOf(node: ResponseNode): string | undefined {
+        switch (node?.type) {
+            case 'run': return node.run.file;
+            case 'cacheFile': case 'historyFile': case 'historyRun': return node.source;
+            case 'entry': return node.file;
+            default: return undefined;
+        }
     }
 
     open(node: ResponseNode): void {
@@ -760,41 +893,251 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         }
     }
 
-    /** Diffs a response with the previous one of the same request (session, else cache). */
-    async compare(node: ResponseNode): Promise<void> {
+    /** Runs the file again (or, for one response, that request). */
+    async rerun(node: ResponseNode): Promise<void> {
+        const file = this.sourceOf(node);
+        if (!file) {
+            return;
+        }
+        if (!fs.existsSync(file)) {
+            void vscode.window.showWarningMessage(`${path.basename(file)} no longer exists.`);
+            return;
+        }
+        if (node.type === 'entry') {
+            await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(file), node.entry.line);
+        } else {
+            await vscode.commands.executeCommand('hurl.runFile', vscode.Uri.file(file));
+        }
+    }
+
+    /** Opens the .hurl file, at the request for one response. */
+    async openFile(node: ResponseNode): Promise<void> {
+        const file = this.sourceOf(node);
+        if (!file) {
+            return;
+        }
+        const line = node.type === 'entry' ? Math.max(node.entry.line - 1, 0) : 0;
+        const pos = new vscode.Position(line, 0);
+        await vscode.window.showTextDocument(vscode.Uri.file(file), { selection: new vscode.Range(pos, pos), viewColumn: vscode.ViewColumn.One });
+    }
+
+    /** Opens a response body in a read-only editor, in its language. */
+    async openInEditor(node: ResponseNode): Promise<void> {
         if (node?.type !== 'entry') {
             return;
         }
+        const when = node.when ?? this.origin(node);
+        await openResponseInEditor(responseDocs.add(`${path.basename(node.file)}:${node.entry.line} (${when})`, node.entry, false), hurlColumn());
+    }
+
+    /** Every response of the request `node` shows, newest first: session, history, then cache. Copies once. */
+    private async responsesOf(node: Extract<ResponseNode, { type: 'entry' }>): Promise<Recorded[]> {
         const same = (f: string, e: HurlEntryResult) => path.resolve(f) === path.resolve(node.file) && e.line === node.entry.line;
-        const all: { entry: HurlEntryResult; when: string }[] = [];
+        const all: Recorded[] = [];
         for (const run of this.runs) {
             for (const f of run.files) {
                 for (const e of f.entries) {
                     if (same(path.resolve(path.dirname(run.file), f.filename), e)) {
-                        all.push({ entry: e, when: run.finishedAt.toLocaleTimeString() });
+                        all.push({ entry: e, when: `this session, ${run.finishedAt.toLocaleTimeString()}`, id: `s:${+run.finishedAt}`, origin: 'session', at: +run.finishedAt });
                     }
                 }
             }
         }
-        const i = all.findIndex((x) => x.entry === node.entry);
-        let previous = i >= 0 ? all[i + 1] : undefined;
-        if (!previous) {
-            const cache = (await this.getChildren({ type: 'group', label: 'cache' })).find((c) => c.type === 'cacheFile' && path.resolve(c.source) === path.resolve(node.file));
-            const cached = cache ? (await this.getChildren(cache)).find((c) => c.type === 'entry' && c.entry.line === node.entry.line) : undefined;
-            if (cached?.type === 'entry' && cached.entry !== node.entry) {
-                previous = { entry: cached.entry, when: 'cache' };
+        for (const h of await this.historyFiles()) {
+            if (h.type !== 'historyFile' || path.resolve(h.source) !== path.resolve(node.file)) {
+                continue;
+            }
+            for (const r of await this.getChildren(h)) {
+                if (r.type === 'historyRun') {
+                    const e = this.readHistoryRun(r.root, r.file).find((x) => x.line === node.entry.line);
+                    const at = historyStamp(r.file);
+                    if (e) {
+                        all.push({ entry: e, when: `${at?.toLocaleString() ?? path.basename(r.file)}${r.pinned ? ' (pinned)' : ''}`, id: `h:${r.file}`, origin: 'history', at: at && +at });
+                    }
+                }
             }
         }
+        const cache = (await this.getChildren({ type: 'group', label: 'cache' })).find((c) => c.type === 'cacheFile' && path.resolve(c.source) === path.resolve(node.file));
+        const cached = cache ? (await this.getChildren(cache)).find((c) => c.type === 'entry' && c.entry.line === node.entry.line) : undefined;
+        if (cached?.type === 'entry') {
+            all.push({ entry: cached.entry, when: 'last result (cache)', id: 'c', origin: 'cache' });
+        }
+        // Keep the one the person clicked, whichever origin it is from.
+        const mine = all.find((x) => x.id === this.idOf(node));
+        return distinct(mine ? [mine, ...all.filter((x) => x !== mine)] : all, (x) => signature(x.entry))
+            .sort((a, b) => all.indexOf(a) - all.indexOf(b));
+    }
+
+    private async diff(name: string, older: { entry: HurlEntryResult; when: string }, newer: { entry: HurlEntryResult; when: string }): Promise<void> {
+        await vscode.commands.executeCommand('vscode.diff',
+            responseDocs.add(`${name} (${older.when})`, older.entry),
+            responseDocs.add(`${name} (${newer.when})`, newer.entry),
+            `${name}: ${older.when} ↔ ${newer.when}`,
+            { viewColumn: hurlColumn(), preview: true });
+    }
+
+    /** Diffs a response with the one before it of the same request (session, history, else cache). */
+    async compare(node: ResponseNode): Promise<void> {
+        if (node?.type !== 'entry') {
+            return;
+        }
+        const all = await this.responsesOf(node);
+        const i = all.findIndex((x) => x.id === this.idOf(node));
+        const previous = all[i >= 0 ? i + 1 : 0];
         if (!previous) {
             void vscode.window.showInformationMessage('No earlier response of this request to compare with.');
             return;
         }
-        const name = `${path.basename(node.file)}:${node.entry.line}`;
+        await this.diff(`${path.basename(node.file)}:${node.entry.line}`, previous, { entry: node.entry, when: node.when ?? 'this response' });
+    }
+
+    /** Diffs a response with any other recorded response of the same request. */
+    async compareWith(node: ResponseNode): Promise<void> {
+        if (node?.type !== 'entry') {
+            return;
+        }
+        const others = (await this.responsesOf(node)).filter((x) => x.id !== this.idOf(node));
+        if (!others.length) {
+            void vscode.window.showInformationMessage('No other response of this request to compare with.');
+            return;
+        }
+        const pick = await vscode.window.showQuickPick(others.map((x) => {
+            const res = x.entry.calls.at(-1)?.response;
+            return { label: x.when, description: `${res ? `HTTP ${res.status}` : 'no response'} · ${x.entry.time} ms`, x };
+        }), { title: `Compare ${path.basename(node.file)}:${node.entry.line} with…`, placeHolder: 'Pick a run of this request' });
+        if (pick) {
+            await this.diff(`${path.basename(node.file)}:${node.entry.line}`, pick.x, { entry: node.entry, when: node.when ?? 'this response' });
+        }
+    }
+
+    /** The runs of one .hurl file: this session's, history's and the cache's. */
+    private async runsOf(file: string): Promise<RunChoice[]> {
+        const out: RunChoice[] = [];
+        for (const run of this.runs) {
+            const f = run.files.find((x) => path.resolve(path.dirname(run.file), x.filename) === path.resolve(file));
+            if (f) {
+                out.push({ label: `This session, ${run.finishedAt.toLocaleTimeString()}`, description: `${f.entries.length} requests`, entries: f.entries, id: `s:${+run.finishedAt}`, origin: 'session', at: +run.finishedAt });
+            }
+        }
+        for (const h of await this.historyFiles()) {
+            if (h.type === 'historyFile' && path.resolve(h.source) === path.resolve(file)) {
+                for (const r of await this.getChildren(h)) {
+                    if (r.type === 'historyRun') {
+                        const entries = this.readHistoryRun(r.root, r.file);
+                        const at = historyStamp(r.file);
+                        out.push({ label: at?.toLocaleString() ?? path.basename(r.file), description: `${entries.length} requests${r.pinned ? ' · pinned' : ''}`, entries, id: `h:${r.file}`, origin: 'history', at: at && +at });
+                    }
+                }
+            }
+        }
+        const cache = (await this.getChildren({ type: 'group', label: 'cache' })).find((c) => c.type === 'cacheFile' && path.resolve(c.source) === path.resolve(file));
+        if (cache) {
+            const entries = (await this.getChildren(cache)).flatMap((c) => (c.type === 'entry' ? [c.entry] : []));
+            out.push({ label: 'Last results (cache)', description: `${entries.length} requests`, entries, id: 'c', origin: 'cache' });
+        }
+        return out;
+    }
+
+    /** Diffs a whole run of a file with another run of it. */
+    async compareRuns(node: ResponseNode): Promise<void> {
+        const file = this.sourceOf(node);
+        if (!file || node.type === 'entry') {
+            return;
+        }
+        const all = await this.runsOf(file);
+        const mine = node.type === 'run'
+            ? node.run.files.flatMap((f) => f.entries)
+            : node.type === 'historyRun' ? this.readHistoryRun(node.root, node.file)
+                : (await this.getChildren(node)).flatMap((c) => (c.type === 'entry' ? [c.entry] : []));
+        const id = node.type === 'run' ? `s:${+node.run.finishedAt}` : node.type === 'historyRun' ? `h:${node.file}` : 'c';
+        const self = all.find((r) => r.id === id);
+        const sig = (r: RunChoice) => r.entries.map(signature).join('\n');
+        const others = distinct(self ? [self, ...all.filter((r) => r !== self)] : all, sig).filter((r) => r !== self);
+        if (!others.length) {
+            void vscode.window.showInformationMessage(`No other run of ${path.basename(file)} to compare with.`);
+            return;
+        }
+        const pick = await vscode.window.showQuickPick(others.map((r) => ({ label: r.label, description: r.description, r })), { title: `Compare this run of ${path.basename(file)} with…` });
+        if (!pick) {
+            return;
+        }
+        const thisLabel = self?.label ?? 'this run';
         await vscode.commands.executeCommand('vscode.diff',
-            this.docs.add(`${name} (${previous.when})`, previous.entry),
-            this.docs.add(`${name} (latest)`, node.entry),
-            `${name}: previous ↔ this response`,
+            responseDocs.put(`${path.basename(file)} (${pick.r.label})`, runForDiff(pick.r.entries)),
+            responseDocs.put(`${path.basename(file)} (${thisLabel})`, runForDiff(mine)),
+            `${path.basename(file)}: ${pick.r.label} ↔ ${thisLabel}`,
             { viewColumn: hurlColumn(), preview: true });
+    }
+
+    async pin(node: ResponseNode, pinned = true): Promise<void> {
+        if (node?.type !== 'historyRun') {
+            return;
+        }
+        const rel = historyRel(node.root, node.file);
+        const pins = readPins(node.root).filter((p) => p !== rel);
+        await writePins(node.root, pinned ? [...pins, rel] : pins);
+        this.changed.fire();
+    }
+
+    /** Deletes a cached result file, a history run, or a file's whole history. */
+    async delete(node: ResponseNode): Promise<void> {
+        if (node?.type !== 'cacheFile' && node?.type !== 'historyRun' && node?.type !== 'historyFile') {
+            return;
+        }
+        const name = path.basename(node.source);
+        const what = node.type === 'cacheFile' ? `the cached last results of ${name}`
+            : node.type === 'historyFile' ? `every recorded run of ${name}, pinned ones too`
+                : `the run of ${name} from ${historyStamp(node.file)?.toLocaleString() ?? path.basename(node.file)}`;
+        const ok = await vscode.window.showWarningMessage(`Delete ${what}?`, { modal: true }, 'Delete');
+        if (ok !== 'Delete') {
+            return;
+        }
+        if (node.type === 'cacheFile') {
+            await vscode.workspace.fs.delete(vscode.Uri.file(node.file));
+        } else {
+            const target = node.type === 'historyRun' ? node.file : path.join(node.root, '.hurl', 'history', node.dir);
+            const rel = historyRel(node.root, target);
+            await vscode.workspace.fs.delete(vscode.Uri.file(target), { recursive: true });
+            const pins = readPins(node.root);
+            const left = pins.filter((p) => p !== rel && !p.startsWith(`${rel}/`));
+            if (left.length !== pins.length) {
+                await writePins(node.root, left);
+            }
+            this.collectBodies(node.root);
+        }
+        this.changed.fire();
+    }
+
+    /** Deletes stored bodies that no run uses any more. */
+    private collectBodies(root: string): void {
+        const base = path.join(root, '.hurl', 'history');
+        const used = new Set<string>();
+        const walk = (dir: string) => {
+            for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+                const p = path.join(dir, d.name);
+                if (d.isDirectory() && p !== path.join(base, 'bodies')) {
+                    walk(p);
+                    if (!fs.readdirSync(p).length) {
+                        fs.rmdirSync(p);
+                    }
+                } else if (d.isFile() && dir !== base && d.name.endsWith('.json')) {
+                    for (const m of readText(p).matchAll(/"body_ref":\s*"([0-9a-f]+)"/g)) {
+                        used.add(m[1]);
+                    }
+                }
+            }
+        };
+        try {
+            walk(base);
+            const bodies = path.join(base, 'bodies');
+            for (const n of fs.existsSync(bodies) ? fs.readdirSync(bodies) : []) {
+                if (!used.has(n.replace(/\.json$/, ''))) {
+                    fs.rmSync(path.join(bodies, n), { force: true });
+                }
+            }
+        } catch {
+            // Best effort: the runner prunes too.
+        }
     }
 
     clearSession(): void {
@@ -809,6 +1152,39 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         }
         const files = await vscode.workspace.findFiles('**/.hurl/cache/**/*.hurl.json', '**/node_modules/**');
         await Promise.all(files.map((f) => vscode.workspace.fs.delete(f)));
+        this.changed.fire();
+    }
+
+    /** Deletes the run history of every project; pinned runs stay unless asked. */
+    async clearHistory(): Promise<void> {
+        const ok = await vscode.window.showWarningMessage('Delete the run history (.hurl/history/) of every project?', { modal: true, detail: 'Pinned runs are kept unless you delete them too.' }, 'Delete', 'Delete Pinned Too');
+        if (!ok) {
+            return;
+        }
+        const roots = new Set<string>();
+        for (const h of await this.historyFiles()) {
+            if (h.type === 'historyFile') {
+                roots.add(h.root);
+            }
+        }
+        for (const root of roots) {
+            if (ok === 'Delete Pinned Too') {
+                await vscode.workspace.fs.delete(vscode.Uri.file(path.join(root, '.hurl', 'history')), { recursive: true });
+                continue;
+            }
+            const pins = new Set(readPins(root));
+            for (const h of await this.historyFiles()) {
+                if (h.type !== 'historyFile' || h.root !== root) {
+                    continue;
+                }
+                for (const r of await this.getChildren(h)) {
+                    if (r.type === 'historyRun' && !pins.has(historyRel(root, r.file))) {
+                        fs.rmSync(r.file, { force: true });
+                    }
+                }
+            }
+            this.collectBodies(root);
+        }
         this.changed.fire();
     }
 
