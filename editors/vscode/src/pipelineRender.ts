@@ -53,6 +53,7 @@ export const levelColor = (k: number, count: number) => `var(--vscode-charts-${L
 interface Target {
     file?: string;
     line?: number;
+    character?: number;
     folder?: string;
     command?: string;
 }
@@ -64,11 +65,12 @@ function target(t: Target | undefined): string {
     const attrs = [
         t.file ? ` data-file="${esc(t.file)}"` : '',
         t.line !== undefined ? ` data-line="${t.line}"` : '',
+        t.character ? ` data-ch="${t.character}"` : '',
         t.folder ? ` data-folder="${esc(t.folder)}"` : '',
         t.command ? ` data-cmd="${esc(t.command)}"` : ''
     ].join('');
     const where = t.file ?? t.folder;
-    const ctx = where ? ` data-vscode-context="${esc(JSON.stringify({ webviewSection: 'pipelineItem', path: where, line: t.line, preventDefaultContextMenuItems: true }))}"` : '';
+    const ctx = where ? ` data-vscode-context="${esc(JSON.stringify({ webviewSection: 'pipelineItem', path: where, line: t.line, character: t.character, preventDefaultContextMenuItems: true }))}"` : '';
     return ` tabindex="0" role="button"${attrs}${ctx}`;
 }
 
@@ -161,13 +163,13 @@ export function renderGroupedPipeline(p: DataFlow, v: PipelineView, nonce: strin
             }
             for (const i of mine) {
                 const where = i.where?.source ?? 'not defined';
-                const text = `${short(i.name, 20)} · ${short(where, 14)}${i.where?.alsoIn?.length ? ' ⇅' : ''}`;
+                const text = `${short(i.name, 20)} · ${short(where, 30)}${i.where?.alsoIn?.length ? ' ⇅' : ''}`;
                 const cw = textW(text) + 20;
                 const cx = place(cw);
                 const secret = where === 'secret';
                 const also = i.where?.alsoIn?.length ? `\nAlso defined in ${i.where.alsoIn.join(', ')}; the nearest level wins.` : '';
                 const tip = `{{${i.name}}} from ${where}${i.where?.file ? `\n${i.where.file}${i.where.line !== undefined ? `:${i.where.line + 1}` : ''}` : ''}${also}\nUsed by request ${i.usedBy.join(', ')}`;
-                const t: Target | undefined = secret ? { command: 'hurl.variables.focus' } : i.where?.file ? { file: i.where.file, line: i.where.line } : undefined;
+                const t: Target | undefined = secret ? { command: 'hurl.variables.focus' } : i.where?.file ? { file: i.where.file, line: i.where.line, character: i.where.character } : undefined;
                 chips.push(`<g class="chip${i.where ? '' : ' missing'}" data-v="${esc(i.name)}" style="--c:${color}"${target(t)}><title>${esc(tip)}</title><rect x="${cx}" y="${y}" width="${cw}" height="${chipH}" rx="10"/><text x="${cx + 10}" y="${y + 14}">${secret ? '🔒 ' : ''}${esc(text)}</text></g>`);
                 anchor.set(i.name, { x: cx + 14, y: y + chipH, color });
             }
@@ -252,7 +254,7 @@ export function renderGroupedPipeline(p: DataFlow, v: PipelineView, nonce: strin
             const n = p.nodes[r];
             const vars = mine.filter((i) => i.usedBy.includes(n.index)).map((i) => i.name);
             const ty = ny(r) + nodeH / 2;
-            parts.push(`<g class="stub" data-v="${esc(vars.join(' '))}" style="--c:${a.color}" tabindex="0" role="button" data-pin="1"><title>${esc(`${vars.join(', ')} from ${allLevels[k].label} → request ${n.index}`)}</title><circle cx="${tx}" cy="${ty}" r="2.5"/><path d="M${tx} ${ty} H${nx - 1}" marker-end="url(#m)"/></g>`);
+            parts.push(`<g class="stub" data-v="${esc(vars.join(' '))}" style="--c:${a.color}" tabindex="0" role="button" data-pin="1"><title>${esc(`${vars.join(', ')} from ${allLevels[k].label} → request ${n.index}`)}</title><rect class="hitarea" x="${tx - 6}" y="${ty - 6}" width="${nx - tx + 6}" height="12"/><circle cx="${tx}" cy="${ty}" r="2.5"/><path d="M${tx} ${ty} H${nx - 1}" marker-end="url(#m)"/></g>`);
         }
         for (const i of mine) {
             const c = anchor.get(i.name) ?? a;
@@ -316,7 +318,7 @@ export function renderGroupedPipeline(p: DataFlow, v: PipelineView, nonce: strin
         const loops = c.callers.some((x) => x.loop);
         const title = `${short(c.file ? baseName(c.file) : c.name, 22)}${loops ? ' ↻' : ''}`;
         const lineage = [key, ...c.captures, ...c.callers.flatMap((x) => x.writes)];
-        parts.push(`<rect class="box called" x="${cx}" y="${cy}" width="${callW}" height="${h}" rx="6"/>`);
+        parts.push(`<g class="hit" data-v="${esc(lineage.join(' '))}"><rect class="box called" x="${cx}" y="${cy}" width="${callW}" height="${h}" rx="6"/></g>`);
         later.push(`<g class="boxtitle" data-v="${esc(lineage.join(' '))}"${target(c.file ? { file: c.file, line: 0 } : undefined)}><title>${esc(`${c.name}${c.project ? ` (project ${c.project})` : ''}${c.file ? `\n${c.file}` : '\nnot found'}${c.captures.length ? `\nReturns ${c.captures.join(', ')}` : ''}\nCalled with hurl.run${loops ? ' in a loop' : ''} by ${c.callers.map((x) => `request ${x.entry} (@${x.phase} ${x.script})`).join(', ')}`)}</title><text class="fname" x="${cx + pad}" y="${cy + 17}">${esc(title)}</text></g>
 <g class="badge"${toggle(key, open, c.name)}><title>${open ? 'Fold' : 'List the steps'}</title><text x="${cx + callW - pad}" y="${cy + 17}" text-anchor="end">${esc(`${c.project ? `${short(c.project, 10)} · ` : ''}${c.file ? plural(c.steps.length, 'step') : 'not found'} ${open ? '▾' : '▸'}`)}</text></g>`);
         if (open) {
@@ -355,7 +357,7 @@ export function renderGroupedPipeline(p: DataFlow, v: PipelineView, nonce: strin
     const hookValues = new Set(p.nodes.flatMap((n) => n.hooks.flatMap((h) => h.writes))).size;
     const cookies = new Set(p.nodes.flatMap((n) => [...n.cookiesSet, ...n.cookiesSent])).size;
     const missing = p.inputs.filter((i) => !i.where).length;
-    const btn = (opt: string, on: boolean, label: string, tip: string) => `<button class="tg${on ? ' on' : ''}" data-opt="${opt}" aria-pressed="${on}" title="${esc(tip)}">${esc(label)}</button>`;
+    const btn = (opt: string, on: boolean, label: string, tip: string) => `<button class="tg${on ? ' on' : ''}" data-opt="${opt}" aria-pressed="${on}" title="${esc(`${tip} (${on ? 'on' : 'off'})`)}"><span class="ck">${on ? '✓' : ''}</span>${esc(label)}</button>`;
     const counts = [
         plural(new Set(p.nodes.flatMap((n) => n.captures)).size, 'capture'),
         hookValues ? plural(hookValues, 'hook value') : '',
@@ -372,10 +374,10 @@ body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);paddin
 .bar{display:flex;gap:6px;align-items:center;margin-bottom:4px;flex-wrap:wrap}.sep{width:1px;height:16px;background:var(--vscode-panel-border);margin:0 4px}
 .stats{font-size:11px;color:var(--vscode-descriptionForeground);margin:0 0 6px}.warn{color:var(--vscode-editorWarning-foreground)}
 button,select{background:transparent;color:var(--vscode-foreground);border:1px solid var(--vscode-panel-border);padding:2px 8px;border-radius:2px;cursor:pointer;font:inherit;font-size:12px}
-button.on{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground);border-color:transparent}
+button.tg{color:var(--vscode-descriptionForeground)}button.tg .ck{display:inline-block;width:1em}button.on{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border-color:var(--vscode-button-background)}
 select{background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground)}
 svg{font-size:12px}
-.box{fill:none}.box.level{stroke:var(--vscode-panel-border);stroke-width:1}.box.file{stroke:var(--vscode-panel-border)}.box.called{stroke:var(--vscode-panel-border);stroke-dasharray:4 3}
+.box{fill:none}.hit .box.called{fill:transparent;pointer-events:all}.hitarea{fill:transparent;pointer-events:all}.box.level{stroke:var(--vscode-panel-border);stroke-width:1}.box.file{stroke:var(--vscode-panel-border)}.box.called{stroke:var(--vscode-panel-border);stroke-dasharray:4 3}
 .boxtitle text{fill:var(--vscode-descriptionForeground)}.boxtitle.lvl text{font-size:11px;letter-spacing:.02em}.fname{font-weight:600;fill:var(--vscode-foreground)!important;font-family:var(--vscode-editor-font-family)}
 .badge text,.count{fill:var(--vscode-descriptionForeground);font-size:11px}
 .node rect{fill:var(--vscode-editor-background);stroke:var(--vscode-panel-border)}
@@ -416,7 +418,7 @@ ${later.join('\n')}</svg>`}
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
 const svg = document.getElementById('g');
-const open = (n) => vscode.postMessage({type:'open', file:n.dataset.file, line:n.dataset.line === undefined ? undefined : Number(n.dataset.line), folder:n.dataset.folder, cmd:n.dataset.cmd});
+const open = (n) => vscode.postMessage({type:'open', file:n.dataset.file, line:n.dataset.line === undefined ? undefined : Number(n.dataset.line), character:n.dataset.ch === undefined ? undefined : Number(n.dataset.ch), folder:n.dataset.folder, cmd:n.dataset.cmd});
 const act = (n, f) => {
   n.addEventListener('click', (ev) => { ev.stopPropagation(); f(); });
   n.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); f(); } });
@@ -436,10 +438,20 @@ const light = (n) => {
 };
 let pinned = null;
 const dark = () => { if (pinned) { light(pinned); return; } svg.classList.remove('focus'); all.forEach(m => m.classList.remove('hl')); };
-all.filter(n => !n.classList.contains('box') && !n.classList.contains('src') && !n.classList.contains('trunk') && !n.classList.contains('lbl')).forEach(n => {
-  n.addEventListener('mouseenter', () => light(n)); n.addEventListener('mouseleave', dark);
-  n.addEventListener('focus', () => light(n)); n.addEventListener('blur', dark);
-});
+const HOVERABLE = '.node,.edge,.chip,.stub,.boxtitle,.step,.hit';
+let over = null;
+if (svg) {
+  svg.addEventListener('pointerover', (ev) => {
+    const n = ev.target.closest && ev.target.closest(HOVERABLE);
+    if (n && n !== over && n.dataset.v !== undefined) { over = n; light(n); }
+  });
+  svg.addEventListener('pointerout', (ev) => {
+    const to = ev.relatedTarget && ev.relatedTarget.closest ? ev.relatedTarget.closest(HOVERABLE) : null;
+    if (to !== over) { over = null; dark(); }
+  });
+  svg.addEventListener('focusin', (ev) => { const n = ev.target.closest(HOVERABLE); if (n && n.dataset.v !== undefined) light(n); });
+  svg.addEventListener('focusout', () => dark());
+}
 // Click a stub to pin its path; click it again or press Escape to let go.
 document.querySelectorAll('[data-pin]').forEach(n => act(n, () => { pinned = pinned === n ? null : n; if (pinned) light(n); else dark(); }));
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && pinned) { pinned = null; dark(); } });

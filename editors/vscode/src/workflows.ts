@@ -389,7 +389,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     });
 
     // Right-click on anything in the pipeline: the webview passes its path and line.
-    type PipelineItem = { path?: string; line?: number };
+    type PipelineItem = { path?: string; line?: number; character?: number };
     reg('hurl.pipeline.openInEditor', async (item?: PipelineItem) => {
         const target = item?.path ?? vscode.window.activeTextEditor?.document.uri.fsPath;
         if (!target) {
@@ -398,7 +398,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
             await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(target));
         } else {
-            await openAt(target, item?.line);
+            await openAt(target, item?.line, item?.character);
         }
     });
     reg('hurl.pipeline.revealInExplorer', async (item?: PipelineItem) => {

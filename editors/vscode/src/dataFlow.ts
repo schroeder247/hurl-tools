@@ -12,6 +12,8 @@ export interface VariableSource {
     file?: string;
     /** 0-based line in `file`. */
     line?: number;
+    /** 0-based column of the key on that line. */
+    character?: number;
     /** Which workspace level defines it: an index into `DataFlow.levels` (0 = outermost). */
     level?: number;
     /** Other levels that define it too and that this definition wins over, or loses to. */

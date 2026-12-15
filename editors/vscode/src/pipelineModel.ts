@@ -31,9 +31,14 @@ function read(file: string): string | undefined {
     }
 }
 
-function lineOf(text: string, key: string): number | undefined {
+/** Where `"key":` is in a JSON text: 0-based line and column. */
+function keyAt(text: string, key: string): { line?: number; character?: number } {
     const i = text.search(new RegExp(`"${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\s*:`));
-    return i < 0 ? undefined : text.slice(0, i).split('\n').length - 1;
+    if (i < 0) {
+        return {};
+    }
+    const before = text.slice(0, i).split('\n');
+    return { line: before.length - 1, character: before[before.length - 1].length };
 }
 
 /**
@@ -77,17 +82,17 @@ export function variableSources(root: string, profile?: string, env: NodeJS.Proc
     };
     for (const s of settings) {
         for (const n of s.json.requiredSecrets ?? []) {
-            add(n, { source: 'secret', file: s.file, line: lineOf(s.text, n), level: s.k });
+            add(n, { source: 'secret', file: s.file, ...keyAt(s.text, n), level: s.k });
         }
     }
     for (const s of settings) {
         if (profile) {
             for (const n of Object.keys(s.json.profiles?.[profile]?.variables ?? {})) {
-                add(n, { source: `profile ${profile}`, file: s.file, line: lineOf(s.text, n), level: s.k });
+                add(n, { source: `profile ${profile}`, file: s.file, ...keyAt(s.text, n), level: s.k });
             }
         }
         for (const n of Object.keys(s.json.variables?.inline ?? {})) {
-            add(n, { source: 'settings', file: s.file, line: lineOf(s.text, n), level: s.k });
+            add(n, { source: 'settings', file: s.file, ...keyAt(s.text, n), level: s.k });
         }
     }
     for (const s of settings) {
@@ -102,7 +107,7 @@ export function variableSources(root: string, profile?: string, env: NodeJS.Proc
         for (const [p, v] of Object.entries(s.json.profiles ?? {})) {
             if (p !== profile) {
                 for (const n of Object.keys(v.variables ?? {})) {
-                    add(n, { source: `profile ${p}`, file: s.file, line: lineOf(s.text, n), level: s.k });
+                    add(n, { source: `profile ${p}`, file: s.file, ...keyAt(s.text, n), level: s.k });
                 }
             }
         }
@@ -191,6 +196,83 @@ export function scriptReader(file: string, root: string): (name: string) => stri
     };
 }
 
+const SKIP_DIRS = new Set(['node_modules', '.git', '.hurl', 'target', 'out', 'dist']);
+
+/** The .hurl files under `dir` (at most `limit`), skipping build and tool folders. */
+function hurlFilesUnder(dir: string, limit = 500): string[] {
+    const out: string[] = [];
+    const walk = (d: string) => {
+        let entries: fs.Dirent[];
+        try {
+            entries = fs.readdirSync(d, { withFileTypes: true });
+        } catch {
+            return;
+        }
+        for (const e of entries) {
+            if (out.length >= limit) {
+                return;
+            }
+            if (e.isDirectory() && !SKIP_DIRS.has(e.name)) {
+                walk(path.join(d, e.name));
+            } else if (e.isFile() && e.name.endsWith('.hurl')) {
+                out.push(path.join(d, e.name));
+            }
+        }
+    };
+    walk(dir);
+    return out;
+}
+
+/** The variable names a `hurl.run(target, { vars: { a, b: 1 } })` call passes, after the call's start. */
+export function runVars(text: string): string[] {
+    const m = /^[^)]*?\bvars\s*:\s*\{([^}]*)\}/s.exec(text.slice(0, 400));
+    if (!m) {
+        return [];
+    }
+    return m[1].split(',').map((p) => p.split(':')[0].trim().replace(/^["'`]|["'`]$/g, '')).filter((k) => /^[A-Za-z_][\w.-]*$/.test(k));
+}
+
+/**
+ * Values other files pass to `file` with `hurl.run(..., { vars })`: by name, the first
+ * caller and the line of its call. A helper file's inputs come from them.
+ */
+export function callerInputs(file: string, root: string): Map<string, VariableSource> {
+    const found = new Map<string, VariableSource>();
+    const target = path.resolve(file);
+    for (const caller of hurlFilesUnder(root)) {
+        if (path.resolve(caller) === target) {
+            continue;
+        }
+        let text: string;
+        try {
+            text = fs.readFileSync(caller, 'utf8');
+        } catch {
+            continue;
+        }
+        const scripts = [...text.matchAll(/^\s*#\s*@(?:before|after|onError)\s+(\S+)/gm)].map((m) => m[1]);
+        for (const name of new Set(scripts)) {
+            const at = scriptPath(caller, root, name);
+            const body = at ? read(at) : undefined;
+            if (!at || !body) {
+                continue;
+            }
+            for (const m of body.matchAll(/hurl\.run\(\s*["'`]([^"'`]+)["'`]/g)) {
+                const resolved = [path.resolve(path.dirname(caller), m[1]), path.resolve(root, m[1])];
+                if (!resolved.includes(target)) {
+                    continue;
+                }
+                const line = body.slice(0, m.index).split('\n').length - 1;
+                for (const v of runVars(body.slice(m.index! + m[0].length))) {
+                    if (!found.has(v)) {
+                        found.set(v, { source: `from ${path.basename(caller)} (hurl.run)`, file: at, line, level: flowLevels(root).length - 1 });
+                    }
+                }
+            }
+        }
+    }
+    return found;
+}
+
 /** A file's whole pipeline: its data flow, the levels its inputs come from, and the files it calls. */
 export function pipelineFlow(
     text: string,
@@ -200,7 +282,11 @@ export function pipelineFlow(
     result: (line1: number) => FlowResult | undefined = () => undefined
 ): DataFlow {
     const script = scriptReader(file, root);
-    const flow = buildDataFlow(text, script, variableSources(root, profile), result);
+    const sources = variableSources(root, profile);
+    // Values a caller passes with hurl.run count as defined, only when nothing else defines them.
+    let callers: Map<string, VariableSource> | undefined;
+    const where = (name: string) => sources(name) ?? (callers ??= callerInputs(file, root)).get(name);
+    const flow = buildDataFlow(text, script, where, result);
     flow.levels = flowLevels(root);
     flow.called = calledFiles(flow, file, root);
     return flow;
