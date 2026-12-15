@@ -1,0 +1,347 @@
+//! The phase A gate: re-syncing three real-world-shaped descriptions (OpenAPI 3.0 YAML,
+//! Swagger 2.0, OpenAPI 3.1) keeps every hand edit, updates what sync owns and reports
+//! what it cannot decide.
+
+use super::*;
+
+const SPECS: [&str; 3] = [
+    "petstore-3.0.yaml",
+    "store-swagger-2.0.json",
+    "todos-3.1.json",
+];
+
+fn spec_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/specs")
+        .join(name)
+}
+
+fn project(spec: &str) -> (tempfile::TempDir, Vec<Source>) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+    fs::copy(spec_path(spec), dir.path().join(spec)).unwrap();
+    let source = Source {
+        name: name_from(spec),
+        from: Some(spec.to_string()),
+        command: None,
+        output: None,
+        host_variable: None,
+    };
+    (dir, vec![source])
+}
+
+fn actions(plan: &Plan) -> BTreeMap<String, Action> {
+    plan.changes
+        .iter()
+        .filter(|c| c.operation.is_some())
+        .map(|c| (c.operation.clone().unwrap(), c.action))
+        .collect()
+}
+
+/// Every path's first method, in order, as (path, method).
+fn first_methods(doc: &Value) -> Vec<(String, String)> {
+    doc["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter_map(|(p, item)| {
+            item.as_object()?
+                .keys()
+                .find(|k| ["get", "put", "post", "delete", "patch"].contains(&k.as_str()))
+                .map(|m| (p.clone(), m.clone()))
+        })
+        .collect()
+}
+
+#[test]
+fn resync_keeps_hand_edits_for_every_spec() {
+    for spec in SPECS {
+        let (dir, sources) = project(spec);
+        let root = dir.path();
+
+        // First sync writes every request and the files sync owns.
+        let first = plan(root, &sources);
+        assert!(first.errors.is_empty(), "{spec}: {:?}", first.errors);
+        assert!(
+            actions(&first).values().all(|a| *a == Action::Create),
+            "{spec}: {:?}",
+            actions(&first)
+        );
+        apply(root, &first).unwrap();
+        assert!(root.join(OPERATIONS).exists() && root.join(LOCK).exists());
+        let ops: Value =
+            serde_json::from_str(&fs::read_to_string(root.join(OPERATIONS)).unwrap()).unwrap();
+        assert_eq!(
+            ops["operations"].as_array().unwrap().len(),
+            first
+                .changes
+                .iter()
+                .filter(|c| c.operation.is_some())
+                .count()
+        );
+
+        // Nothing changed: a second sync is a no-op and --check passes.
+        let again = plan(root, &sources);
+        assert!(
+            !again.drifted(),
+            "{spec}: {:?}",
+            again
+                .changes
+                .iter()
+                .filter(|c| c.action != Action::Unchanged)
+                .collect::<Vec<_>>()
+        );
+
+        // A hand edit to the first request.
+        let edited = first
+            .changes
+            .iter()
+            .find(|c| c.operation.is_some())
+            .unwrap()
+            .path
+            .clone();
+        let mine = format!(
+            "{}# my own assert\n",
+            fs::read_to_string(root.join(&edited)).unwrap()
+        );
+        fs::write(root.join(&edited), &mine).unwrap();
+        let after_edit = plan(root, &sources);
+        assert!(!after_edit.drifted(), "{spec}: an edit alone is not drift");
+        assert!(actions(&after_edit).values().any(|a| *a == Action::Edited));
+
+        // The description changes: every operation (the edited one included) changes, the last
+        // path disappears and a new operation appears.
+        let mut doc = spec::parse(&fs::read_to_string(root.join(spec)).unwrap()).unwrap();
+        let firsts = first_methods(&doc);
+        for item in doc["paths"].as_object_mut().unwrap().values_mut() {
+            for (m, op) in item.as_object_mut().unwrap() {
+                if m != "parameters" {
+                    op["summary"] = json!("Changed upstream");
+                }
+            }
+        }
+        let (gone, _) = firsts.last().unwrap().clone();
+        doc["paths"].as_object_mut().unwrap().remove(&gone);
+        doc["paths"]["/health"] = json!({ "get": { "operationId": "health", "responses": { "200": { "description": "ok" } } } });
+        fs::write(root.join(spec), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+
+        let changed = plan(root, &sources);
+        assert!(changed.drifted(), "{spec}: --check fails on drift");
+        let a = actions(&changed);
+        assert_eq!(a.get("health"), Some(&Action::Create), "{spec}: {a:?}");
+        assert!(
+            a.values().any(|x| *x == Action::Conflict),
+            "{spec}: edited + changed upstream is a conflict: {a:?}"
+        );
+        assert!(a.values().any(|x| *x == Action::Update), "{spec}: {a:?}");
+        assert!(a.values().any(|x| *x == Action::Removed), "{spec}: {a:?}");
+        apply(root, &changed).unwrap();
+
+        // The hand edit survived; removed requests stay on disk.
+        assert_eq!(
+            fs::read_to_string(root.join(&edited)).unwrap(),
+            mine,
+            "{spec}: hand edit kept"
+        );
+        for c in changed
+            .changes
+            .iter()
+            .filter(|c| c.action == Action::Removed)
+        {
+            assert!(root.join(&c.path).exists(), "{spec}: {} kept", c.path);
+        }
+        // The conflict stays visible until the user resolves it; the rest is in sync.
+        let settled = plan(root, &sources);
+        let left: Vec<_> = settled
+            .changes
+            .iter()
+            .filter(|c| !matches!(c.action, Action::Unchanged | Action::Edited))
+            .map(|c| (c.path.clone(), c.action))
+            .collect();
+        assert!(
+            left.iter()
+                .all(|(_, a)| matches!(a, Action::Conflict | Action::Removed)),
+            "{spec}: {left:?}"
+        );
+
+        // "Keep mine" resolves the conflict until the operation changes again.
+        let kept = plan_accepting(root, &sources, std::slice::from_ref(&edited));
+        assert_eq!(
+            kept.changes
+                .iter()
+                .find(|c| c.path == edited)
+                .unwrap()
+                .action,
+            Action::Edited
+        );
+        apply(root, &kept).unwrap();
+        assert_eq!(
+            plan(root, &sources)
+                .changes
+                .iter()
+                .find(|c| c.path == edited)
+                .unwrap()
+                .action,
+            Action::Edited,
+            "{spec}"
+        );
+        assert_eq!(fs::read_to_string(root.join(&edited)).unwrap(), mine);
+    }
+}
+
+#[test]
+fn a_deleted_request_is_not_recreated() {
+    let (dir, sources) = project(SPECS[0]);
+    let root = dir.path();
+    let first = plan(root, &sources);
+    apply(root, &first).unwrap();
+    let path = first
+        .changes
+        .iter()
+        .find(|c| c.operation.is_some())
+        .unwrap()
+        .path
+        .clone();
+    fs::remove_file(root.join(&path)).unwrap();
+    let again = plan(root, &sources);
+    assert_eq!(
+        again
+            .changes
+            .iter()
+            .find(|c| c.path == path)
+            .unwrap()
+            .action,
+        Action::Deleted
+    );
+    assert!(!again.drifted());
+}
+
+#[test]
+fn a_broken_source_keeps_its_lock_and_schemas() {
+    let (dir, mut sources) = project(SPECS[0]);
+    let root = dir.path();
+    apply(root, &plan(root, &sources)).unwrap();
+    let schemas = fs::read_dir(root.join(SCHEMA_DIR)).unwrap().count();
+    sources[0].from = Some("missing.yaml".into());
+    let broken = plan(root, &sources);
+    assert_eq!(broken.errors.len(), 1);
+    assert!(
+        !broken
+            .changes
+            .iter()
+            .any(|c| matches!(c.action, Action::Removed | Action::Delete)),
+        "{:?}",
+        broken.changes
+    );
+    apply(root, &broken).unwrap();
+    assert_eq!(
+        fs::read_dir(root.join(SCHEMA_DIR)).unwrap().count(),
+        schemas
+    );
+}
+
+#[test]
+fn settings_sources_and_names() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+    fs::write(
+        dir.path().join(".hurl/settings.json"),
+        "{\n  // comment\n  \"variables\": { \"inline\": { \"host\": \"http://x\" } }\n}\n",
+    )
+    .unwrap();
+    let source = Source {
+        name: "petstore".into(),
+        from: Some("https://x/openapi.json".into()),
+        command: None,
+        output: None,
+        host_variable: None,
+    };
+    add_source(dir.path(), &source).unwrap();
+    assert_eq!(configured_sources(dir.path()).unwrap(), vec![source]);
+    let text = fs::read_to_string(dir.path().join(".hurl/settings.json")).unwrap();
+    assert!(text.contains("\"host\": \"http://x\""), "{text}");
+    assert_eq!(
+        name_from("https://petstore3.swagger.io/api/v3/openapi.json"),
+        "api"
+    );
+    assert_eq!(name_from("specs/github.yaml"), "github");
+    assert_eq!(name_from("store-swagger-2.0.json"), "store-swagger-2-0");
+}
+
+#[test]
+fn command_sources_read_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+    fs::copy(spec_path(SPECS[2]), dir.path().join("spec.json")).unwrap();
+    let cat = if cfg!(windows) {
+        "type spec.json"
+    } else {
+        "cat spec.json"
+    };
+    let source = Source {
+        name: "todos".into(),
+        from: None,
+        command: Some(cat.into()),
+        output: Some("api".into()),
+        host_variable: None,
+    };
+    let p = plan(dir.path(), &[source]);
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    assert!(
+        p.changes
+            .iter()
+            .any(|c| c.path == "api/default/listTodos.hurl"),
+        "{:?}",
+        p.changes.iter().map(|c| &c.path).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn generated_requests_parse_as_hurl() {
+    for spec in SPECS {
+        let (dir, sources) = project(spec);
+        for c in plan(dir.path(), &sources)
+            .changes
+            .iter()
+            .filter(|c| c.operation.is_some())
+        {
+            let text = c.content.as_deref().unwrap();
+            if let Err(e) = hurl_core::parser::parse_hurl_file(text) {
+                panic!("{spec} {}: {e:?}\n{text}", c.path);
+            }
+        }
+    }
+}
+
+#[test]
+fn url_sources_are_downloaded() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let body = fs::read_to_string(spec_path(SPECS[2])).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = s.read(&mut buf);
+        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    });
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+    let source = Source {
+        name: "todos".into(),
+        from: Some(format!("http://127.0.0.1:{port}/openapi.json")),
+        command: None,
+        output: None,
+        host_variable: None,
+    };
+    let p = plan(dir.path(), &[source]);
+    server.join().unwrap();
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    assert_eq!(
+        p.changes
+            .iter()
+            .filter(|c| c.action == Action::Create)
+            .count(),
+        4
+    );
+}
