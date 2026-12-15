@@ -183,6 +183,24 @@ describe('Every Hurl command', function () {
                 assert.strictEqual(await clip(), '$.id');
             }
         }],
+        ['hurl.response.copyXPath', {
+            how: 'response viewer context menu on an XML attribute',
+            run: async () => {
+                await exec('hurl.response.copyXPath', { xpath: '/order/@id', value: '"42"' });
+                assert.strictEqual(await clip(), '/order/@id');
+            }
+        }],
+        ['hurl.response.saveBody', {
+            how: 'response viewer context menu, saves to body.json',
+            run: async () => {
+                await open('api.hurl', 2);
+                await exec('hurl.showResponse');
+                await eventually('the response tab', () => webview('hurl.response'));
+                prompts.answer([uri('body.json')]);
+                await exec('hurl.response.saveBody');
+                await eventually('the saved body', () => read('body.json') || undefined);
+            }
+        }],
         ['hurl.response.copyValue', {
             how: 'response viewer context menu on "name"',
             run: async () => {
@@ -619,10 +637,21 @@ describe('Every Hurl command', function () {
         fs.writeFileSync(f(rel), text);
         const doc = await vscode.workspace.openTextDocument(uri(rel));
         await vscode.window.showTextDocument(doc);
-        const diags = await eventually(`diagnostics in ${rel}`, () => {
-            const d = vscode.languages.getDiagnostics(doc.uri).filter((x) => want.test(x.message));
-            return d.length ? d : undefined;
-        });
+        let diags: vscode.Diagnostic[];
+        try {
+            diags = await eventually(`diagnostics in ${rel}`, () => {
+                const d = vscode.languages.getDiagnostics(doc.uri).filter((x) => want.test(x.message));
+                return d.length ? d : undefined;
+            });
+        } catch (e) {
+            // Say whether the language server still answers, and what Problems holds.
+            const symbols = await Promise.race([
+                vscode.commands.executeCommand<unknown[]>('vscode.executeDocumentSymbolProvider', doc.uri).then((s) => `symbols: ${JSON.stringify(s?.length)}`),
+                new Promise<string>((r) => setTimeout(() => r('symbols: no answer in 5s'), 5000))
+            ]);
+            const all = vscode.languages.getDiagnostics().map(([u, ds]) => `${vscode.workspace.asRelativePath(u)}: ${ds.map((d) => `${d.source}:${d.message.slice(0, 60)}`).join(' | ')}`);
+            throw new Error(`${(e as Error).message}\n${symbols}\n${all.join('\n')}`);
+        }
         const actions = await vscode.commands.executeCommand<vscode.CodeAction[]>('vscode.executeCodeActionProvider', doc.uri, diags[0].range);
         return actions.map((a) => a.title);
     };

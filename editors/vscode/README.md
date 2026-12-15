@@ -14,8 +14,8 @@ Language support for [Hurl](https://hurl.dev) HTTP testing files.
 - **Run Tasks** - Execute .hurl files directly from the editor
 - **CodeLens** - Send, Run to here, Debug and Copy as cURL above every request, with inline status and timing after a run
 - **Test Explorer** - Every file and request is a test; failures point at the failing assert line
-- **Response viewer** - Tabs for Body (JSON tree, raw, HTML and image preview), Headers, Cookies, Timings, Asserts, Captures and cURL; pin a response to keep it open
-- **Right-click actions** - Add an assert or capture from any JSON value in the response, copy its JSONPath, run a folder from the Explorer
+- **Response viewer** - Tabs for Body (JSON and XML/HTML trees, raw, HTML and image preview, hex for binary, Save Body), Headers, Cookies, Timings, Asserts, Captures and cURL; pin a response to keep it open
+- **Right-click actions** - Add an assert or capture from any JSON value or XML/HTML node in the response, copy its JSONPath or XPath, run a folder from the Explorer
 - **Pipeline view** - A graph of each file's requests and how captures flow between them, exportable as Mermaid
 - **Notebooks** - Open a .hurl file as a notebook with each request as a runnable cell; it saves back as plain Hurl
 - **Profiles** - Pick a profile from `.hurl/settings.json` in the status bar; each project remembers its own
