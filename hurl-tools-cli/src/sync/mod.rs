@@ -46,6 +46,11 @@ pub struct Source {
     /// Variable for the base URL in requests. Default `host`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_variable: Option<String>,
+    /// Headers sent when downloading `from`, e.g. `{"Authorization": "Bearer {{spec_token}}"}`.
+    /// `{{name}}` is read from the secret `HURL_SECRET_<name>` (the VS Code extension's
+    /// keychain secrets), `HURL_<name>`, `.hurl/.env.local`, then `.hurl/.env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, String>>,
 }
 
 impl Source {
@@ -236,7 +241,11 @@ fn load(root: &Path, source: &Source) -> Result<Value> {
     let text = match (text, &source.from) {
         (Some(t), _) => t,
         (None, Some(from)) if from.starts_with("http://") || from.starts_with("https://") => {
-            fetch(from)?
+            let mut headers = Vec::new();
+            for (name, value) in source.headers.iter().flatten() {
+                headers.push(format!("{name}: {}", expand(root, value)?));
+            }
+            fetch(from, &headers)?
         }
         (None, Some(from)) => {
             fs::read_to_string(root.join(from)).with_context(|| format!("Could not read {from}"))?
@@ -258,12 +267,91 @@ fn shell(cmd: &str) -> std::process::Command {
     }
 }
 
+/// Replaces `{{name}}` in a source header with a secret or variable of the project.
+fn expand(root: &Path, text: &str) -> Result<String> {
+    let files = [root.join(".hurl/.env"), root.join(".hurl/.env.local")];
+    let dotenv = hurl_runner::hooks::read_dotenv_files(&files);
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = rest[start + 2..].find("}}") else {
+            break;
+        };
+        let name = rest[start + 2..start + 2 + len].trim();
+        let value = std::env::var(format!("HURL_SECRET_{name}"))
+            .or_else(|_| std::env::var(format!("HURL_{name}")))
+            .ok()
+            .or_else(|| dotenv.get(name).and_then(Value::as_str).map(str::to_string));
+        let Some(value) = value else {
+            bail!("{{{{{name}}}}} is not set: store it as a secret (Hurl: Set Secret, or HURL_SECRET_{name}) or in .hurl/.env.local");
+        };
+        out.push_str(&rest[..start]);
+        out.push_str(&value);
+        rest = &rest[start + 2 + len + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// The base URL of a description: its first server, with server variables set to their
+/// defaults, resolved against the description's own URL when relative (petstore3 says
+/// "/api/v3"). A description with no server is served from its own origin.
+pub fn base_url(doc: &Value, from: Option<&str>) -> Option<String> {
+    let mut server = spec::server_url(doc);
+    if let (Some(s), Some(vars)) = (
+        server.as_mut(),
+        doc.pointer("/servers/0/variables")
+            .and_then(Value::as_object),
+    ) {
+        for (name, v) in vars {
+            if let Some(d) = v.get("default").and_then(Value::as_str) {
+                *s = s.replace(&format!("{{{name}}}"), d);
+            }
+        }
+    }
+    let from = from.filter(|f| f.starts_with("http://") || f.starts_with("https://"));
+    let Some(from) = from else {
+        return server;
+    };
+    let scheme_end = from.find("://").map(|i| i + 3).unwrap_or(0);
+    let origin_end = from[scheme_end..]
+        .find('/')
+        .map(|i| scheme_end + i)
+        .unwrap_or(from.len());
+    let origin = &from[..origin_end];
+    let resolved = match server.as_deref() {
+        None | Some("") => origin.to_string(),
+        Some(s) if s.contains("://") => s.to_string(),
+        // Protocol-relative: //host/path.
+        Some(s) if s.starts_with("//") => format!("{}{s}", &from[..scheme_end - 2]),
+        Some(s) if s.starts_with('/') => format!("{origin}{s}"),
+        // Relative to the folder of the description.
+        Some(s) => {
+            let path = from[origin_end..].split(['?', '#']).next().unwrap_or("");
+            let dir = &path[..path.rfind('/').map(|i| i + 1).unwrap_or(0)];
+            format!(
+                "{origin}{}{}",
+                if dir.is_empty() { "/" } else { dir },
+                s.trim_start_matches("./")
+            )
+        }
+    };
+    Some(resolved.trim_end_matches('/').to_string())
+}
+
 /// Downloads a description with libcurl (already linked for Hurl), honouring proxy
 /// environment variables.
-fn fetch(url: &str) -> Result<String> {
+fn fetch(url: &str, headers: &[String]) -> Result<String> {
     let mut body = Vec::new();
     let mut easy = curl::easy::Easy::new();
     easy.url(url)?;
+    if !headers.is_empty() {
+        let mut list = curl::easy::List::new();
+        for h in headers {
+            list.append(h)?;
+        }
+        easy.http_headers(list)?;
+    }
     easy.follow_location(true)?;
     easy.useragent(concat!("hurl-tools/", env!("CARGO_PKG_VERSION")))?;
     easy.timeout(std::time::Duration::from_secs(60))?;
@@ -342,7 +430,7 @@ pub fn plan_accepting(
             "name": source.name,
             "title": doc.pointer("/info/title"),
             "version": doc.pointer("/info/version"),
-            "server": spec::server_url(&doc),
+            "server": base_url(&doc, source.from.as_deref()),
             "hostVariable": source.host_variable.as_deref().unwrap_or("host"),
         }));
         let style = generate::Style {
@@ -693,6 +781,8 @@ pub struct Options {
     pub offline: bool,
     /// Requests whose conflict is resolved by keeping the local version.
     pub accept: Vec<String>,
+    /// Headers for downloading --from (`Name: value`, `{{secret}}` allowed).
+    pub headers: Vec<String>,
 }
 
 /// Runs `hurl-tools sync`; returns the process exit code.
@@ -710,6 +800,7 @@ pub fn run(opts: Options) -> Result<i32> {
             command: None,
             output: None,
             host_variable: None,
+            headers: parse_headers(&opts.headers)?,
         };
         if opts.save && !opts.dry_run && !opts.check {
             add_source(&root, &source)?;
@@ -730,19 +821,86 @@ pub fn run(opts: Options) -> Result<i32> {
     });
     if !opts.dry_run && !opts.check {
         apply(&root, &plan)?;
+        if !opts.json {
+            seed_hosts(&root, &sources, &only);
+        }
     }
     if opts.json {
         println!("{}", serde_json::to_string(&plan)?);
     } else {
         print_summary(&plan, opts.dry_run || opts.check);
     }
-    Ok(if opts.check && plan.drifted() {
-        1
-    } else if !plan.errors.is_empty() {
+    // A description that could not be read is not drift: CI should tell them apart.
+    Ok(if !plan.errors.is_empty() {
         2
+    } else if opts.check && plan.drifted() {
+        1
     } else {
         0
     })
+}
+
+/// `--header "Name: value"` flags as a source's headers.
+fn parse_headers(flags: &[String]) -> Result<Option<BTreeMap<String, String>>> {
+    if flags.is_empty() {
+        return Ok(None);
+    }
+    let mut out = BTreeMap::new();
+    for h in flags {
+        let Some((name, value)) = h.split_once(':') else {
+            bail!("--header {h:?}: expected \"Name: value\"");
+        };
+        out.insert(name.trim().to_string(), value.trim().to_string());
+    }
+    Ok(Some(out))
+}
+
+/// After a sync from the terminal, sets each source's base URL variable in `.hurl/.env`
+/// when the project defines it nowhere yet. Existing values are never changed.
+fn seed_hosts(root: &Path, sources: &[Source], only: &Option<String>) {
+    let Some(doc) = fs::read_to_string(root.join(OPERATIONS))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return;
+    };
+    let env = root.join(".hurl/.env");
+    let settings = fs::read_to_string(root.join(".hurl/settings.json")).unwrap_or_default();
+    for s in sources
+        .iter()
+        .filter(|s| only.as_ref().is_none_or(|o| *o == s.name))
+    {
+        let var = s.host_variable.as_deref().unwrap_or("host");
+        let Some(server) = doc["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|x| x["name"] == s.name.as_str())
+            .and_then(|x| x["server"].as_str())
+        else {
+            continue;
+        };
+        if !(server.starts_with("http://") || server.starts_with("https://"))
+            || server.contains('{')
+        {
+            continue;
+        }
+        let files = [env.clone(), root.join(".hurl/.env.local")];
+        let defined = hurl_runner::hooks::read_dotenv_files(&files).contains_key(var)
+            || std::env::var(format!("HURL_{var}")).is_ok()
+            || settings.contains(&format!("\"{var}\""));
+        if defined {
+            continue;
+        }
+        let mut text = fs::read_to_string(&env).unwrap_or_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("{var}={server}\n"));
+        if fs::create_dir_all(root.join(".hurl")).is_ok() && fs::write(&env, text).is_ok() {
+            println!("Set {var}={server} in .hurl/.env");
+        }
+    }
 }
 
 fn print_summary(plan: &Plan, preview: bool) {
@@ -782,6 +940,34 @@ fn print_summary(plan: &Plan, preview: bool) {
         .filter(|c| matches!(c.action, Action::Conflict | Action::Removed))
     {
         println!("  {:?}: {}", c.action, c.path);
+    }
+    // Schemas and the operation index change without any request changing.
+    let schemas: Vec<&Change> = plan
+        .changes
+        .iter()
+        .filter(|c| {
+            c.operation.is_none()
+                && c.path != LOCK
+                && matches!(c.action, Action::Write | Action::Delete)
+        })
+        .collect();
+    if !schemas.is_empty() {
+        let verb = if preview { "would change" } else { "changed" };
+        println!(
+            "{:>4} schema file{} {verb}",
+            schemas.len(),
+            if schemas.len() == 1 { "" } else { "s" }
+        );
+        for c in schemas {
+            let what = if c.action == Action::Delete {
+                "delete"
+            } else if fs::metadata(Path::new(&plan.root).join(&c.path)).is_ok() {
+                "update"
+            } else {
+                "create"
+            };
+            println!("  {what}: {}", c.path);
+        }
     }
     for e in &plan.errors {
         eprintln!("error: {e}");
