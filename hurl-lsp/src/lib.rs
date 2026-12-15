@@ -1760,6 +1760,57 @@ fn is_http_method_line(trimmed: &str) -> bool {
 }
 
 /// Simple glob-style pattern matching for URLs
+/// One symbol per request: its range runs from the method line to the last non-blank line
+/// before the next request, and its selection range is the method line. The selection is
+/// always inside the range, as VS Code requires.
+fn document_symbols(content: &str) -> Vec<DocumentSymbol> {
+    let lines: Vec<&str> = content.lines().collect();
+    let width = |l: usize| lines.get(l).map_or(0, |s| s.encode_utf16().count() as u32);
+    let starts: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| {
+            let t = l.trim_start();
+            is_http_method_line(t)
+                && HTTP_METHODS.iter().any(|m| {
+                    t.strip_prefix(m)
+                        .is_some_and(|rest| rest.starts_with([' ', '\t']))
+                })
+        })
+        .map(|(i, _)| i)
+        .collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(k, &start)| {
+            let next = starts.get(k + 1).copied().unwrap_or(lines.len());
+            let mut end = next.saturating_sub(1).max(start);
+            while end > start && lines[end].trim().is_empty() {
+                end -= 1;
+            }
+            let trimmed = lines[start].trim();
+            let method = trimmed.split_whitespace().next().unwrap_or("").to_string();
+            #[allow(deprecated)]
+            DocumentSymbol {
+                name: trimmed.to_string(),
+                detail: Some(method),
+                kind: SymbolKind::FUNCTION,
+                tags: None,
+                deprecated: None,
+                range: Range {
+                    start: Position::new(start as u32, 0),
+                    end: Position::new(end as u32, width(end)),
+                },
+                selection_range: Range {
+                    start: Position::new(start as u32, 0),
+                    end: Position::new(start as u32, width(start)),
+                },
+                children: None,
+            }
+        })
+        .collect()
+}
+
 fn url_matches_pattern(url: &str, pattern: &str) -> bool {
     // Extract path from URL for matching
     let path = url.split('?').next().unwrap_or(url);
@@ -1881,9 +1932,15 @@ fn get_document_context(lines: &[&str], from_line: usize) -> DocumentContext {
     let max_line = lines.len() - 1;
     let start_line = from_line.min(max_line);
 
-    // Check if current line is empty (indicating potential new block)
+    // A blank line after a block's content may start a new request, but the first line
+    // under a section header (`[Asserts]` just typed) belongs to that section.
     let current_line = lines.get(start_line).map(|l| l.trim()).unwrap_or("");
-    if current_line.is_empty() {
+    let header_above = (0..start_line)
+        .rev()
+        .map(|i| lines[i].trim())
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .is_some_and(|l| l.starts_with('[') && l.ends_with(']'));
+    if current_line.is_empty() && !(header_above && from_line <= max_line) {
         crossed_empty_line = true;
     }
 
@@ -4815,92 +4872,7 @@ impl HurlLanguageServer {
     // ========================================================================
 
     fn get_document_symbols(&self, content: &str) -> Vec<DocumentSymbol> {
-        let mut symbols = Vec::new();
-        let mut current_entry_start: Option<(u32, String, String)> = None;
-
-        for (line_num, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-
-            // Check for HTTP method (start of new entry)
-            for method in HTTP_METHODS {
-                if trimmed.starts_with(method) {
-                    // Close previous entry
-                    if let Some((start_line, name, detail)) = current_entry_start.take() {
-                        #[allow(deprecated)]
-                        symbols.push(DocumentSymbol {
-                            name,
-                            detail: Some(detail),
-                            kind: SymbolKind::FUNCTION,
-                            tags: None,
-                            deprecated: None,
-                            range: Range {
-                                start: Position {
-                                    line: start_line,
-                                    character: 0,
-                                },
-                                end: Position {
-                                    line: line_num.saturating_sub(1) as u32,
-                                    character: 0,
-                                },
-                            },
-                            selection_range: Range {
-                                start: Position {
-                                    line: start_line,
-                                    character: 0,
-                                },
-                                end: Position {
-                                    line: start_line,
-                                    character: trimmed.len() as u32,
-                                },
-                            },
-                            children: None,
-                        });
-                    }
-
-                    // Start new entry
-                    let url = trimmed.strip_prefix(method).unwrap_or(trimmed).trim();
-                    let name = format!("{} {}", method, url);
-                    current_entry_start = Some((line_num as u32, name, method.to_string()));
-                    break;
-                }
-            }
-        }
-
-        // Close last entry
-        if let Some((start_line, name, detail)) = current_entry_start.take() {
-            let line_count = content.lines().count() as u32;
-            #[allow(deprecated)]
-            symbols.push(DocumentSymbol {
-                name,
-                detail: Some(detail),
-                kind: SymbolKind::FUNCTION,
-                tags: None,
-                deprecated: None,
-                range: Range {
-                    start: Position {
-                        line: start_line,
-                        character: 0,
-                    },
-                    end: Position {
-                        line: line_count.saturating_sub(1),
-                        character: 0,
-                    },
-                },
-                selection_range: Range {
-                    start: Position {
-                        line: start_line,
-                        character: 0,
-                    },
-                    end: Position {
-                        line: start_line,
-                        character: 50,
-                    },
-                },
-                children: None,
-            });
-        }
-
-        symbols
+        document_symbols(content)
     }
 
     // ========================================================================
@@ -8127,6 +8099,52 @@ mod tests {
             .cached_jsonpath_completions(&uri, src, Position::new(3, 11))
             .unwrap();
         assert_eq!(items[0].label, "total");
+    }
+
+    #[test]
+    fn a_blank_line_under_asserts_completes_queries() {
+        for (src, line) in [
+            ("GET http://a\nHTTP 200\n[Asserts]\n", 3),
+            ("GET http://a\nHTTP 200\n[Asserts]\n\n", 3),
+            ("GET http://a\nHTTP 200\n[Asserts]\nstatus == 200\n", 4),
+        ] {
+            assert!(
+                matches!(
+                    get_completion_context(src, Position::new(line, 0)),
+                    CompletionContext::InAsserts
+                ),
+                "{src:?} line {line}"
+            );
+        }
+        assert!(matches!(
+            get_completion_context("GET http://a\nHTTP 200\n[Captures]\n", Position::new(3, 0)),
+            CompletionContext::InCaptures
+        ));
+    }
+
+    #[test]
+    fn document_symbol_selection_is_inside_its_range() {
+        for src in [
+            "GET http://a\n",
+            "GET http://a",
+            "GET http://a/very/long/url/that/is/longer/than/the/next/line\nHTTP 200\n\nPOST http://b\n",
+            "# c\nGET http://a\n\n\n",
+            "GET http://a\nHTTP 200\n[Asserts]\njsonpath \"$.GETTER\" exists\nPUT http://b\n{\n}\n",
+        ] {
+            let syms = document_symbols(src);
+            assert!(!syms.is_empty(), "{src:?}");
+            for s in &syms {
+                let (r, sel) = (s.range, s.selection_range);
+                assert!(sel.start >= r.start && sel.end <= r.end, "{src:?}: {sel:?} not in {r:?}");
+            }
+        }
+        assert_eq!(
+            document_symbols(
+                "GET http://a\nHTTP 200\n[Asserts]\njsonpath \"$.GETTER\" exists\nPUT http://b\n"
+            )
+            .len(),
+            2
+        );
     }
 
     #[test]

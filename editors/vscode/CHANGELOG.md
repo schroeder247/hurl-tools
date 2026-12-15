@@ -78,6 +78,10 @@ across minor versions. Release tags are `vscode-v<version>`.
 - Releases include CycloneDX SBOMs, SHA-256 checksums and signed build provenance.
 
 ### Fixed
+- Outline and breadcrumbs no longer fail with "Request textDocument/documentSymbol failed"
+  while typing (a request's symbol range now always contains its selection).
+- A new line after `[Asserts]` or another section header is no longer indented, and a blank
+  line under a section header completes that section's keywords (`jsonpath`, `status`, ...).
 - Responses, the pipeline and response diffs share one editor group beside the editor
   instead of opening a new column each.
 - Compare no longer shows a status-line difference between a cached and a new response.
