@@ -66,6 +66,19 @@ describe('Every Hurl command', function () {
     };
     const statuses = (run: RunResult) => run.files.flatMap((x) => x.entries.map((e) => e.calls.at(-1)?.response.status));
     const envLayer = () => ({ kind: 'env', root: ws(), file: '.env' });
+    /** Recorded runs of api.hurl in .hurl/history/, oldest first. */
+    const historyRuns = () => {
+        const dir = f('.hurl', 'history', 'api.hurl');
+        return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort().map((n) => path.join(dir, n)) : [];
+    };
+    const historyNode = (file: string, pinned = false) => ({ type: 'historyRun', root: ws(), file, source: f('api.hurl'), pinned });
+    const pins = () => (JSON.parse(read('.hurl/history/pins.json') || '{"pinned":[]}') as { pinned: string[] }).pinned;
+    const active = () => vscode.window.activeTextEditor?.document;
+    /** How the quick pick labels a recorded run. */
+    const historyStamp = (file: string) => {
+        const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)(\d{3})Z/.exec(path.basename(file))!;
+        return new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z`).toLocaleString();
+    };
 
     const cases: [string, Case][] = [
         // Running requests
@@ -201,6 +214,18 @@ describe('Every Hurl command', function () {
                 await eventually('the saved body', () => read('body.json') || undefined);
             }
         }],
+        ['hurl.response.openInEditor', {
+            how: 'response viewer "Open in Editor" button',
+            run: async () => {
+                await open('api.hurl', 2);
+                await exec('hurl.showResponse');
+                await eventually('the response tab', () => webview('hurl.response'));
+                await exec('hurl.response.openInEditor');
+                const doc = await eventually('a read-only response editor', () => (active()?.uri.scheme === 'hurl-response' ? active() : undefined));
+                assert.strictEqual(doc.languageId, 'json', 'the body opens in its own language');
+                assert.doesNotThrow(() => JSON.parse(doc.getText()), 'the body alone, pretty-printed');
+            }
+        }],
         ['hurl.response.copyValue', {
             how: 'response viewer context menu on "name"',
             run: async () => {
@@ -271,6 +296,110 @@ describe('Every Hurl command', function () {
                 const firstLine = async (u: vscode.Uri) => (await vscode.workspace.openTextDocument(u)).lineAt(0).text;
                 assert.strictEqual(await firstLine(sides.original), await firstLine(sides.modified), 'both sides format the status line alike');
                 assert.ok(vscode.window.tabGroups.all.length <= 2, 'the diff opens in the response group, not a new one');
+            }
+        }],
+        ['hurl.responses.openInEditor', {
+            how: 'Responses view context menu on a response',
+            run: async () => {
+                const run = await newRun(() => exec('hurl.sendRequest', uri('api.hurl'), 2));
+                await exec('hurl.responses.openInEditor', { type: 'entry', file: f('api.hurl'), entry: run.files[0].entries[0], run });
+                const doc = await eventually('a read-only response editor', () => (active()?.uri.scheme === 'hurl-response' ? active() : undefined));
+                assert.strictEqual(doc.languageId, 'json');
+                // From the Command Palette: the request under the cursor.
+                await closeAll();
+                await open('api.hurl', 2);
+                await exec('hurl.responses.openInEditor');
+                await eventually('the response from the palette', () => (active()?.uri.scheme === 'hurl-response' ? active() : undefined));
+            }
+        }],
+        ['hurl.responses.compareWith', {
+            how: 'Responses view context menu, picks the earlier run of this session',
+            run: async () => {
+                await closeAll();
+                await exec('hurl.sendRequest', uri('api.hurl'), 2);
+                const run = await newRun(() => exec('hurl.sendRequest', uri('api.hurl'), 2));
+                prompts.answer('this session');
+                await exec('hurl.responses.compareWith', { type: 'entry', file: f('api.hurl'), entry: run.files[0].entries[0], run });
+                await eventually('a diff tab', () => tabs().find((t) => t.input instanceof vscode.TabInputTextDiff));
+            }
+        }],
+        ['hurl.responses.compareRuns', {
+            how: 'Responses view context menu on a run, picks the run before it',
+            run: async () => {
+                await closeAll();
+                await newRun(() => exec('hurl.runFile', uri('api.hurl')));
+                const run = await newRun(() => exec('hurl.runFile', uri('api.hurl')));
+                prompts.answer('This session');
+                await exec('hurl.responses.compareRuns', { type: 'run', run });
+                const diff = await eventually('a diff tab', () => tabs().find((t) => t.input instanceof vscode.TabInputTextDiff));
+                const text = (await vscode.workspace.openTextDocument((diff.input as vscode.TabInputTextDiff).modified)).getText();
+                assert.match(text, /^### line \d+/m, 'one heading per request');
+            }
+        }],
+        ['hurl.responses.rerun', {
+            how: 'Responses view inline button on a run',
+            run: async () => {
+                const run = await newRun(() => exec('hurl.sendRequest', uri('api.hurl'), 2));
+                const again = await newRun(() => exec('hurl.responses.rerun', { type: 'run', run }));
+                assert.notStrictEqual(again, run);
+            }
+        }],
+        ['hurl.responses.openFile', {
+            how: 'Responses view context menu on a response',
+            run: async () => {
+                await closeAll();
+                const run = await newRun(() => exec('hurl.sendRequest', uri('api.hurl'), 2));
+                await exec('hurl.responses.openFile', { type: 'entry', file: f('api.hurl'), entry: run.files[0].entries[0], run });
+                const ed = await eventually('api.hurl', () => (path.basename(active()?.uri.fsPath ?? '') === 'api.hurl' ? vscode.window.activeTextEditor : undefined));
+                assert.strictEqual(ed.selection.active.line, run.files[0].entries[0].line - 1);
+            }
+        }],
+        ['hurl.responses.pin', {
+            how: 'Responses view, pin a run in Run history',
+            run: async () => {
+                const runs = await eventually('recorded runs', () => (historyRuns().length >= 2 ? historyRuns() : undefined));
+                await exec('hurl.responses.pin', historyNode(runs[0]));
+                assert.deepStrictEqual(pins(), ['api.hurl/' + path.basename(runs[0])]);
+            }
+        }],
+        ['hurl.responses.unpin', {
+            how: 'Responses view, unpin it; then pin and unpin from the Command Palette',
+            run: async () => {
+                const first = historyRuns()[0];
+                await exec('hurl.responses.unpin', historyNode(first, true));
+                assert.deepStrictEqual(pins(), []);
+                // Labels are to the second, so several runs can share one: any of them will do.
+                await open('api.hurl', 2);
+                prompts.answer(historyStamp(first));
+                await exec('hurl.responses.pin');
+                assert.strictEqual(pins().length, 1, 'one run pinned from the palette');
+                prompts.answer(historyStamp(path.join(path.dirname(first), path.basename(pins()[0]))));
+                await exec('hurl.responses.unpin');
+                assert.deepStrictEqual(pins(), []);
+            }
+        }],
+        ['hurl.responses.delete', {
+            how: 'Responses view context menu on a history run, confirms',
+            run: async () => {
+                const last = historyRuns().at(-1)!;
+                prompts.answer('Delete');
+                await exec('hurl.responses.delete', historyNode(last));
+                assert.ok(!fs.existsSync(last), 'the run is gone');
+            }
+        }],
+        ['hurl.responses.clearHistory', {
+            how: 'Responses view title menu, keeps the pinned run',
+            run: async () => {
+                const keep = historyRuns()[0];
+                await exec('hurl.responses.pin', historyNode(keep));
+                prompts.answer('Delete');
+                await exec('hurl.responses.clearHistory');
+                assert.deepStrictEqual(historyRuns(), [keep]);
+                const bodies = f('.hurl', 'history', 'bodies');
+                const kept = read(path.relative(ws(), keep));
+                for (const b of fs.existsSync(bodies) ? fs.readdirSync(bodies) : []) {
+                    assert.ok(kept.includes(b.replace(/\.json$/, '')), `${b} is still used`);
+                }
             }
         }],
         ['hurl.responses.clearSession', {

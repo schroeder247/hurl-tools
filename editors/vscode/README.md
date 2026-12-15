@@ -14,7 +14,7 @@ Language support for [Hurl](https://hurl.dev) HTTP testing files.
 - **Run Tasks** - Execute .hurl files directly from the editor
 - **CodeLens** - Send, Run to here, Debug and Copy as cURL above every request, with inline status and timing after a run
 - **Test Explorer** - Every file and request is a test; failures point at the failing assert line
-- **Response viewer** - Tabs for Body (JSON and XML/HTML trees, raw, HTML and image preview, hex for binary, Save Body), Headers, Cookies, Timings, Asserts, Captures and cURL; pin a response to keep it open
+- **Response viewer** - Tabs for Body (JSON and XML/HTML trees, raw, HTML and image preview, hex for binary, Open in Editor, Save Body), Headers, Cookies, Timings, Asserts, Captures and cURL; pin a response to keep it open
 - **Right-click actions** - Add an assert or capture from any JSON value or XML/HTML node in the response, copy its JSONPath or XPath, run a folder from the Explorer
 - **Pipeline view** - A graph of each file's requests and how captures flow between them, exportable as Mermaid
 - **Notebooks** - Open a .hurl file as a notebook with each request as a runnable cell; it saves back as plain Hurl
@@ -67,8 +67,13 @@ The **Hurl** icon in the Activity Bar opens:
   files, keychain secrets and captured values. Add, edit, rename or delete from the
   context menu; the files are updated in place and stay the source of truth.
 - **Scripts**: hook scripts and the requests that use them; create one or attach it.
-- **Responses**: this session's runs and the cached last results; open one, or compare
-  it with the previous response of the same request.
+- **Responses**: this session's runs, the cached last results, and **Run history** (the
+  last 10 runs of each file, kept in `.hurl/history/` and never committed). Right-click a
+  response to open it, open its body in a read-only editor, compare it with the previous
+  response or any other run of the same request, or run it again. Right-click a run to run
+  the file again, compare it with another run, pin it (pinned runs are kept until unpinned)
+  or delete it. `history` in `.hurl/settings.json` sets `maxRuns` and `maxSizeMb`
+  (default 50), or turns it off with `"enabled": false`.
 
 ### Where results show
 

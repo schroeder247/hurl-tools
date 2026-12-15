@@ -9,6 +9,20 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Run history.** Each run is kept in `.hurl/history/` (the last 10 per file within 50 MB,
+  bodies stored once), shown under **Run history** in the Responses view. Compare any two
+  responses of a request (**Compare with...**) or two whole runs of a file (**Compare
+  Runs...**) in VS Code's diff editor, with JSON, XML and HTML highlighted and status and
+  headers on top. Pin a run to keep it, delete one, or **Hurl: Clear Run History** (pinned
+  runs stay unless asked). Set `history` in `.hurl/settings.json`; `hurl-tools init` adds
+  `.hurl/history/` to `.gitignore`.
+- Responses view context menus on every item: run again, open the .hurl file, compare,
+  open in editor, delete, pin, and clear on each group.
+- **Open in Editor** in the response viewer: the body in a read-only editor in its own
+  language (search, fold, outline, **Save As...** for an editable copy). It follows new runs
+  of the request unless the response is pinned.
+- **Pull from OpenAPI/Swagger** in the Explorer context menu now shows on any JSON or YAML
+  file that is an OpenAPI or Swagger description, whatever its name.
 - **Configuration checks.** Problems in a project's own `.hurl/` files show in Problems
   (source "Hurl config"): unknown settings with a did-you-mean quick fix, wrong types,
   missing files (variables files, certificates, scripts, API descriptions), duplicate sync
