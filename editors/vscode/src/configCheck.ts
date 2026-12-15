@@ -118,7 +118,9 @@ export class ConfigCheck implements vscode.Disposable, vscode.CodeActionProvider
             if (suggestion) {
                 const fix = new vscode.CodeAction(`Change to "${suggestion}"`, vscode.CodeActionKind.QuickFix);
                 fix.edit = new vscode.WorkspaceEdit();
-                fix.edit.replace(doc.uri, d.range, replacement(doc.getText(d.range), suggestion));
+                // JSON keys and values are always quoted, whatever the range reads as right now.
+                const json = /\.json$/i.test(doc.uri.fsPath) || /^jsonc?$/.test(doc.languageId);
+                fix.edit.replace(doc.uri, d.range, json ? JSON.stringify(suggestion) : replacement(doc.getText(d.range), suggestion));
                 fix.diagnostics = [d];
                 fix.isPreferred = true;
                 actions.push(fix);
