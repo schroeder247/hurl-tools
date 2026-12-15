@@ -9,6 +9,18 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Scripts reach everything.** Hooks read the request's headers, query, cookies and body (and
+  what Hurl actually sent), the whole response (multi-value headers, cookies, version, timings,
+  redirects, certificate, raw bytes), `project.variables.host` with `project.sources`, Hurl's
+  built-ins (`hurl.newUuid()`, `newDate()`, `getEnv()`), the run (`run.id`, `os`, `ci`, ...) and
+  the project's cookie jar. `before` hooks can change the request's headers, query, body,
+  method and URL. Hooks can save variables (`vars.persist`), secrets (`secrets.set`, to the
+  keychain) and cookies (`cookies.set/delete/clear`). All of it is typed, with hovers.
+- **Cookies persist** in the project's jar `.hurl/cache/cookies.txt`: a login in one file
+  serves the others, across runs. `"cookies": { "persist": false }` turns it off.
+- Every hook `test()` is recorded, passed ones too: Asserts tab, Test Explorer (as children of
+  the request), Output log; failures in Problems.
+
 - **Pipeline and data flow.** The pipeline view now shows the data between requests: captures
   (blue), values set by script hooks (green) and cookies (orange), and each input labelled with
   where it is defined (`.env`, settings, profile, secret, or not defined). Click a node, edge or
@@ -133,6 +145,9 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
+- A failed hook test in `hurl-tools run` now prints like an assert error, with the file and line.
+- Secret values a server echoes back are masked in the response `hurl-tools run` prints.
+- A secret given as `HURL_SECRET_<name>` no longer fails files with hooks ("can't be reassigned").
 - API sync of very large, highly linked descriptions (Stripe) no longer runs out of memory:
   schemas are inlined to a bounded depth and size (Stripe: 1 s and 36 MB, was killed at
   4.7 GB; Kubernetes schemas 39 MB, was 175 MB).

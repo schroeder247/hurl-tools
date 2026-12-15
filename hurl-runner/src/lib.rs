@@ -20,8 +20,10 @@
 //! - Lazy static initialization for default values
 //! - Minimal string allocations using static strings where possible
 
+pub mod cookie_jar;
 pub mod history;
 pub mod hooks;
+pub mod request_edit;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -357,7 +359,15 @@ struct ReportsConfig {
 struct CookiesConfig {
     input: Option<PathBuf>,
     output: Option<PathBuf>,
+    /// Keep cookies between runs and files in the project's jar ([`COOKIE_JAR`]), so a
+    /// login in one file serves the others. On unless `"persist": false`, or `input` /
+    /// `output` name files of their own.
+    persist: Option<bool>,
 }
+
+/// The project's cookie jar (Netscape format, as Hurl reads and writes it). Under
+/// `.hurl/cache/`, so it is never committed and Clear Cache leaves it alone.
+pub const COOKIE_JAR: &str = ".hurl/cache/cookies.txt";
 
 /// File handling configuration.
 #[derive(Debug, Default, Deserialize)]
@@ -816,6 +826,14 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     if let Some(ref v) = config.cookies.output {
         builder.option_path("--cookie-jar", v);
     }
+    let own_files = config.cookies.input.is_some() || config.cookies.output.is_some();
+    if config.cookies.persist.unwrap_or(true) && !own_files {
+        let jar = Path::new(COOKIE_JAR);
+        if jar.is_file() {
+            builder.option_path("--cookie", jar);
+        }
+        builder.option_path("--cookie-jar", jar);
+    }
 
     // Files
     if let Some(ref v) = config.files.root {
@@ -1113,6 +1131,16 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     let report_dir = std::env::temp_dir().join(format!("hurl-runner-{}", std::process::id()));
     let _ = fs::create_dir_all(&report_dir);
 
+    // The project's cookie jar exists before the run, so every request (also when hooks run
+    // them one by one) reads what the previous ones set, and Hurl can write it at the end.
+    if config.cookies.persist.unwrap_or(true)
+        && config.cookies.input.is_none()
+        && config.cookies.output.is_none()
+        && !Path::new(COOKIE_JAR).exists()
+    {
+        let _ = fs::create_dir_all(Path::new(COOKIE_JAR).parent().unwrap_or(Path::new(".")));
+        let _ = fs::write(COOKIE_JAR, "# Netscape HTTP Cookie File\n");
+    }
     // Build args with --report-json
     let mut hurl_args = build_hurl_args(&config, &args.files);
     hurl_args.push("--report-json".to_string());
@@ -1120,6 +1148,12 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     if args.json {
         // Structured results replace the last response body on stdout.
         hurl_args.push("--no-output".to_string());
+    }
+    // A server can echo a secret back: when there are secrets, the body Hurl prints goes
+    // to a file first and is printed with secret values masked.
+    let masked_output = masked_output_path(&args, &config, &report_dir);
+    if let Some(ref path) = masked_output {
+        hurl_args.extend(["--output".to_string(), path.display().to_string()]);
     }
 
     if std::env::var("HURL_RUNNER_DEBUG").is_ok() {
@@ -1131,12 +1165,20 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     let exit_code = if scripted.is_empty() {
         // Execute hurl - output goes to stdout, report goes to temp dir
         // Run the embedded Hurl CLI in-process: no separate `hurl` install is needed.
-        hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
+        let code = hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
             std::iter::once(std::ffi::OsString::from("hurl"))
                 .chain(hurl_args.iter().map(std::ffi::OsString::from)),
-        ))
+        ));
+        print_masked_output(masked_output.as_deref(), &secret_values(&config));
+        code
     } else {
-        run_with_hooks(&args, &config, &report_dir, &scripted)?
+        run_with_hooks(
+            &args,
+            &config,
+            &report_dir,
+            &scripted,
+            masked_output.as_deref(),
+        )?
     };
 
     // A server can echo a secret back (in a body or header). Hurl only redacts what it
@@ -1335,6 +1377,7 @@ fn run_with_hooks(
     config: &HurlConfig,
     report_dir: &Path,
     scripted: &[(PathBuf, Vec<hooks::EntryHooks>)],
+    masked_output: Option<&Path>,
 ) -> Result<i32> {
     let root = std::env::current_dir().unwrap_or_default();
     let mut host = hurl_script::ScriptHost::new(root.join(".hurl/scripts"));
@@ -1353,16 +1396,22 @@ fn run_with_hooks(
             .map(|(k, v)| (k.clone(), v.clone())),
     );
     let secrets = secret_values(config);
+    let mut sources = variable_sources(config, args.profile.as_deref());
+    sources.extend(secrets.keys().map(|k| (k.clone(), "secret".to_string())));
 
     let mut code = 0;
     for file in &args.files {
         let mut file_args = build_hurl_args(config, &[]);
+        if let Some(path) = masked_output {
+            file_args.extend(["--output".to_string(), path.display().to_string()]);
+        }
         let file_code = if let Some((_, entries)) = scripted.iter().find(|(f, _)| f == file) {
             let run = hooks::ScriptedRun {
                 base_args: hooks::without_entry_range(file_args),
                 report_dir: report_dir.to_path_buf(),
                 host: host.clone(),
                 vars: vars.clone(),
+                sources: sources.clone(),
                 secrets: secrets.clone(),
                 profile: args.profile.clone(),
                 from_entry: config.run.from_entry,
@@ -1382,11 +1431,33 @@ fn run_with_hooks(
                     .chain(file_args.iter().map(std::ffi::OsString::from)),
             ))
         };
+        print_masked_output(masked_output, &secrets);
         if code == 0 {
             code = file_code;
         }
     }
     Ok(code)
+}
+
+/// Where Hurl writes the response it would print, when secrets must be masked in it:
+/// only when there are secrets and the body would go to stdout.
+fn masked_output_path(args: &RunArgs, config: &HurlConfig, report_dir: &Path) -> Option<PathBuf> {
+    let printing = !args.json && !config.output.no_output && config.output.output_file.is_none();
+    (printing && !secret_values(config).is_empty()).then(|| report_dir.join("stdout.out"))
+}
+
+/// Prints what Hurl wrote to `path` with secret values masked, then removes the file.
+fn print_masked_output(path: Option<&Path>, secrets: &BTreeMap<String, String>) {
+    use std::io::Write;
+    let Some(path) = path else { return };
+    let Ok(bytes) = fs::read(path) else { return };
+    let _ = fs::remove_file(path);
+    let mut out = std::io::stdout().lock();
+    let _ = match String::from_utf8(bytes) {
+        Ok(text) => out.write_all(hooks::redact_secrets(&text, secrets).as_bytes()),
+        Err(e) => out.write_all(e.as_bytes()),
+    };
+    let _ = out.flush();
 }
 
 // ============================================================================
@@ -1739,9 +1810,12 @@ struct AssertResult {
     line: u32,
     /// Whether assertion passed
     success: bool,
-    /// Error message if failed
+    /// Error message if failed; for a hook test, also when it passed
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    /// For a hook `test()`: its name (the line is the hook's `# @before`/`# @after`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test: Option<String>,
 }
 
 /// Result of a capture.
@@ -1900,7 +1974,11 @@ fn parse_file_result(
                         .and_then(|s| s.as_bool())
                         .unwrap_or(false);
 
-                    let message = if !assert_success {
+                    let test = assert
+                        .get("test")
+                        .and_then(|t| t.as_str())
+                        .map(str::to_string);
+                    let message = if !assert_success || test.is_some() {
                         assert
                             .get("message")
                             .and_then(|m| m.as_str())
@@ -1913,6 +1991,7 @@ fn parse_file_result(
                         line: assert_line,
                         success: assert_success,
                         message,
+                        test,
                     });
                 }
             }

@@ -95,4 +95,83 @@ describe('typed steps for hooks', () => {
         assert.ok(stepNames.includes('login'), stepNames.join(','));
         fs.rmSync(root, { recursive: true, force: true });
     });
+
+    it('types the whole hook API: request, response, cookies, project, built-ins and run', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hurl-api-'));
+        const hurl = path.join(root, '.hurl');
+        fs.mkdirSync(path.join(hurl, 'scripts'), { recursive: true });
+        fs.mkdirSync(path.join(hurl, 'types'), { recursive: true });
+        fs.writeFileSync(path.join(hurl, 'jsconfig.json'), JSCONFIG);
+        fs.copyFileSync(path.join(__dirname, '..', '..', 'types', 'hurl.d.ts'), path.join(hurl, 'types', 'hurl.d.ts'));
+        fs.writeFileSync(path.join(hurl, 'types', 'project.d.ts'), projectTypes({ host: 'http://x', page: '1' }, ['api_key'], []));
+        const script = path.join(hurl, 'scripts', 'all.js').replace(/\\/g, '/');
+        const source = [
+            '/** @param {HurlBeforeContext} ctx */',
+            'export function before({ request, project, vars, secrets, cookies, hurl, run }) {',
+            '    request.headers.set("X-Id", hurl.newUuid());',
+            '    request.query.delete("page");',
+            '    request.body.set({ at: hurl.newDate(), os: run.os, ci: run.ci });',
+            '    request.method = "PUT";',
+            '    /** @type {string} */',
+            '    const host = project.variables.host;',
+            '    vars.persist("seen", project.sources.host ?? "", { local: true });',
+            '    secrets.set("api_key", secrets.get("api_key") ?? "");',
+            '    cookies.set("theme", "dark", { domain: "example.com", expires: new Date() });',
+            '    const c = cookies.find("sid");',
+            '    vars.set("x", host + c?.httpOnly + hurl.getEnv("HOME"));',
+            '}',
+            '/** @param {HurlAfterContext} ctx */',
+            'export function after({ request, response, test, expect }) {',
+            '    const all = response.headers.getAll("set-cookie");',
+            '    const total = response.timings?.total ?? 0;',
+            '    const bytes = response.bytes();',
+            '    const first = response.redirects[0]?.status;',
+            '    test("sent", () => expect(request.headers.get("x-id")).toBeDefined());',
+            '    request.headers.set("nope", 1);',
+            '    return [all, total, bytes, first, response.cookies[0]?.name, response.certificate?.expire_date];',
+            '}',
+            ''
+        ].join('\n');
+        fs.writeFileSync(script, source);
+        const config = ts.parseJsonConfigFileContent(JSON.parse(JSCONFIG), ts.sys, hurl);
+        const program = ts.createProgram(config.fileNames, config.options);
+        const diags = ts.getPreEmitDiagnostics(program).filter((d) => d.file?.fileName === script);
+        const messages = diags.map((d) => `${d.file!.getLineAndCharacterOfPosition(d.start!).line + 1}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`);
+        // Only the edit of an already sent request is an error.
+        assert.strictEqual(messages.length, 1, messages.join('\n'));
+        assert.match(messages[0], /^22: Property 'set' does not exist/);
+
+        const files = new Map(config.fileNames.map((f) => [f.replace(/\\/g, '/'), fs.readFileSync(f, 'utf8')]));
+        const host: ts.LanguageServiceHost = {
+            getCompilationSettings: () => config.options,
+            getScriptFileNames: () => [...files.keys()],
+            getScriptVersion: () => '1',
+            getScriptSnapshot: (f) => (files.has(f) || fs.existsSync(f) ? ts.ScriptSnapshot.fromString(files.get(f) ?? fs.readFileSync(f, 'utf8')) : undefined),
+            getCurrentDirectory: () => hurl,
+            getDefaultLibFileName: (o) => ts.getDefaultLibFilePath(o),
+            fileExists: ts.sys.fileExists,
+            readFile: ts.sys.readFile
+        };
+        const service = ts.createLanguageService(host);
+        const complete = (after: string) => service.getCompletionsAtPosition(script, source.indexOf(after) + after.length, {})?.entries.map((e) => e.name) ?? [];
+        for (const [at, expected] of [
+            ['project.variables.', ['host', 'page']],
+            ['request.headers.', ['set', 'add', 'delete', 'getAll']],
+            ['request.body.', ['set', 'json', 'bytes']],
+            ['response.', ['version', 'cookies', 'timings', 'redirects', 'certificate', 'bytes']],
+            ['hurl.', ['newUuid', 'newDate', 'getEnv']],
+            ['run.', ['os', 'ci', 'id', 'phase']],
+            ['cookies.', ['get', 'set', 'delete', 'clear', 'all']],
+            ['vars.', ['persist', 'source']],
+            ['secrets.', ['set', 'names']]
+        ] as [string, string[]][]) {
+            const names = complete(at);
+            for (const n of expected) {
+                assert.ok(names.includes(n), `${at} offers ${n}: ${names.join(',')}`);
+            }
+        }
+        const hover = service.getQuickInfoAtPosition(script, source.indexOf('persist(') + 2);
+        assert.match(ts.displayPartsToString(hover?.documentation), /\.env\.local/);
+        fs.rmSync(root, { recursive: true, force: true });
+    });
 });
