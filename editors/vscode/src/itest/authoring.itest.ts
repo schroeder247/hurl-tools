@@ -135,4 +135,291 @@ describe('Authoring with IntelliSense', function () {
         await eventuallyAsync('hook completion for pet.', async () =>
             (await complete(ed, '.')).find((i) => (typeof i.label === 'string' ? i.label : i.label.label) === 'species'), 60000);
     });
+    describe('typing like a person', () => {
+        const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+        /** Types through the editor's `type` command, one key at a time, so auto-closing,
+         * auto-indent and trigger characters apply as they do for a person. */
+        const keys = async (text: string) => {
+            for (const ch of text) {
+                await vscode.commands.executeCommand('type', { text: ch });
+            }
+        };
+        const lineText = (ed: vscode.TextEditor) => ed.document.lineAt(ed.selection.active.line).text;
+        const moveTo = (ed: vscode.TextEditor, line: number, ch: number) => {
+            ed.selection = new vscode.Selection(line, ch, line, ch);
+        };
+        /**
+         * Opens the suggestion list and accepts its selected item with `command` (what Tab
+         * and Enter run), until `done` holds. A try that picks something else is put back
+         * as it was: the list fills in as the language server answers.
+         */
+        const accept = async (
+            ed: vscode.TextEditor,
+            done: () => boolean,
+            what: string,
+            command = 'acceptSelectedSuggestion',
+            open: string | undefined = 'editor.action.triggerSuggest',
+        ) => {
+            const text = ed.document.getText();
+            const sel = ed.selections;
+            let last = '';
+            await eventuallyAsync(what, async () => {
+                if (open) {
+                    await vscode.commands.executeCommand(open);
+                    await sleep(800);
+                }
+                await vscode.commands.executeCommand(command);
+                await sleep(150);
+                if (done()) {
+                    return true;
+                }
+                last = ed.document.getText();
+                await vscode.commands.executeCommand('hideSuggestWidget');
+                await vscode.commands.executeCommand('leaveSnippet');
+                if (ed.document.getText() !== text) {
+                    const all = new vscode.Range(0, 0, ed.document.lineCount, 0);
+                    await ed.edit((b) => b.replace(all, text));
+                }
+                ed.selections = sel;
+                return undefined;
+            }, 30000).catch((e: Error) => {
+                throw new Error(`${e.message}; the last try left:\n${last}`);
+            });
+            await vscode.commands.executeCommand('hideSuggestWidget');
+        };
+        /** A new file with `text`, cursor at its end, focused. */
+        const fresh = async (rel: string, text: string) => {
+            const ed = await openNew(rel, text);
+            await vscode.window.showTextDocument(ed.document);
+            return ed;
+        };
+
+        before(async () => {
+            const editor = vscode.workspace.getConfiguration('editor');
+            await editor.update('suggestSelection', 'first', vscode.ConfigurationTarget.Global);
+            await editor.update('wordBasedSuggestions', 'off', vscode.ConfigurationTarget.Global);
+            await editor.update('tabCompletion', 'on', vscode.ConfigurationTarget.Global);
+            await editor.update('autoClosingBrackets', 'always', vscode.ConfigurationTarget.Global);
+            await editor.update('autoClosingQuotes', 'always', vscode.ConfigurationTarget.Global);
+            await editor.update('suggest.snippetsPreventQuickSuggestions', false, vscode.ConfigurationTarget.Global);
+            // Warm up: the server has the schemas once it completes a body.
+            const ed = await fresh('warm.hurl', 'POST {{host}}/pets\n{\n  ');
+            await completesWith(ed, /"species"/);
+        });
+
+        afterEach(async () => {
+            await vscode.commands.executeCommand('hideSuggestWidget');
+            await vscode.commands.executeCommand('leaveSnippet');
+        });
+
+        it('`{{` auto-closes, and accepting a variable with Tab writes one pair of braces', async () => {
+            const ed = await fresh('t-var.hurl', '');
+            await keys('GET {{');
+            assert.strictEqual(lineText(ed), 'GET {{}}', 'auto-closed');
+            await keys('ho');
+            await accept(ed, () => lineText(ed) === 'GET {{host}}', 'GET {{host}}');
+            assert.strictEqual(ed.selection.active.character, 'GET {{host}}'.length, 'cursor after the variable');
+        });
+
+        it('completes a variable from a trigger character and from a manual request alike', async () => {
+            const ed = await fresh('t-trigger.hurl', 'GET {{');
+            const byTrigger = await completesWith(ed, /\bhost\b/, '{');
+            const byHand = await completesWith(ed, /\bhost\b/);
+            assert.strictEqual(text(byTrigger), text(byHand));
+        });
+
+        it('replaces a variable when another is picked inside it, mid-line', async () => {
+            const ed = await fresh('t-inside.hurl', 'GET {{nope}}/pets/1\nHTTP 200\n');
+            moveTo(ed, 0, 'GET {{no'.length);
+            await accept(ed, () => ed.document.lineAt(0).text === 'GET {{host}}/pets/1', 'GET {{host}}/pets/1');
+        });
+
+        it('completes a hyphenated header from a partial prefix and its value with Enter', async () => {
+            const ed = await fresh('t-header.hurl', 'POST {{host}}/pets\n');
+            await keys('Content-Ty');
+            await accept(ed, () => lineText(ed) === 'Content-Type: ', 'Content-Type: ');
+            await keys('application/js');
+            // Enter runs the same command as Tab when editor.acceptSuggestionOnEnter is on.
+            await accept(ed, () => lineText(ed) === 'Content-Type: application/json', 'Content-Type: application/json');
+        });
+
+        it('matches lower case and fuzzy prefixes', async () => {
+            const ed = await fresh('t-fuzzy.hurl', 'POST {{host}}/pets\n');
+            await keys('user-ag');
+            await accept(ed, () => lineText(ed) === 'User-Agent: ', 'User-Agent: from user-ag');
+            await keys('x\n');
+            await keys('cntntlen');
+            await accept(ed, () => lineText(ed) === 'Content-Length: ', 'Content-Length: from cntntlen');
+        });
+
+        it('inserts the best completion with Tab completion, without opening the list', async () => {
+            const ed = await fresh('t-tab.hurl', 'POST {{host}}/pets\n');
+            await keys('Authoriz');
+            await accept(ed, () => lineText(ed).startsWith('Authorization: '), 'Authorization: by insertBestCompletion',
+                'insertBestCompletion', undefined);
+        });
+
+        it('completes a section after `[` auto-closes, without a stray bracket', async () => {
+            const ed = await fresh('t-section.hurl', 'GET {{host}}/pets/1\nHTTP 200\n');
+            await keys('[');
+            assert.strictEqual(lineText(ed), '[]', 'auto-closed');
+            await keys('As');
+            await accept(ed, () => lineText(ed) === '[Asserts]', '[Asserts]');
+            await keys('\n');
+            assert.strictEqual(lineText(ed), '', 'no indent after a section header');
+            const first = (await complete(ed))[0];
+            assert.ok(first && !/^[=!<>]/.test(text(first)), `an empty assert line starts with a query, not ${first && text(first)}`);
+        });
+
+        it('completes a status code', async () => {
+            const ed = await fresh('t-status.hurl', 'GET {{host}}/pets/1\n');
+            await keys('HTTP 20');
+            await accept(ed, () => /^HTTP 20\d$/.test(lineText(ed)), 'HTTP 20x');
+        });
+
+        it('writes the whole JSON body from the schema after `{`, then tabs through its fields', async () => {
+            const ed = await fresh('t-body.hurl', 'POST {{host}}/pets\nContent-Type: application/json\n');
+            await keys('{');
+            assert.strictEqual(lineText(ed), '{}', 'auto-closed');
+            await accept(ed, () => /"species"/.test(ed.document.getText()), 'the schema body');
+            const doc = () => ed.document.getText();
+            assert.strictEqual((doc().match(/\{/g) ?? []).length, (doc().match(/\}/g) ?? []).length, `braces balance:\n${doc()}`);
+            await vscode.commands.executeCommand('hideSuggestWidget');
+            await keys('Max');
+            await vscode.commands.executeCommand('jumpToNextSnippetPlaceholder');
+            await keys('cat');
+            await vscode.commands.executeCommand('jumpToNextSnippetPlaceholder');
+            await keys('4');
+            await vscode.commands.executeCommand('leaveSnippet');
+            const body = doc().slice(doc().indexOf('{\n'), doc().lastIndexOf('}') + 1);
+            assert.deepStrictEqual(JSON.parse(body), { name: 'Max', species: 'cat', age: 4 }, doc());
+        });
+
+        it('completes a property inside auto-closed quotes and offers the enum choices', async () => {
+            const ed = await fresh('t-prop.hurl', 'POST {{host}}/pets\n{\n  "name": "Rex",\n  ');
+            await keys('"');
+            assert.strictEqual(lineText(ed).trim(), '""', 'auto-closed');
+            await keys('sp');
+            await accept(ed, () => /^\s*"species": "(dog|cat|bird)"$/.test(lineText(ed)), '"species": "dog"');
+        });
+
+        it('indents on Enter between braces and keeps JSON valid while typed by hand', async () => {
+            const ed = await fresh('t-json.hurl', 'POST {{host}}/pets\n');
+            await keys('{\n');
+            assert.strictEqual(lineText(ed), '  ', 'indented inside the body');
+            assert.strictEqual(ed.document.lineAt(ed.selection.active.line + 1).text, '}', 'closing brace on its own line');
+            await keys('"name": "Rex",\n"species": "dog"');
+            const doc = ed.document.getText();
+            assert.deepStrictEqual(JSON.parse(doc.slice(doc.indexOf('{'))), { name: 'Rex', species: 'dog' }, doc);
+            await ed.document.save();
+            await eventually('no schema error', () =>
+                vscode.languages.getDiagnostics(ed.document.uri).some((d) => d.severity === vscode.DiagnosticSeverity.Error) ? undefined : true);
+        });
+
+        it('undoes an accepted completion back to what was typed, and redoes it', async () => {
+            const ed = await fresh('t-undo.hurl', 'POST {{host}}/pets\n');
+            await keys('Content-Ty');
+            await accept(ed, () => lineText(ed) === 'Content-Type: ', 'Content-Type: ');
+            await vscode.commands.executeCommand('undo');
+            assert.strictEqual(lineText(ed), 'Content-Ty');
+            await vscode.commands.executeCommand('redo');
+            assert.strictEqual(lineText(ed), 'Content-Type: ');
+        });
+
+        it('accepts one completion at every cursor', async () => {
+            const ed = await fresh('t-multi.hurl', 'GET {{host}}/pets/1\nAcc\n\nGET {{host}}/pets/2\nAcc\n');
+            ed.selections = [new vscode.Selection(1, 3, 1, 3), new vscode.Selection(4, 3, 4, 3)];
+            await accept(ed, () => ed.document.lineAt(1).text === 'Accept: ' && ed.document.lineAt(4).text === 'Accept: ', 'Accept: twice');
+            await keys('*/*');
+            assert.strictEqual(ed.document.lineAt(4).text, 'Accept: */*');
+        });
+
+        it('types `{{` at two cursors at once', async () => {
+            const ed = await fresh('t-multi2.hurl', 'GET \nGET ');
+            ed.selections = [new vscode.Selection(0, 4, 0, 4), new vscode.Selection(1, 4, 1, 4)];
+            await keys('{{host');
+            assert.deepStrictEqual([0, 1].map((l) => ed.document.lineAt(l).text), ['GET {{host}}', 'GET {{host}}']);
+        });
+
+        it('pastes a request and completes inside the pasted body', async () => {
+            const ed = await fresh('t-paste.hurl', '');
+            await vscode.env.clipboard.writeText('POST {{host}}/pets\n{\n  "name": "Rex"\n}\nHTTP 201\n');
+            await vscode.commands.executeCommand('editor.action.clipboardPasteAction');
+            await ed.document.save();
+            await eventually('the missing species flagged', () =>
+                vscode.languages.getDiagnostics(ed.document.uri).find((d) => /species/.test(d.message)));
+            moveTo(ed, 2, ed.document.lineAt(2).text.length);
+            await keys(',\n');
+            await accept(ed, () => /"species"/.test(lineText(ed)), 'species after the pasted name');
+        });
+
+        it('expands a contributed snippet with variables to valid Hurl', async () => {
+            const ed = await fresh('t-snippet.hurl', '');
+            await keys('getid');
+            await accept(ed, () => /^GET \{\{host\}\}\//.test(ed.document.lineAt(0).text), 'the getid snippet');
+            await vscode.commands.executeCommand('leaveSnippet');
+            await ed.document.save();
+            await sleep(1500);
+            const errors = vscode.languages.getDiagnostics(ed.document.uri).filter((d) => d.severity === vscode.DiagnosticSeverity.Error);
+            assert.deepStrictEqual(errors.map((d) => d.message), [], ed.document.getText());
+        });
+
+        it('completes an XML body from `<` and flags malformed XML', async () => {
+            const ed = await fresh('t-xml.hurl', 'POST {{host}}/pets\nContent-Type: application/xml\n');
+            await keys('<');
+            await accept(ed, () => /<\w+>.*<\/\w+>/.test(ed.document.getText()), 'an XML element');
+            const bad = await fresh('t-xml-bad.hurl', 'POST {{host}}/pets\nContent-Type: application/xml\n<pet><name>Rex</pet>\nHTTP 201\n');
+            await bad.document.save();
+            await eventually('an XML error', () =>
+                vscode.languages.getDiagnostics(bad.document.uri).find((d) => d.severity === vscode.DiagnosticSeverity.Error));
+        });
+
+        it('completes variables inside GraphQL and multiline bodies, and a typed fence closes once', async () => {
+            const ed = await fresh('t-gql.hurl', 'POST {{host}}/graphql\n');
+            await keys('```graphql\nquery { pet(id: "');
+            await keys('{{ho');
+            await accept(ed, () => lineText(ed).includes('"{{host}}"'), 'a variable in GraphQL');
+            const last = ed.document.lineCount - 1;
+            moveTo(ed, last, ed.document.lineAt(last).text.length);
+            await keys('\n```\n');
+            const fences = ed.document.getText().split('\n').filter((l) => l.startsWith('```'));
+            assert.deepStrictEqual(fences, ['```graphql', '```'], ed.document.getText());
+
+            const ml = await fresh('t-text.hurl', 'POST {{host}}/notes\n```\nHello ');
+            await keys('{{ho');
+            await accept(ml, () => lineText(ml) === 'Hello {{host}}', 'a variable in a multiline body');
+        });
+
+        it('completes variables in [Form] and files in [Multipart]', async () => {
+            fs.writeFileSync(f('photo.png'), 'png');
+            const ed = await fresh('t-form.hurl', 'POST {{host}}/pets\n[Form]\nowner: ');
+            await keys('{{ho');
+            await accept(ed, () => lineText(ed) === 'owner: {{host}}', 'a variable in [Form]');
+            const mp = await fresh('t-multipart.hurl', 'POST {{host}}/pets\n[Multipart]\nphoto: file,');
+            await keys('pho');
+            await accept(mp, () => lineText(mp) === 'photo: file,photo.png;', 'photo.png in [Multipart]');
+        });
+
+        it('completes a JSONPath inside auto-closed quotes after a run, then a predicate', async () => {
+            // get.hurl ran earlier, so its response is cached.
+            const g = await fresh('get.hurl', '# @name getPet\nGET {{host}}/pets/1\nHTTP 200\n[Asserts]\n');
+            await keys('jsonpath "');
+            assert.strictEqual(lineText(g), 'jsonpath ""', 'auto-closed');
+            await keys('$.sp');
+            await accept(g, () => lineText(g) === 'jsonpath "$.species"', 'jsonpath "$.species"');
+            moveTo(g, g.selection.active.line, lineText(g).length);
+            await keys(' ');
+            await completesWith(g, /^==/);
+        });
+
+        it('completes in a hook script by accepting, not just listing', async () => {
+            const doc = await vscode.workspace.openTextDocument(uri('.hurl/scripts/check.js'));
+            const ed = await vscode.window.showTextDocument(doc);
+            const line = doc.getText().split('\n').findIndex((l) => l.includes('return pet;'));
+            moveTo(ed, line, 4);
+            await keys('pet.spe');
+            await accept(ed, () => ed.document.lineAt(line).text.includes('pet.species'), 'pet.species');
+            await vscode.commands.executeCommand('workbench.action.files.revert');
+        });
+    });
 });
