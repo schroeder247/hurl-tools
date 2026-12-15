@@ -34,13 +34,49 @@ To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary.
 
 ## Usage
 
-### Running Files
+### Two ways to use it
 
-- **Ctrl+Enter** (Cmd+Enter on Mac) - Send the request under the cursor (captures from earlier requests are reused)
-- **Ctrl+Alt+Enter** - Run the whole file
-- **Ctrl+Shift+Enter** - Run with verbose output
-- The Testing view runs files, folders or single requests
-- Right-click context menu for more options
+- **An API-testing project of its own.** Run **Hurl: Create Hurl Project...** in an empty
+  folder: `.hurl/` holds settings, profiles, environments, scripts and schemas, and the
+  **Hurl** view in the Activity Bar lists every request.
+- **Inside another project** (a Node, .NET, Rust... repo). Create the project in a
+  subfolder such as `api-tests/`; everything Hurl needs stays in `api-tests/.hurl/`.
+  The app's own `.env`, tests and tooling are left alone: Hurl only treats `.env` files
+  inside `.hurl/` as its environments, its tests sit under **Hurl** in the Testing view
+  next to the language's own, its problems are labelled `hurl`, and the extension does
+  not start in workspaces without `.hurl` files.
+
+### Running requests
+
+| Action | Windows / Linux | macOS |
+|---|---|---|
+| Send the request under the cursor and open the response | Ctrl+Enter | Cmd+Enter |
+| Run every request in the file (also ▷ in the editor title) | Ctrl+Alt+Enter | Cmd+Option+Enter |
+| Run the file in a terminal with Hurl's verbose output | Ctrl+Shift+Enter | Cmd+Shift+Enter |
+
+**Send** and **Run to here** also sit above every request, and **Rerun Last Request**
+is in the Command Palette. Captures from earlier requests are reused.
+- The **Testing** view runs files, folders or single requests.
+
+### The Hurl sidebar
+
+The **Hurl** icon in the Activity Bar opens:
+- **Requests**: each project's files and requests with their last status; send or run inline.
+- **Variables & Profiles**: shared and per-profile variables (`settings.json`), `.env`
+  files, keychain secrets and captured values. Add, edit, rename or delete from the
+  context menu; the files are updated in place and stay the source of truth.
+- **Scripts**: hook scripts and the requests that use them; create one or attach it.
+- **Responses**: this session's runs and the cached last results; open one, or compare
+  it with the previous response of the same request.
+
+### Where results show
+
+- **Response viewer**: body, headers, cookies, timings, asserts, captures and cURL.
+- **Output → Hurl**: each request and response, with headers, bodies, asserts and
+  captures (`hurl.log.level`, `hurl.log.showOnRun`).
+- **Problems**: failed asserts and errors on their line.
+- **Test Results**: the same log for runs from the Testing view.
+- CodeLens above each request shows its last status and time.
 
 ### Debugging
 
@@ -65,11 +101,13 @@ POST {{host}}/orders
 
 ```js
 // .hurl/scripts/sign.js
+/** @param {HurlBeforeContext} ctx */
 export function before({ request, vars, secrets }) {
   vars.set("signature", sign(request.url, secrets.get("API_KEY")));
 }
 
 // .hurl/scripts/check.js
+/** @param {HurlAfterContext} ctx */
 export function after({ response, test, expect }) {
   test("created", () => expect(response.status).toBe(201));
 }
@@ -80,6 +118,32 @@ reported on the hook's line like a failed assert. **Hurl: Add Script Hook** (rig
 request) creates both the comment and the script. Hooks for every request go in settings:
 `"scripts": { "before": ["auth.js"], "timeoutMs": 5000 }`. Scripts run in a sandbox: they can
 import only other files in `.hurl/scripts/`, and have no file system or network access.
+
+Hooks can read the file's other requests through `steps`, by position (`steps[1]`) or by a
+`# @name` comment. Each step has its latest response and captures: from this run if it already
+ran, otherwise from the last run cached in `.hurl/cache/` (`step.fromCache` says which), so
+running one request on its own still sees what earlier ones returned:
+
+```hurl
+# @name login
+POST {{host}}/login
+
+# @before use-token.js
+GET {{host}}/me
+```
+
+```js
+// .hurl/scripts/use-token.js
+/** @param {HurlBeforeContext} ctx */
+export function before({ steps, vars }) {
+  vars.set("token", steps.login.response.json().token);
+}
+```
+
+The `@param` line types the hook's context; without it VS Code shows a hint with an
+**Add Hurl types** quick fix. After a run, `steps.login.response.json()` is typed from the cached body, so `.token` completes
+and a wrong type is flagged. In `.hurl` files, `jsonpath "$.`, `xpath "/` and `header "` in
+asserts and captures complete from the request's last cached response.
 
 ### Secrets
 

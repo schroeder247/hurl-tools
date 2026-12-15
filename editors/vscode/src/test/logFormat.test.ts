@@ -1,0 +1,89 @@
+import * as assert from 'assert';
+import { formatRun, LogRun, MAX_BODY, parseProblems, runProblems, summarize } from '../logFormat';
+
+const run = (over: Partial<LogRun> = {}): LogRun => ({
+    file: '/p/api.hurl',
+    exitCode: 0,
+    finishedAt: new Date(2026, 11, 14, 12, 0, 0),
+    stderr: '',
+    files: [{
+        entries: [{
+            line: 1,
+            time: 12,
+            captures: [{ name: 'id', value: 42 }],
+            asserts: [{ line: 3, success: true }, { line: 4, success: false, message: 'actual: 1' }],
+            calls: [{
+                request: { method: 'GET', url: 'http://x/users', headers: [{ name: 'Accept', value: '*/*' }] },
+                response: { http_version: 'HTTP/1.1', status: 200, headers: [{ name: 'Content-Type', value: 'application/json' }], bodyText: '{"a":1}' }
+            }]
+        }]
+    }],
+    ...over
+});
+
+describe('request log', () => {
+    it('logs the request, response, asserts, captures and a summary', () => {
+        const text = formatRun(run(), 'api.hurl');
+        assert.match(text, /^━━━ api\.hurl · /);
+        assert.match(text, /^> GET http:\/\/x\/users {4}\(line 1\)$/m);
+        assert.match(text, /^> Accept: \*\/\*$/m);
+        assert.match(text, /^< HTTP\/1\.1 200$/m);
+        assert.match(text, /^< Content-Type: application\/json$/m);
+        assert.match(text, /\{\n {2}"a": 1\n\}/, 'JSON bodies are pretty-printed');
+        assert.match(text, /✓ assert, line 3/);
+        assert.match(text, /✗ assert, line 4: actual: 1/);
+        assert.match(text, /⇢ captured id = 42/);
+        assert.match(text, /✗ 1 request, 1 failed, 12 ms/);
+    });
+
+    it('can leave out headers and bodies', () => {
+        const text = formatRun(run(), 'api.hurl', { headers: false, bodies: false });
+        assert.doesNotMatch(text, /Accept/);
+        assert.doesNotMatch(text, /"a"/);
+    });
+
+    it('cuts long bodies', () => {
+        const r = run();
+        r.files[0].entries[0].calls[0].response.bodyText = 'x'.repeat(MAX_BODY + 10);
+        r.files[0].entries[0].calls[0].response.headers = [];
+        assert.match(formatRun(r, 'a'), /… \(10 more characters/);
+    });
+
+    it('reports a run that did not start, with Hurl\'s error', () => {
+        const text = formatRun(run({ files: [], exitCode: 2, stderr: 'error: Parsing error\n  --> api.hurl:1:1' }), 'api.hurl');
+        assert.match(text, /error: Parsing error/);
+        assert.match(text, /✗ Nothing ran \(exit code 2\)/);
+        assert.deepStrictEqual(summarize(run({ files: [] })), { requests: 0, failed: 0, time: 0 });
+    });
+});
+
+describe('run problems', () => {
+    it('reads each error block with its location and details', () => {
+        const stderr = [
+            'error: Assert failure',
+            '  --> api.hurl:4:1',
+            '   |',
+            '   | GET http://localhost:8000/',
+            ' 4 | jsonpath "$.a" == 2',
+            '   |   actual:   int <1>',
+            '   |   expected: int <2>',
+            '   |',
+            '',
+            'error: HTTP connection',
+            '  --> api.hurl:7:5',
+            '   |',
+            ' 7 | GET http://localhost:1/',
+            '   |     ^^^^^^^^^^^^^^^^^^ (7) Failed to connect to localhost port 1',
+            '   |'
+        ].join('\n');
+        const problems = parseProblems(stderr);
+        assert.deepStrictEqual(problems.map((p) => [p.line, p.column]), [[3, 0], [6, 4]]);
+        assert.strictEqual(problems[0].message, 'Assert failure\nactual:   int <1>\nexpected: int <2>');
+        assert.match(problems[1].message, /^HTTP connection\n\^+ \(7\) Failed to connect/);
+    });
+
+    it('falls back to failed asserts from the JSON result', () => {
+        const problems = runProblems(run());
+        assert.deepStrictEqual(problems, [{ line: 3, column: 0, message: 'actual: 1' }]);
+    });
+});

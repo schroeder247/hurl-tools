@@ -91,14 +91,31 @@
     });
     const secrets = Object.freeze({ get: (name) => input.secrets[name] });
     const request = Object.freeze({ ...input.request });
-    const response = input.response
-      ? Object.freeze({
-          status: input.response.status,
-          headers: headerApi(input.response.headers ?? []),
-          text: () => input.response.body ?? "",
-          json: () => JSON.parse(input.response.body ?? "null"),
-        })
-      : undefined;
+    const responseApi = (r) =>
+      Object.freeze({
+        status: r.status,
+        headers: headerApi(r.headers ?? []),
+        text: () => r.body ?? "",
+        json: () => JSON.parse(r.body ?? "null"),
+      });
+    // Other requests of the file, by 1-based index and by `# @name`.
+    const steps = {};
+    for (const s of input.steps ?? []) {
+      const step = Object.freeze({
+        index: s.index,
+        line: s.line,
+        name: s.name,
+        method: s.method,
+        url: s.url,
+        captures: Object.freeze({ ...(s.captures ?? {}) }),
+        response: s.response ? responseApi(s.response) : undefined,
+        fromCache: !!s.fromCache,
+      });
+      steps[s.index] = step;
+      if (s.name) steps[s.name] = step;
+    }
+    Object.freeze(steps);
+    const response = input.response ? responseApi(input.response) : undefined;
     const test = async (name, fn) => {
       try {
         await fn();
@@ -112,7 +129,7 @@
     if (typeof fn !== "function") {
       throw new Error(`${input.script} has no exported ${input.phase}() function`);
     }
-    await fn({ request, response, vars, secrets, test, expect: (v) => makeExpect(v), profile: input.profile });
+    await fn({ request, response, steps, vars, secrets, test, expect: (v) => makeExpect(v), profile: input.profile });
     return JSON.stringify({ vars: setVars, tests, logs });
   };
 })();

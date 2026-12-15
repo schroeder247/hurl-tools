@@ -9,6 +9,37 @@ across minor versions. Release tags are `vscode-v<version>`.
 ## [Unreleased]
 
 ### Added
+- **Hurl** sidebar: Requests; Variables & Profiles (add, edit, rename and delete
+  variables in settings.json, `.env` files and the keychain; add, switch, rename and
+  delete profiles); Scripts (create, attach to a request); Responses (this session and
+  the cached last results, compare with the previous response).
+- **Hurl: Add CI Workflow...** writes a GitHub Actions workflow, a GitLab CI job or an
+  npm `test:api` script that runs a project's requests as tests.
+- **Run Folder...**, **Run All Requests in Workspace** and **Rerun Last Request**.
+- Cache format 3 (`.hurl/cache/`): each request keeps when it ran, the request as
+  sent (URL, headers, query, cookies), the variables it used and where each came
+  from, and what its hooks did (variables set, tests, logs, errors; secrets
+  redacted). Running one request keeps the latest results of the others.
+- Hooks get `steps`: the file's other requests by position or `# @name`, with their latest
+  response and captures from this run or the cache. Generated types make
+  `steps.<name>.response.json()` complete from the cached body.
+- Linux: the bundled binary now runs on glibc 2.28 and later (RHEL/Rocky 8 and 9, Debian
+  10+, Ubuntu 20.04+), including Remote-SSH, WSL and Dev Containers on those systems. It
+  no longer needs libstdc++ or ICU.
+- `xpath "/...` and `header "...` in asserts and captures complete from the cached response,
+  like `jsonpath`.
+- Test Explorer: "Hurl API tests", nested by project and folder, tagged `@hurl`; only
+  files in Hurl projects once one exists; `hurl.testing.include`, `.exclude` and
+  `.onlyInProjects`.
+- Variables set by hook scripts (`vars.set("name", ...)`) count as defined.
+- The response viewer opens on the failed asserts, with the first failure on top.
+- **Hurl** view in the Activity Bar: every request in the workspace, grouped by project,
+  with its last status and time; send a request or run a file from it.
+- **Hurl** output channel logs each request and response (headers, bodies, asserts,
+  captures), colorized; `hurl.log.level` and `hurl.log.showOnRun` control it. Test
+  Explorer shows the same log in Test Results.
+- Failed asserts and run errors appear in the Problems panel on the exact line.
+- The Testing view explains Restricted Mode and offers to trust the folder.
 - One self-contained `hurl-tools` binary per platform (Windows, macOS, Linux, Alpine)
   with the language server, debug adapter, runner and Hurl 8.1 built in.
 - CodeLens (Send, Run to Here, Debug, Copy as cURL) with inline status and timing.
@@ -36,6 +67,48 @@ across minor versions. Release tags are `vscode-v<version>`.
 - Remote development (SSH, WSL, Dev Containers, Codespaces).
 - Releases include CycloneDX SBOMs, SHA-256 checksums and signed build provenance.
 
+### Fixed
+- Debugging no longer stops at the first request unless `stopOnEntry` is set; it runs to
+  the first breakpoint, and a breakpoint anywhere in a request (its comments and hooks
+  included) stops there. F5 with no launch.json debugs the open `.hurl` file.
+- A file that does not parse shows where and why when debugging starts.
+- Results from the cache no longer show as Problems; the Test Results view shows them.
+- Snippets no longer pop up inside JSON bodies, asserts or URLs.
+- `jsonpath`, `xpath` and `header` completion keep working after the file is edited, and
+  show nothing rather than keywords when there is no cached response yet.
+- Script files without Hurl types get a hint and an **Add Hurl types** quick fix.
+- Requests view nests by folder with file icons and per-file results; empty variable
+  layers say how to add one; result decorations stay out of notebook cells.
+- Pipeline view: clearer counts and a diagram that fits the panel.
+- Debugging a file with a script hook no longer pauses at the first request or skips the
+  hooked request's breakpoint: a hook script's breakpoints stay with the JavaScript debugger.
+- **Restart Language Server** works after the server failed to start (for example a wrong
+  `hurl.server.path`).
+- Secret values a server echoes back are masked as `***` in the response viewer, the log,
+  the cache and `--json` output, not only in what Hurl prints.
+- The Asserts tab shows each assert as written (`jsonpath "$.id" == 42`, status and HTTP
+  version told apart) and, on failure, what Hurl found.
+- Quick fixes: a misspelled `{{variable}}` offers the likely name or to define it in `.env`,
+  settings.json or the keychain; a misspelled predicate offers the right one. A hook script
+  without Hurl types shows in Problems with an **Add Hurl types** fix.
+- New script names get `.js` added; Add Script Hook names the script after the request's
+  `# @name` or the file (`orders-2.after.js`), never a URL segment, and saves the file.
+- **Rerun Last Request** follows the request when lines are added above it.
+- Deleting a secret that settings.json requires offers to stop requiring it.
+- Copy as cURL and runs no longer pass `--connect-timeout 0 --max-redirs 0 --max-time 0`
+  when those limits are unset, so Hurl's defaults apply (a redirect-following request
+  could stop at the first redirect).
+- The Responses view's "Open Response" command no longer shares its id with the command
+  VS Code adds to open that view.
+
 ### Changed
+- The language for `.hurl/.env*` files is now `hurl-env`, so it never claims (or starts
+  the extension for) an app's own `.env` files.
+- **Run All Requests in File** (editor title ▷, Ctrl/Cmd+Alt+Enter) runs inside the
+  editor: results are recorded, the response viewer opens on the first failure or last
+  response, and a summary shows. **Run File in Terminal (Verbose)** keeps Hurl's own
+  output.
+- Clearer command names, all under the **Hurl** category in the Command Palette.
+- Language server messages moved to the **Hurl Language Server** output channel.
 - Settings live in `.hurl/settings.json`; `hurl.server.path` replaces the separate
   `hurl.lsp.path`, `hurl.dap.path` and `hurl.runner.path` settings, which are deprecated.

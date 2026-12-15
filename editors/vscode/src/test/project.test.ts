@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as path from 'path';
-import { hookTemplate, isValidSecretName, JSCONFIG, missingSecrets, parseDotenv, parseSettings, projectLocation, projectTypes, proxyEnvFrom, secretEnv } from '../project';
+import { hookScriptBase, hookTemplate, isValidSecretName, JSCONFIG, missingSecrets, parseDotenv, parseSettings, projectLocation, projectTypes, proxyEnvFrom, secretEnv } from '../project';
 
 describe('project settings', () => {
     it('reads profiles and required secrets', () => {
@@ -76,5 +76,13 @@ describe('proxy environment', () => {
     it('keeps a proxy already set in the environment', () => {
         assert.deepStrictEqual(proxyEnvFrom({ proxy: 'http://a:1' }, { https_proxy: 'http://b:2' }), {});
         assert.deepStrictEqual(proxyEnvFrom({ proxy: '' }, {}), {});
+    });
+});
+
+describe('hookScriptBase', () => {
+    it('uses # @name, else the file name and request number, never the URL', () => {
+        const text = 'GET https://x/basic-auth/alice/s3cret\nHTTP 200\n\n# @name login\nPOST https://x/login\n';
+        assert.strictEqual(hookScriptBase(text, { index: 1, line: 0 }, 'auth-and-forms'), 'auth-and-forms-1');
+        assert.strictEqual(hookScriptBase(text, { index: 2, line: 4 }, 'auth-and-forms'), 'login');
     });
 });

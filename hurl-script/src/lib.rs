@@ -28,6 +28,8 @@ use deno_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(all(feature = "v8", target_os = "linux", target_env = "gnu"))]
+mod glibc_compat;
 #[cfg(feature = "v8")]
 mod inspector;
 
@@ -81,6 +83,27 @@ pub struct ResponseInfo {
     pub body: Option<String>,
 }
 
+/// Another request of the same file, with its latest response: from this run when it
+/// already ran, else from the project's cache (`.hurl/cache/`).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct StepInfo {
+    /// 1-based position in the file.
+    pub index: u32,
+    pub line: u32,
+    /// The request's name from a `# @name <name>` comment above it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub method: String,
+    pub url: String,
+    /// Captures of the request, by name.
+    pub captures: BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<ResponseInfo>,
+    /// True when the data comes from an earlier run's cache rather than this run.
+    #[serde(rename = "fromCache")]
+    pub from_cache: bool,
+}
+
 /// Everything a hook call receives.
 #[derive(Debug, Clone, Serialize)]
 pub struct HookInput {
@@ -90,6 +113,8 @@ pub struct HookInput {
     pub vars: BTreeMap<String, Value>,
     pub secrets: BTreeMap<String, String>,
     pub profile: Option<String>,
+    /// Every request of the file that has data, this one included once it has a response.
+    pub steps: Vec<StepInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

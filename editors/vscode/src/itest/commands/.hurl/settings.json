@@ -1,0 +1,7 @@
+{
+    "profiles": {
+        "dev": {
+            "variables": { "who": "dev" }
+        }
+    }
+}

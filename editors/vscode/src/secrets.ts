@@ -106,6 +106,13 @@ export class ProjectSecrets implements vscode.Disposable {
         vscode.window.setStatusBarMessage(`Hurl secret ${name} saved`, 3000);
     }
 
+    /** Removes one stored secret of the project at `root`. */
+    async removeName(root: string, name: string): Promise<void> {
+        const stored = await this.all(root);
+        delete stored[name];
+        await this.save(root, stored);
+    }
+
     async remove(root: string | undefined): Promise<void> {
         if (!root) {
             return;

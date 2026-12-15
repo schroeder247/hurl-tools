@@ -129,8 +129,8 @@ svg{font-size:12px}
 .input rect{fill:none;stroke:var(--vscode-charts-purple)}.input text{fill:var(--vscode-charts-purple);font-size:11px}
 .in{fill:none;stroke:var(--vscode-charts-purple);stroke-opacity:.6}
 </style></head><body>
-<div class="bar"><b>${p.nodes.length} entries</b><span class="muted">${p.edges.length} captured values flow forward, ${p.inputs.length} external inputs</span><button id="m">Copy as Mermaid</button></div>
-${p.nodes.length === 0 ? '<p class="muted">No entries in this file.</p>' : `<svg width="${width}" height="${height}" role="img" aria-label="Pipeline of ${p.nodes.length} entries">
+<div class="bar"><b>${plural(p.nodes.length, 'request')}</b><span class="muted">${plural(p.edges.length, 'captured value')} ${p.edges.length === 1 ? 'flows' : 'flow'} forward, ${plural(p.inputs.length, 'external input')}</span><button id="m">Copy as Mermaid</button></div>
+${p.nodes.length === 0 ? '<p class="muted">No requests in this file.</p>' : `<svg viewBox="0 0 ${width} ${height}" width="${width}" style="max-width:100%;height:auto" role="img" aria-label="Pipeline of ${plural(p.nodes.length, 'request')}">
 <defs>
 <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--vscode-panel-border)"/></marker>
 <marker id="f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--vscode-charts-blue)"/></marker>
@@ -144,3 +144,7 @@ document.getElementById('m').onclick = () => vscode.postMessage({type:'mermaid'}
 }
 
 export { pipelineToMermaid };
+
+function plural(n: number, word: string): string {
+    return `${n} ${word}${n === 1 ? '' : 's'}`;
+}

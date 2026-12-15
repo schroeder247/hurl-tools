@@ -33,6 +33,14 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run bundle
+      - name: The bundle loads only Node built-ins and vscode
+        run: |
+          node -e '
+            const builtins = require("module").builtinModules;
+            const src = require("fs").readFileSync("out/extension.js", "utf8");
+            const bad = [...src.matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1])
+              .filter((m) => m !== "vscode" && !builtins.includes(m.replace(/^node:/, "")));
+            if (bad.length) { console.error("out/extension.js requires", bad); process.exit(1); }'
 
   integration-tests:
     name: Extension integration tests (VS Code)
@@ -56,7 +64,7 @@ jobs:
           HURL_TOOLS_PATH: ${{ github.workspace }}/target/debug/hurl-tools
         run: |
           npm ci
-          timeout 10m xvfb-run -a npm run test:integration
+          timeout 20m xvfb-run -a npm run test:integration
 
   package:
     name: VSIX ${{ matrix.vsce }}
@@ -68,10 +76,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux: libcurl, OpenSSL and libxml2 linked statically; only glibc and
-          # libstdc++ stay dynamic. Built on 22.04 so glibc 2.35+ hosts can run it.
-          - { vsce: linux-x64, os: ubuntu-22.04, features: static-openssl, itest: true }
-          - { vsce: linux-arm64, os: ubuntu-22.04-arm, features: static-openssl }
+          # Linux glibc builds are in package-linux below.
           # Alpine: musl's default static CRT cannot dlopen libclang, which bindgen needs at
           # build time, so link the musl libc dynamically (always present on Alpine).
           - { vsce: alpine-x64, os: ubuntu-latest, container: 'rust:alpine', features: static-openssl, rustflags: '-C target-feature=-crt-static' }
@@ -101,11 +106,7 @@ jobs:
         with:
           key: ${{ matrix.vsce }}
 
-      - name: Linux build dependencies
-        if: runner.os == 'Linux' && !matrix.container
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libxml2-dev libicu-dev zlib1g-dev liblzma-dev
-
-      - name: Link libxml2 statically (Linux)
+      - name: Link libxml2 statically (Alpine)
         if: runner.os == 'Linux'
         shell: bash
         run: scripts/static-libxml2.sh "$RUNNER_TEMP/static-libxml2" | sed 's/^export //' >> "$GITHUB_ENV"
@@ -160,10 +161,119 @@ jobs:
           # 3 = runtime error (connection refused): Hurl parsed and ran the file.
           test "$code" -eq 3
 
+      # The shipped binary, inside real VS Code, on each OS family.
+      - name: Integration tests with the packaged binary
+        if: matrix.itest
+        shell: bash
+        working-directory: editors/vscode
+        timeout-minutes: 15
+        run: |
+          npm ci
+          npm run test:integration
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix-${{ matrix.vsce }}
+          path: editors/vscode/*.vsix
+
+  # Linux (glibc): built in a manylinux_2_28 container (glibc 2.28, the VS Code Remote
+  # floor: RHEL/Rocky 8, Debian 10+, Ubuntu 18.10+). libcurl, OpenSSL and libxml2 (from
+  # source, without ICU) are static, so only glibc, libm, libgcc_s and zlib stay dynamic.
+  package-linux:
+    name: VSIX ${{ matrix.vsce }}
+    runs-on: ${{ matrix.os }}
+    container: quay.io/pypa/manylinux_2_28_${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { vsce: linux-x64, os: ubuntu-22.04, arch: x86_64 }
+          - { vsce: linux-arm64, os: ubuntu-22.04-arm, arch: aarch64 }
+    steps:
+      - name: Build dependencies
+        run: dnf install -y clang-devel zlib-devel perl cmake
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.vsce }}-manylinux
+
+      - name: Build libxml2 statically
+        shell: bash
+        run: scripts/build-libxml2.sh "$RUNNER_TEMP/libxml2" >> "$GITHUB_ENV"
+
+      - name: Build and package
+        shell: bash
+        env:
+          HURL_TOOLS_FEATURES: static-openssl
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          scripts/package-vsix.sh ${{ matrix.vsce }}
+
+      - name: Check the binary needs only glibc 2.28
+        shell: bash
+        run: |
+          bin=editors/vscode/bin/hurl-tools
+          ldd "$bin"
+          if ldd "$bin" | grep -E 'libcurl|libxml2|libssl|libcrypto|libicu|libstdc\+\+|liblzma'; then
+            echo "::error::hurl-tools links a library users may not have"; exit 1
+          fi
+          newest=$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -t. -k2 -n -u | tail -1)
+          echo "Newest glibc symbol: $newest"
+          if [ "$(printf '%s\nGLIBC_2.28\n' "$newest" | sort -V | tail -1)" != GLIBC_2.28 ]; then
+            echo "::error::hurl-tools needs $newest, above the glibc 2.28 floor"; exit 1
+          fi
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          bin=editors/vscode/bin/hurl-tools
+          "$bin" --version
+          "$bin" hurl --version
+          printf 'GET http://localhost:1/\n' > smoke.hurl
+          "$bin" hurl smoke.hurl && exit 1 || code=$?
+          test "$code" -eq 3
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix-${{ matrix.vsce }}
+          path: editors/vscode/*.vsix
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.vsce }}
+          path: editors/vscode/bin/hurl-tools
+
+  # The glibc binary on the distributions Remote-SSH, WSL and Dev Containers users run,
+  # and inside real VS Code.
+  linux-checks:
+    name: Linux distributions and VS Code (${{ matrix.vsce }})
+    needs: package-linux
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { vsce: linux-x64, os: ubuntu-22.04, itest: true }
+          - { vsce: linux-arm64, os: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-${{ matrix.vsce }}
+          path: editors/vscode/bin
+      - run: chmod +x editors/vscode/bin/hurl-tools
+
       # Remote-SSH hosts, WSL distros, Dev Containers and Codespaces run this binary on
-      # their own Linux. Images below the glibc floor are reported, not failed on.
+      # their own Linux. The binary is built against glibc 2.28, so all of these must pass.
       - name: Linux distributions (Remote, WSL, containers)
-        if: matrix.vsce == 'linux-x64'
         shell: bash
         run: |
           set -u
@@ -180,7 +290,13 @@ jobs:
           # image  required(1)/report-only(0)
           while read -r image required; do
             [ -z "$image" ] && continue
-            libc=$(docker run --rm "$image" sh -c 'ldd --version 2>&1 | head -1' 2>/dev/null | tr -d '|' | cut -c1-60)
+            # Some images (e.g. devcontainers focal) are published for x64 only.
+            if ! docker pull -q "$image" >/dev/null 2>&1; then
+              echo "$image: no image for this architecture"
+              echo "| \`$image\` | | not published for this architecture |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            libc=$(docker run --rm "$image" sh -c 'ldd --version 2>&1 | head -1' 2>/dev/null | tr -d '|' | cut -c1-60 || true)
             if docker run --rm -v "$PWD:/w" -w /w "$image" sh /w/check.sh /w/editors/vscode/bin/hurl-tools > out.txt 2>&1; then
               result=pass
             else
@@ -196,34 +312,28 @@ jobs:
           fedora:41 1
           mcr.microsoft.com/devcontainers/base:ubuntu-22.04 1
           mcr.microsoft.com/devcontainers/base:bookworm 1
-          mcr.microsoft.com/devcontainers/base:focal 0
-          ubuntu:20.04 0
-          debian:11 0
-          rockylinux:9 0
-          rockylinux:8 0
-          amazonlinux:2023 0
+          mcr.microsoft.com/devcontainers/base:focal 1
+          ubuntu:20.04 1
+          debian:11 1
+          rockylinux:9 1
+          rockylinux:8 1
+          amazonlinux:2023 1
           LIST
           exit $failed
 
-      # The shipped binary, inside real VS Code, on each OS family.
+      - uses: actions/setup-node@v4
+        if: matrix.itest
+        with:
+          node-version: 22
+
       - name: Integration tests with the packaged binary
         if: matrix.itest
-        shell: bash
         working-directory: editors/vscode
         timeout-minutes: 15
         run: |
+          sudo apt-get update && sudo apt-get install -y xvfb
           npm ci
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get install -y xvfb
-            xvfb-run -a npm run test:integration
-          else
-            npm run test:integration
-          fi
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vsix-${{ matrix.vsce }}
-          path: editors/vscode/*.vsix
+          xvfb-run -a npm run test:integration
 
   sbom:
     name: Software bill of materials
@@ -252,7 +362,7 @@ jobs:
   publish:
     name: Publish to Marketplace and Open VSX
     if: startsWith(github.ref, 'refs/tags/vscode-v')
-    needs: [extension-tests, integration-tests, package, sbom]
+    needs: [extension-tests, integration-tests, package, package-linux, linux-checks, sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: write

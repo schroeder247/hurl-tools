@@ -1,5 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import * as fs from 'fs';
+import { assertRows } from './assertText';
 import { HurlEntryResult } from './run';
 
 /** What a response panel shows: one entry's result in one file. */
@@ -37,6 +39,8 @@ export class ResponsePanel {
                 this.pin();
             } else if (m.type === 'reveal' && m.line) {
                 void revealLine(this.source.file, m.line);
+            } else if (m.type === 'showLog') {
+                void vscode.commands.executeCommand('hurl.showLog');
             } else if (m.type === 'copyCurl') {
                 void vscode.env.clipboard.writeText(this.source.result.curl_cmd);
                 void vscode.window.setStatusBarMessage('Copied cURL command', 2000);
@@ -216,8 +220,14 @@ function assertsHtml(s: ResponseSource): string {
     if (s.result.asserts.length === 0) {
         return '<p class="muted">No asserts.</p>';
     }
-    return `<table>${s.result.asserts
-        .map((a) => `<tr class="${a.success ? 'ok' : 'ko'}"><th>${a.success ? '✓' : '✗'}</th><td><a href="#" data-line="${a.line}">line ${a.line}</a></td><td><pre>${esc(a.message ?? '')}</pre></td></tr>`)
+    let source = '';
+    try {
+        source = fs.readFileSync(s.file, 'utf8');
+    } catch {
+        // The file moved or is gone: show line numbers only.
+    }
+    return `<table>${assertRows(s.result.asserts, source)
+        .map((a) => `<tr class="${a.success ? 'ok' : 'ko'}"><th>${a.success ? '✓' : '✗'}</th><td><code>${esc(a.text)}</code>${a.message ? `<pre>${esc(a.message)}</pre>` : ''}</td><td class="r"><a href="#" data-line="${a.line}">line ${a.line}</a></td></tr>`)
         .join('')}</table>`;
 }
 
@@ -233,6 +243,17 @@ function renderHtml(webview: vscode.Webview, s: ResponseSource, pinned: boolean)
     const captures = s.result.captures.map((c) => [c.name, typeof c.value === 'string' ? c.value : JSON.stringify(c.value)] as [string, string]);
     const reqHeaders = (call?.request.headers ?? []).map((h) => [h.name, h.value] as [string, string]);
     const resHeaders = (res?.headers ?? []).map((h) => [h.name, h.value] as [string, string]);
+    // On a failure, open on what went wrong instead of the body.
+    const firstFailure = s.result.asserts.find((a) => !a.success);
+    const startTab = firstFailure ? 'asserts' : 'body';
+    const on = (tab: string) => (tab === startTab ? ' class="on"' : '');
+    let shortUrl = call?.request.url ?? '';
+    try {
+        const u = new URL(shortUrl);
+        shortUrl = `${u.pathname}${u.search}` || shortUrl;
+    } catch {
+        // Not absolute: keep it.
+    }
 
     return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
@@ -245,7 +266,9 @@ header .url{font-family:var(--vscode-editor-font-family);opacity:.8;overflow:hid
 .s2{background:var(--vscode-testing-iconPassed);color:var(--vscode-editor-background)}
 .s3{background:var(--vscode-charts-blue);color:var(--vscode-editor-background)}
 .s4,.s5{background:var(--vscode-testing-iconFailed);color:var(--vscode-editor-background)}
-nav{display:flex;gap:2px;border-bottom:1px solid var(--vscode-panel-border);margin-top:6px}
+nav{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--vscode-panel-border);margin-top:6px}
+.banner{margin:8px 0 0;padding:6px 10px;border-left:3px solid var(--vscode-testing-iconFailed);background:var(--vscode-inputValidation-errorBackground,transparent);white-space:pre-wrap;font-family:var(--vscode-editor-font-family)}
+.banner a{color:var(--vscode-textLink-foreground);cursor:pointer}
 nav button,.sub button,header button{background:none;border:none;color:var(--vscode-foreground);padding:6px 10px;cursor:pointer;opacity:.75}
 nav button.on{opacity:1;border-bottom:2px solid var(--vscode-focusBorder)}
 .sub button.on{opacity:1;text-decoration:underline}
@@ -266,19 +289,21 @@ th{font-weight:600;white-space:nowrap;width:1%}
 iframe{width:100%;height:70vh;border:1px solid var(--vscode-panel-border);background:white}
 .img{max-width:100%}
 </style></head><body>
-<header>${status}<span class="url" title="${esc(call?.request.url ?? '')}">${esc(call?.request.method ?? '')} ${esc(call?.request.url ?? '')}</span>
+<header>${status}<span class="url" title="${esc(call?.request.url ?? '')}">${esc(call?.request.method ?? '')} ${esc(shortUrl)}</span>
 <span class="muted">${s.result.time} ms</span>${failed ? `<span class="status s4">${failed} failed</span>` : ''}
 ${pinned ? '' : '<button id="pin" title="Keep this response open in its own tab">Pin</button>'}</header>
+${firstFailure ? `<div class="banner">✗ <a data-line="${firstFailure.line}">line ${firstFailure.line}</a>: ${esc(firstFailure.message ?? 'assert failed')}${failed > 1 ? `\n(+${failed - 1} more failed)` : ''}</div>` : ''}
+${!res ? '<div class="banner">✗ No response. <a id="showLog">Show the log</a> for Hurl\'s error.</div>' : ''}
 <nav>
-<button data-tab="body" class="on">Body</button><button data-tab="headers">Headers (${resHeaders.length})</button>
+<button data-tab="body"${on('body')}>Body</button><button data-tab="headers">Headers (${resHeaders.length})</button>
 <button data-tab="cookies">Cookies (${cookies.length})</button><button data-tab="timings">Timings</button>
-<button data-tab="asserts">Asserts (${s.result.asserts.length})</button><button data-tab="captures">Captures (${captures.length})</button>
+<button data-tab="asserts"${on('asserts')}>Asserts (${s.result.asserts.length}${failed ? `, ${failed} failed` : ''})</button><button data-tab="captures">Captures (${captures.length})</button>
 <button data-tab="curl">cURL</button></nav>
-<section id="body" class="on">${bodyHtml(s)}</section>
+<section id="body"${on('body')}>${bodyHtml(s)}</section>
 <section id="headers"><h4>Response</h4>${table(resHeaders)}<h4>Request</h4>${table(reqHeaders)}</section>
 <section id="cookies">${table(cookies)}</section>
 <section id="timings">${timingsHtml(s)}</section>
-<section id="asserts">${assertsHtml(s)}</section>
+<section id="asserts"${on('asserts')}>${assertsHtml(s)}</section>
 <section id="captures">${table(captures)}</section>
 <section id="curl"><button id="copyCurl">Copy</button><pre>${esc(s.result.curl_cmd)}</pre></section>
 <script nonce="${nonce}">
@@ -295,5 +320,6 @@ for (const b of document.querySelectorAll('.sub button')) b.onclick = () => {
 for (const a of document.querySelectorAll('[data-line]')) a.onclick = (e) => { e.preventDefault(); vscode.postMessage({type:'reveal', line:Number(a.dataset.line)}); };
 document.getElementById('pin')?.addEventListener('click', () => vscode.postMessage({type:'pin'}));
 document.getElementById('copyCurl')?.addEventListener('click', () => vscode.postMessage({type:'copyCurl'}));
+document.getElementById('showLog')?.addEventListener('click', () => vscode.postMessage({type:'showLog'}));
 </script></body></html>`;
 }

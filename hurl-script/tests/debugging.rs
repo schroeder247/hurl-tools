@@ -23,6 +23,7 @@ fn input() -> HookInput {
         vars: BTreeMap::from([("host".to_string(), json!("http://x"))]),
         secrets: BTreeMap::new(),
         profile: None,
+        steps: vec![],
     }
 }
 

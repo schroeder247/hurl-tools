@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use hurl_script::{Header, HookInput, Phase, RequestInfo, ResponseInfo, ScriptHost};
+use hurl_script::{Header, HookInput, Phase, RequestInfo, ResponseInfo, ScriptHost, StepInfo};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -49,8 +49,25 @@ pub struct EntryHooks {
     pub line: u32,
     pub method: String,
     pub url: String,
+    /// From a `# @name <name>` comment above the request; hooks reach it as `steps[name]`.
+    pub name: Option<String>,
     pub before: Vec<Binding>,
     pub after: Vec<Binding>,
+}
+
+/// Hurl's parse error for `content`, as Hurl prints it (`line:column`, the source line and
+/// what was expected), or `None` if the file parses.
+pub fn parse_error(content: &str) -> Option<String> {
+    use hurl_core::error::DisplaySourceError;
+    let e = hurl_core::parser::parse_hurl_file(content).err()?;
+    let lines: Vec<&str> = content.lines().collect();
+    Some(format!(
+        "{} at line {}, column {}\n{}",
+        e.description(),
+        e.pos.line,
+        e.pos.column,
+        e.message(&lines).to_string(hurl_core::text::Format::Plain)
+    ))
 }
 
 /// Finds each request in `content` and the `# @before` / `# @after` comments right above it,
@@ -85,6 +102,7 @@ pub fn entry_hooks(content: &str, settings: &ScriptsConfig) -> Option<Vec<EntryH
         // Walk up through the comment block directly above the request.
         let mut own_before = Vec::new();
         let mut own_after = Vec::new();
+        let mut name = None;
         let mut l = line as usize - 1;
         while l > 0 {
             let above = lines[l - 1].trim();
@@ -102,6 +120,8 @@ pub fn entry_hooks(content: &str, settings: &ScriptsConfig) -> Option<Vec<EntryH
                     script: script.trim().to_string(),
                     line: l as u32,
                 });
+            } else if let Some(n) = directive.strip_prefix("@name ") {
+                name = Some(n.trim().to_string()).filter(|n| !n.is_empty());
             }
             l -= 1;
         }
@@ -114,6 +134,7 @@ pub fn entry_hooks(content: &str, settings: &ScriptsConfig) -> Option<Vec<EntryH
             line,
             method,
             url,
+            name,
             before,
             after,
         });
@@ -163,6 +184,8 @@ pub struct EntryOutcome {
     pub failures: Vec<(u32, String)>,
     /// Console output of the hooks: (script, level, message), secrets redacted.
     pub logs: Vec<(String, String, String)>,
+    /// One record per hook call, as cached under `hooks` (see [`hook_record`]).
+    pub hooks: Vec<Value>,
 }
 
 impl EntryOutcome {
@@ -184,14 +207,18 @@ pub struct EntryRunner {
     start: usize,
     vars: BTreeMap<String, Value>,
     dynamic: BTreeMap<String, Value>,
+    /// Latest data of each request of the file, for `steps` in hooks.
+    steps: BTreeMap<u32, StepInfo>,
 }
 
 impl EntryRunner {
     pub fn new(run: ScriptedRun, file: &Path, entries: Vec<EntryHooks>) -> Self {
         let report = run.report_dir.join("report.json");
         let start = read_report(&report).len();
+        let steps = cached_steps(file, &entries);
         Self {
             file: file.to_path_buf(),
+            steps,
             entries,
             jar: run.report_dir.join(format!("cookies-{start}.txt")),
             report,
@@ -234,6 +261,8 @@ impl EntryRunner {
         let mut failures: Vec<(u32, String)> = Vec::new();
         let mut logs: Vec<(String, String, String)> = Vec::new();
         let mut before_threw = false;
+        let mut hooks: Vec<Value> = Vec::new();
+        let mut steps: Vec<StepInfo> = self.steps.values().cloned().collect();
 
         for b in &entry.before {
             match call(
@@ -242,10 +271,11 @@ impl EntryRunner {
                 Phase::Before,
                 &request,
                 None,
-                &self.vars,
+                (&self.vars, &steps),
                 &mut logs,
             ) {
                 Ok(out) => {
+                    hooks.push(hook_record(Phase::Before, b, Ok(&out), &self.run.secrets));
                     absorb(&mut self.vars, &mut self.dynamic, out.vars);
                     failures.extend(
                         out.tests
@@ -255,6 +285,7 @@ impl EntryRunner {
                     );
                 }
                 Err(e) => {
+                    hooks.push(hook_record(Phase::Before, b, Err(&e), &self.run.secrets));
                     before_threw = true;
                     failures.push((b.line, format!("{}: {e:#}", b.script)));
                 }
@@ -262,14 +293,16 @@ impl EntryRunner {
         }
         if before_threw {
             // The request would run with missing variables: record the failure instead.
-            let entry_json = record_hook_only_failure(&self.report, &self.file, &entry, &failures)?;
+            record_hook_only_failure(&self.report, &self.file, &entry, &failures)?;
+            let entry_json = attach_hooks_to_last(&self.report, &hooks)?;
             return Ok(EntryOutcome {
                 exit_code: 3,
-                report_entry: Some(entry_json),
+                report_entry: entry_json,
                 response: None,
                 captures: vec![],
                 failures,
                 logs,
+                hooks,
             });
         }
 
@@ -335,6 +368,21 @@ impl EntryRunner {
         let response = result_entry
             .as_ref()
             .and_then(|r| response_info(r, &self.run.report_dir));
+        // This request's data, for its own after hooks and for later requests.
+        if response.is_some() {
+            let step = StepInfo {
+                index: entry.index,
+                line: entry.line,
+                name: entry.name.clone(),
+                method: entry.method.clone(),
+                url: entry.url.clone(),
+                captures: captures.iter().cloned().collect(),
+                response: response.clone(),
+                from_cache: false,
+            };
+            self.steps.insert(entry.index, step);
+            steps = self.steps.values().cloned().collect();
+        }
         if entry_code == 0 || entry_code == 4 {
             for b in &entry.after {
                 match call(
@@ -343,10 +391,11 @@ impl EntryRunner {
                     Phase::After,
                     &request,
                     response.clone(),
-                    &self.vars,
+                    (&self.vars, &steps),
                     &mut logs,
                 ) {
                     Ok(out) => {
+                        hooks.push(hook_record(Phase::After, b, Ok(&out), &self.run.secrets));
                         absorb(&mut self.vars, &mut self.dynamic, out.vars);
                         failures.extend(
                             out.tests
@@ -355,18 +404,17 @@ impl EntryRunner {
                                 .map(|t| (b.line, test_message(&b.script, t))),
                         );
                     }
-                    Err(e) => failures.push((b.line, format!("{}: {e:#}", b.script))),
+                    Err(e) => {
+                        hooks.push(hook_record(Phase::After, b, Err(&e), &self.run.secrets));
+                        failures.push((b.line, format!("{}: {e:#}", b.script)))
+                    }
                 }
             }
         }
         if !failures.is_empty() {
             add_failures_to_last(&self.report, &failures)?;
         }
-        let report_entry = read_report(&self.report)
-            .last()
-            .and_then(|f| f["entries"].as_array())
-            .and_then(|e| e.first())
-            .cloned();
+        let report_entry = attach_hooks_to_last(&self.report, &hooks)?;
 
         let hook_code = if failures.is_empty() { 0 } else { 4 };
         Ok(EntryOutcome {
@@ -376,6 +424,7 @@ impl EntryRunner {
             captures,
             failures,
             logs,
+            hooks,
         })
     }
 
@@ -415,7 +464,7 @@ fn call(
     phase: Phase,
     request: &RequestInfo,
     response: Option<ResponseInfo>,
-    vars: &BTreeMap<String, Value>,
+    (vars, steps): (&BTreeMap<String, Value>, &[StepInfo]),
     logs: &mut Vec<(String, String, String)>,
 ) -> Result<hurl_script::HookOutput> {
     let input = HookInput {
@@ -425,6 +474,7 @@ fn call(
         vars: vars.clone(),
         secrets: run.secrets.clone(),
         profile: run.profile.clone(),
+        steps: steps.to_vec(),
     };
     let out = run.host.run(Path::new(&binding.script), &input)?;
     logs.extend(
@@ -485,6 +535,67 @@ fn write_report(path: &Path, files: &[Value]) -> Result<()> {
 }
 
 /// Builds the response an `after` hook sees from an entry of Hurl's JSON report.
+/// The latest data of each request of `file` from the project's cache, if it has run before.
+/// The cache is looked up from the working directory first, then from the nearest folder
+/// with a `.hurl` folder, matching where hurl-runner writes it.
+fn cached_steps(file: &Path, entries: &[EntryHooks]) -> BTreeMap<u32, StepInfo> {
+    let mut roots: Vec<PathBuf> = std::env::current_dir().into_iter().collect();
+    let abs = if file.is_absolute() {
+        file.to_path_buf()
+    } else {
+        roots
+            .first()
+            .map(|r| r.join(file))
+            .unwrap_or_else(|| file.to_path_buf())
+    };
+    if let Some(project) = abs.ancestors().skip(1).find(|d| d.join(".hurl").is_dir()) {
+        roots.push(project.to_path_buf());
+    }
+    let cache: Option<crate::HurlFileCache> = roots.iter().find_map(|root| {
+        let text = fs::read_to_string(crate::cache_path_for(root, file)).ok()?;
+        serde_json::from_str(&text).ok()
+    });
+    let mut steps = BTreeMap::new();
+    for e in cache.map(|c| c.entries).unwrap_or_default() {
+        let Some(entry) = entries.iter().find(|h| h.index == e.index) else {
+            continue;
+        };
+        let response = e.response.map(|r| ResponseInfo {
+            status: e.status.unwrap_or(0),
+            headers: r
+                .headers
+                .into_iter()
+                .map(|h| Header {
+                    name: h.name,
+                    value: h.value,
+                })
+                .collect(),
+            body: r.body.map(|b| match b {
+                Value::String(s) => s,
+                other => other.to_string(),
+            }),
+        });
+        steps.insert(
+            e.index,
+            StepInfo {
+                index: e.index,
+                line: entry.line,
+                name: entry.name.clone(),
+                method: entry.method.clone(),
+                url: entry.url.clone(),
+                captures: e
+                    .captures
+                    .into_iter()
+                    .map(|c| (c.name, Value::String(c.value)))
+                    .collect(),
+                response,
+                from_cache: true,
+            },
+        );
+    }
+    steps
+}
+
 fn response_info(entry: &Value, report_dir: &Path) -> Option<ResponseInfo> {
     let resp = &entry["calls"].as_array()?.last()?["response"];
     let headers = resp["headers"]
@@ -507,6 +618,93 @@ fn response_info(entry: &Value, report_dir: &Path) -> Option<ResponseInfo> {
         headers,
         body,
     })
+}
+
+/// What one hook call did, for the cache: phase, script, the binding's line, variables
+/// it set, its tests, console output and any error. Secret values are replaced by `***`.
+fn hook_record(
+    phase: Phase,
+    binding: &Binding,
+    out: std::result::Result<&hurl_script::HookOutput, &anyhow::Error>,
+    secrets: &BTreeMap<String, String>,
+) -> Value {
+    let redact = |text: &str| redact_secrets(text, secrets);
+    let phase = match phase {
+        Phase::Before => "before",
+        Phase::After => "after",
+    };
+    let mut record = serde_json::json!({
+        "phase": phase,
+        "script": binding.script,
+        "line": binding.line,
+    });
+    match out {
+        Ok(out) => {
+            record["vars"] = Value::Object(
+                out.vars
+                    .iter()
+                    .map(|(k, v)| (k.clone(), redact_value(v, secrets)))
+                    .collect(),
+            );
+            record["tests"] = out
+                .tests
+                .iter()
+                .map(|t| serde_json::json!({"name": redact(&t.name), "passed": t.passed, "message": t.message.as_deref().map(redact)}))
+                .collect();
+            record["logs"] = out
+                .logs
+                .iter()
+                .map(|l| serde_json::json!({"level": l.level, "message": redact(&l.message)}))
+                .collect();
+        }
+        Err(e) => record["error"] = Value::String(redact(&format!("{e:#}"))),
+    }
+    record
+}
+
+pub(crate) fn redact_secrets(text: &str, secrets: &BTreeMap<String, String>) -> String {
+    secrets
+        .values()
+        .filter(|v| !v.is_empty())
+        .fold(text.to_string(), |acc, secret| {
+            acc.replace(secret.as_str(), "***")
+        })
+}
+
+pub(crate) fn redact_value(value: &Value, secrets: &BTreeMap<String, String>) -> Value {
+    match value {
+        Value::String(s) => Value::String(redact_secrets(s, secrets)),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|v| redact_value(v, secrets)).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), redact_value(v, secrets)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Stores the hook records on the last entry of the report under `hooks`, and returns
+/// that entry.
+fn attach_hooks_to_last(report: &Path, hooks: &[Value]) -> Result<Option<Value>> {
+    let mut files = read_report(report);
+    let entry = files
+        .last_mut()
+        .and_then(|f| f["entries"].as_array_mut())
+        .and_then(|e| e.last_mut());
+    let Some(entry) = entry else {
+        return Ok(None);
+    };
+    if !hooks.is_empty() {
+        entry["hooks"] = Value::Array(hooks.to_vec());
+    }
+    let entry = entry.clone();
+    if !hooks.is_empty() {
+        write_report(report, &files)?;
+    }
+    Ok(Some(entry))
 }
 
 /// Adds hook failures as failed asserts on the last entry of the report.
@@ -682,6 +880,43 @@ mod tests {
         assert!(!has_hooks(
             &entry_hooks("GET http://x\n", &ScriptsConfig::default()).unwrap()
         ));
+    }
+
+    #[test]
+    fn reports_where_a_file_does_not_parse() {
+        assert_eq!(parse_error("GET http://x\nHTTP 200\n"), None);
+        let e = parse_error("GET http://x\nHTTP 200\n[Asserts]\njsonpath \"$.a\" ==\n").unwrap();
+        assert!(e.contains("line 4"), "{e}");
+        assert!(e.contains("jsonpath"), "{e}");
+    }
+
+    #[test]
+    fn hook_records_redact_secrets() {
+        let binding = Binding {
+            script: "auth.js".into(),
+            line: 3,
+        };
+        let mut vars = BTreeMap::new();
+        vars.insert("token".to_string(), Value::String("Bearer s3cr3t".into()));
+        let out = hurl_script::HookOutput {
+            vars,
+            tests: vec![],
+            logs: vec![hurl_script::LogLine {
+                level: "log".into(),
+                message: "got s3cr3t".into(),
+            }],
+        };
+        let mut secrets = BTreeMap::new();
+        secrets.insert("API_KEY".to_string(), "s3cr3t".to_string());
+        let record = hook_record(Phase::Before, &binding, Ok(&out), &secrets);
+        assert_eq!(record["phase"], "before");
+        assert_eq!(record["script"], "auth.js");
+        assert_eq!(record["vars"]["token"], "Bearer ***");
+        assert_eq!(record["logs"][0]["message"], "got ***");
+
+        let err = anyhow::anyhow!("boom s3cr3t");
+        let record = hook_record(Phase::After, &binding, Err(&err), &secrets);
+        assert_eq!(record["error"], "boom ***");
     }
 
     #[test]
