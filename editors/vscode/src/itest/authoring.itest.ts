@@ -416,9 +416,14 @@ describe('Authoring with IntelliSense', function () {
         it('completes a JSONPath inside auto-closed quotes after a run, then a predicate', async () => {
             // get.hurl ran earlier, so its response is cached.
             const g = await fresh('get.hurl', '# @name getPet\nGET {{host}}/pets/1\nHTTP 200\n[Asserts]\n');
-            await keys('jsonpath "');
+            await keys('jsonpath ');
+            // The space can open the suggestion list, and `"` would commit its item: close it
+            // first, as a person does with Escape, so the quote only auto-closes.
+            await vscode.commands.executeCommand('hideSuggestWidget');
+            await sleep(300);
+            await keys('"');
             // The editor closes the quote; on a busy runner the edit can land a moment later.
-            await eventually('the auto-closed quote', () => (lineText(g) === 'jsonpath ""' ? true : undefined), 5000);
+            await eventually(`the auto-closed quote (line is ${JSON.stringify(lineText(g))})`, () => (lineText(g) === 'jsonpath ""' ? true : undefined), 5000);
             await keys('$.sp');
             await accept(g, () => lineText(g) === 'jsonpath "$.species"', 'jsonpath "$.species"');
             moveTo(g, g.selection.active.line, lineText(g).length);
