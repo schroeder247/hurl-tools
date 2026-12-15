@@ -38,7 +38,9 @@ describe('Automating API tests with scripts', function () {
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
         fs.writeFileSync(f('.hurl/.env'), `host=http://127.0.0.1:${(server.address() as { port: number }).port}\n`);
         api = (await vscode.extensions.getExtension('schroeder247.hurl')!.activate()) as HurlExtensionApi;
-        await eventually('generated hook types', () => (fs.existsSync(f('.hurl/types/project.d.ts')) ? true : undefined));
+        // The types follow .hurl/.env, even when the extension started before it was written.
+        await eventually('generated hook types with host', () =>
+            (fs.existsSync(f('.hurl/types/project.d.ts')) && /\bhost\b/.test(fs.readFileSync(f('.hurl/types/project.d.ts'), 'utf8')) ? true : undefined));
     });
 
     after(() => {
