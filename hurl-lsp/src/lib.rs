@@ -2926,6 +2926,30 @@ impl HurlLanguageServer {
             self.load_schemas_from_dir(&response_dir, &mut cache.response_schemas);
         }
 
+        // Schemas written by `hurl-tools sync`: `<source>.<op>.request.schema.json` for
+        // request bodies, `<source>.<op>.<status>.schema.json` for responses.
+        let generated_dir = schemas_dir.join("generated");
+        if let Ok(entries) = fs::read_dir(&generated_dir) {
+            let mut files: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            files.sort();
+            for path in files {
+                let name = path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if !name.ends_with(".schema.json") {
+                    continue;
+                }
+                if let Some(pair) = self.load_schema_with_metadata(&path) {
+                    if name.ends_with(".request.schema.json") {
+                        cache.request_schemas.push(pair);
+                    } else {
+                        cache.response_schemas.push(pair);
+                    }
+                }
+            }
+        }
+
         // Also check for a mapping file: .hurl/schemas/mappings.json
         let mappings_path = schemas_dir.join("mappings.json");
         if mappings_path.exists() {
@@ -3020,6 +3044,7 @@ impl HurlLanguageServer {
 
         let http_method = schema_value
             .get("x-http-method")
+            .or_else(|| schema_value.get("x-method"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_uppercase());
 
@@ -8127,6 +8152,51 @@ mod tests {
             .cached_jsonpath_completions(&uri, src, Position::new(3, 11))
             .unwrap();
         assert_eq!(items[0].label, "total");
+    }
+
+    #[test]
+    fn loads_schemas_written_by_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join(".hurl/schemas/generated");
+        std::fs::create_dir_all(&dir).unwrap();
+        let schema = |method: &str, status: Option<&str>| {
+            let mut s = json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "x-url": "**/pets",
+                "x-method": method, "x-content-type": "application/json", "type": "object",
+                "properties": {"name": {"type": "string"}}, "required": ["name"]});
+            if let Some(st) = status {
+                s["x-status"] = json!(st);
+            }
+            s.to_string()
+        };
+        std::fs::write(
+            dir.join("pets.addPet.request.schema.json"),
+            schema("POST", None),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("pets.listPets.200.schema.json"),
+            schema("GET", Some("200")),
+        )
+        .unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        let cache = server.load_schemas(root);
+        assert_eq!(cache.request_schemas.len(), 1);
+        assert_eq!(cache.response_schemas.len(), 1);
+        let found = server.find_schema(
+            &cache.request_schemas,
+            "{{host}}/pets",
+            Some("application/json"),
+            Some("POST"),
+        );
+        assert!(
+            found.is_some(),
+            "the POST body schema matches {{host}}/pets"
+        );
+        assert!(server
+            .find_schema(&cache.request_schemas, "{{host}}/pets", None, Some("GET"))
+            .is_none());
     }
 
     #[test]
