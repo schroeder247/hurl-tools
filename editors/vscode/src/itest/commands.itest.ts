@@ -560,6 +560,41 @@ describe('Every Hurl command', function () {
                 assert.match(read(list), /# my note/);
             }
         }],
+        ['hurl.checkConfig', {
+            how: 'palette, after a typo in settings.json and a repeated .env variable; then the "Change to" quick fix',
+            run: async () => {
+                const settings = read('.hurl/settings.json');
+                const env = fs.existsSync(f('.hurl/.env')) ? read('.hurl/.env') : undefined;
+                try {
+                    fs.writeFileSync(f('.hurl/settings.json'), settings.replace(/^\{/, '{\n  "htpp": { "insecure": true },'));
+                    fs.writeFileSync(f('.hurl/.env'), (env ?? '') + '\ndup=1\ndup=2\n');
+                    assert.ok((await exec<number>('hurl.checkConfig')) > 0, 'problems found');
+                    await eventually('the repeated variable flagged', () =>
+                        vscode.languages.getDiagnostics(uri('.hurl/.env')).find((d) => d.code === 'env-duplicate' && d.source === 'Hurl config'));
+                    const doc = await vscode.workspace.openTextDocument(uri('.hurl/settings.json'));
+                    await vscode.window.showTextDocument(doc);
+                    const typo = await eventually('the unknown setting, with a suggestion', () =>
+                        vscode.languages.getDiagnostics(doc.uri).find((d) => d.source === 'Hurl config' && /did you mean "http"/.test(d.message)));
+                    const actions = await exec<vscode.CodeAction[]>('vscode.executeCodeActionProvider', doc.uri, typo.range);
+                    const change = actions.find((a) => a.title === 'Change to "http"');
+                    assert.ok(change?.edit, JSON.stringify(actions.map((a) => a.title)));
+                    await vscode.workspace.applyEdit(change.edit);
+                    assert.match(doc.getText(), /"http": \{ "insecure": true \}/);
+                    await doc.save();
+                    await eventually('the problem to clear', () =>
+                        vscode.languages.getDiagnostics(doc.uri).some((d) => d.source === 'Hurl config' && /htpp/.test(d.message)) ? undefined : true);
+                } finally {
+                    fs.writeFileSync(f('.hurl/settings.json'), settings);
+                    if (env === undefined) {
+                        fs.rmSync(f('.hurl/.env'), { force: true });
+                    } else {
+                        fs.writeFileSync(f('.hurl/.env'), env);
+                    }
+                    await vscode.commands.executeCommand('workbench.action.files.revert');
+                    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+                }
+            }
+        }],
         ['hurl.addCi', {
             how: 'palette: GitHub Actions',
             run: async () => {

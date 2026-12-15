@@ -34,7 +34,7 @@ interface ProjectState {
 /**
  * API description sync in the editor: "Hurl: Pull from OpenAPI/Swagger..." and "Hurl: Sync
  * API Schemas" run `hurl-tools sync --dry-run --json` and apply its plan as one
- * WorkspaceEdit, shown in the refactor preview and undoable. Requests that changed upstream
+ * WorkspaceEdit that Undo reverts (and the Refactor Preview shows, when hurl.sync.previewChanges is on). Requests that changed upstream
  * after a local edit, or left the description, show in Problems with quick fixes. Local
  * description files are checked in the background (no network, no commands).
  */

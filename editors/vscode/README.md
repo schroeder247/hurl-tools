@@ -227,11 +227,22 @@ with IntelliSense from a published schema):
 }
 ```
 
+Every file under `.hurl/` is checked: `settings.json`, the `.env` files, body schemas and
+their registry, the sync lock and the cache. Problems show in the Problems panel as
+"Hurl config", with quick fixes for typos and an unreachable `$schema`. Run the same check
+in CI with:
+
+```bash
+hurl-tools check          # every project below the current folder; exit 1 on an error
+hurl-tools check --json   # machine-readable findings
+```
+
 ### Extension Settings
 
 - `hurl.server.path` - A `hurl-tools` binary to use instead of the bundled one
 - `hurl.codeLens.enabled` - Show Send, Run to Here, Debug and Copy as cURL above each request
 - `hurl.trace.server` - LSP tracing level (off, messages, verbose)
+- `hurl.configCheck.enabled` - Check each project's `.hurl/` configuration and show problems
 - `hurl.sync.enabled` - API sync commands and the upstream-change checks in Problems
 - `hurl.sync.previewChanges` - Review API sync changes in the Refactor Preview, ticking the ones to write (off by default: a sync applies as one edit that Undo reverts)
 
