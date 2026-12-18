@@ -90,6 +90,10 @@ set is included.
 | `hurl_last_result` | no | The cached result of a file or one request: status, failed asserts, captures, response |
 | `hurl_run` | yes | Runs a file or one request (`line`, `name`, `through`), with a profile and extra variables; `dryRun` shows the plan |
 | `hurl_send` | yes | Runs Hurl text the agent wrote, in a project's context, without saving a file |
+| `hurl_history` | no | Past runs of a file (when, by whom, pass or fail), or what changed for one request between two runs: status, timing, headers and JSON body paths |
+| `hurl_graph` | no | How data moves: per file, which request or hook produces each value and which read it, with inputs and where they are defined; per project, every variable's producers and readers, and those read but never set |
+| `hurl_schema` | no | The OpenAPI operation behind a request (from `hurl-tools sync`): parameters, security, request and response schemas |
+| `hurl_sync` | no, writes files | The plan of an OpenAPI sync; with `apply` it asks you, then writes the generated requests (your edited requests are kept) |
 
 Agents edit `.hurl` files with their own file tools.
 

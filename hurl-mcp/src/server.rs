@@ -1,5 +1,6 @@
 //! The MCP server: tools over the project model, the runner and the language server.
 
+use crate::insight;
 use crate::policy::{Mutating, Policy};
 use crate::project::{self, display_path, Project};
 use crate::runs::{self, Plan, RunSpec, Selection};
@@ -37,6 +38,63 @@ pub struct HurlMcp {
 pub struct ProjectArgs {
     /// A project folder (relative to the served folder). Omit for every project.
     pub project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryArgs {
+    /// The .hurl file, relative to the served folder.
+    pub file: String,
+    /// With `compare`: the request at (or containing) this 1-based line.
+    pub line: Option<u32>,
+    /// With `compare`: the request with this `# @name`.
+    pub name: Option<String>,
+    /// Compare one request between two runs instead of listing runs.
+    pub compare: Option<bool>,
+    /// With `compare`: the two run ids, older first (default: the latest two).
+    pub runs: Option<Vec<String>>,
+    /// How many runs to list, newest first (default 10).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphArgs {
+    /// A .hurl file: its requests, the values passed between them, hooks, cookies and
+    /// inputs. Omit for the project-wide variable table.
+    pub file: Option<String>,
+    /// A project folder, for the project-wide table (default: every project).
+    pub project: Option<String>,
+    /// Profile whose variables count as definitions.
+    pub profile: Option<String>,
+    /// Project-wide: only this variable's producers and readers.
+    pub variable: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaArgs {
+    /// The .hurl file of the request.
+    pub file: Option<String>,
+    /// The request at (or containing) this 1-based line.
+    pub line: Option<u32>,
+    /// The request with this `# @name`.
+    pub name: Option<String>,
+    /// Instead of a file: the method, such as POST.
+    pub method: Option<String>,
+    /// Instead of a file: the URL or path, such as {{host}}/users/42.
+    pub url: Option<String>,
+    /// With method and url: the project folder (default: the first one).
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncArgs {
+    /// The project folder (default: the first one).
+    pub project: Option<String>,
+    /// Apply the plan (asks the person first). Default false: only show it.
+    pub apply: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -133,6 +191,7 @@ impl HurlMcp {
         if opts.tools == Tier::Read {
             router.remove_route("hurl_run");
             router.remove_route("hurl_send");
+            router.remove_route("hurl_sync");
         }
         Self {
             root: opts.root.clone(),
@@ -263,6 +322,264 @@ impl HurlMcp {
             "problems": findings,
             "configProblems": config,
         })))
+    }
+
+    #[tool(
+        description = "Past runs of a .hurl file from the project's run history (when, by whom: editor, CLI or an agent, pass or fail per request), or with `compare: true` what changed for one request between two runs: status, timing, response headers and JSON body paths. Sends nothing.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn hurl_history(
+        &self,
+        Parameters(args): Parameters<HistoryArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = match self.resolve(&args.file) {
+            Ok(p) => p,
+            Err(e) => return Ok(error_result(e)),
+        };
+        let dir = project::project_of(&path, &self.root);
+        let project = Project::load(&dir);
+        let mut out = if args.compare.unwrap_or(false) {
+            let line = match self.line_for(&path, args.line, args.name.as_deref()) {
+                Ok(l) => l,
+                Err(e) => return Ok(error_result(e)),
+            };
+            let runs = args.runs.unwrap_or_default();
+            if runs.len() > 2 {
+                return Ok(error_result("pass at most two run ids"));
+            }
+            let mut it = runs.into_iter();
+            match insight::history_compare(&dir, &path, &self.root, line, (it.next(), it.next())) {
+                Ok(v) => v,
+                Err(e) => return Ok(error_result(e)),
+            }
+        } else {
+            insight::history_list(
+                &dir,
+                &path,
+                &self.root,
+                args.limit.unwrap_or(10).clamp(1, 100),
+            )
+        };
+        project::redact(&mut out, &project.sensitive_values());
+        Ok(text_result(out))
+    }
+
+    #[tool(
+        description = "How data moves through the project. With `file`: each request, the variables it reads and captures, its hooks (what they read, set, run and which cookies they set), the edges between requests, the inputs from outside the file with where each is defined, and the files hooks call. Without `file`: every variable with who defines or captures it and who reads it (`variable` narrows it to one), and those read but never set. Sends nothing.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn hurl_graph(
+        &self,
+        Parameters(args): Parameters<GraphArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let mut out = if let Some(file) = &args.file {
+            let path = match self.resolve(file) {
+                Ok(p) => p,
+                Err(e) => return Ok(error_result(e)),
+            };
+            let project = Project::load(&project::project_of(&path, &self.root));
+            insight::file_graph(&project, &path, &self.root, args.profile.as_deref())
+        } else {
+            let dirs = match &args.project {
+                Some(p) => match self.resolve(p) {
+                    Ok(d) => vec![d],
+                    Err(e) => return Ok(error_result(e)),
+                },
+                None => project::find_projects(&self.root),
+            };
+            let graphs: Vec<Value> = dirs
+                .iter()
+                .map(|d| {
+                    let project = Project::load(d);
+                    let files = project::hurl_files(d);
+                    insight::project_graph(
+                        &project,
+                        &files,
+                        &self.root,
+                        args.profile.as_deref(),
+                        args.variable.as_deref(),
+                    )
+                })
+                .collect();
+            json!({"projects": graphs})
+        };
+        let secrets = project::find_projects(&self.root)
+            .iter()
+            .flat_map(|d| Project::load(d).sensitive_values())
+            .collect::<Vec<_>>();
+        project::redact(&mut out, &secrets);
+        Ok(text_result(out))
+    }
+
+    #[tool(
+        description = "The API operation behind a request, from the project's synced OpenAPI description (`hurl-tools sync`): operation id, summary, parameters, security, and the request and response JSON schemas. Pass `file` with `line` or `name`, or `method` and `url`. Use it to write bodies and asserts that match the API. Sends nothing.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn hurl_schema(
+        &self,
+        Parameters(args): Parameters<SchemaArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let (dir, method, url) = if let Some(file) = &args.file {
+            let path = match self.resolve(file) {
+                Ok(p) => p,
+                Err(e) => return Ok(error_result(e)),
+            };
+            let line = match self.line_for(&path, args.line, args.name.as_deref()) {
+                Ok(Some(l)) => l as usize,
+                Ok(None) => return Ok(error_result("pass `line` or `name` for the request")),
+                Err(e) => return Ok(error_result(e)),
+            };
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let entries = hurl_runner::dataflow::parse_entries(&text);
+            // The request containing the line, or the one a comment block above belongs to.
+            let containing = entries
+                .iter()
+                .find(|e| e.line < line && line <= e.end_line + 1);
+            let below = entries.iter().find(|e| e.line + 1 >= line);
+            let Some(e) = containing.or(below).or(entries.last()) else {
+                return Ok(error_result("no request in this file"));
+            };
+            (
+                project::project_of(&path, &self.root),
+                e.method.clone(),
+                e.url.clone(),
+            )
+        } else {
+            let (Some(m), Some(u)) = (&args.method, &args.url) else {
+                return Ok(error_result(
+                    "pass `file` with `line` or `name`, or `method` and `url`",
+                ));
+            };
+            let dir = match &args.project {
+                Some(p) => match self.resolve(p) {
+                    Ok(d) => d,
+                    Err(e) => return Ok(error_result(e)),
+                },
+                None => match project::find_projects(&self.root).into_iter().next() {
+                    Some(d) => d,
+                    None => return Ok(error_result("no project with a .hurl folder here")),
+                },
+            };
+            (dir, m.to_uppercase(), u.clone())
+        };
+        let mut out = insight::schema_for(&dir, &method, &url);
+        out["request"] = json!(format!("{method} {url}"));
+        Ok(text_result(out))
+    }
+
+    #[tool(
+        description = "The plan of an OpenAPI sync for a project (`hurl-tools sync` with the sources saved in .hurl/settings.json): which generated request files and schemas would be created, updated or removed, and conflicts with edited requests (never overwritten). With `apply: true` it asks the person, then writes them. Requests you edited are kept; conflicts are listed for the person to resolve.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn hurl_sync(
+        &self,
+        Parameters(args): Parameters<SyncArgs>,
+        RequestState(state): RequestState,
+        InputResponses(responses): InputResponses,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let dir = match &args.project {
+            Some(p) => match self.resolve(p) {
+                Ok(d) => d,
+                Err(e) => return Ok(error_result(e).into()),
+            },
+            None => match project::find_projects(&self.root).into_iter().next() {
+                Some(d) => d,
+                None => return Ok(error_result("no project with a .hurl folder here").into()),
+            },
+        };
+        let plan = self.sync_cmd(&dir, &["--dry-run", "--json"]).await;
+        let Ok((_, stdout, stderr)) = plan else {
+            return Ok(error_result(plan.err().unwrap_or_default()).into());
+        };
+        let doc: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
+        let has_sources = Project::load(&dir).settings["sync"]["sources"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty());
+        if doc.is_null() && !has_sources {
+            return Ok(text_result(json!({"plan": null, "note": "No API description is set up for sync. The person can add one with `hurl-tools sync --from <openapi file or URL> --save` or the editor's **Hurl: Sync from OpenAPI**."})).into());
+        }
+        if doc.is_null() {
+            return Ok(error_result(format!(
+                "sync gave no plan: {}",
+                runs::cut(&format!("{stdout}{stderr}"), 2000).0
+            ))
+            .into());
+        }
+        let changes: Vec<Value> = doc["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["action"] != json!("unchanged") && c["action"] != json!("edited"))
+            .map(|c| json!({"path": c["path"], "action": c["action"], "operation": c["operation"]}))
+            .collect();
+        let summary = json!({
+            "project": display_path(&dir, &self.root),
+            "sources": doc["sources"].as_array().map(|a| a.iter().map(|s| s["name"].clone()).collect::<Vec<_>>()),
+            "changes": changes,
+            "errors": doc["errors"],
+            "warnings": doc["warnings"],
+        });
+        if doc["sources"].as_array().is_none_or(|a| a.is_empty()) && changes.is_empty() {
+            return Ok(text_result(json!({"plan": summary, "note": "No API description is set up for sync. The person can add one with `hurl-tools sync --from <openapi file or URL> --save` or the editor's **Hurl: Sync from OpenAPI**."})).into());
+        }
+        if !args.apply.unwrap_or(false) || changes.is_empty() {
+            return Ok(text_result(json!({"plan": summary, "applied": false})).into());
+        }
+        if !ctx
+            .client_capabilities()
+            .is_some_and(|c| c.elicitation.is_some())
+        {
+            return Ok(error_result("Not applied: a sync writes files and needs the person's approval, but this client can't ask for it (no MCP elicitation). The person can run `hurl-tools sync` or Hurl: Sync in the editor.").into());
+        }
+        let text = summary.to_string();
+        let fingerprint = text.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x100000001b3)
+        });
+        let lines: Vec<String> = changes
+            .iter()
+            .take(20)
+            .map(|c| {
+                format!(
+                    "• {} {}",
+                    c["action"].as_str().unwrap_or(""),
+                    c["path"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        let more = changes.len().saturating_sub(20);
+        let message = format!(
+            "{} wants to apply an API sync to {}:\n{}{}\nApply it?",
+            ctx.client_info()
+                .map(|i| i.name.clone())
+                .unwrap_or_else(|| "An agent".into()),
+            display_path(&dir, &self.root),
+            lines.join("\n"),
+            if more > 0 {
+                format!("\nand {more} more")
+            } else {
+                String::new()
+            }
+        );
+        match self
+            .consent(&ctx, fingerprint, &message, state, responses)
+            .await
+        {
+            Consent::Approved => {}
+            Consent::Declined => {
+                return Ok(error_result("Not applied: the person did not approve the sync.").into())
+            }
+            Consent::Respond(r) => return Ok(*r),
+        }
+        match self.sync_cmd(&dir, &[]).await {
+            Ok((code, out, err)) => Ok(text_result(json!({"plan": summary, "applied": code == Some(0), "exitCode": code, "output": runs::tail(&format!("{out}{err}"), 4000)})).into()),
+            Err(e) => Ok(error_result(e).into()),
+        }
     }
 
     #[tool(
@@ -541,6 +858,7 @@ impl HurlMcp {
             }))
             .into());
         }
+        let shadowed = runs::options_variables(path, variables.keys());
         let approved = if mutating.is_empty() {
             false
         } else {
@@ -587,7 +905,15 @@ impl HurlMcp {
             origin: format!("mcp:{client}"),
         };
         match runs::run(spec, &self.root).await {
-            Ok(v) => Ok(text_result(v).into()),
+            Ok(mut v) => {
+                if !shadowed.is_empty() {
+                    v["warnings"] = json!(shadowed
+                        .iter()
+                        .map(|(name, line)| format!("`{name}` is set by `variable:` in [Options] at line {line}, which wins over the value you passed; edit or remove that line to use yours"))
+                        .collect::<Vec<_>>());
+                }
+                Ok(text_result(v).into())
+            }
             Err(e) => Ok(error_result(format!("the run could not start: {e:#}")).into()),
         }
     }
@@ -702,6 +1028,32 @@ impl HurlMcp {
     }
 
     /// The line of the request named `name`, or `line`.
+    /// Runs `hurl-tools sync` for a project: (exit code, stdout and stderr).
+    async fn sync_cmd(
+        &self,
+        dir: &Path,
+        extra: &[&str],
+    ) -> Result<(Option<i32>, String, String), String> {
+        let out = tokio::process::Command::new(&self.exe)
+            .arg("sync")
+            .args(extra)
+            .arg("--root")
+            .arg(dir)
+            .current_dir(dir)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let out = tokio::time::timeout(Duration::from_secs(120), out)
+            .await
+            .map_err(|_| "the sync took longer than 120 s".to_string())?
+            .map_err(|e| e.to_string())?;
+        Ok((
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        ))
+    }
+
     fn line_for(
         &self,
         path: &Path,
@@ -732,7 +1084,7 @@ impl ServerHandler for HurlMcp {
     }
 }
 
-const INSTRUCTIONS: &str = "Hurl Tools: run and inspect the Hurl HTTP requests of this project (.hurl files, settings and profiles in .hurl/). Start with hurl_project, then hurl_list_requests. Check new or edited requests with hurl_check before running them. hurl_run and hurl_send reach only the project's own hosts; requests that change data need the person's approval or are refused, depending on the project's policy. Edit .hurl files with your own file tools.";
+const INSTRUCTIONS: &str = "Hurl Tools: run and inspect the Hurl HTTP requests of this project (.hurl files, settings and profiles in .hurl/). Start with hurl_project, then hurl_list_requests. Check new or edited requests with hurl_check before running them; hurl_schema gives the API's schema for a request, hurl_graph shows where values come from, hurl_history what changed between runs. hurl_run and hurl_send reach only the project's own hosts; requests that change data need the person's approval or are refused, depending on the project's policy. Edit .hurl files with your own file tools.";
 
 /// The cache document of a .hurl file, or null.
 fn read_cache(project: &Path, file: &Path) -> Value {

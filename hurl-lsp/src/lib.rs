@@ -15,7 +15,7 @@
 //! Optimized with jemalloc, lazy statics, and memchr SIMD search.
 
 mod payloads;
-mod query_params;
+pub mod query_params;
 mod script_hooks;
 
 use dashmap::DashMap;

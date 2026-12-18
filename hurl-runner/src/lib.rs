@@ -22,6 +22,7 @@
 
 pub mod auth;
 pub mod cookie_jar;
+pub mod dataflow;
 pub mod dotenv;
 pub mod history;
 pub mod hooks;
@@ -2674,12 +2675,14 @@ fn parse_file_result(
                         let url = req.get("url").and_then(|u| u.as_str()).unwrap_or("");
                         request = format!("{} {}", method, url);
                     }
-                    if let Some(resp) = call.get("response") {
-                        status = resp
-                            .get("status")
-                            .and_then(|s| s.as_u64())
-                            .map(|s| s as u16);
-                    }
+                }
+                // The status of the response kept (the last one, after redirects), as
+                // `HTTP <status>` asserts it.
+                if let Some(resp) = calls.last().and_then(|c| c.get("response")) {
+                    status = resp
+                        .get("status")
+                        .and_then(|s| s.as_u64())
+                        .map(|s| s as u16);
                 }
             }
 
