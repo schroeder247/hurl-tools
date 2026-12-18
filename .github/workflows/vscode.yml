@@ -54,14 +54,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       # rust-cache keeps target/*/{deps,build,.fingerprint} but drops V8's prebuilt library
-      # (target/*/gn_out). When V8 must recompile (a partial cache match after Cargo.lock
-      # changed), its cached build script would not fetch the library again. Make it.
+      # (target/<profile>/build/gn_out, or gn_out in older Cargo layouts). When V8 must
+      # recompile (a partial cache match), its cached build script would not fetch the
+      # library again, so clear V8's build state and let it run.
       - name: Fetch V8's library again if the cache dropped it
         shell: bash
         run: |
           for p in target/*/ target/*/*/; do
-            if [ -d "${p}build" ] && [ ! -d "${p}gn_out" ]; then
-              rm -rf "${p}"build/v8-* "${p}".fingerprint/v8-*
+            [ -d "${p}build" ] || continue
+            if ! ls "${p}"build/gn_out/obj/*rusty_v8* "${p}"gn_out/obj/*rusty_v8* >/dev/null 2>&1; then
+              echo "No V8 library under $p: V8 rebuilds and fetches it"
+              rm -rf "${p}"build/v8 "${p}"build/v8-* "${p}".fingerprint/v8-*
             fi
           done
       - run: cargo build -p hurl-tools-cli
@@ -119,14 +122,17 @@ jobs:
           key: ${{ matrix.vsce }}
 
       # rust-cache keeps target/*/{deps,build,.fingerprint} but drops V8's prebuilt library
-      # (target/*/gn_out). When V8 must recompile (a partial cache match after Cargo.lock
-      # changed), its cached build script would not fetch the library again. Make it.
+      # (target/<profile>/build/gn_out, or gn_out in older Cargo layouts). When V8 must
+      # recompile (a partial cache match), its cached build script would not fetch the
+      # library again, so clear V8's build state and let it run.
       - name: Fetch V8's library again if the cache dropped it
         shell: bash
         run: |
           for p in target/*/ target/*/*/; do
-            if [ -d "${p}build" ] && [ ! -d "${p}gn_out" ]; then
-              rm -rf "${p}"build/v8-* "${p}".fingerprint/v8-*
+            [ -d "${p}build" ] || continue
+            if ! ls "${p}"build/gn_out/obj/*rusty_v8* "${p}"gn_out/obj/*rusty_v8* >/dev/null 2>&1; then
+              echo "No V8 library under $p: V8 rebuilds and fetches it"
+              rm -rf "${p}"build/v8 "${p}"build/v8-* "${p}".fingerprint/v8-*
             fi
           done
 
@@ -230,14 +236,17 @@ jobs:
           key: ${{ matrix.vsce }}-manylinux
 
       # rust-cache keeps target/*/{deps,build,.fingerprint} but drops V8's prebuilt library
-      # (target/*/gn_out). When V8 must recompile (a partial cache match after Cargo.lock
-      # changed), its cached build script would not fetch the library again. Make it.
+      # (target/<profile>/build/gn_out, or gn_out in older Cargo layouts). When V8 must
+      # recompile (a partial cache match), its cached build script would not fetch the
+      # library again, so clear V8's build state and let it run.
       - name: Fetch V8's library again if the cache dropped it
         shell: bash
         run: |
           for p in target/*/ target/*/*/; do
-            if [ -d "${p}build" ] && [ ! -d "${p}gn_out" ]; then
-              rm -rf "${p}"build/v8-* "${p}".fingerprint/v8-*
+            [ -d "${p}build" ] || continue
+            if ! ls "${p}"build/gn_out/obj/*rusty_v8* "${p}"gn_out/obj/*rusty_v8* >/dev/null 2>&1; then
+              echo "No V8 library under $p: V8 rebuilds and fetches it"
+              rm -rf "${p}"build/v8 "${p}"build/v8-* "${p}".fingerprint/v8-*
             fi
           done
 
