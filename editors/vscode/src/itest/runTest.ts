@@ -23,7 +23,8 @@ const SCENARIOS: Scenario[] = [
     { name: 'every command', workspace: 'commands', suite: 'commands.itest.js', trusted: true, copy: true },
     { name: 'authoring with IntelliSense', workspace: 'authoring', suite: 'authoring.itest.js', trusted: true, copy: true },
     { name: 'automating with scripts', workspace: 'scripts', suite: 'scripts.itest.js', trusted: true, copy: true },
-    { name: 'realistic workflows', workspace: 'regression', suite: 'regression.itest.js', trusted: true, copy: true }
+    { name: 'realistic workflows', workspace: 'regression', suite: 'regression.itest.js', trusted: true, copy: true },
+    { name: 'start page and sidebar', workspace: 'regression', suite: 'sidebar.itest.js', trusted: true, copy: true }
     // Restricted Mode cannot be tested here: VS Code trusts every workspace while it
     // runs extension tests.
 ];

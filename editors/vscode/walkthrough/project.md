@@ -1,17 +1,25 @@
-# A Hurl project is a folder with `.hurl/`
+# Start a project
+
+A project is any folder with a `.hurl/` folder in it:
 
 ```
-my-api/                 (or my-repo/api-tests/)
+my-api/
 ├── .hurl/
-│   ├── settings.json   profiles, options, required secret names
-│   ├── .env            shared variables (committed)
-│   ├── .env.local      your overrides (ignored by git)
-│   └── .gitignore      keeps per-user files out of git
+│   ├── settings.json
+│   ├── .env
+│   └── .env.local
 └── users.hurl
 ```
 
-Everything in `.hurl/` except your local files is meant to be committed, so anyone who clones
-the repo and installs the extension can run the same requests. Nothing else needs installing:
-Hurl is built into the extension.
+| File | Holds | Git |
+|---|---|---|
+| `settings.json` | profiles, auth, options | ✓ |
+| `.env` | shared variables | ✓ |
+| `.env.local` | your own overrides | ✗ |
 
-A repo can hold several Hurl projects; each `.hurl` file uses the nearest `.hurl/` folder above it.
+Use it as a whole repo for API tests, or as a subfolder
+(`api-tests/`) of the app it tests. Each `.hurl` file uses the
+nearest `.hurl/` above it.
+
+Hurl is built in: anyone who clones the repo and has the
+extension can run everything. Nothing else to install.
