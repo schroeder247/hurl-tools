@@ -221,7 +221,11 @@ jobs:
           - { vsce: linux-arm64, os: ubuntu-22.04-arm, arch: aarch64 }
     steps:
       - name: Build dependencies
-        run: dnf install -y clang-devel zlib-devel perl cmake
+        # These all come from the base repos; EPEL's mirrors sometimes hang for minutes,
+        # so skip EPEL first and fall back to every repo only if that fails.
+        run: |
+          dnf install -y --disablerepo='epel*' --setopt=timeout=60 clang-devel zlib-devel perl cmake \
+            || dnf install -y --setopt=timeout=60 clang-devel zlib-devel perl cmake
 
       - uses: actions/checkout@v4
 
