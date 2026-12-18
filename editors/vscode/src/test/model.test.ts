@@ -121,6 +121,19 @@ describe('sectionInsertion', () => {
         const e = sectionInsertion(FILE, entries[2], 'Captures', 'x: header "X"', 204);
         assert.deepStrictEqual(e, { atLine: 18, text: 'HTTP 204\n[Captures]\nx: header "X"\n' });
     });
+
+    it('inserts before the comments that name and hook the next request', () => {
+        const next = '\n# @name second\n# @before sign.js\nGET http://b\nHTTP 200\n';
+        for (const [first, atLine, text] of [
+            ['GET http://a\nHTTP 200\n[Captures]\nid: jsonpath "$.id"\n', 4, '[Asserts]\nstatus == 200\n'],
+            ['GET http://a\nHTTP 200\n[Asserts]\n# why\nbody exists\n', 5, 'status == 200\n'],
+            ['GET http://a\nHTTP 200\n', 2, '[Asserts]\nstatus == 200\n'],
+            ['GET http://a\n', 1, 'HTTP 200\n[Asserts]\nstatus == 200\n']
+        ] as const) {
+            const file = first + next;
+            assert.deepStrictEqual(sectionInsertion(file, parseEntries(file)[0], 'Asserts', 'status == 200', 200), { atLine, text }, first);
+        }
+    });
 });
 
 describe('splitCells and joinCells', () => {
