@@ -49,7 +49,9 @@ jsonpath "$.name" == "GitLab"
 jsonpath "$.visibility" == "public"
 ```
 
-Send it again. Each assert gets a ✓ in the editor.
+Send it again. When every assert passes, the request line gets a green ✓ in the gutter. A
+failing assert is underlined on its own line, with the expected and actual values in the
+hover and in the **Problems** panel.
 
 ## 4. Chain a second request
 

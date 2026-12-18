@@ -42,6 +42,22 @@ The folder is in Restricted Mode. Trust it with **Workspaces: Manage Workspace T
 
 Run **Hurl: Set Secret...** for each name. In CI, set `HURL_SECRET_<name>`.
 
+### Set Secret says "An OS keyring couldn't be identified"
+
+Secrets go to the OS keychain through VS Code, and on Linux that needs a keyring service
+(GNOME Keyring or KWallet). WSL, containers, remote desktops and minimal window managers
+often have none. Either:
+
+- Install and unlock a keyring (`gnome-keyring` with `libsecret`), or tell VS Code which one
+  to use: run **Preferences: Configure Runtime Arguments**, add
+  `"password-store": "gnome-libsecret"` (or `"kwallet5"`, `"kwallet6"`) and restart VS Code.
+- Or, where no keyring is possible, add `"password-store": "basic"` there. VS Code then keeps
+  secrets in its own storage with weaker protection than a keyring, so use it only on a
+  machine you trust.
+
+Without the keychain, a secret can also come from the environment VS Code starts in, as in
+CI: `export HURL_SECRET_API_KEY=...` before `code .`.
+
 ### A setting is flagged in `.hurl/settings.json`
 
 The config check found an unknown or misspelled key, often with a **did you mean** quick
