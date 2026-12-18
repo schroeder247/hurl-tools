@@ -53,7 +53,8 @@ the repo and installs the extension can run the same requests. See
 
 ::: tip Prefer the terminal?
 `hurl-tools init api-tests --base-url https://api.example.com --examples` creates the same
-layout. See [CLI and CI](./cli-ci.md).
+layout. The extension puts `hurl-tools` on `PATH` in VS Code's integrated terminal, so it
+works there with nothing to install. See [CLI and CI](./cli-ci.md).
 :::
 
 ## Send your first request

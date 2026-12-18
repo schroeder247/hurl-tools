@@ -1,4 +1,6 @@
 import * as assert from 'assert';
+import { execFileSync } from 'child_process';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
@@ -54,6 +56,22 @@ describe('Automating API tests with scripts', function () {
     after(() => {
         server?.close();
     });
+
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    /** A screenshot of the window when HURL_ITEST_SHOTS names a folder. */
+    const shot = async (name: string, settle = 1200) => {
+        const dir = process.env.HURL_ITEST_SHOTS;
+        if (!dir) {
+            return;
+        }
+        await sleep(settle);
+        fs.mkdirSync(dir, { recursive: true });
+        try {
+            execFileSync('import', ['-window', 'root', path.join(dir, `${name}.png`)]);
+        } catch (err) {
+            console.log(`screenshot ${name} failed: ${err}`);
+        }
+    };
 
     describe('typing a hook key by key', () => {
         // Optional members are listed as `name?`.
@@ -255,6 +273,78 @@ describe('Automating API tests with scripts', function () {
             assert.match(tree, /control\.hurl/);
             assert.doesNotMatch(tree, /item\.hurl/, tree);
             assert.strictEqual(run.exitCode, 0, run.stderr);
+            // The 503 that retry.js retried is a retry, not an error, in the output.
+            assert.match(run.stderr, /retry: Assert status code \(attempt 1, retried by retry\.js\)/, run.stderr);
+            assert.doesNotMatch(run.stderr, /^error:/m, run.stderr);
+        });
+
+        it('signs a request with hurl.hmac and the standard Web Crypto calls', async () => {
+            fs.writeFileSync(f('.hurl/scripts/hmac.js'), [
+                '// @before: sign the body with a shared secret, two ways.',
+                'const payload = `1700000000.${request.method}.${request.body.text()}`;',
+                'request.headers.set("X-Signature", hurl.hmac("sha256", "s3cret", payload, "base64"));',
+                'request.headers.set("X-Content-SHA256", hurl.hash("sha256", request.body.text()));',
+                'const enc = new TextEncoder();',
+                'const key = await crypto.subtle.importKey("raw", enc.encode("s3cret"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);',
+                'const sig = await crypto.subtle.sign("HMAC", key, enc.encode(payload));',
+                'request.headers.set("X-Signature-Web", btoa(String.fromCharCode(...new Uint8Array(sig))));',
+                ''
+            ].join('\n'));
+            fs.writeFileSync(f('signed.hurl'), '# @before hmac.js\nPOST {{host}}/orders\n{"item":"book"}\nHTTP 200\n');
+            await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+            await vscode.commands.executeCommand('notifications.clearAll');
+            const doc = await vscode.workspace.openTextDocument(uri('.hurl/scripts/hmac.js'));
+            await vscode.window.showTextDocument(doc);
+            // The new API is typed: no problems in the script.
+            await sleep(3000);
+            const problems = vscode.languages.getDiagnostics(doc.uri).filter((d) => d.severity === vscode.DiagnosticSeverity.Error);
+            assert.deepStrictEqual(problems.map((d) => d.message), []);
+            const line = 2;
+            const at = doc.lineAt(line).text.indexOf('hmac(') + 1;
+            const hovers = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', doc.uri, new vscode.Position(line, at));
+            const hoverText = hovers.flatMap((h) => h.contents.map((c) => (typeof c === 'string' ? c : c.value))).join('\n');
+            assert.match(hoverText, /HMAC/, hoverText);
+            const editor = vscode.window.activeTextEditor!;
+            editor.selection = new vscode.Selection(line, at, line, at);
+            await vscode.commands.executeCommand('editor.action.showHover');
+            await shot('crypto-1-hover');
+
+            await vscode.commands.executeCommand('hurl.runFile', uri('signed.hurl'));
+            const run = api.lastRun()!;
+            assert.strictEqual(run.exitCode, 0, run.stderr);
+            const body = JSON.parse(run.files[0].entries[0].calls[0].response.bodyText ?? '{}') as { headers: Record<string, string> };
+            const payload = '1700000000.POST.{"item":"book"}';
+            const expected = crypto.createHmac('sha256', 's3cret').update(payload).digest('base64');
+            assert.strictEqual(body.headers['x-signature'], expected);
+            assert.strictEqual(body.headers['x-signature-web'], expected);
+            assert.strictEqual(body.headers['x-content-sha256'], crypto.createHash('sha256').update('{"item":"book"}').digest('hex'));
+        });
+
+        it('puts the extension\'s hurl-tools on PATH in the integrated terminal', async () => {
+            const out = f('terminal-version.txt');
+            // A request that fails once and passes on the retry its @onError script asks for.
+            fs.writeFileSync(f('retried.hurl'), '# @onError retry.js\nGET {{host}}/flaky\nHTTP 200\n');
+            flakyHits = 0;
+            await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+            await vscode.commands.executeCommand('notifications.clearAll');
+            const terminal = vscode.window.createTerminal({ name: 'hurl-tools', cwd: ws() });
+            terminal.show();
+            await vscode.commands.executeCommand('workbench.action.toggleMaximizedPanel');
+            // Works in bash, zsh and PowerShell alike.
+            terminal.sendText('hurl-tools --version; hurl-tools --version > terminal-version.txt; hurl-tools run retried.hurl');
+            const text = await eventually('hurl-tools --version in the terminal', () => {
+                if (!fs.existsSync(out)) {
+                    return undefined;
+                }
+                // PowerShell writes UTF-16.
+                const t = fs.readFileSync(out).toString('utf8').replace(/\0/g, '');
+                return /hurl-tools/.test(t) ? t : undefined;
+            }, 60000);
+            assert.match(text, /hurl-tools \d/);
+            await eventually('the retried request ran from the terminal', () => (flakyHits >= 2 ? true : undefined), 60000);
+            await shot('terminal-1-path-and-retry', 2500);
+            await vscode.commands.executeCommand('workbench.action.toggleMaximizedPanel');
+            terminal.dispose();
         });
     });
 });

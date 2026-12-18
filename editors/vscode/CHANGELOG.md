@@ -8,6 +8,10 @@ across minor versions. Release tags are `vscode-v<version>`.
 
 ## [Unreleased]
 
+### Added
+- **Hashing and HMAC in scripts.** `hurl.hmac("sha256", secret, payload, "base64")` and `hurl.hash("sha256", body)` sign and hash in one line, and the standard Web Crypto calls work too (`crypto.subtle.digest`, `importKey`/`sign`/`verify` with HMAC, `crypto.getRandomValues`, `crypto.randomUUID`), with `TextEncoder`, `TextDecoder`, `btoa` and `atob`. SHA-1, SHA-256, SHA-384 and SHA-512, computed natively. HMAC request signing needed a hand-written SHA-256 before.
+- **`hurl-tools` in the integrated terminal.** The extension puts the `hurl-tools` it uses (the bundled one, or `hurl.server.path` from your user settings) on `PATH` in new terminals, so `hurl-tools run` and `check` work with nothing to install. `hurl.terminal.addToPath` turns it off.
+
 ### Changed
 - **One Add button.** Requests, Variables & Profiles and Scripts each had their own add icons (two **+** side by side in Variables). Now each has one **+** that opens a drop-down of everything you can add: request file, pull from OpenAPI/Swagger, variable, profile, secret, auth, script hook, project and CI workflow. **Hurl: Add...** offers the same list in the Command Palette. Adds go to the project of the open file, or ask which project when there are several (they used to pick the first one).
 - **Get Started walkthrough rewritten**: eight short steps (start a project, send, read the response, test locally and in CI, variables/profiles/secrets, scripts, forms and OpenAPI, cheat sheet), each with a compact page that fits beside the steps, ending in a one-page cheat sheet of keys and syntax. The README opens with a quick start.
@@ -20,6 +24,7 @@ across minor versions. Release tags are `vscode-v<version>`.
 - **Reports and traces across projects.** `--output` with JUnit, TAP, HTML or JSON, and `--trace`, now work when the files belong to several projects, instead of refusing (`--output`) or keeping only the last project (`--trace`).
 - **JUnit and TAP for files with hooks.** These files run request by request, and their reports listed each request, each `hurl.run()` helper call and each failed attempt of a retried request as a test of its own, with temporary file names. They now have one test per file, like Hurl, with retries resolved, hook `test()` failures included and skips marked.
 - **Error messages name the real file.** When a `@before` hook changed a request, Hurl's messages pointed at a temporary copy (`/tmp/hurl-runner-…/edited-0-3.hurl:41`). They now name the `.hurl` file and its line.
+- **Retried requests no longer print errors.** `hurl-tools run` printed each attempt that an `@onError` script retried as `error:`, even when the retry passed and the run exited with 0. Those attempts now print as `retry: … (attempt 1, retried by fresh-etag.js)` in yellow, and only a request that still fails prints `error:`. The Problems panel skips them too.
 - **Console output of retried requests.** `console.log` from a script on an attempt that `@onError` retried was dropped; only the last attempt's output showed.
 - **Secrets stay in the keychain when agents are offered Hurl.** The MCP server's definition carried the project's secrets, and VS Code saves those definitions in plain text in its workspace storage. Secrets are now passed only when the server starts, and the next start of VS Code overwrites the saved copy.
 - **Set Secret** (Command Palette, **+** menu, walkthrough) records the secret's name in `variables.requiredSecrets`, as adding one in the Variables view does, so `{{name}}` is no longer marked as undefined.
