@@ -94,6 +94,21 @@ set is included.
 | `hurl_graph` | no | How data moves: per file, which request or hook produces each value and which read it, with inputs and where they are defined; per project, every variable's producers and readers, and those read but never set |
 | `hurl_schema` | no | The OpenAPI operation behind a request (from `hurl-tools sync`): parameters, security, request and response schemas |
 | `hurl_sync` | no, writes files | The plan of an OpenAPI sync; with `apply` it asks you, then writes the generated requests (your edited requests are kept) |
+| `hurl_auth` | sign-in only | The auth method and token state (never the token); `login` starts a browser or device-code sign-in and gives the agent the URL and code to show you |
+
+`--tools read` keeps only the tools that send nothing and change nothing.
+
+### In VS Code, two more
+
+The extension adds two editor tools for Copilot, next to the server:
+
+| Tool | Reference in chat | What it does |
+|---|---|---|
+| Hurl: Current Request | `#hurlRequest` | The request under your cursor: file, line, name, its text, unsaved changes, the active profile, your selection |
+| Hurl: Show Response | `#hurlShowResponse` | Opens a request's latest response in the response viewer, so you see what the agent saw. Sends nothing |
+
+So "why does this request fail?" works without naming a file, and the agent can put the
+response in front of you.
 
 Agents edit `.hurl` files with their own file tools.
 

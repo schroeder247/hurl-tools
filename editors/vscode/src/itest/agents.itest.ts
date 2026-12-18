@@ -80,6 +80,7 @@ describe('AI agents (MCP)', function () {
             .map((t) => t.name.replace(/^mcp_.*?_hurl_/, 'hurl_'))
             .sort();
         assert.deepStrictEqual(names, [
+            'hurl_auth',
             'hurl_check',
             'hurl_graph',
             'hurl_history',
@@ -152,6 +153,25 @@ describe('AI agents (MCP)', function () {
         assert.ok(graph.json?.inputs?.some((i: { name: string }) => i.name === 'host'), graph.text);
         await show('hurl_graph users.hurl', graph.text);
         await shot('07-graph');
+    });
+
+    it('tells agents the request at the cursor and shows responses in the viewer', async () => {
+        const doc = await vscode.workspace.openTextDocument(path.join(root(), 'users.hurl'));
+        const editor = await vscode.window.showTextDocument(doc);
+        const createLine = doc.getText().split('\n').findIndex((l) => l.startsWith('POST'));
+        editor.selection = new vscode.Selection(createLine, 0, createLine, 0);
+        const text = async (name: string, input: object) => {
+            const r = await vscode.lm.invokeTool(name, { input, toolInvocationToken: undefined });
+            return r.content.map((p) => (p instanceof vscode.LanguageModelTextPart ? p.value : '')).join('');
+        };
+        const current = JSON.parse(await text('hurl_currentRequest', {}));
+        assert.strictEqual(current.name, 'create');
+        assert.strictEqual(current.method, 'POST');
+        assert.strictEqual(current.line, createLine + 1);
+        const shown = await text('hurl_showResponse', { file: 'users.hurl', name: 'list' });
+        assert.match(shown, /Opened the response of .*users\.hurl:2 \(HTTP 200\)/);
+        await vscode.commands.executeCommand('notifications.clearAll');
+        await shot('08-show-response-tool', 2500);
     });
 
     it('shows the server in the MCP output', async () => {

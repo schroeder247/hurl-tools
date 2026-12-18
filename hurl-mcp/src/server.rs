@@ -90,6 +90,18 @@ pub struct SchemaArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthArgs {
+    /// `status` (default): the auth method and the token's state, never the token.
+    /// `login`: start a sign-in for the person (browser or device code).
+    pub action: Option<String>,
+    /// The project folder (default: the first one).
+    pub project: Option<String>,
+    /// Profile whose auth to use.
+    pub profile: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncArgs {
     /// The project folder (default: the first one).
     pub project: Option<String>,
@@ -194,6 +206,7 @@ impl HurlMcp {
             router.remove_route("hurl_run");
             router.remove_route("hurl_send");
             router.remove_route("hurl_sync");
+            router.remove_route("hurl_auth");
         }
         Self {
             root: opts.root.clone(),
@@ -581,6 +594,108 @@ impl HurlMcp {
         match self.sync_cmd(&dir, &[]).await {
             Ok((code, out, err)) => Ok(text_result(json!({"plan": summary, "applied": code == Some(0), "exitCode": code, "output": runs::tail(&format!("{out}{err}"), 4000)})).into()),
             Err(e) => Ok(error_result(e).into()),
+        }
+    }
+
+    #[tool(
+        description = "The project's auth (from .hurl/settings.json): with `action: \"status\"` the method and whether a token is cached and valid (never the token). With `action: \"login\"` it starts the sign-in and returns the URL (and code, for device sign-in) for the person to open; the sign-in finishes in the background and the token stays in the project's cache, out of your sight. Check with status afterwards.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn hurl_auth(
+        &self,
+        Parameters(args): Parameters<AuthArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let dir = match &args.project {
+            Some(p) => match self.resolve(p) {
+                Ok(d) => d,
+                Err(e) => return Ok(error_result(e)),
+            },
+            None => match project::find_projects(&self.root).into_iter().next() {
+                Some(d) => d,
+                None => return Ok(error_result("no project with a .hurl folder here")),
+            },
+        };
+        let action = args.action.as_deref().unwrap_or("status");
+        if !matches!(action, "status" | "login") {
+            return Ok(error_result("action is `status` or `login`"));
+        }
+        let mut cmd = tokio::process::Command::new(&self.exe);
+        cmd.args(["auth", action, "--json", "--root"])
+            .arg(&dir)
+            .current_dir(&dir);
+        if let Some(p) = &args.profile {
+            cmd.args(["--profile", p]);
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return Ok(error_result(format!("could not start auth: {e}"))),
+        };
+        let stdout = child.stdout.take().expect("piped");
+        let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(stdout));
+        // The first step that needs the person, or the result.
+        let first = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    if matches!(
+                        v["event"].as_str(),
+                        Some("open" | "device" | "result" | "error")
+                    ) {
+                        return Some(v);
+                    }
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(event) = first else {
+            let _ = child.kill().await;
+            return Ok(error_result("auth gave no answer within 30 s"));
+        };
+        match event["event"].as_str() {
+            Some("open") | Some("device") => {
+                // Let the sign-in finish in the background (it caches the token), for up to 10 minutes.
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(600), async {
+                        while let Ok(Some(_)) = lines.next_line().await {}
+                        let _ = child.wait().await;
+                    })
+                    .await;
+                    let _ = child.kill().await;
+                });
+                let mut out = json!({
+                    "signIn": "waiting for the person",
+                    "url": event["url"],
+                    "note": "Show the person this URL to sign in (a browser may already have opened it). The token is cached for runs and never shown to you. Call hurl_auth with action status to see when sign-in is done.",
+                });
+                if let Some(code) = event["userCode"].as_str() {
+                    out["userCode"] = json!(code);
+                }
+                Ok(text_result(out))
+            }
+            Some("result") => {
+                let _ = child.wait().await;
+                let mut r = event["result"].clone();
+                project::redact(&mut r, &Project::load(&dir).sensitive_values());
+                Ok(text_result(json!({"action": action, "auth": r})))
+            }
+            _ => {
+                let _ = child.wait().await;
+                Ok(error_result(
+                    event["message"]
+                        .as_str()
+                        .unwrap_or("auth failed")
+                        .to_string(),
+                ))
+            }
         }
     }
 

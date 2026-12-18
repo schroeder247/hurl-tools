@@ -226,6 +226,11 @@ async fn lists_tools_with_safety_annotations_and_a_read_only_tier() {
         "hurl_last_result",
         "hurl_run",
         "hurl_send",
+        "hurl_history",
+        "hurl_graph",
+        "hurl_schema",
+        "hurl_sync",
+        "hurl_auth",
     ] {
         assert!(names.contains(&n), "{n} in {names:?}");
     }
@@ -253,9 +258,12 @@ async fn lists_tools_with_safety_annotations_and_a_read_only_tier() {
         .map(|t| t.name.to_string())
         .collect();
     assert!(
-        !names.iter().any(|n| n == "hurl_run" || n == "hurl_send"),
+        !names
+            .iter()
+            .any(|n| ["hurl_run", "hurl_send", "hurl_sync", "hurl_auth"].contains(&n.as_str())),
         "{names:?}"
     );
+    assert!(names.iter().any(|n| n == "hurl_history"), "{names:?}");
     read.cancel().await.ok();
 }
 
@@ -1040,5 +1048,19 @@ async fn arguments_and_secrets_are_explicit() {
         p["projects"][0]["secrets"].to_string().contains("demo_key"),
         "{text}"
     );
+    client.cancel().await.ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auth_status_and_login_never_show_a_token() {
+    let echo = echo_server();
+    let dir = project(echo.port, json!({}));
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+    let (_, status, text) = call(&client, "hurl_auth", json!({})).await;
+    assert_eq!(status["auth"]["method"], "none", "{text}");
+    let (err, _, text) = call(&client, "hurl_auth", json!({"action": "login"})).await;
+    assert!(err && text.contains("no \"auth\""), "{text}");
+    let (err, _, text) = call(&client, "hurl_auth", json!({"action": "logout"})).await;
+    assert!(err, "{text}");
     client.cancel().await.ok();
 }
