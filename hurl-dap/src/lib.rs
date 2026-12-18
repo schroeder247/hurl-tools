@@ -433,30 +433,51 @@ impl HurlDebugSession {
         self.env_files.clear();
         self.inline_variables.clear();
 
+        // The workspace levels from the outermost down to this project, as in the runner.
+        let lv = hurl_runner::levels::levels(&root);
+        let hurl_env = std::env::var("HURL_ENV").ok();
+        let mut origins = HashMap::new();
+
         // 1. Discover standard .env files
-        for pattern in ENV_PATTERNS {
-            let path = root.join(pattern);
-            if path.exists() {
-                tracing::debug!("Found env file: {}", path.display());
-                self.env_files.push(path);
+        if lv.is_empty() {
+            for pattern in ENV_PATTERNS {
+                let path = root.join(pattern);
+                if path.exists() {
+                    tracing::debug!("Found env file: {}", path.display());
+                    self.env_files.push(path);
+                }
             }
+
+            // Check for HURL_ENV-specific file
+            if let Some(env) = &hurl_env {
+                let env_specific = root.join(format!(".hurl/.env.{}", env));
+                if env_specific.exists() {
+                    tracing::debug!("Found env-specific file: {}", env_specific.display());
+                    self.env_files.push(env_specific);
+                }
+            }
+        } else {
+            self.env_files
+                .extend(hurl_runner::levels::env_files(&lv, hurl_env.as_deref()));
         }
 
-        // Check for HURL_ENV-specific file
-        if let Ok(env) = std::env::var("HURL_ENV") {
-            let env_specific = root.join(format!(".hurl/.env.{}", env));
-            if env_specific.exists() {
-                tracing::debug!("Found env-specific file: {}", env_specific.display());
-                self.env_files.push(env_specific);
-            }
-        }
-
-        // 2. Load settings.json if it exists
+        // 2. Load settings.json if it exists: every level's, merged, the nearest winning.
         let config_path = root.join(CONFIG_FILE);
-        if config_path.exists() {
+        let settings = if lv.iter().any(|l| l.settings_path().is_file()) {
+            let (merged, from) = hurl_runner::levels::merged_settings(&lv);
+            origins = from.into_iter().collect();
+            Some(merged)
+        } else if config_path.exists() {
             tracing::debug!("Loading settings from: {}", config_path.display());
-            if let Ok(content) = fs::read_to_string(&config_path) {
-                if let Ok(settings) = serde_json::from_str::<Value>(&content) {
+            fs::read_to_string(&config_path)
+                .ok()
+                .and_then(|content| serde_json::from_str::<Value>(&content).ok())
+        } else {
+            None
+        };
+        {
+            {
+                if let Some(settings) = settings {
                     if let Some(scripts) = settings.get("scripts") {
                         match serde_json::from_value::<ScriptsConfig>(scripts.clone()) {
                             Ok(cfg) => self.scripts = cfg,
@@ -498,6 +519,11 @@ impl HurlDebugSession {
                             };
                             self.inline_variables.insert(key.clone(), val_str);
                         }
+                    }
+                    // A project's own .env wins over the workspace's settings.
+                    let env_files: Vec<PathBuf> = self.env_files.iter().cloned().collect();
+                    for name in hurl_runner::levels::shadowed_inline(&origins, &env_files) {
+                        self.inline_variables.remove(&name);
                     }
 
                     // Apply profile if specified
@@ -601,7 +627,8 @@ impl HurlDebugSession {
                 .filter_map(|(k, v)| k.strip_prefix("HURL_SECRET_").map(|n| (n.to_string(), v)))
                 .collect();
 
-            let mut host = hurl_script::ScriptHost::new(self.root.join(".hurl/scripts"));
+            let mut host = hurl_script::ScriptHost::new(self.root.join(".hurl/scripts"))
+                .with_inherited_dirs(hurl_runner::levels::inherited_script_dirs(&self.root));
             if let Some(ms) = self.scripts.timeout_ms {
                 host = host.with_timeout(std::time::Duration::from_millis(ms));
             }

@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { entryLabel, parseEntries } from './model';
 import { formatRun } from './logFormat';
 import { findHurlFiles, isLibraryFile } from './discovery';
+import { calledHelpers } from './helpers';
 import { firstError, HurlEntryResult, projectRoot, ResultStore, runHurl, RunResult } from './run';
 import { inheritedLevels, levelValueCount } from './project';
 import { ToolCommand } from './server';
@@ -33,6 +34,8 @@ export class HurlTestController implements vscode.Disposable {
     private timer: NodeJS.Timeout | undefined;
     /** Workspace levels: folders with a `.hurl/` that some project inherits from. */
     private levels = new Set<string>();
+    /** Helper files that hooks run with `hurl.run(file, { vars })`, and who calls them. */
+    private helpers = new Map<string, string[]>();
     /** Runs this controller started; any other recorded run came from the editor. */
     private readonly own = new WeakSet<RunResult>();
 
@@ -55,8 +58,14 @@ export class HurlTestController implements vscode.Disposable {
         c.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, (req) => this.debug(req), true, TAG);
 
         const watcher = vscode.workspace.createFileSystemWatcher('**/{*.hurl,.hurl}');
+        // A script that starts or stops calling a file with `hurl.run` changes what is a test.
+        const scripts = vscode.workspace.createFileSystemWatcher('**/.hurl/scripts/**/*.{js,mjs}');
         this.disposables.push(
             watcher,
+            scripts,
+            scripts.onDidCreate(() => this.rediscoverSoon()),
+            scripts.onDidChange(() => this.rediscoverSoon()),
+            scripts.onDidDelete(() => this.rediscoverSoon()),
             watcher.onDidCreate(() => this.rediscoverSoon()),
             watcher.onDidDelete(() => this.rediscoverSoon()),
             watcher.onDidChange((uri) => void this.refreshFile(uri)),
@@ -101,8 +110,11 @@ export class HurlTestController implements vscode.Disposable {
     }
 
     private async discover(): Promise<void> {
-        // Library files (`_x.hurl`, `# @library`) are run by hooks, not as tests.
-        const uris = (await findHurlFiles()).filter((u) => !isLibraryFile(u.fsPath));
+        // Library files (`_x.hurl`, `# @library`) and helpers that hooks call with
+        // `hurl.run(file, { vars })` are run by hooks, not as tests.
+        const found = await findHurlFiles();
+        this.helpers = calledHelpers(found.map((u) => u.fsPath), { rootOf: (f) => projectRoot(f), levelsOf: inheritedLevels });
+        const uris = found.filter((u) => !isLibraryFile(u.fsPath) && !this.helpers.has(path.resolve(u.fsPath)));
         this.controller.items.replace([]);
         this.files.clear();
         // Folders other projects inherit from are workspaces, even when they are projects too.
@@ -119,7 +131,7 @@ export class HurlTestController implements vscode.Disposable {
         }
         const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
         const text = open ? open.getText() : Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
-        if (isLibraryFile(uri.fsPath, text)) {
+        if (isLibraryFile(uri.fsPath, text) || this.helpers.has(path.resolve(uri.fsPath))) {
             // It just became a library: it is no longer a test.
             if (item.parent) {
                 item.parent.children.delete(item.id);
@@ -231,6 +243,11 @@ export class HurlTestController implements vscode.Disposable {
     }
 
     /** Every file item. */
+    /** The scripts that run `file` with `hurl.run`, when it is a helper and not a test. */
+    calledBy(file: string): string[] | undefined {
+        return this.helpers.get(path.resolve(file));
+    }
+
     async allFiles(): Promise<vscode.TestItem[]> {
         await this.ensureDiscovered();
         return [...this.files.values()];
