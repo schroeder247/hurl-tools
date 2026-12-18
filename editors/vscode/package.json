@@ -316,6 +316,12 @@
         "category": "Hurl"
       },
       {
+        "command": "hurl.pasteCurl",
+        "title": "Paste cURL as Hurl",
+        "category": "Hurl",
+        "icon": "$(clippy)"
+      },
+      {
         "command": "hurl.showResponse",
         "title": "Show Last Response",
         "category": "Hurl"
@@ -768,6 +774,10 @@
           "when": "editorLangId == hurl"
         },
         {
+          "command": "hurl.pasteCurl",
+          "when": "editorLangId == hurl || !editorIsOpen"
+        },
+        {
           "command": "hurl.showResponse",
           "when": "editorLangId == hurl"
         },
@@ -1047,6 +1057,10 @@
         {
           "command": "hurl.copyAsCurl",
           "group": "3_copy@1"
+        },
+        {
+          "command": "hurl.pasteCurl",
+          "group": "3_copy@2"
         },
         {
           "command": "hurl.showResponse",
