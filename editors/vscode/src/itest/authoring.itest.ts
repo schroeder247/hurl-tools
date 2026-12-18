@@ -477,6 +477,120 @@ describe('Authoring with IntelliSense', function () {
             await completesWith(g, /^==/);
         });
 
+        /** A screenshot of the window when HURL_ITEST_SHOTS names a folder. */
+        const shot = async (name: string) => {
+            const dir = process.env.HURL_ITEST_SHOTS;
+            if (!dir) {
+                return;
+            }
+            await sleep(900);
+            fs.mkdirSync(dir, { recursive: true });
+            try {
+                // eslint-disable-next-line @typescript-eslint/no-var-requires
+                require('child_process').execFileSync('import', ['-window', 'root', path.join(dir, `${name}.png`)]);
+            } catch (err) {
+                console.log(`screenshot ${name} failed: ${err}`);
+            }
+        };
+        const hover = async (ed: vscode.TextEditor, line: number, ch: number) => {
+            const hs = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', ed.document.uri, new vscode.Position(line, ch));
+            return hs.flatMap((h) => h.contents.map((c) => (typeof c === 'string' ? c : (c as vscode.MarkdownString).value))).join('\n');
+        };
+
+        it('completes an assert line by position: filters with their argument, then predicates', async () => {
+            const ed = await fresh('assert-line.hurl', 'GET {{host}}/pets\nHTTP 200\n[Asserts]\nheader "X-Tags" ');
+            // After the query: filters and predicates, never queries or non-Hurl words.
+            const items = (await complete(ed)).map((i) => (typeof i.label === 'string' ? i.label : i.label.label));
+            assert.ok(items.includes('split') && items.includes('==') && items.includes('not'), items.join(' '));
+            assert.ok(!items.includes('status') && !items.includes('equals'), items.join(' '));
+            if (process.env.HURL_ITEST_SHOTS) {
+                await vscode.commands.executeCommand('editor.action.triggerSuggest');
+                await sleep(1200);
+                await vscode.commands.executeCommand('toggleSuggestionDetails');
+                await shot('gap-01-assert-completion');
+                await vscode.commands.executeCommand('hideSuggestWidget');
+            }
+            await keys('spl');
+            await accept(ed, () => /split ","/.test(lineText(ed)), 'split with its separator');
+            await vscode.commands.executeCommand('leaveSnippet');
+            moveTo(ed, 3, lineText(ed).length);
+            await keys(' count ');
+            await accept(ed, () => /count == /.test(lineText(ed)), '== first after count');
+        });
+
+        it('hovers options, filters and functions with the Hurl manual, by role', async () => {
+            const ed = await fresh('hovers.hurl', 'POST {{host}}/pets\nX-Id: {{newUuid}}\n[Options]\ntls-min: 1.2\nverbosity: brief\nHTTP 200\n[Asserts]\nregex /(\\d+)/ regex "x" location == "y"\n');
+            await eventuallyAsync('option hover', async () => ((await hover(ed, 3, 2)).includes('--tls-min') ? true : undefined));
+            assert.match(await hover(ed, 1, 10), /UUID/);
+            const line = ed.document.lineAt(7).text;
+            assert.match(await hover(ed, 7, 1), /\*\*regex\*\* query/);
+            assert.match(await hover(ed, 7, line.indexOf('regex "x"') + 1), /\*\*regex\*\* filter/);
+            assert.match(await hover(ed, 7, line.indexOf('location') + 1), /\*\*location\*\* filter/);
+            moveTo(ed, 3, 2);
+            await vscode.commands.executeCommand('editor.action.showHover');
+            await shot('gap-02-option-hover');
+            await vscode.commands.executeCommand('editor.action.hideHover').then(undefined, () => undefined);
+            await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+            moveTo(ed, 7, line.indexOf('location') + 2);
+            await vscode.commands.executeCommand('editor.action.showHover');
+            await shot('gap-03-filter-hover');
+        });
+
+        it('completes [Options] values by type', async () => {
+            const ed = await fresh('options.hurl', 'GET {{host}}/pets\n[Options]\nverbosity: ');
+            const items = (await complete(ed)).map((i) => (typeof i.label === 'string' ? i.label : i.label.label));
+            assert.deepStrictEqual(items.filter((l) => ['brief', 'verbose', 'debug'].includes(l)), ['brief', 'verbose', 'debug']);
+        });
+
+        it('flags an older filter name and fixes it', async () => {
+            const ed = await fresh('old-filter.hurl', 'GET {{host}}/pets\nHTTP 200\n[Asserts]\nbytes decode "utf-8" contains "x"\n');
+            const d = await eventually('the deprecated hint', () => vscode.languages.getDiagnostics(ed.document.uri).find((x) => /older name/.test(x.message)));
+            assert.deepStrictEqual(d.tags, [vscode.DiagnosticTag.Deprecated]);
+            const fixes = await vscode.commands.executeCommand<vscode.CodeAction[]>('vscode.executeCodeActionProvider', ed.document.uri, d.range);
+            const fix = fixes.find((a) => a.title === 'Change to charsetDecode');
+            assert.ok(fix?.edit, fixes.map((a) => a.title).join(', '));
+            await vscode.workspace.applyEdit(fix!.edit!);
+            assert.match(ed.document.lineAt(3).text, /^bytes charsetDecode "utf-8"/);
+            await ed.document.save();
+        });
+
+        it('highlights a file with every kind of Hurl construct', async () => {
+            await fresh('showcase.hurl', [
+                '# @name login',
+                'POST {{host}}/login?x=1',
+                'Content-Type: application/json',
+                'X-Request-Id: {{newUuid}}',
+                '{',
+                '  "user": "{{user}}", "remember": true, "tries": 3',
+                '}',
+                'HTTP/2 200',
+                '[Captures]',
+                'token: header "Authorization" split " " nth 1 redact',
+                '[Asserts]',
+                'jsonpath "$.name" not isEmpty',
+                'header "X-Tags" matches /^a\\/b$/',
+                'bytes startsWith hex,efbbbf;',
+                'certificate "Expire-Date" daysAfterNow > 15',
+                'duration < 1000',
+                '',
+                'PROPFIND {{host}}/dav',
+                '[Options]',
+                'retry-interval: 500ms',
+                'verbosity: debug',
+                '[Multipart]',
+                'photo: file,cat.png; image/png',
+                '```graphql',
+                'query Pet($id: ID) { pet(id: $id) { name } }',
+                '```',
+                'HTTP *',
+                '[Asserts]',
+                'body == `Hello {{name}}`',
+                '',
+            ].join('\n'));
+            moveTo(vscode.window.activeTextEditor!, 0, 0);
+            await shot('gap-04-highlighting');
+        });
+
         it('completes in a hook script by accepting, not just listing', async () => {
             const doc = await vscode.workspace.openTextDocument(uri('.hurl/scripts/check.js'));
             const ed = await vscode.window.showTextDocument(doc);
