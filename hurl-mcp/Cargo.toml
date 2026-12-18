@@ -28,5 +28,8 @@ tokio-native-tls = "0.3"
 
 [dev-dependencies]
 tempfile.workspace = true
-# A certificate for the https:// proxy test.
+# A certificate for the https:// proxy test, with an RSA key: Windows (SChannel) imports
+# only RSA keys from PKCS#8.
 rcgen = "0.14"
+rsa = { version = "0.9", features = ["pem"] }
+rand = "0.8"
