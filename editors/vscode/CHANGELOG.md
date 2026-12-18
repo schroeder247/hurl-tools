@@ -4,9 +4,18 @@ All notable changes to the Hurl extension for VS Code. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/): a minor version adds features, a patch
 version only fixes bugs, and settings, commands and the `.hurl/` layout keep working
-across minor versions. Release tags are `vscode-v<version>`.
+across minor versions. Release tags are `v<version>`; an odd minor version (0.1.x) is a pre-release.
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-18
+
+The first pre-release: the VS Code extension for every platform (Linux x64/arm64, Alpine,
+macOS Intel/Apple silicon, Windows x64) with Hurl 8.1, the language server, debugger,
+runner and MCP server bundled, plus the `hurl-tools` CLI for terminals and CI
+(`scripts/install.sh`). Needs VS Code 1.91 or later. Not on the Marketplace or Open VSX yet:
+install the `.vsix` from this release. The notes below are the changes since the preview
+builds.
 
 ### Added
 - **Hashing and HMAC in scripts.** `hurl.hmac("sha256", secret, payload, "base64")` and `hurl.hash("sha256", body)` sign and hash in one line, and the standard Web Crypto calls work too (`crypto.subtle.digest`, `importKey`/`sign`/`verify` with HMAC, `crypto.getRandomValues`, `crypto.randomUUID`), with `TextEncoder`, `TextDecoder`, `btoa` and `atob`. SHA-1, SHA-256, SHA-384 and SHA-512, computed natively. HMAC request signing needed a hand-written SHA-256 before.
