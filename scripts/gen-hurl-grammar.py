@@ -43,6 +43,7 @@ def section(name_re, scope, body):
         "name": f"meta.section.{scope}.hurl",
         "begin": rf"^\s*(\[)({name_re})(\])\s*(#.*)?$",
         "beginCaptures": {
+            "0": {"name": "markup.heading.section.hurl"},
             "1": {"name": "punctuation.definition.section.begin.hurl"},
             "2": {"name": "entity.name.section.hurl"},
             "3": {"name": "punctuation.definition.section.end.hurl"},
@@ -95,8 +96,8 @@ grammar = {
             # Any upper-case method: GET, POST, PROPFIND, QUERY…
             "match": r"^\s*([A-Z]+)\s+(\S.*?)\s*(?=#|$)",
             "captures": {
-                "1": {"name": "keyword.other.method.hurl"},
-                "2": {"name": "string.unquoted.url.hurl", "patterns": [{"include": "#template"}]},
+                "1": {"name": "keyword.control.method.hurl"},
+                "2": {"name": "entity.name.url.hurl", "patterns": [{"include": "#template"}]},
             },
         },
         "response-line": {
@@ -116,9 +117,9 @@ grammar = {
                 section("Captures", "captures", [
                     {"include": "#comment"},
                     {
-                        "begin": rf"^\s*({KEY})\s*(:)",
+                        "begin": rf"^\s*({KEY})\s*(:)\s*",
                         "beginCaptures": {
-                            "1": {"name": "variable.other.capture.hurl"},
+                            "1": {"name": "entity.name.variable.capture.hurl"},
                             "2": {"name": "punctuation.separator.key-value.hurl"},
                         },
                         "end": "$",
@@ -133,7 +134,7 @@ grammar = {
                     {
                         "begin": rf"^\s*({alt(OPTIONS)})\s*(:)",
                         "beginCaptures": {
-                            "1": {"name": "support.type.property-name.option.hurl"},
+                            "1": {"name": "keyword.other.option.hurl"},
                             "2": {"name": "punctuation.separator.key-value.hurl"},
                         },
                         "end": r"(?=#)|$",
@@ -159,7 +160,7 @@ grammar = {
                     {
                         "match": rf"^\s*({KEY})\s*(:)\s*(file,)([^;]*)(;)\s*([^#]*)",
                         "captures": {
-                            "1": {"name": "variable.other.key.hurl"},
+                            "1": {"name": "variable.parameter.key.hurl"},
                             "2": {"name": "punctuation.separator.key-value.hurl"},
                             "3": {"name": "storage.type.file.hurl"},
                             "4": {"name": "string.unquoted.filename.hurl", "patterns": [{"include": "#template"}]},
@@ -178,7 +179,7 @@ grammar = {
         "key-value": {
             "begin": rf"^\s*({KEY})\s*(:)",
             "beginCaptures": {
-                "1": {"name": "variable.other.key.hurl", "patterns": [{"include": "#template"}]},
+                "1": {"name": "variable.parameter.key.hurl", "patterns": [{"include": "#template"}]},
                 "2": {"name": "punctuation.separator.key-value.hurl"},
             },
             "end": r"(?=\s#)|$",
@@ -187,7 +188,7 @@ grammar = {
         "header": {
             "begin": rf"^\s*({KEY})\s*(:)",
             "beginCaptures": {
-                "1": {"name": "entity.name.tag.header.hurl", "patterns": [{"include": "#template"}]},
+                "1": {"name": "keyword.other.header.hurl", "patterns": [{"include": "#template"}]},
                 "2": {"name": "punctuation.separator.key-value.hurl"},
             },
             "end": r"(?=\s#)|$",
@@ -201,8 +202,10 @@ grammar = {
         "query-expr": {
             "patterns": [
                 {"include": "#comment"},
-                {"match": rf"(?<![\w-])({alt(QUERIES)})(?![\w-])", "name": "support.function.query.hurl"},
-                {"match": rf"(?<![\w-])({alt(FILTERS)})(?![\w-])", "name": "support.function.filter.hurl"},
+                # A query only starts the line (or follows `name:`); the same word later is a
+                # filter: `jsonpath "$.a" jsonpath "$.b"`, `body regex /x/`.
+                {"match": rf"\G({alt(QUERIES)})(?![\w-])", "name": "support.function.query.hurl"},
+                {"match": rf"(?<![\w-])({alt(FILTERS)})(?![\w-])", "name": "variable.function.filter.hurl"},
                 {"include": "#value"},
             ]
         },
@@ -261,18 +264,18 @@ grammar = {
                 {
                     "match": rf"(\{{\{{)\s*({alt(FUNCTIONS)})\s*(\}}\}})",
                     "captures": {
-                        "1": {"name": "punctuation.definition.template.begin.hurl"},
+                        "1": {"name": "punctuation.section.embedded.begin.hurl"},
                         "2": {"name": "support.function.builtin.hurl"},
-                        "3": {"name": "punctuation.definition.template.end.hurl"},
+                        "3": {"name": "punctuation.section.embedded.end.hurl"},
                     },
                 },
                 {
                     "match": r"(\{\{)\s*([A-Za-z_][\w-]*)\s*(\}\})",
                     "name": "meta.template.hurl",
                     "captures": {
-                        "1": {"name": "punctuation.definition.template.begin.hurl"},
-                        "2": {"name": "variable.other.readwrite.hurl"},
-                        "3": {"name": "punctuation.definition.template.end.hurl"},
+                        "1": {"name": "punctuation.section.embedded.begin.hurl"},
+                        "2": {"name": "variable.other.constant.template.hurl"},
+                        "3": {"name": "punctuation.section.embedded.end.hurl"},
                     },
                 },
             ]

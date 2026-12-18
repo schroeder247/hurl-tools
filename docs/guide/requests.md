@@ -36,6 +36,18 @@ A `# @name login` comment above a request gives it a stable name. Scripts read i
 `steps.login`, the [graph](./graph.md) shows it, and Test Explorer uses it as the test name.
 :::
 
+## Reading a request
+
+Every part of a request gets its own kind of color from your theme: the method, header names,
+query and form keys, section names, `{{variables}}`, and on assert lines the query, filters and
+predicate. Values (header values, query values, form values) all share one color, so data reads
+as data. The scheme was measured across 24 popular themes, including both High Contrast themes;
+see [syntaxes/README.md](https://github.com/schroeder247/hurl-tools/blob/main/editors/vscode/syntaxes/README.md)
+for the scopes and how to restyle any of them with `editor.tokenColorCustomizations`.
+
+A `{{variable}}` set by a capture earlier in the file takes the color of the capture's name, so
+you can see which values come from a previous response.
+
 ## IntelliSense
 
 Completion works throughout the file:
