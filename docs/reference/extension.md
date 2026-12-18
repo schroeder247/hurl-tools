@@ -33,6 +33,7 @@ Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
 | Run All Requests in Workspace | Runs every project |
 | Rerun Last Request | Runs whatever you ran last again |
 | Copy Request as cURL | Copies the request as a `curl` command |
+| Paste cURL as Hurl | Turns the `curl` command on the clipboard into a request |
 | Edit Request as Form | Opens the [request form](../guide/request-form.md) for the request under the cursor |
 
 ### Responses and history
