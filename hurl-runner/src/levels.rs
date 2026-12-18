@@ -93,6 +93,9 @@ pub fn levels(start: &Path) -> Vec<Level> {
 }
 
 /// Merges `over` into `base`: objects key by key, anything else replaced.
+/// The `scripts` lists that add up across levels (see [`merged_settings`]).
+const HOOK_LISTS: [&str; 3] = ["before", "after", "onError"];
+
 pub fn merge(base: &mut Value, over: Value) {
     match (base, over) {
         (Value::Object(b), Value::Object(o)) => {
@@ -142,6 +145,28 @@ pub fn merged_settings(levels: &[Level]) -> (Value, Vec<(String, PathBuf)>) {
             let base_method = m.get("auth").and_then(|a| a.get("method"));
             if over.get("method").is_some_and(|om| Some(om) != base_method) {
                 m.remove("auth");
+            }
+        }
+        // Hooks for every request add up across levels instead of replacing each other:
+        // a project's own `scripts.before` keeps the workspace's, which run first.
+        if let (Some(over), Some(base)) = (
+            s.get_mut("scripts").and_then(Value::as_object_mut),
+            merged.get("scripts").and_then(Value::as_object),
+        ) {
+            for phase in HOOK_LISTS {
+                let (Some(upper), Some(Value::Array(own))) = (
+                    base.get(phase).and_then(Value::as_array),
+                    over.get_mut(phase),
+                ) else {
+                    continue;
+                };
+                let mut all = upper.clone();
+                for script in own.drain(..) {
+                    if !all.contains(&script) {
+                        all.push(script);
+                    }
+                }
+                *own = all;
             }
         }
         merge(&mut merged, s);
@@ -283,5 +308,28 @@ mod tests {
         let lv = levels(&root.join("p"));
         assert_eq!(lv.len(), 1);
         assert_eq!(lv[0].dir, root.join("p"));
+    }
+
+    #[test]
+    fn hooks_for_every_request_add_up_across_levels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        write(
+            &root.join(".hurl/settings.json"),
+            r#"{"scripts": {"before": ["identify.js"], "onError": ["retry.js"], "timeoutMs": 9}}"#,
+        );
+        write(
+            &root.join("p/.hurl/settings.json"),
+            r#"{"scripts": {"before": ["session.js", "identify.js"], "after": ["log.js"]}}"#,
+        );
+        let (s, _) = merged_settings(&levels(&root.join("p")));
+        assert_eq!(
+            s["scripts"]["before"],
+            serde_json::json!(["identify.js", "session.js"])
+        );
+        assert_eq!(s["scripts"]["after"], serde_json::json!(["log.js"]));
+        assert_eq!(s["scripts"]["onError"], serde_json::json!(["retry.js"]));
+        assert_eq!(s["scripts"]["timeoutMs"], 9);
     }
 }

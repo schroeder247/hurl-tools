@@ -1,0 +1,200 @@
+//! Scripting across a workspace, end to end with the `hurl-tools` binary and a local API:
+//! the cases found by testing the examples workspace against public APIs.
+//!
+//! - Workspace hooks for every request still run when a project adds its own.
+//! - `hurl-tools run` with `files.patterns` runs each nested project with its own settings.
+//! - Errors in a request a hook changed name the real file and line, not a temporary copy.
+//! - Console output of every attempt of a retried request is kept.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::Command;
+
+const BIN: &str = env!("CARGO_BIN_EXE_hurl-tools");
+
+/// Answers with JSON naming the request's target and headers; `/status/<code>` answers
+/// with that code.
+fn echo_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                continue;
+            }
+            let target = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let mut headers = serde_json::Map::new();
+            let mut len = 0;
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 {
+                    break;
+                }
+                let h = h.trim_end();
+                if h.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = h.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                    headers.insert(k.to_ascii_lowercase(), v.trim().into());
+                }
+            }
+            let mut body = vec![0; len];
+            let _ = reader.read_exact(&mut body);
+            let out = serde_json::json!({"target": target, "headers": headers}).to_string();
+            let code: u16 = target
+                .strip_prefix("/status/")
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(200);
+            let mut s = stream;
+            let _ = write!(
+                s,
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                out.len()
+            );
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A workspace with a shared hook and two projects with hooks of their own.
+fn workspace(host: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    write(
+        &root.join(".hurl/settings.json"),
+        &format!(
+            r#"{{"variables": {{"inline": {{"host": "{host}", "client": "examples"}}}},
+                "files": {{"patterns": ["**/*.hurl"]}},
+                "scripts": {{"before": ["identify.js"]}}}}"#
+        ),
+    );
+    write(
+        &root.join(".hurl/scripts/identify.js"),
+        r#"request.headers.set("X-Client", vars.get("client"));"#,
+    );
+    // Project "a": its own hook for every request, and its own variable.
+    write(
+        &root.join("a/.hurl/settings.json"),
+        r#"{"variables": {"inline": {"who": "project-a"}}, "scripts": {"before": ["tag.js"]}}"#,
+    );
+    write(
+        &root.join("a/.hurl/scripts/tag.js"),
+        r#"request.headers.set("X-Who", vars.get("who"));"#,
+    );
+    write(
+        &root.join("a/api.hurl"),
+        "# A request both hooks change.\n\nGET {{host}}/a\nHTTP 200\n[Asserts]\njsonpath \"$.headers['x-client']\" == \"examples\"\njsonpath \"$.headers['x-who']\" == \"project-a\"\n",
+    );
+    // Project "b": a request that fails on purpose after both hooks changed it, and a
+    // retried request that logs on each attempt.
+    write(
+        &root.join("b/.hurl/settings.json"),
+        r#"{"variables": {"inline": {"who": "project-b"}}}"#,
+    );
+    write(
+        &root.join("b/.hurl/scripts/again.js"),
+        "console.log(`attempt ${event.attempt}`);\nif (event.canRetry) retry();\n",
+    );
+    write(
+        &root.join("b/fails.hurl"),
+        "# Fails at line 6, after identify.js added a header.\n\nGET {{host}}/b\nHTTP 200\n[Asserts]\njsonpath \"$.target\" == \"/nope\"\n\n# @onError again.js\nGET {{host}}/status/500\nHTTP 200\n",
+    );
+    tmp
+}
+
+fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(BIN)
+        .arg("run")
+        .args(["--no-color"])
+        .args(args)
+        .current_dir(dir)
+        .env_remove("HURL_TOOLS_LOG")
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_workspace_run_gives_each_project_its_settings_and_keeps_workspace_hooks() {
+    let host = echo_server();
+    let ws = workspace(&host);
+    let (code, _, err) = run(ws.path(), &["a/api.hurl"]);
+    assert_eq!(code, 0, "{err}");
+
+    // From the workspace root with no files: files.patterns finds both projects, and each
+    // runs with its own settings (a's `who` and tag.js) plus the workspace's identify.js.
+    let (code, _, err) = run(ws.path(), &[]);
+    assert_eq!(code, 4, "{err}");
+    assert!(!err.contains("not found"), "{err}");
+    assert!(!err.contains("a/api.hurl:"), "project a passes: {err}");
+}
+
+#[test]
+fn errors_in_a_changed_request_point_at_the_real_file_and_line() {
+    let host = echo_server();
+    let ws = workspace(&host);
+    let (code, _, err) = run(&ws.path().join("b"), &["fails.hurl"]);
+    assert_eq!(code, 4, "{err}");
+    assert!(err.contains("fails.hurl:6:"), "{err}");
+    assert!(!err.contains("edited-"), "{err}");
+}
+
+#[test]
+fn a_retried_request_keeps_the_console_output_of_every_attempt() {
+    let host = echo_server();
+    let ws = workspace(&host);
+    let (_, _, err) = run(&ws.path().join("b"), &["fails.hurl"]);
+    for n in 1..=3 {
+        assert!(err.contains(&format!("attempt {n}")), "attempt {n}: {err}");
+    }
+}
+
+#[test]
+fn reports_and_traces_cover_every_project_with_one_test_per_file() {
+    let host = echo_server();
+    let ws = workspace(&host);
+    let (code, _, err) = run(
+        ws.path(),
+        &[
+            "-f",
+            "junit",
+            "-o",
+            "out/results.xml",
+            "--trace",
+            "out/trace.json",
+        ],
+    );
+    assert_eq!(code, 4, "{err}");
+    let xml = std::fs::read_to_string(ws.path().join("out/results.xml")).unwrap();
+    // Not one test per request, per retry or per temporary copy.
+    assert_eq!(xml.matches("<testcase").count(), 2, "{xml}");
+    assert!(!xml.contains("edited-"), "{xml}");
+    assert_eq!(xml.matches("<failure>").count(), 1, "{xml}");
+    assert!(xml.contains("a/api.hurl\" time="), "{xml}");
+    // One trace for both projects.
+    let trace: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(ws.path().join("out/trace.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        trace["run"]["files"].as_array().unwrap().len(),
+        2,
+        "{trace}"
+    );
+    assert_eq!(trace["run"]["exitCode"], 4);
+}

@@ -36,7 +36,8 @@ With no files, `run` uses `files.patterns` from `.hurl/settings.json`:
 ```
 
 Helper files (`_*.hurl`, `# @library`) are left out. When the files belong to several
-projects, each project's files run with that project's own settings.
+projects, each project's files run with that project's own settings, and reports and
+`--trace` cover them all.
 
 The exit code is `0` when everything passed, and non-zero when a request or assert failed,
 so a pipeline fails on a broken API.

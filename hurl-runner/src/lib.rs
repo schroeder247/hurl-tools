@@ -27,6 +27,7 @@ pub mod history;
 pub mod hooks;
 pub mod levels;
 pub mod logging;
+pub mod reports;
 pub mod request_edit;
 pub mod trace;
 
@@ -1053,11 +1054,6 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         let cwd = std::env::current_dir().unwrap_or_default();
         let groups = project_groups(&args.files, &cwd);
         if groups.len() > 1 {
-            if args.output.is_some() {
-                anyhow::bail!(
-                    "--output can't combine files from several projects yet: run each project's files separately"
-                );
-            }
             return run_per_project(&args, groups);
         }
         if let Some((root, _)) = groups.into_iter().next().filter(|(r, _)| *r != cwd) {
@@ -1208,7 +1204,10 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
             }
             // Library files are run by hooks (`hurl.run`), not on their own.
             if !is_library_file(entry.path()) {
-                args.files.push(entry.path().to_path_buf());
+                // `./odata/crud.hurl` as `odata/crud.hurl` in messages and reports.
+                let path = entry.path();
+                args.files
+                    .push(path.strip_prefix(".").unwrap_or(path).to_path_buf());
             }
         }
         // So are helpers that a hook runs with `hurl.run(file, { vars })`.
@@ -1225,6 +1224,15 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
                 config.files.patterns,
                 root.display()
             );
+        }
+
+        // Files of nested projects run in their own project, as when they are named on
+        // the command line: with that project's settings, .env, scripts and auth.
+        if args.config.is_none() {
+            let groups = project_groups(&args.files, &cwd);
+            if groups.iter().any(|(r, _)| *r != cwd) {
+                return run_per_project(&args, groups);
+            }
         }
     }
 
@@ -1620,10 +1628,57 @@ fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Resu
     // The original command line without its files, then each group's files.
     let mut argv = std::env::args_os();
     let program = argv.next().unwrap_or_default();
-    let options: Vec<std::ffi::OsString> = argv.filter(|a| !given.contains(a)).collect();
+    let mut options: Vec<std::ffi::OsString> = Vec::new();
+    // Paths given to options are relative to where the command ran, not to each project.
+    const PATH_OPTIONS: [&str; 5] = [
+        "-o",
+        "--output",
+        "--trace",
+        "--cache-file",
+        "--secrets-file",
+    ];
+    let mut path_next = false;
+    for a in argv.filter(|a| !given.contains(a)) {
+        let text = a.to_string_lossy().into_owned();
+        if path_next {
+            options.push(cwd.join(&a).into_os_string());
+            path_next = false;
+        } else if PATH_OPTIONS.contains(&text.as_str()) {
+            options.push(a);
+            path_next = true;
+        } else if let Some((flag, value)) = text
+            .split_once('=')
+            .filter(|(f, _)| PATH_OPTIONS.contains(f))
+        {
+            options.push(format!("{flag}={}", cwd.join(value).display()).into());
+        } else {
+            options.push(a);
+        }
+    }
+    // Hurl adds each project's results to the same JUnit, TAP or HTML report. The JSON
+    // results document and the trace are ours: each project writes its own part, and the
+    // parts are merged below.
+    let json_out = args
+        .output
+        .as_ref()
+        .filter(|_| args.format == "json")
+        .map(|o| cwd.join(o));
+    let trace_out = args.trace.as_ref().map(|t| cwd.join(t));
+    let parts = tempfile::tempdir().context("creating a folder for the results")?;
     let mut code = 0;
     let mut files = Vec::new();
-    for (root, list) in groups {
+    let mut traces: Vec<Value> = Vec::new();
+    for (n, (root, list)) in groups.into_iter().enumerate() {
+        let json_part = parts.path().join(format!("{n}.json"));
+        let trace_part = parts.path().join(format!("{n}.trace.json"));
+        let swaps: Vec<(&PathBuf, &PathBuf)> = [(&json_out, &json_part), (&trace_out, &trace_part)]
+            .into_iter()
+            .filter_map(|(out, part)| out.as_ref().map(|o| (o, part)))
+            .collect();
+        let options: Vec<std::ffi::OsString> = options
+            .iter()
+            .map(|o| swap_path_option(o, &swaps))
+            .collect();
         tracing::info!(project = %root.display(), files = list.len(), "running a project");
         let mut cmd = std::process::Command::new(
             std::env::current_exe().unwrap_or_else(|_| program.clone().into()),
@@ -1655,14 +1710,53 @@ fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Resu
         if code == 0 || (code == 4 && status_code != 0) {
             code = status_code;
         }
+        let read =
+            |p: &Path| -> Option<Value> { serde_json::from_str(&fs::read_to_string(p).ok()?).ok() };
+        // With --json too, the files came with its output above.
+        if json_out.is_some() && !args.json {
+            if let Some(doc) = read(&json_part) {
+                files.extend(doc["files"].as_array().cloned().unwrap_or_default());
+            }
+        }
+        if trace_out.is_some() {
+            traces.extend(read(&trace_part));
+        }
+    }
+    let results =
+        serde_json::json!({"version": JSON_RESULTS_VERSION, "exitCode": code, "files": files});
+    if let Some(out) = &json_out {
+        fs::write(out, serde_json::to_string_pretty(&results)? + "\n")
+            .with_context(|| format!("writing the results to {}", out.display()))?;
+    }
+    if let Some(out) = &trace_out {
+        let merged = trace::merge(&traces, code);
+        fs::write(out, serde_json::to_string_pretty(&merged)? + "\n")
+            .with_context(|| format!("writing the trace to {}", out.display()))?;
     }
     if args.json {
-        println!(
-            "{}",
-            serde_json::json!({"version": JSON_RESULTS_VERSION, "exitCode": code, "files": files})
-        );
+        println!("{results}");
     }
     std::process::exit(code);
+}
+
+/// `option` with a path in `swaps` replaced by its stand-in, as `--trace <path>` or
+/// `--trace=<path>`.
+fn swap_path_option(
+    option: &std::ffi::OsStr,
+    swaps: &[(&PathBuf, &PathBuf)],
+) -> std::ffi::OsString {
+    for (from, to) in swaps {
+        if Path::new(option) == from.as_path() {
+            return to.as_os_str().to_os_string();
+        }
+        let text = option.to_string_lossy();
+        if let Some((flag, value)) = text.split_once('=') {
+            if Path::new(value) == from.as_path() {
+                return format!("{flag}={}", to.display()).into();
+            }
+        }
+    }
+    option.to_os_string()
 }
 
 /// Runs hurl with --report-json to capture assertion results and optionally variables.
@@ -2071,7 +2165,8 @@ fn run_with_hooks(
         }
         let file_code = if let Some((_, entries)) = scripted.iter().find(|(f, _)| f == file) {
             let run = hooks::ScriptedRun {
-                base_args: hooks::without_entry_range(file_args),
+                // JUnit and TAP for this file are written below, from its merged results.
+                base_args: reports::without_own_reports(hooks::without_entry_range(file_args)),
                 report_dir: report_dir.to_path_buf(),
                 host: host.clone(),
                 vars: vars.clone(),
@@ -2105,6 +2200,31 @@ fn run_with_hooks(
         print_masked_output(masked_output, &secrets);
         if code == 0 {
             code = file_code;
+        }
+    }
+    if config.reports.junit.is_some() || config.reports.tap.is_some() {
+        let names: Vec<String> = scripted
+            .iter()
+            .map(|(f, _)| f.display().to_string())
+            .collect();
+        let results: Vec<Value> = fs::read_to_string(report_dir.join("report.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| {
+                f["filename"]
+                    .as_str()
+                    .is_some_and(|n| names.iter().any(|m| m == n))
+            })
+            .collect();
+        if !results.is_empty() {
+            if let Some(path) = &config.reports.junit {
+                reports::add_to_junit(path, &results)?;
+            }
+            if let Some(path) = &config.reports.tap {
+                reports::add_to_tap(path, &results)?;
+            }
         }
     }
     Ok(code)
