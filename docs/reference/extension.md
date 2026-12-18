@@ -110,6 +110,7 @@ instead.
 | `hurl.sync.enabled` | `true` | Generate and refresh requests from OpenAPI and Swagger descriptions (`sync.sources` in .hurl/settings.json), and report requests that changed upstream in Problems. Turn off to hide the commands and stop the background checks. |
 | `hurl.sync.previewChanges` | `false` | Review the files an API sync writes in the Refactor Preview before applying them, ticking the ones to write. Off: the sync applies them as one edit that Undo reverts. |
 | `hurl.logLevel` | `"warn"` | How much `hurl-tools` logs to the Hurl output and the language server log: `warn` shows problems only, `debug` every step, hook, variable and cookie change, `trace` everything. Applies to runs right away and to the language server and debugger after a restart. One of `off`, `error`, `warn`, `info`, `debug`, `trace`. |
+| `hurl.mcp.enabled` | `true` | Offer this workspace's Hurl projects to AI agents in VS Code (such as Copilot agent mode) as an MCP server, `hurl-tools mcp`. Agents can read the project, check requests and run them, limited to the project's hosts, with your approval for requests that change data. Set the rules in `.hurl/settings.json` under `"mcp"`. Not offered in Restricted Mode. See [AI agents](../guide/agents.md). |
 
 ## Snippets
 

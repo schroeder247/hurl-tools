@@ -127,6 +127,7 @@ Add `--profile ci` and `--format junit --output results.xml` to taste.
 | `hurl-tools import curl` | Converts a `curl` command to Hurl |
 | `hurl-tools hurl ...` | The embedded Hurl CLI, exactly like `hurl` |
 | `hurl-tools lsp`, `hurl-tools dap` | The language server and debug adapter, for other editors |
+| `hurl-tools mcp [--root DIR] [--tools run\|read]` | An MCP server for AI agents. See [AI agents](./agents.md) |
 
 `hurl-tools <command> --help` lists every option.
 
