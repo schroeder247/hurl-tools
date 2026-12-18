@@ -29,6 +29,11 @@ The other way round, **Hurl: Paste cURL as Hurl** turns the cURL command on the 
 uses Hurl's own converter (`hurlfmt --in curl`), also on the command line as
 `hurl-tools import curl`.
 
+**Hurl: Export File as JSON** opens Hurl's JSON model of the file (`hurlfmt --out json`),
+for scripts and other tools to read; **Export File as HTML** opens it as a highlighted HTML
+page (`hurlfmt --out html`) to publish. Both are in the editor's Hurl menu, and on the command
+line as `hurl-tools export json|html FILE`.
+
 At the top of the file, **Run file** runs everything and **Run with profile...** picks a
 profile for one run. **Hurl: Rerun Last Request** repeats whatever you ran last, from any
 file. Turn CodeLens off with `hurl.codeLens.enabled`.

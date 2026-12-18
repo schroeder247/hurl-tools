@@ -3,7 +3,7 @@
  * then Body, Headers, Query, Cookies, Timings, Asserts, Captures and cURL tabs. Pure
  * HTML from a result, no `vscode` import, so it renders in unit tests and mockups.
  */
-import type { HurlEntryResult } from './run';
+import type { HurlCall, HurlCertificate, HurlEntryResult } from './run';
 import { assertRows } from './assertText';
 import { bodyKind, formatBytes, hexDump, XML_TREE_SCRIPT } from './responseBody';
 import { queryRows } from './responseText';
@@ -233,6 +233,99 @@ function urlHtml(url: string): string {
     }
 }
 
+
+/** Hurl's certificate dates (`2026-01-10 08:29:52 UTC`) as a Date, or undefined. */
+export function certDate(s: string | undefined): Date | undefined {
+    if (!s) {
+        return undefined;
+    }
+    const d = new Date(s.trim().replace(/ UTC$/, 'Z').replace(' ', 'T'));
+    return Number.isNaN(d.getTime()) ? undefined : d;
+}
+
+/** How a certificate's validity reads on `now`: days left, or why it's not valid. */
+export function certValidity(c: HurlCertificate, now: Date = new Date()): { level: 'ok' | 'warn' | 'ko'; text: string } | undefined {
+    const from = certDate(c.start_date);
+    const to = certDate(c.expire_date);
+    if (!to) {
+        return undefined;
+    }
+    const day = 24 * 3600 * 1000;
+    if (from && now < from) {
+        return { level: 'ko', text: `Not valid until ${c.start_date}` };
+    }
+    const left = Math.floor((to.getTime() - now.getTime()) / day);
+    if (now > to) {
+        const ago = Math.max(1, Math.floor((now.getTime() - to.getTime()) / day));
+        return { level: 'ko', text: `Expired ${ago} ${ago === 1 ? 'day' : 'days'} ago` };
+    }
+    if (left < 1) {
+        return { level: 'warn', text: 'Expires today' };
+    }
+    return { level: left < 30 ? 'warn' : 'ok', text: `Expires in ${left} ${left === 1 ? 'day' : 'days'}` };
+}
+
+/** `CN=example.com,O=Acme` → the CN, else the whole name. */
+function commonName(dn: string | undefined): string | undefined {
+    const m = dn?.match(/(?:^|[,/]\s*)CN\s*=\s*([^,/]+)/);
+    return m ? m[1].trim() : dn;
+}
+
+function certificateHtml(c: HurlCertificate | undefined, now?: Date): string {
+    if (!c) {
+        return empty('lock', 'No TLS certificate: the request was not sent over HTTPS.');
+    }
+    const validity = certValidity(c, now);
+    const rows: [string, string][] = [];
+    const add = (k: string, v: string | undefined) => {
+        if (v) {
+            rows.push([k, v]);
+        }
+    };
+    add('Subject', c.subject);
+    add('Issuer', c.issuer);
+    add('Valid from', c.start_date);
+    add('Expires', c.expire_date);
+    add('Serial number', c.serial_number);
+    const names = (c.subject_alt_name ?? '').split(/,\s*/).map((n) => n.trim()).filter(Boolean);
+    const head = `<div class="cert-head">${icon(validity?.level === 'ok' ? 'lock' : 'unlock')}<div class="grow"><div class="cert-cn">${esc(commonName(c.subject) ?? 'Certificate')}</div><div class="muted">Issued by ${esc(commonName(c.issuer) ?? 'unknown')}${c.subject && c.subject === c.issuer ? ' <span class="tag">Self-signed</span>' : ''}</div></div>${validity ? `<span class="pill ${validity.level}">${esc(validity.text)}</span>` : ''}</div>`;
+    const san = names.length
+        ? `<div class="card"><h3>Subject alternative names<span class="badge">${names.length}</span></h3><div class="tags pad">${names.map((n) => `<span class="tag">${esc(n)}</span>`).join('')}</div></div>`
+        : '';
+    const pem = c.value
+        ? `<div class="card curl"><h3>PEM</h3><button class="icon-btn" data-copy="${esc(c.value)}" title="Copy the certificate">${icon('copy')}</button><pre class="code" style="border:none">${esc(c.value)}</pre></div>`
+        : '';
+    return `<div class="card">${head}</div>${kvCard('Certificate', rows, '')}${san}${pem}
+<p class="muted small-note">Assert on it with <code>certificate "Expire-Date" daysAfterNow &gt; 30</code>.</p>`;
+}
+
+/** A hop's URL: only its path when it stays on the previous hop's origin. */
+function hopUrlHtml(url: string, previous: string | undefined): string {
+    try {
+        const u = new URL(url);
+        if (previous && new URL(previous).origin === u.origin) {
+            return esc(`${u.pathname}${u.search}`);
+        }
+    } catch {
+        // Not a URL: show it as is.
+    }
+    return urlHtml(url);
+}
+
+/** Every call before the last, as the steps Hurl followed (with \`location: true\`). */
+function redirectsHtml(calls: HurlCall[]): string {
+    const hops = calls.map((c, i) => {
+        const last = i === calls.length - 1;
+        const res = c.response;
+        const cls = res.status < 300 ? 'ok' : res.status < 400 ? 'info' : 'ko';
+        const location = header(res.headers, 'location');
+        const headers = res.headers.map((h) => `<div class="k">${esc(h.name)}</div><div class="v">${esc(h.value)}</div><div class="a"></div>`).join('');
+        return `<li class="hop${last ? ' last' : ''}"><details><summary><span class="step">${i + 1}</span><span class="chip ${methodClass(c.request.method)}">${esc(c.request.method)}</span><span class="url grow" title="${esc(c.request.url)}">${hopUrlHtml(c.request.url, calls[i - 1]?.request.url)}</span><span class="pill ${cls}">${res.status} ${esc(reasonPhrase(res.status))}</span></summary>
+<div class="kv">${headers}</div></details>${location && !last ? `<div class="to muted">${icon('arrow-down')} Location: ${esc(location)}</div>` : ''}</li>`;
+    });
+    return `<div class="card"><h3>Redirect chain<span class="badge">${calls.length - 1}</span></h3><ol class="hops">${hops.join('')}</ol></div>`;
+}
+
 export const RESPONSE_CSS = `
 .summary{position:sticky;top:0;z-index:2;background:var(--vscode-editor-background);padding:12px 0 0}
 .line1{display:flex;align-items:center;gap:10px;min-width:0}
@@ -242,7 +335,7 @@ export const RESPONSE_CSS = `
 .line2 .stat{display:inline-flex;align-items:center;gap:4px}
 .line2 .actions{margin-left:auto;display:flex;gap:2px}
 .toolbar{flex-wrap:wrap}.toolbar .muted{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tabs{margin-top:10px}
+.tabs{margin-top:10px;flex-wrap:wrap;row-gap:0}
 section{display:none}section.on{display:block}
 .code{font-family:var(--mono);font-size:var(--vscode-editor-font-size)}
 pre.code{white-space:pre-wrap;word-break:break-all;margin:0;padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:var(--vscode-textCodeBlock-background,transparent)}
@@ -280,6 +373,19 @@ iframe{width:100%;height:70vh;border:1px solid var(--border);border-radius:6px;b
 .assert pre{margin:6px 0 0;padding:6px 8px;border-radius:4px;background:color-mix(in srgb,var(--ko) 10%,transparent);font-family:var(--mono);white-space:pre-wrap}
 .assert a{white-space:nowrap;font-size:12px}
 .curl{position:relative}.curl .icon-btn{position:absolute;top:6px;right:6px}
+.hops{list-style:none;margin:0;padding:8px 12px}
+.hop details>summary{display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 0;list-style:none;min-width:0}
+.hop details>summary::-webkit-details-marker{display:none}
+.hop .kv{margin:4px 0 8px 28px}
+.hop .url{white-space:normal;overflow-wrap:anywhere;overflow:visible}.hop .pill{flex-shrink:0}
+.hop .to{margin:0 0 4px 28px;font-size:12px;display:flex;align-items:center;gap:4px;word-break:break-all}
+.step{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;border-radius:10px;background:var(--vscode-badge-background);color:var(--vscode-badge-foreground);font-size:11px}
+.hop.last .step{background:var(--vscode-button-background);color:var(--vscode-button-foreground)}
+.cert-head{display:flex;align-items:center;gap:12px;padding:12px}
+.cert-head>.codicon{font-size:22px}
+.cert-cn{font-family:var(--mono);font-size:1.1em}
+.tags.pad{padding:12px}
+.small-note{font-size:12px;margin:8px 2px}
 `;
 
 /** The response page for one entry's result. */
@@ -304,6 +410,8 @@ export function renderResponseHtml(a: WebviewAssets, v: ResponseViewInput): stri
     const hasBody = !!res && (res.bodyBase64 !== undefined || (res.bodyText ?? '') !== '');
     const isText = hasBody && res?.bodyBase64 === undefined;
     const name = v.file.split(/[\\/]/).pop() ?? v.file;
+    const redirects = v.result.calls.length - 1;
+    const certificate = res?.certificate;
     const retries = v.result.retries ? `<span class="stat">${icon('refresh')} ${v.result.retries} ${v.result.retries === 1 ? 'retry' : 'retries'}</span>` : '';
 
     let banner = '';
@@ -324,6 +432,8 @@ export function renderResponseHtml(a: WebviewAssets, v: ResponseViewInput): stri
 <span class="stat" title="Total time">${icon('watch')} ${v.result.time} ms</span>
 ${size !== undefined ? `<span class="stat" title="Body size">${icon('file-binary')} ${formatBytes(size)}</span>` : ''}
 ${res ? `<span class="stat" title="HTTP version">${esc(res.http_version)}</span>` : ''}${retries}
+${redirects > 0 ? `<a class="stat" data-goto="redirects" title="Show the redirect chain">${icon('arrow-swap')} ${redirects} ${redirects === 1 ? 'redirect' : 'redirects'}</a>` : ''}
+${certificate ? `<a class="stat" data-goto="tls" title="Show the TLS certificate">${icon('lock')} TLS</a>` : ''}
 <a class="stat" data-line="${v.line}" title="Go to the request">${icon('go-to-file')} ${esc(name)}:${v.line}</a>
 <span class="actions">
 ${isText ? `<button class="icon-btn" id="openInEditor" title="Open the body in a read-only editor (search, fold, Save As…)">${icon('go-to-file')}</button>` : ''}
@@ -334,13 +444,15 @@ ${v.pinned ? `<button class="icon-btn on" id="unpin" title="Pinned: let the next
 ${banner}
 <nav class="tabs" role="tablist">
 ${tab('body', 'Body')}${tab('headers', 'Headers', resHeaders.length)}${query.length ? tab('query', 'Query', query.length) : ''}${tab('cookies', 'Cookies', cookies.length)}
-${tab('timings', 'Timings')}${tab('asserts', 'Asserts', v.result.asserts.length, failed)}${tab('captures', 'Captures', captures.length)}${tab('curl', 'cURL')}
+${tab('timings', 'Timings')}${redirects > 0 ? tab('redirects', 'Redirects', redirects) : ''}${certificate ? tab('tls', 'TLS') : ''}${tab('asserts', 'Asserts', v.result.asserts.length, failed)}${tab('captures', 'Captures', captures.length)}${tab('curl', 'cURL')}
 </nav></div>
 <section id="body"${startTab === 'body' ? ' class="on"' : ''}>${bodyHtml(v)}</section>
 <section id="headers">${kvCard('Response headers', resHeaders, 'No response headers.', 'h')}${kvCard('Request headers', reqHeaders, 'No request headers.', 'h')}</section>
 ${query.length ? `<section id="query">${kvCard('Query parameters', query, '')}</section>` : ''}
 <section id="cookies">${cookiesHtml(cookies)}</section>
 <section id="timings">${timingsHtml(v)}</section>
+${redirects > 0 ? `<section id="redirects">${redirectsHtml(v.result.calls)}</section>` : ''}
+${certificate ? `<section id="tls">${certificateHtml(certificate)}</section>` : ''}
 <section id="asserts"${startTab === 'asserts' ? ' class="on"' : ''}>${assertsHtml(v)}</section>
 <section id="captures">${captures.length ? kvCard('Captured variables', captures, '') : empty('symbol-variable', 'Nothing captured. Right-click a value in Body to capture it.')}</section>
 <section id="curl"><div class="curl card"><button class="icon-btn" id="copyCurl2" title="Copy">${icon('copy')}</button><pre class="code" style="border:none">${esc(v.result.curl_cmd)}</pre></div></section>
@@ -352,6 +464,8 @@ for (const b of document.querySelectorAll('.tabs button')) b.addEventListener('c
   b.classList.add('on'); document.getElementById(b.dataset.tab).classList.add('on');
   window.scrollTo(0, 0);
 });
+window.addEventListener('message', (e) => { if (e.data?.type === 'tab') document.querySelector('.tabs button[data-tab="' + e.data.tab + '"]')?.click(); });
+for (const a of document.querySelectorAll('[data-goto]')) a.addEventListener('click', (e) => { e.preventDefault(); document.querySelector('.tabs button[data-tab="' + a.dataset.goto + '"]')?.click(); });
 for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => {
   const sec = b.closest('section');
   sec.querySelectorAll('.seg button').forEach(e => e.classList.toggle('on', e === b));

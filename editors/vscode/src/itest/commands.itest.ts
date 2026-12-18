@@ -287,6 +287,34 @@ describe('Every Hurl command', function () {
                 }
             }
         }],
+        ['hurl.exportJson', {
+            how: 'palette, api.hurl open',
+            run: async () => {
+                await open('api.hurl');
+                await exec('hurl.exportJson');
+                const doc = await eventually('a JSON editor', () => {
+                    const d = vscode.window.activeTextEditor?.document;
+                    return d?.languageId === 'json' && d.isUntitled ? d : undefined;
+                });
+                const model = JSON.parse(doc.getText());
+                assert.strictEqual(model.entries[0].request.method, 'GET');
+                assert.match(model.entries[0].request.url, /\{\{host\}\}/);
+                await exec('workbench.action.revertAndCloseActiveEditor');
+            }
+        }],
+        ['hurl.exportHtml', {
+            how: 'editor context menu, api.hurl open',
+            run: async () => {
+                await open('api.hurl');
+                await exec('hurl.exportHtml');
+                const doc = await eventually('an HTML editor', () => {
+                    const d = vscode.window.activeTextEditor?.document;
+                    return d?.languageId === 'html' && d.isUntitled ? d : undefined;
+                });
+                assert.match(doc.getText(), /<html[\s\S]*\{\{host\}\}/);
+                await exec('workbench.action.revertAndCloseActiveEditor');
+            }
+        }],
         ['hurl.testing.copyAsCurl', {
             how: 'Test Explorer context menu on the first request',
             run: async () => {

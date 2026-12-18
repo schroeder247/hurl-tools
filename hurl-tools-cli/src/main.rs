@@ -10,6 +10,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod check;
 mod config;
+mod export;
 mod import;
 mod init;
 mod profiles;
@@ -151,6 +152,17 @@ enum Command {
         #[command(subcommand)]
         from: ImportCommand,
     },
+    /// Print a Hurl file in another format, as `hurlfmt --out json|html` does
+    Export {
+        /// json: Hurl's JSON model of the file; html: the file as highlighted HTML
+        #[arg(value_enum)]
+        format: export::Format,
+        /// The .hurl file; `-` or nothing reads stdin
+        file: Option<PathBuf>,
+        /// html only: a whole page with its stylesheet, not just the fragment
+        #[arg(long)]
+        standalone: bool,
+    },
     /// Manage JSON schemas for body validation
     Schemas {
         #[command(subcommand)]
@@ -255,6 +267,11 @@ fn main() -> Result<()> {
         Command::Import {
             from: ImportCommand::Curl { file },
         } => import::run(file.as_deref()),
+        Command::Export {
+            format,
+            file,
+            standalone,
+        } => export::run(format, file.as_deref(), standalone),
         Command::Auth {
             action,
             profile,

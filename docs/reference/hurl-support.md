@@ -59,5 +59,7 @@ are not variables: `{{INSECURE}}` does not come from `HURL_INSECURE`.
 | `hurl --curl` | **Copy as cURL** (CodeLens, editor and Test Explorer menus) |
 | `hurlfmt --in curl` | **Hurl: Paste cURL as Hurl**, `hurl-tools import curl` |
 | `hurlfmt` (format, `--check`) | Format Document, with the embedded hurlfmt |
+| `hurlfmt --out json`, `--out html` | **Hurl: Export File as JSON / HTML**, `hurl-tools export json\|html` |
+| HTML report's redirects and certificate | Response viewer's **Redirects** and **TLS** tabs |
 | `hurl --test` reports (HTML, JSON, JUnit, TAP) | `reports.*`, Test Explorer, Add CI Workflow |
 | `hurl` itself | `hurl-tools hurl …`, the same Hurl 8.1.0 |

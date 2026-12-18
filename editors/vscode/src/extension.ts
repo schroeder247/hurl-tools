@@ -1,12 +1,12 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { setWebviewAssetRoot } from './response';
+import { ResponsePanel, setWebviewAssetRoot } from './response';
 import { FormPanel, registerFormPanel } from './formPanel';
 import type { RequestSchemas } from './formView';
 import { describeSource, resolveTool, ToolCommand } from './server';
 import { logEnv, projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
-import { registerImportCurl } from './importCurl';
+import { registerExport, registerImportCurl } from './importCurl';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 import {
     LanguageClient,
@@ -37,6 +37,8 @@ export interface HurlExtensionApi {
     testTree(): Promise<string>;
     /** The open request form: what it shows, and a change as the form makes it. */
     form(): { state: import('./formView').FormState; apply(op: import('./formModel').FormOp): Promise<boolean>; insertJson(): Promise<void> } | undefined;
+    /** Switches the current response panel to a tab (`body`, `redirects`, `tls`…), as a click on it does. */
+    showResponseTab(tab: string): Promise<boolean>;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<HurlExtensionApi> {
@@ -49,6 +51,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     // Editor workflows first, so they work even if the language server fails to start.
     workflows = registerWorkflows(context, () => tool('run'), outputChannel);
     registerImportCurl(context, () => tool('run'));
+    registerExport(context, () => tool('run'));
     const store = workflows.store;
 
     // VS Code's built-in dotenv language claims every file named .env by exact name,
@@ -116,7 +119,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
         form: () => {
             const p = FormPanel.active;
             return p ? { state: p.state(), apply: (op) => p.apply(op), insertJson: () => p.insertJson() } : undefined;
-        }
+        },
+        showResponseTab: async (tab) => (await ResponsePanel.current()?.showTab(tab)) ?? false
     };
 }
 
