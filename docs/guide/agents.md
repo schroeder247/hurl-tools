@@ -80,21 +80,45 @@ it belongs to with a hint when the fix is known (for example `through: true` for
 capture), redirects are listed with the final URL, and what your hooks tested, logged and
 set is included.
 
+### Small results
+
+Every token a result takes is one the agent can't spend on your code, so results are kept
+small without losing what matters:
+
+- Results are compact JSON with empty and null fields left out.
+- By default a response shows its body and only the headers that usually matter
+  (`Content-Type`, `Location`, `Retry-After`, `WWW-Authenticate`, `ETag`, rate limits,
+  request ids), with a count of the rest. A request that failed shows every header.
+- `select` takes a JSONPath (`$.items[0]`, `$..id`, `$.value[*].UserName`) and returns
+  only that part of each JSON body.
+- `detail: "summary"` returns status, timing, captures and failed asserts, and a response
+  only for requests that failed. `detail: "full"` shows every header.
+- Bodies in one result share a budget of about 48 KB. A JSON body that doesn't fit keeps
+  its shape: long lists show their first items and say how many more there were.
+- `hurl_list_requests` takes `filter` (text), `status` (`failed`, `passed`, `notRun`) and
+  comes in pages of 100.
+- The tool list is the same for the server's life, in name order, so clients can cache it
+  (MCP 2026-07-28 clients are told they may, for an hour).
+
+On a file of 8 requests that each return a 6 KB JSON list, a run result went from 130 KB to
+27 KB, `hurl_run` with `select` to under 0.5 KB, and the tool list shrank by 3% while
+gaining these options.
+
 ## Tools
 
 | Tool | Sends requests | What it does |
 |---|---|---|
 | `hurl_project` | no | Workspace levels, profiles, variables (sensitive values hidden), secret names, auth method, files, and the agent policy per profile |
-| `hurl_list_requests` | no | Every request: file, line, method, URL, `# @name`, hooks, latest result |
+| `hurl_list_requests` | no | Requests: file, line, method, URL, `# @name`, hooks, latest result; `filter`, `status`, pages of 100 |
 | `hurl_check` | no | The editor's diagnostics for a file or a draft, plus `.hurl/` configuration problems |
-| `hurl_last_result` | no | The cached result of a file or one request: status, failed asserts, captures, response |
-| `hurl_run` | yes | Runs a file or one request (`line`, `name`, `through`), with a profile and extra variables; `dryRun` shows the plan |
+| `hurl_last_result` | no | The cached result of a file or one request: status, failed asserts, captures, response; `select` and `detail` |
+| `hurl_run` | yes | Runs a file or one request (`line`, `name`, `through`), with a profile and extra variables; `dryRun` shows the plan and each request's route; `select` and `detail` |
 | `hurl_send` | yes | Runs Hurl text the agent wrote, in a project's context, without saving a file |
 | `hurl_history` | no | Past runs of a file (when, by whom, pass or fail), or what changed for one request between two runs: status, timing, headers and JSON body paths |
 | `hurl_graph` | no | How data moves: per file, which request or hook produces each value and which read it, with inputs and where they are defined; per project, every variable's producers and readers, and those read but never set |
 | `hurl_schema` | no | The OpenAPI operation behind a request (from `hurl-tools sync`): parameters, security, request and response schemas |
 | `hurl_reference` | no | Hurl's own syntax for the version it runs: every query, predicate, filter, `[Options]` entry, function and section, with a doc line and an example |
-| `hurl_sync` | no, writes files | The plan of an OpenAPI sync; with `apply` it asks you, then writes the generated requests (your edited requests are kept) |
+| `hurl_sync` | no, writes files | The plan of an OpenAPI sync; with `apply` it asks you, then writes the generated requests (your edited requests are kept). A source that runs a command asks you first, even for the plan |
 | `hurl_auth` | sign-in only | The auth method and token state (never the token); `login` starts a browser or device-code sign-in and gives the agent the URL and code to show you |
 
 `--tools read` keeps only the tools that send nothing and change nothing.
@@ -162,12 +186,44 @@ refuses link-local and cloud metadata addresses (such as `169.254.169.254`) even
 it under `blockedByGate`. Files that set `proxy` or `unix-socket` in `[Options]` can't run
 from an agent, since they would go around the check.
 
+OAuth token requests made by `auth`, and API descriptions `hurl_sync` downloads, go through
+the same check. The token and device-code endpoints in your `auth` settings and the URLs of
+your sync sources are allowed hosts, and a run that wasn't approved to change data may
+still POST to your token endpoint, so signing in keeps working.
+
+### Corporate proxies
+
+Agent runs use the same proxy a run from the editor or the command line would, and the
+host check above always comes first. Each connection goes:
+
+1. Direct, for localhost, `127.0.0.1` and `::1` (no proxy reaches your own ports).
+2. Through the project's `http.proxy`, unless `http.noproxy`
+   names the host.
+3. Through the proxy in the environment the server started in (`HTTPS_PROXY`,
+   `http_proxy`, `ALL_PROXY`), unless `NO_PROXY` names the host. In VS Code that's your
+   `http.proxy` and `http.noProxy` settings, or the machine's variables when they are set.
+   `NO_PROXY` is read as curl reads it: names, subdomains, `*.domain` and CIDR ranges like
+   `10.0.0.0/8`.
+4. Direct.
+
+Credentials can go in the proxy URL with a variable,
+`"proxy": "http://me:{{proxy_password}}@proxy.corp.example.com:3128"` (keep the variable in
+`.hurl/.env.local` or a secret), or as a `Proxy-Authorization` line in `http.proxyHeaders`.
+They are sent only to the proxy and never appear in results. A variable used in
+`http.proxy` is hidden like a secret, whatever its name.
+
+A dry run shows each request's route (`direct`, `proxy proxy.corp.example.com:3128`, or
+`blocked`). When the proxy refuses or fails, the run result lists it under `proxyErrors` (a
+`407` says how to give it credentials), apart from the server's own refusals in
+`blockedByGate`. A proxy that can't be used (an `https://` or SOCKS proxy, or a variable with
+no value) stops agent runs with a message saying what to fix, rather than going around it.
+
 ### Limits
 
-- Agent runs connect directly: a corporate proxy set in `http.proxy` is not used for them
-  yet.
-- OAuth token requests made by `auth` go to the token endpoint in your settings, outside
-  the host check.
+- The check chains to `http://` proxies. An `https://` or SOCKS proxy can't be used for agent
+  runs yet.
+- Through a proxy, names are resolved by the proxy. The server still refuses metadata names
+  and addresses, and checks the addresses where this machine can resolve the name.
 - These rules govern what goes through the server. An agent that can also run shell
   commands or edit `.hurl/settings.json` can do more than this; review what your agent is
   allowed to do in its own settings.

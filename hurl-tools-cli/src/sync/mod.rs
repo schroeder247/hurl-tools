@@ -402,6 +402,11 @@ fn fetch(url: &str, headers: &[String]) -> Result<String> {
         easy.http_headers(list)?;
     }
     easy.follow_location(true)?;
+    // Started by `hurl-tools mcp`: download through its gate, which checks the host.
+    if let Some(gate) = hurl_runner::gate_proxy() {
+        easy.proxy(&gate)?;
+        easy.noproxy("")?;
+    }
     easy.useragent(concat!("hurl-tools/", env!("CARGO_PKG_VERSION")))?;
     easy.timeout(std::time::Duration::from_secs(60))?;
     {

@@ -1567,9 +1567,17 @@ fn auth_resolver(config: &HurlConfig) -> auth::Resolver {
 
 /// The run's proxy, CA and certificate settings, for token requests.
 fn auth_http(config: &HurlConfig) -> auth::HttpOpts {
+    // Under `hurl-tools mcp`, token requests go through its gate like the run's requests
+    // (the gate chains to the project's proxy itself).
+    let gate = gate_proxy();
     auth::HttpOpts {
-        proxy: config.http.proxy.clone(),
-        noproxy: config.http.noproxy.clone(),
+        proxy: gate.clone().or_else(|| config.http.proxy.clone()),
+        // Empty, not unset: libcurl would otherwise read NO_PROXY from the environment.
+        noproxy: if gate.is_some() {
+            Some(String::new())
+        } else {
+            config.http.noproxy.clone()
+        },
         cacert: config.http.cacert.clone(),
         insecure: config.http.insecure,
         cert: config.http.cert.clone(),
