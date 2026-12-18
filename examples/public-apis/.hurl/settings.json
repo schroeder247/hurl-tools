@@ -1,0 +1,21 @@
+{
+  "variables": {
+    "inline": {
+      "client": "hurl-tools-examples"
+    }
+  },
+  "files": {
+    "patterns": [
+      "**/*.hurl"
+    ]
+  },
+  "scripts": {
+    "before": [
+      "identify.js"
+    ],
+    "onError": [
+      "retry-busy.js"
+    ],
+    "timeoutMs": 10000
+  }
+}

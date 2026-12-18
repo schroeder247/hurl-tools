@@ -56,7 +56,8 @@ anything.
 - **The nearest level wins**, whatever kind of value it is: a project's `.env` beats the
   workspace's `settings.json`. Within one level, `settings.json` beats `.env`.
 - **Settings merge** from the top down, key by key, so a project can override one option
-  and keep the rest.
+  and keep the rest. Hook lists (`scripts.before`, `after`, `onError`) add up instead:
+  the workspace's hooks run first, then the project's.
 - **Profiles** from every level are available, and the active one applies on top.
 - **Scripts** a project doesn't have are found in the nearest level above, so a shared
   `auth.js` can live in the workspace's `.hurl/scripts/`.
