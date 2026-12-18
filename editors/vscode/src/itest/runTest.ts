@@ -26,6 +26,7 @@ const SCENARIOS: Scenario[] = [
     { name: 'authoring with IntelliSense', workspace: 'authoring', suite: 'authoring.itest.js', trusted: true, copy: true },
     { name: 'automating with scripts', workspace: 'scripts', suite: 'scripts.itest.js', trusted: true, copy: true },
     { name: 'realistic workflows', workspace: 'regression', suite: 'regression.itest.js', trusted: true, copy: true },
+    { name: 'syntax colors', workspace: 'colors', suite: 'colors.itest.js', trusted: true },
     { name: 'start page and sidebar', workspace: 'regression', suite: 'sidebar.itest.js', trusted: true, copy: true },
     // VS Code's agents only see MCP servers with its AI features on.
     { name: 'AI agents (MCP)', workspace: 'agents', suite: 'agents.itest.js', trusted: true, copy: true, settings: { 'chat.disableAIFeatures': false } }

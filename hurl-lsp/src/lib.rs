@@ -18,6 +18,7 @@ pub mod hurl_spec;
 mod payloads;
 pub mod query_params;
 mod script_hooks;
+mod semantic;
 pub mod spec;
 
 use dashmap::DashMap;
@@ -5622,6 +5623,16 @@ impl LanguageServer for HurlLanguageServer {
                     ..Default::default()
                 }),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
+                semantic_tokens_provider: Some(
+                    SemanticTokensServerCapabilities::SemanticTokensOptions(
+                        SemanticTokensOptions {
+                            legend: semantic::legend(),
+                            full: Some(SemanticTokensFullOptions::Bool(true)),
+                            range: Some(false),
+                            ..Default::default()
+                        },
+                    ),
+                ),
                 definition_provider: Some(OneOf::Left(true)),
                 references_provider: Some(OneOf::Left(true)),
                 document_symbol_provider: Some(OneOf::Left(true)),
@@ -6230,6 +6241,20 @@ impl LanguageServer for HurlLanguageServer {
         } else {
             Ok(Some(locations))
         }
+    }
+
+    async fn semantic_tokens_full(
+        &self,
+        params: SemanticTokensParams,
+    ) -> Result<Option<SemanticTokensResult>> {
+        let uri = params.text_document.uri.to_string();
+        let Some(content) = self.documents.get(&uri).map(|c| c.clone()) else {
+            return Ok(None);
+        };
+        Ok(Some(SemanticTokensResult::Tokens(SemanticTokens {
+            result_id: None,
+            data: semantic::encode(&semantic::tokens(&content)),
+        })))
     }
 
     async fn document_symbol(

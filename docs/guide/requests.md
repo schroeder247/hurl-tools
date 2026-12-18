@@ -46,6 +46,18 @@ A `# @name login` comment above a request gives it a stable name. Scripts read i
 `steps.login`, the [graph](./graph.md) shows it, and Test Explorer uses it as the test name.
 :::
 
+## Reading a request
+
+Colors stay calm and consistent: all keys (header names, query and form keys, options,
+capture names) share one color, all values share another, and `{{variables}}` stand out
+inside them. On assert lines the query and filters share a color and the predicate stays
+quiet. The scheme was measured across 24 popular themes, including both High Contrast themes;
+see [syntaxes/README.md](https://github.com/schroeder247/hurl-tools/blob/main/editors/vscode/syntaxes/README.md)
+for the scopes and how to restyle any of them.
+
+The editor also marks each request's parts: a faint line between requests, and folding by request, by part (headers, each section, body,
+response) and inside JSON and XML bodies. Turn the line off with `hurl.editor.anatomy`.
+
 ## IntelliSense
 
 Completion works throughout the file:
