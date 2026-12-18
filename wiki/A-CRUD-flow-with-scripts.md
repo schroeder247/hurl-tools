@@ -174,7 +174,8 @@ HTTP 204
 
 Run the file. The delete fails once, the handler runs, and the retry passes: the Testing view
 marks it as passed after a retry. In a terminal, `hurl-tools run crud.hurl` prints the first
-attempt's 412, then a note that the request passed after 1 retry, and exits with 0.
+attempt's 412 as `retry:` (not `error:`), with the handler that retried it, then a note that
+the request passed after 1 retry, and exits with 0.
 
 To see every step in order, right-click the run in **Run history** and choose **Open Run
 Trace**: the 412, the handler, the nested `_etag.hurl` run and the retry are all there.
