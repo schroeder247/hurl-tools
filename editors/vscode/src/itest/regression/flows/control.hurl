@@ -12,3 +12,8 @@ HTTP 200
 # @onError retry.js
 GET {{host}}/flaky
 HTTP 200
+
+# @name gone
+# @onError giveup.js
+GET {{host}}/status/503
+HTTP 200
