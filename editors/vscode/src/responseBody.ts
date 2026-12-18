@@ -147,10 +147,8 @@ export const XML_TREE_SCRIPT = `
     const same = Array.from(p.children).filter((c) => name(c) === n);
     return same.length > 1 ? n + '[' + (same.indexOf(el) + 1) + ']' : n;
   };
-  // VS Code merges a node's context with its ancestors': set every key (null, not
-  // undefined), so an attribute inside a leaf doesn't inherit the leaf's normalize-space().
   const ctx = (node, xpath, value, expr) => node.setAttribute('data-vscode-context', JSON.stringify({
-    webviewSection: 'xmlValue', xpath, expr: expr ?? null, value: value === undefined ? null : JSON.stringify(value), preventDefaultContextMenuItems: true
+    webviewSection: 'xmlValue', xpath, expr, value: value === undefined ? undefined : JSON.stringify(value), preventDefaultContextMenuItems: true
   }));
   const tag = (el) => html ? el.localName : el.nodeName;
   const span = (cls, text) => { const s = document.createElement('span'); s.className = cls; s.textContent = text; return s; };
