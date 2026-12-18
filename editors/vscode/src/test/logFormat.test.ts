@@ -107,6 +107,18 @@ describe('run problems', () => {
         assert.deepStrictEqual(problems.map((p) => p.line + 1), [14], 'only the request that still fails');
     });
 
+    it('has no problem for a request onError retried and then skipped', () => {
+        const attempt = ['error: Assert status code', '  --> a.hurl:3:6', '   |', ' 3 | HTTP 200', '   |      ^^^ actual value is <503>', '   |'];
+        const problems = runProblems({
+            file: 'a.hurl', exitCode: 0, stderr: [...attempt, ...attempt, ...attempt].join('\n'), finishedAt: new Date(),
+            files: [{ entries: [{
+                line: 2, calls: [{}], captures: [], time: 0, retries: 2, skipped: 'skipped by onError',
+                asserts: [{ line: 3, success: true }, { line: 3, success: false, message: 'Assert status code' }]
+            }] as unknown as LogEntry[] }]
+        });
+        assert.deepStrictEqual(problems, []);
+    });
+
     it('explains a URL that needs encoding', () => {
         const stderr = ['error: HTTP connection', '  --> a.hurl:1:5', '   |', '   | GET {{host}}/pets?b={{user}}', '   |     ^^^^^^^^^^^^^^^^^^^^^^^^^ (3) URL rejected: Malformed input to a URL function', '   |'].join('\n');
         const [p] = parseProblems(stderr);

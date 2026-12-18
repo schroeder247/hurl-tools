@@ -9,10 +9,11 @@ import { dataFlowToMermaid } from './dataFlow';
 import { entryAtLine, parseEntries, sectionInsertion } from './model';
 import { NOTEBOOK_TYPE, registerNotebook } from './notebook';
 import { dataFlowOf, openAt, PipelinePanel } from './pipeline';
+import { AuthManager } from './auth';
 import { ProfilePicker } from './profiles';
 import { ResponsePanel } from './response';
 import { contextValue, responseAssert, responseQuery, ResponseValueContext, suggestedCaptureName } from './responseQuery';
-import { entryFailed, projectRoot, ResultStore, RunOptions, runHurl, setRunEnvironment, setSecretSaver } from './run';
+import { entryFailed, projectRoot, ResultStore, RunOptions, runHurl, setAuthPrompt, setRunEnvironment, setSecretSaver } from './run';
 import { ProjectSecrets } from './secrets';
 import { ScriptTypes } from './scripts';
 import { newProject } from './newProject';
@@ -51,6 +52,15 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     });
     const profiles = new ProfilePicker(context.workspaceState);
     const profile = (file: string) => profiles.forFile(file);
+    const auth = new AuthManager(tool, secrets, profiles, output);
+    // A run that stopped because nobody signed in offers to sign in.
+    setAuthPrompt((root, message) => {
+        void vscode.window.showWarningMessage(message, 'Sign In').then((b) => {
+            if (b) {
+                void auth.signIn(root);
+            }
+        });
+    });
     const tests = new HurlTestController(tool, store, profile);
     const lenses = new HurlCodeLensProvider(store);
     const scriptTypes = new ScriptTypes(context.extensionPath);
@@ -72,6 +82,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         store,
         secrets,
         profiles,
+        auth,
         tests,
         new ResultDecorations(store),
         vscode.languages.registerCodeLensProvider({ language: 'hurl', scheme: 'file' }, lenses),
@@ -91,7 +102,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     );
 
     // The rest of the Hurl sidebar: variables, scripts and responses, edited in place.
-    const variablesView = new VariablesView(secrets, profiles, store);
+    const variablesView = new VariablesView(secrets, profiles, store, auth);
     const scriptsView = new ScriptsView();
     const responsesView = new ResponsesView(store);
     context.subscriptions.push(

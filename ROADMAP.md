@@ -124,19 +124,14 @@ See [docs/CONTROL-FLOW.md](docs/CONTROL-FLOW.md):
 
 ## Auth methods
 
-These come after workspaces. See [docs/AUTH.md](docs/AUTH.md). Auth is set per workspace,
-project or profile (and inherited), with credentials in the keychain. The methods:
+Built: see [docs/AUTH.md](docs/AUTH.md). Basic, bearer, API key, OAuth 2 (client
+credentials, password, authorization code with PKCE, device code, refresh), JWT, SigV4,
+Digest, NTLM, Negotiate and mTLS, set per workspace, project or profile, with credentials
+in the keychain and tokens cached and refreshed by the binary. Still to do:
 
-- Basic, bearer and API key
-- OAuth 2: client credentials, password, auth code with PKCE (VS Code URI handler), and
-  device code. Tokens are cached and refreshed automatically.
-- SigV4, Digest, NTLM and Negotiate
-- mTLS
-- JWT
-- custom auth through hooks
-
-Auth is derived from OpenAPI `securitySchemes`. VS Code gets an Auth node in the sidebar,
-palette commands and a status-bar state.
+- proposing an `auth` block from OpenAPI `securitySchemes` during `hurl-tools sync`
+- `auth` helpers for hooks (custom auth)
+- a VS Code URI handler for the authorization-code redirect (for Remote/Codespaces)
 
 ## Reference workspace
 

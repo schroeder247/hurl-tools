@@ -209,13 +209,18 @@ describe('Regression: realistic workflows', function () {
         await closeAll();
         await open('flows/control.hurl');
         const run = await newRun(() => exec('hurl.runFile'));
-        const [list, maybe, flaky] = run.files.find((x) => x.filename.endsWith('control.hurl'))!.entries;
+        const [list, maybe, flaky, gone] = run.files.find((x) => x.filename.endsWith('control.hurl'))!.entries;
         assert.deepStrictEqual(failedAsserts(list), [], 'the fan-out test passes');
         assert.ok(list.asserts.some((a) => a.test === 'fan-out got both names'), JSON.stringify(list.asserts));
         assert.strictEqual(maybe.skipped, 'server known broken');
         assert.strictEqual(flaky.retries, 2);
         assert.deepStrictEqual(failedAsserts(flaky), []);
+        assert.deepStrictEqual([gone.skipped, gone.retries], ['skipped by onError', 2], 'retried twice, then skipped');
         assert.strictEqual(run.exitCode, 0, run.stderr);
+        // Neither the retried request nor the one retried and then skipped is a problem.
+        await sleep(500);
+        const problems = vscode.languages.getDiagnostics(uri('flows/control.hurl')).filter((d) => d.code === 'run');
+        assert.deepStrictEqual(problems.map((d) => `${d.range.start.line + 1}: ${d.message}`), []);
         await exec('hurl.showResponse');
         await shot('05-control-flow-response');
         // The skipped request's own response view says it was skipped, not "No response".
