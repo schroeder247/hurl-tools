@@ -37,7 +37,12 @@ function header(headers: { name: string; value: string }[], name: string): strin
     return headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value;
 }
 
-/** Context attached to each JSON value, read by the webview/context menu commands. */
+/**
+ * Context attached to each JSON value, read by the webview/context menu commands. VS Code
+ * merges the contexts of every element around the one clicked, so an object or array puts
+ * its own on its `<summary>`: on the `<details>`, its `kind` reached the values inside, and
+ * Add Assert wrote `exists` or `count ==` for a plain string.
+ */
 function ctx(jsonPath: string, value: unknown): string {
     // An object or array carries its size, not its JSON: copying every subtree into its
     // node made the page grow with size × depth (a 1 MB body gave 40 MB of HTML).
@@ -68,7 +73,7 @@ export function jsonTree(value: unknown, p: string, key?: string): string {
             : Object.entries(value as Record<string, unknown>).map(([k, v]) => `<li>${jsonTree(v, pathOf(p, k), JSON.stringify(k))}</li>`);
         const n = isArr ? (value as unknown[]).length : Object.keys(value as object).length;
         const summary = isArr ? `[ ${n} ${n === 1 ? 'item' : 'items'} ]` : `{ ${n} ${n === 1 ? 'key' : 'keys'} }`;
-        return `<details open data-vscode-context="${ctx(p, value)}"><summary title="${esc(p)}">${label}<span class="t">${summary}</span></summary><ul>${items.join('')}</ul></details>`;
+        return `<details open><summary title="${esc(p)}" data-vscode-context="${ctx(p, value)}">${label}<span class="t">${summary}</span></summary><ul>${items.join('')}</ul></details>`;
     }
     const cls = value === null ? 'n' : typeof value === 'string' ? 's' : typeof value === 'number' ? 'num' : 'b';
     return `<span class="leaf" title="${esc(p)}" data-vscode-context="${ctx(p, value)}">${label}<span class="${cls}">${esc(JSON.stringify(value))}</span></span>`;
