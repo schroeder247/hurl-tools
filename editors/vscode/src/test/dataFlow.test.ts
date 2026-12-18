@@ -78,9 +78,9 @@ describe('data flow', () => {
  * UPDATE_DATAFLOW_FIXTURES=1 to rewrite them from this implementation.
  */
 describe('data flow fixtures shared with Rust', () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
+     
     const fs = require('fs') as typeof import('fs');
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
+     
     const path = require('path') as typeof import('path');
     const dir = path.join(__dirname, '../../src/test/fixtures/dataflow');
     for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.hurl'))) {

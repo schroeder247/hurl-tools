@@ -101,7 +101,7 @@ export function setSecretSaver(saver: (root: string, name: string, value: string
 
 /** Saves the secrets a run's hooks wrote to `file` (one JSON object per line), then removes it. */
 export async function saveHookSecrets(root: string, file: string): Promise<string[]> {
-    let text = '';
+    let text: string;
     try {
         text = fs.readFileSync(file, 'utf8');
         fs.rmSync(file, { force: true });
