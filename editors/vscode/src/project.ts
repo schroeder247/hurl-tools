@@ -180,7 +180,7 @@ export function projectTypes(vars: Record<string, unknown>, secrets: string[], s
 export function collectSteps(root: string): NamedStepBody[] {
     const out: NamedStepBody[] = [];
     const walk = (dir: string): void => {
-        let names: fs.Dirent[] = [];
+        let names: fs.Dirent[];
         try {
             names = fs.readdirSync(dir, { withFileTypes: true });
         } catch {

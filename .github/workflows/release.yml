@@ -47,7 +47,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: v
         shell: bash
         env:
@@ -92,17 +92,17 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: vsix-*
           path: release
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: bin-*
           path: bins
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: sbom
           path: release
@@ -140,16 +140,16 @@ jobs:
           - **Verify** any file: \`gh attestation verify <file> -R $GITHUB_REPOSITORY\`, or \`sha256sum -c SHA256SUMS --ignore-missing\`.
           EOF
       # Signed SLSA build provenance for every file, and the SBOM bound to each binary.
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         if: github.ref_type == 'tag'
         with:
           subject-path: 'release/*.vsix, release/*.tar.gz, release/*.zip'
-      - uses: actions/attest-sbom@v2
+      - uses: actions/attest-sbom@v4
         if: github.ref_type == 'tag'
         with:
           subject-path: 'release/hurl-tools-*.tar.gz, release/hurl-tools-*.zip'
           sbom-path: release/hurl-tools.cdx.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release
           path: |
@@ -164,7 +164,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release
       - name: Create the release
@@ -191,7 +191,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: inputs.publish == ''
         with:
           name: release
@@ -201,7 +201,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.publish }}
         run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.vsix' -D release
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       # A managed identity with a federated credential for this repository's "marketplace"
@@ -230,7 +230,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: open-vsx
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: inputs.publish == ''
         with:
           name: release
@@ -240,7 +240,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.publish }}
         run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.vsix' -D release
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Publish

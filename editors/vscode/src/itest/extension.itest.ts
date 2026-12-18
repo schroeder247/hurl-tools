@@ -242,7 +242,7 @@ describe('Hurl extension', () => {
             try {
                 await js.customRequest('continue', { threadId });
             } catch (e) {
-                throw new Error(`continue failed: ${e}\n${log.join('\n')}`);
+                throw new Error(`continue failed: ${e}\n${log.join('\n')}`, { cause: e });
             }
             await stage('the step over the request to finish', stepped);
         } finally {
