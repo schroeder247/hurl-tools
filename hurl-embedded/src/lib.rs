@@ -65,3 +65,19 @@ pub fn exit_code_to_i32(code: std::process::ExitCode) -> i32 {
     }
     1
 }
+
+/// Checks that Hurl's command line accepts `args` (the first item is the program name),
+/// without running anything: no config file, no environment. Returns Hurl's message when
+/// it refuses them.
+pub fn check_args<I, T>(args: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString>,
+{
+    use cli::options::{EnvVars, RunContext};
+    let env_vars = EnvVars::new(std::collections::HashMap::new());
+    let ctx = RunContext::new(&env_vars, false, false, false);
+    cli::options::parse(args.into_iter().map(Into::into), &ctx, &env_vars)
+        .map(|_| ())
+        .map_err(|e| format!("{e:?}"))
+}

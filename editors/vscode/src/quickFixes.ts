@@ -4,6 +4,7 @@ import { projectRoot } from './run';
 import { collectVariables } from './scripts';
 
 const UNDEFINED = /^Variable `([^`]+)` is used but not defined/;
+const OLD_NAME = /^`\w+` is an older name of the `(\w+)` filter\./;
 
 /**
  * Quick fixes for the language server's diagnostics in .hurl files: a misspelled variable
@@ -24,6 +25,15 @@ export class HurlQuickFixes implements vscode.CodeActionProvider {
             const undefinedVar = UNDEFINED.exec(d.message);
             if (undefinedVar) {
                 actions.push(...this.variableFixes(doc, d, undefinedVar[1]));
+            } else if (OLD_NAME.test(d.message)) {
+                // `decode` / `format`: older names of charsetDecode / dateFormat.
+                const to = OLD_NAME.exec(d.message)![1];
+                const a = new vscode.CodeAction(`Change to ${to}`, vscode.CodeActionKind.QuickFix);
+                a.edit = new vscode.WorkspaceEdit();
+                a.edit.replace(doc.uri, d.range, to);
+                a.diagnostics = [d];
+                a.isPreferred = true;
+                actions.push(a);
             } else if (d.message.startsWith('Invalid predicate')) {
                 const line = doc.lineAt(d.range.start.line);
                 const typo = predicateTypo(line.text);
