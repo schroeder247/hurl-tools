@@ -159,7 +159,11 @@ export const XML_TREE_SCRIPT = `
       const at = span('attr', ' ' + a.name + '=');
       at.append(span('s', JSON.stringify(a.value)));
       // Namespace declarations are not attributes in XPath.
-      if (a.name !== 'xmlns' && !a.name.startsWith('xmlns:')) ctx(at, path + '/@' + a.name, a.value);
+      if (a.name !== 'xmlns' && !a.name.startsWith('xmlns:')) {
+        // With its own expr: the context merges over the element's, whose expr would stay.
+        const q = path + '/@' + a.name;
+        ctx(at, q, a.value, 'string(' + q + ')');
+      }
       frag.append(at);
     }
     frag.append(span('tag', '>'));
