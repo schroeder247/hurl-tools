@@ -121,6 +121,7 @@ Add `--profile ci` and `--format junit --output results.xml` to taste.
 | `hurl-tools run [FILES]` | Runs requests with settings, profiles, `.env`, secrets and scripts |
 | `hurl-tools sync` | Generates and refreshes requests from OpenAPI or Swagger. See [API sync](./api-sync.md) |
 | `hurl-tools check [--root DIR] [--json]` | Checks every project's `.hurl/` configuration |
+| `hurl-tools auth status\|login\|refresh\|logout\|claims` | Auth state and tokens. See [Auth](./auth.md#in-a-terminal-and-ci) |
 | `hurl-tools profiles` | Lists profiles |
 | `hurl-tools schemas pull --from FILE` / `schemas list` | Writes or lists body schemas |
 | `hurl-tools hurl ...` | The embedded Hurl CLI, exactly like `hurl` |

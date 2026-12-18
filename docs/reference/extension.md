@@ -63,6 +63,14 @@ Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
 | Check Project Configuration | Re-checks `.hurl/` files |
 | Add CI Workflow... | GitHub Actions, GitLab CI or an npm script |
 
+### Auth
+
+| Command | Does |
+|---|---|
+| Configure Auth... | Sets up the project's or a profile's auth, with credentials in the keychain |
+| Sign In / Refresh Token / Sign Out (Clear Token) | Manage the cached token |
+| Show Token Claims | The decoded JWT header and claims (never the token) |
+
 ### Scripts, sync and views
 
 | Command | Does |
