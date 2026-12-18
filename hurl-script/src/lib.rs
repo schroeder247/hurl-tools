@@ -512,7 +512,19 @@ impl ScriptHost {
                 ok = result.is_ok(),
                 "hook ran"
             );
-            let mut output = result?;
+            let mut output = result.map_err(|e| {
+                let text = format!("{e:#}");
+                let file = script
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let source = std::fs::read_to_string(&script).unwrap_or_default();
+                let text = plain::clean_error(&text);
+                match plain::explain(&source, input.phase.as_str(), &text, &file) {
+                    Some(hint) => anyhow!("{hint}: {text}"),
+                    None => anyhow!("{text}"),
+                }
+            })?;
             redact(&mut output, &input.secrets);
             Ok(output)
         }
@@ -539,9 +551,10 @@ impl ScriptHost {
             .ok()
             .filter(|src| plain::is_plain(src))
             .and_then(|src| {
-                ModuleSpecifier::from_file_path(script)
-                    .ok()
-                    .map(|url| (url, plain::wrap(&src)))
+                ModuleSpecifier::from_file_path(script).ok().map(|url| {
+                    let code = plain::wrap_with_map(&src, url.as_str());
+                    (url, code)
+                })
             });
         let mut runtime = JsRuntime::new(RuntimeOptions {
             module_loader: Some(Rc::new(SandboxLoader {

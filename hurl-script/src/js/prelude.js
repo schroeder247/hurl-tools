@@ -468,28 +468,13 @@
           `. Export ${input.phase}(ctx), or write the script as plain code with no exports.`,
       );
     }
-    // In a plain script every name is in scope, so one that this phase lacks explains itself.
-    const unavailable = (name, where) =>
-      new Proxy(
-        {},
-        {
-          get: (_, key) => {
-            if (typeof key === "symbol" || key === "then" || key === "toJSON") return undefined;
-            throw new Error(`${name} is only available in ${where} scripts (this is a @${input.phase} script)`);
-          },
-        },
-      );
     const returned = await fn({
-      event: input.event
-        ? Object.freeze({ ...input.event })
-        : plain
-          ? unavailable("event", "@onError")
-          : undefined,
+      event: input.event ? Object.freeze({ ...input.event }) : undefined,
       skip: skipRequest,
       retry,
       abort,
       request,
-      response: response ?? (plain && input.phase === "before" ? unavailable("response", "@after and @onError") : undefined),
+      response,
       steps,
       vars,
       secrets,

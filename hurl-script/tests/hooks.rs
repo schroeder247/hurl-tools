@@ -533,7 +533,7 @@ fn plain_scripts_report_errors_at_their_own_lines() {
             .unwrap_err()
     );
     assert!(
-        err.contains("response is only available in @after and @onError scripts"),
+        err.contains("`response` is only set in @after and @onError scripts"),
         "{err}"
     );
 }
@@ -598,4 +598,53 @@ fn module_scripts_still_work_and_say_how_to_fix_a_missing_phase() {
     );
     assert!(err.contains("(it exports after())"), "{err}");
     assert!(err.contains("plain code with no exports"), "{err}");
+}
+
+#[test]
+fn plain_scripts_survive_odd_but_valid_code() {
+    let tmp = project(&[
+        ("u.js", "export const u = 7;"),
+        ("d.json", "{\"d\": 1}"),
+        // var and function declarations may reuse the context's names.
+        ("shadow_var.js", "var request = 1;\nfunction test() { return 2; }\nvars.set(\"r\", request + test());\n"),
+        // A byte order mark from a Windows editor doesn't turn a module into a plain script.
+        ("bom.js", "\u{feff}export function before({ vars }) { vars.set(\"r\", \"module\"); }\n"),
+        // `export` inside a template literal, a string or a property is not an export.
+        ("words.js", "const s = `\nexport ${\"export\"}\n`;\nconst o = { export: 1 };\nvars.set(\"r\", s.length + o.export);\n"),
+        // Import attributes and comments in a multi-line import.
+        ("imports.js", "import data from \"./d.json\" with { type: \"json\" };\nimport {\n  // the helper\n  u,\n} from \"./u.js\" // trailing\nvars.set(\"r\", data.d + u);\n"),
+        ("early_return.js", "vars.set(\"r\", 1);\nif (true) return;\nvars.set(\"r\", 2);\n"),
+        // In a @before script there is no response yet: it is undefined, as in a module.
+        ("maybe.js", "vars.set(\"r\", response ? \"after\" : \"before\");\n"),
+        ("crlf.js", "const a = 1;\r\nvars.set(\"r\", a);\r\n"),
+    ]);
+    let run = |name: &str| {
+        host(&tmp)
+            .run(Path::new(name), &input(Phase::Before))
+            .unwrap_or_else(|e| panic!("{name}: {e:#}"))
+            .vars["r"]
+            .clone()
+    };
+    assert_eq!(run("shadow_var.js"), json!(3));
+    assert_eq!(run("bom.js"), json!("module"));
+    assert_eq!(run("words.js"), json!(16));
+    assert_eq!(run("imports.js"), json!(8));
+    assert_eq!(run("early_return.js"), json!(1));
+    assert_eq!(run("maybe.js"), json!("before"));
+    assert_eq!(run("crlf.js"), json!(1));
+}
+
+#[test]
+fn a_module_using_plain_names_is_told_why() {
+    let tmp = project(&[(
+        "half.js",
+        "export function before() {\n  vars.set(\"a\", 1);\n}\n",
+    )]);
+    let err = format!(
+        "{:#}",
+        host(&tmp)
+            .run(Path::new("half.js"), &input(Phase::Before))
+            .unwrap_err()
+    );
+    assert!(err.contains("export function before({ vars })"), "{err}");
 }
