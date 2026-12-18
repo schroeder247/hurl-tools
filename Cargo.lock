@@ -1364,7 +1364,6 @@ name = "hurl-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "getrandom 0.3.4",
  "hurl-lsp",
  "hurl-runner",

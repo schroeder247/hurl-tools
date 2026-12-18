@@ -164,8 +164,6 @@ before changing data.
 | `scripts` | `true` | Run hooks in agent runs; `false` refuses files with hooks |
 | `maxBodyBytes` | `65536` | The most of each response body an agent sees |
 | `timeoutSeconds` | `120` | Longest an agent run may take |
-| `routes` | none | Per host, a corporate proxy or `direct`; see [Corporate proxies](#corporate-proxies-and-routes) |
-| `audit` | `false` | `true` or a path: an [audit log](#audit-log) of agent actions |
 
 ### Approval
 
@@ -193,59 +191,32 @@ the same check. The token and device-code endpoints in your `auth` settings and 
 your sync sources are allowed hosts, and a run that wasn't approved to change data may
 still POST to your token endpoint, so signing in keeps working.
 
-### Corporate proxies and routes
+### Corporate proxies
 
-Behind a corporate proxy, the check chains to it. Each connection goes, in this order:
+Agent runs use the same proxy a run from the editor or the command line would, and the
+host check above always comes first. Each connection goes:
 
-1. To the first entry of `mcp.routes` whose `hosts` match: a proxy, or `direct`.
-2. Direct, for localhost and `127.0.0.1`/`::1` (no proxy reaches your own ports).
-3. Through `http.proxy`, unless `http.noproxy` names the host.
-4. Through the proxy in the environment of the editor or agent that started the server
-   (`HTTPS_PROXY`, `http_proxy`, `ALL_PROXY`), unless `NO_PROXY` names it (names,
-   subdomains, `*.domain` and CIDR ranges like `10.0.0.0/8`, as curl reads them).
-5. Direct.
+1. Direct, for localhost, `127.0.0.1` and `::1` (no proxy reaches your own ports).
+2. Through the project's `http.proxy`, unless `http.noproxy`
+   names the host.
+3. Through the proxy in the environment the server started in (`HTTPS_PROXY`,
+   `http_proxy`, `ALL_PROXY`), unless `NO_PROXY` names the host. In VS Code that's your
+   `http.proxy` and `http.noProxy` settings, or the machine's variables when they are set.
+   `NO_PROXY` is read as curl reads it: names, subdomains, `*.domain` and CIDR ranges like
+   `10.0.0.0/8`.
+4. Direct.
 
-```json
-{
-  "mcp": {
-    "hosts": ["{{host}}", "*.corp.example.com", "api.partner.com"],
-    "routes": [
-      { "hosts": "*.corp.example.com", "proxy": "direct" },
-      { "hosts": "api.partner.com", "proxy": "http://svc-agent:{{egress_password}}@egress.corp.example.com:8080" }
-    ]
-  }
-}
-```
+Credentials can go in the proxy URL with a variable,
+`"proxy": "http://me:{{proxy_password}}@proxy.corp.example.com:3128"` (keep the variable in
+`.hurl/.env.local` or a secret), or as a `Proxy-Authorization` line in `http.proxyHeaders`.
+They are sent only to the proxy and never appear in results. A variable used in
+`http.proxy` is hidden like a secret, whatever its name.
 
-The host check always comes first: a route never lets a run reach a host `hosts` doesn't
-allow. Credentials go in the proxy URL with a variable (keep it in `.hurl/.env.local` or a
-secret), or as a `Proxy-Authorization` line in `http.proxyHeaders`; they are sent only to
-the proxy, and never appear in results, the policy summary or logs. Variables used in a
-proxy URL are hidden like secrets, whatever their names. A profile can have its own
-`routes`, for example a production egress proxy.
-
-`hurl_project` shows the routes and where the fallback proxy came from, and a dry run shows
-each request's route (`direct`, `proxy egress.corp.example.com:8080`, or `blocked`). When a
-proxy refuses or fails, the run result lists it under `proxyErrors` (a `407` says how to
-give it credentials), apart from the server's own refusals in `blockedByGate`. A proxy URL
-that can't be used (an `https://` or `socks5://` proxy, a variable with no value) stops
-agent runs with a message saying what to fix, rather than going around the proxy.
-
-### Audit log
-
-With `"audit": true`, the server appends one JSON line per agent action to
-`.hurl/cache/mcp-audit.jsonl` (ignored by git): runs and sends, syncs and sign-ins, with
-the time, the agent's client name, the project, file and profile, the planned requests
-(method, URL template, line), the outcome (`sent`, `declined`, `denied`, `refused`,
-`applied`), whether data-changing requests were approved, the statuses, and anything the
-check refused. Never variable values, bodies or tokens. `"audit": "<path>"` writes elsewhere.
-An organization can set `HURL_TOOLS_MCP_AUDIT=/path/to/file` in the environment the server
-starts in, to collect every project's actions in one place; it is added to any project
-setting, never replaced by it.
-
-```json
-{"at":"2026-12-18T15:02:11.204Z","client":"Visual Studio Code","tool":"hurl_run","project":".","file":"orders.hurl","outcome":"sent","requests":["POST {{host}}/orders (line 4)"],"approvedToChangeData":true,"ok":true,"statuses":[201]}
-```
+A dry run shows each request's route (`direct`, `proxy proxy.corp.example.com:3128`, or
+`blocked`). When the proxy refuses or fails, the run result lists it under `proxyErrors` (a
+`407` says how to give it credentials), apart from the server's own refusals in
+`blockedByGate`. A proxy that can't be used (an `https://` or SOCKS proxy, or a variable with
+no value) stops agent runs with a message saying what to fix, rather than going around it.
 
 ### Limits
 

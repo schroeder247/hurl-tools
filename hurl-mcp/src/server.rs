@@ -1,6 +1,5 @@
 //! The MCP server: tools over the project model, the runner and the language server.
 
-use crate::audit;
 use crate::insight;
 use crate::policy::{Mutating, Policy};
 use crate::project::{self, display_path, Project};
@@ -704,19 +703,6 @@ impl HurlMcp {
             },
         };
         let project = Project::load(&dir);
-        let audit_to = audit::targets(&dir, &project.mcp_settings(None));
-        let audit = |outcome: &str, extra: Value| {
-            let mut entry = json!({
-                "client": client_name(&ctx),
-                "tool": "hurl_sync",
-                "project": display_path(&dir, &self.root),
-                "outcome": outcome,
-            });
-            if let (Some(o), Value::Object(x)) = (entry.as_object_mut(), extra) {
-                o.extend(x);
-            }
-            audit::record(&audit_to, entry);
-        };
         // A source can be a shell command from the settings: it runs only once the
         // person approves, even for the plan.
         let commands: Vec<String> = project.settings["sync"]["sources"]
@@ -732,10 +718,6 @@ impl HurlMcp {
                 .client_capabilities()
                 .is_some_and(|c| c.elicitation.is_some())
             {
-                audit(
-                    "refused",
-                    json!({"reason": "command sources need approval", "commands": commands}),
-                );
                 return Ok(error_result("Not run: this project's API sync runs commands from .hurl/settings.json, which needs the person's approval, but this client can't ask for it (no MCP elicitation). The person can run `hurl-tools sync` or Hurl: Sync in the editor.").into());
             }
             let message = format!(
@@ -775,7 +757,6 @@ impl HurlMcp {
             {
                 Consent::Approved => approved_up_front = true,
                 Consent::Declined => {
-                    audit("declined", json!({"commands": commands}));
                     return Ok(error_result(
                         "Not run: the person did not approve the sync's commands.",
                     )
@@ -866,7 +847,6 @@ impl HurlMcp {
             {
                 Consent::Approved => {}
                 Consent::Declined => {
-                    audit("declined", json!({"changes": changes.len()}));
                     return Ok(
                         error_result("Not applied: the person did not approve the sync.").into(),
                     );
@@ -875,13 +855,7 @@ impl HurlMcp {
             }
         }
         match self.sync_cmd(&dir, &policy, &[]).await {
-            Ok((code, out, err)) => {
-                audit(
-                    "applied",
-                    json!({"changes": changes.len(), "exitCode": code}),
-                );
-                Ok(text_result(json!({"plan": summary, "applied": code == Some(0), "exitCode": code, "output": runs::tail(&format!("{out}{err}"), 4000)})).into())
-            }
+            Ok((code, out, err)) => Ok(text_result(json!({"plan": summary, "applied": code == Some(0), "exitCode": code, "output": runs::tail(&format!("{out}{err}"), 4000)})).into()),
             Err(e) => Ok(error_result(e).into()),
         }
     }
@@ -897,7 +871,6 @@ impl HurlMcp {
     async fn hurl_auth(
         &self,
         Parameters(args): Parameters<AuthArgs>,
-        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let dir = match &args.project {
             Some(p) => match self.resolve(p) {
@@ -927,18 +900,6 @@ impl HurlMcp {
             Ok(g) => g,
             Err(e) => return Ok(error_result(format!("can't start the gate: {e}"))),
         };
-        if action == "login" {
-            audit::record(
-                &audit::targets(&dir, &project.mcp_settings(args.profile.as_deref())),
-                json!({
-                    "client": client_name(&ctx),
-                    "tool": "hurl_auth",
-                    "project": display_path(&dir, &self.root),
-                    "profile": args.profile,
-                    "outcome": "login started",
-                }),
-            );
-        }
         let mut cmd = tokio::process::Command::new(&self.exe);
         cmd.args(["auth", action, "--json", "--root"])
             .arg(&dir)
@@ -1302,25 +1263,7 @@ impl HurlMcp {
             return Ok(error_result(format!("{bad:?} is not a valid variable name")).into());
         }
         let policy = Arc::new(Policy::load(&project, profile.as_deref()));
-        let audit_to = audit::targets(&dir, &project.mcp_settings(profile.as_deref()));
-        let is_send = path.ends_with(".hurl/cache/mcp/scratch.hurl");
-        let audit = |outcome: &str, plan: Option<&Plan>, extra: Value| {
-            let mut entry = json!({
-                "client": client_name(ctx),
-                "tool": if is_send { "hurl_send" } else { "hurl_run" },
-                "project": display_path(&dir, &self.root),
-                "file": if is_send { Value::Null } else { json!(display_path(path, &self.root)) },
-                "profile": profile,
-                "outcome": outcome,
-                "requests": plan.map(|p| p.requests.iter().chain(&p.helpers).map(|r| format!("{} {} (line {})", r.method, r.url, r.line)).collect::<Vec<_>>()),
-            });
-            if let (Some(o), Value::Object(x)) = (entry.as_object_mut(), extra) {
-                o.extend(x);
-            }
-            audit::record(&audit_to, entry);
-        };
         if !policy.errors.is_empty() {
-            audit("refused", None, json!({"reason": policy.errors}));
             return Ok(error_result(format!(
                 "Not sent: the agent settings in .hurl/settings.json have problems to fix first:\n{}",
                 policy.errors.join("\n")
@@ -1329,7 +1272,6 @@ impl HurlMcp {
         }
         let plan = runs::plan(&project, path, &selection);
         if !plan.refusals.is_empty() {
-            audit("refused", Some(&plan), json!({"reason": plan.refusals}));
             return Ok(error_result(plan.refusals.join("\n")).into());
         }
         let mutating = plan.mutating();
@@ -1355,9 +1297,7 @@ impl HurlMcp {
                         r["route"] = json!(if policy.allows_host(&host, port)
                             && !crate::policy::is_blocked_name(&host)
                         {
-                            policy
-                                .route_for(&host, port, u.scheme() == "https")
-                                .display()
+                            policy.route_for(&host, u.scheme() == "https").display()
                         } else {
                             "blocked: not one of this project's hosts".to_string()
                         });
@@ -1384,7 +1324,6 @@ impl HurlMcp {
             match policy.mutating {
                 Mutating::Allow => true,
                 Mutating::Deny => {
-                    audit("denied", Some(&plan), json!({}));
                     return Ok(error_result(format!(
                         "Not sent: {} request(s) here change data ({}), and the {} denies that for agents (\"mcp\": {{\"mutating\": \"deny\"}}).",
                         mutating.len(),
@@ -1399,7 +1338,6 @@ impl HurlMcp {
                     match self.consent(ctx, fp, &message, state, responses).await {
                         Consent::Approved => true,
                         Consent::Declined => {
-                            audit("declined", Some(&plan), json!({}));
                             return Ok(error_result(
                                 "Not sent: the person did not approve these requests.",
                             )
@@ -1411,7 +1349,6 @@ impl HurlMcp {
             }
         };
         let client = client_name(ctx);
-        let planned = plan.clone();
         let spec = RunSpec {
             exe: &self.exe,
             project: &project,
@@ -1426,17 +1363,6 @@ impl HurlMcp {
         };
         match runs::run(spec, &self.root).await {
             Ok(mut v) => {
-                audit(
-                    "sent",
-                    Some(&planned),
-                    json!({
-                        "approvedToChangeData": approved,
-                        "ok": v["ok"],
-                        "statuses": v["entries"].as_array().map(|es| es.iter().map(|e| e["status"].clone()).collect::<Vec<_>>()),
-                        "blockedByGate": v.get("blockedByGate").cloned(),
-                        "proxyErrors": v.get("proxyErrors").cloned(),
-                    }),
-                );
                 if !shadowed.is_empty() {
                     v["warnings"] = json!(shadowed
                         .iter()
@@ -1445,10 +1371,7 @@ impl HurlMcp {
                 }
                 Ok(text_result(v).into())
             }
-            Err(e) => {
-                audit("error", Some(&planned), json!({"reason": format!("{e:#}")}));
-                Ok(error_result(format!("the run could not start: {e:#}")).into())
-            }
+            Err(e) => Ok(error_result(format!("the run could not start: {e:#}")).into()),
         }
     }
 

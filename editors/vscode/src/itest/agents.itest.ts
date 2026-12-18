@@ -207,44 +207,29 @@ describe('AI agents (MCP)', function () {
         await shot('09-select');
     });
 
-    it('routes agent runs through a corporate proxy and keeps an audit log', async () => {
+    it('sends agent runs through the corporate proxy', async () => {
         const settingsPath = path.join(root(), '.hurl', 'settings.json');
         const original = fs.readFileSync(settingsPath, 'utf8');
         const settings = JSON.parse(original);
         // The echo server stands in for the corporate proxy: it records the absolute URL.
-        settings.profiles.corp = {
-            mcp: {
-                mutating: 'deny',
-                audit: true,
-                routes: [{ hosts: '127.0.0.1', proxy: `http://agent:{{proxy_password}}@${api.url.replace('http://', '')}` }],
-            },
-        };
+        settings.http = { proxy: `http://agent:{{proxy_password}}@${api.url.replace('http://', '')}` };
+        settings.mcp = { hosts: ['api.corp.test'] };
         fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
         fs.writeFileSync(path.join(root(), '.hurl', '.env.local'), 'proxy_password=hunter2\n');
+        const text = 'GET http://api.corp.test/orders\nHTTP 200\n';
         try {
-            const dry = await call('hurl_run', { file: 'users.hurl', name: 'list', profile: 'corp', dryRun: true });
+            const dry = await call('hurl_send', { text, dryRun: true });
             const via = `proxy ${api.url.replace('http://', '')}`;
             assert.strictEqual(dry.json?.plan?.requests?.[0]?.route, via, dry.text);
             assert.ok(!dry.text.includes('hunter2'), dry.text);
-            await show('hurl_run dryRun with profile corp: each request\'s route', dry.text);
+            await show('hurl_send dryRun behind the project\'s http.proxy: each request\'s route', dry.text);
             await shot('10-dry-run-route');
 
             api.hits.length = 0;
-            const run = await call('hurl_run', { file: 'users.hurl', name: 'list', profile: 'corp' });
+            const run = await call('hurl_send', { text });
             assert.ok(run.json?.ok, run.text);
-            assert.deepStrictEqual(api.hits, [`${api.url}/users`], 'the proxy got the absolute URL');
-            const denied = await call('hurl_run', { file: 'users.hurl', name: 'create', profile: 'corp' });
-            assert.match(denied.text, /deny/, denied.text);
-
-            const auditPath = path.join(root(), '.hurl', 'cache', 'mcp-audit.jsonl');
-            const lines = fs.readFileSync(auditPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-            assert.deepStrictEqual(lines.map((l) => l.outcome), ['sent', 'denied']);
-            assert.ok(!fs.readFileSync(auditPath, 'utf8').includes('hunter2'));
-            const doc = await vscode.workspace.openTextDocument(auditPath);
-            await vscode.window.showTextDocument(doc, { preview: false });
-            await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
-            await vscode.commands.executeCommand('editor.action.toggleWordWrap');
-            await shot('11-audit-log');
+            assert.deepStrictEqual(api.hits, ['http://api.corp.test/orders'], 'the proxy got the absolute URL');
+            assert.ok(!run.text.includes('hunter2'), run.text);
         } finally {
             fs.writeFileSync(settingsPath, original);
             fs.rmSync(path.join(root(), '.hurl', '.env.local'), { force: true });

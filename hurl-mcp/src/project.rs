@@ -288,20 +288,12 @@ impl Project {
     /// `variables.secrets`), values of variables with sensitive names (`API_KEY`, `token`,
     /// …) in any profile, and cached auth tokens. Short values are left out, so masking
     /// them doesn't garble ordinary text.
-    /// Variables used in proxy URLs (`http.proxy`, `mcp.routes[].proxy`, in the settings
-    /// or a profile): they hold proxy credentials, whatever their names.
+    /// Variables used in `http.proxy`: they hold proxy credentials, whatever their names.
     pub fn proxy_variable_names(&self) -> Vec<String> {
-        let mut scopes = vec![&self.settings];
-        if let Some(ps) = self.settings["profiles"].as_object() {
-            scopes.extend(ps.values());
-        }
-        let mut urls = Vec::new();
-        for scope in scopes {
-            urls.extend(scope["http"]["proxy"].as_str());
-            for r in scope["mcp"]["routes"].as_array().into_iter().flatten() {
-                urls.extend(r["proxy"].as_str());
-            }
-        }
+        let urls: Vec<&str> = self.settings["http"]["proxy"]
+            .as_str()
+            .into_iter()
+            .collect();
         let mut names = Vec::new();
         for url in urls {
             let mut rest = url;

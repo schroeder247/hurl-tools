@@ -5,10 +5,10 @@
 //! host the project did not allow. Plain `http://` requests show their method too, and
 //! one that changes data is refused when the run was not approved.
 //!
-//! Behind a corporate proxy the gate chains to it: `mcp.routes` picks a proxy (or
-//! `direct`) per host, everything else follows the project's `http.proxy` or the server's
-//! proxy environment variables, as a run outside the gate would. The host check happens
-//! first either way.
+//! Behind a corporate proxy the gate chains to it, the way the run would go without the
+//! gate: the project's `http.proxy`, else the server's proxy environment variables (VS
+//! Code passes its `http.proxy` there), with curl's `NO_PROXY` rules. The host check
+//! happens first either way.
 
 use crate::policy::{self, Policy, Upstream, Via};
 use serde_json::{json, Value};
@@ -254,7 +254,7 @@ async fn open<'p>(
 ) -> Result<(TcpStream, Option<&'p Upstream>), String> {
     let name = policy::normalize_host(host);
     check(policy, &name, port)?;
-    match policy.route_for(&name, port, tls) {
+    match policy.route_for(&name, tls) {
         Via::Direct => connect(&name, port).await.map(|s| (s, None)),
         Via::Proxy(p) => {
             // The proxy resolves the name. Where this machine can resolve it too, the
@@ -504,19 +504,17 @@ mod tests {
             scripts: true,
             max_body_bytes: 1000,
             timeout_secs: 10,
-            routes: vec![crate::policy::Route {
-                hosts: vec![crate::policy::HostRule {
-                    host: "*".into(),
-                    port: None,
-                }],
-                via: Via::Proxy(Upstream {
+            fallback: crate::policy::Fallback {
+                http: Via::Direct,
+                https: Via::Proxy(Upstream {
                     host: "127.0.0.1".into(),
                     port: proxy_port,
                     authorization: Some("Basic YTpi".into()),
                     headers: vec!["X-Proxy-Token: t".into(), "X-A: 1\r\nHost: evil".into()],
                 }),
-            }],
-            fallback: Default::default(),
+                no_proxy: vec![],
+                source: "http.proxy",
+            },
             auth_endpoints: vec![],
             errors: vec![],
         }
@@ -588,5 +586,72 @@ mod tests {
             !errs[0].to_string().contains("YTpi"),
             "no credentials in reports"
         );
+    }
+
+    /// Malformed and confusing requests: the gate answers or closes, never panics, and
+    /// never connects anywhere the policy doesn't allow.
+    #[tokio::test]
+    async fn survives_malformed_and_confusing_requests() {
+        let (port, seen) = fake_proxy("200 Connection established").await;
+        let gate = Gate::start(Arc::new(routed_policy(port)), false)
+            .await
+            .unwrap();
+        let addr = gate.url.trim_start_matches("http://").to_string();
+        let long = format!(
+            "GET http://api.corp.test/{} HTTP/1.1\r\n",
+            "a".repeat(70_000)
+        );
+        let cases: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"\r\n\r\n".to_vec(),
+            b"GARBAGE\r\n\r\n".to_vec(),
+            b"CONNECT\r\n\r\n".to_vec(),
+            b"CONNECT :443 HTTP/1.1\r\n\r\n".to_vec(),
+            b"CONNECT [::1 HTTP/1.1\r\n\r\n".to_vec(),
+            b"CONNECT api.corp.test:99999 HTTP/1.1\r\n\r\n".to_vec(),
+            b"connect evil.test:443 HTTP/1.1\r\n\r\n".to_vec(),
+            b"GET /relative HTTP/1.1\r\nHost: api.corp.test\r\n\r\n".to_vec(),
+            // Userinfo and fragment tricks: the URL's real host is evil.test.
+            b"GET http://api.corp.test@evil.test/ HTTP/1.1\r\n\r\n".to_vec(),
+            b"GET http://evil.test#@api.corp.test/ HTTP/1.1\r\n\r\n".to_vec(),
+            b"GET http://evil.test\\@api.corp.test/ HTTP/1.1\r\n\r\n".to_vec(),
+            b"GET ftp://api.corp.test/ HTTP/1.1\r\n\r\n".to_vec(),
+            b"GET http://169.254.169.254/ HTTP/1.1\r\n\r\n".to_vec(),
+            b"CONNECT 169.254.169.254:80 HTTP/1.1\r\n\r\n".to_vec(),
+            b"CONNECT [fd00:ec2::254]:80 HTTP/1.1\r\n\r\n".to_vec(),
+            b"\xff\xfe\x00binary\r\n\r\n".to_vec(),
+            long.into_bytes(),
+        ];
+        for case in &cases {
+            let mut c = TcpStream::connect(&addr).await.unwrap();
+            let _ = c.write_all(case).await;
+            let _ = c.shutdown().await;
+            let mut out = Vec::new();
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(5), c.read_to_end(&mut out))
+                    .await
+                    .expect("the gate answers or closes");
+            let text = String::from_utf8_lossy(&out);
+            assert!(
+                out.is_empty() || text.starts_with("HTTP/1.1 403"),
+                "{:?} -> {text}",
+                String::from_utf8_lossy(&case[..case.len().min(80)])
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Only allowed CONNECT targets may reach the proxy; none of these is one.
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "{:?}",
+            seen.lock().unwrap()
+        );
+        // The gate still works afterwards.
+        let mut c = TcpStream::connect(&addr).await.unwrap();
+        c.write_all(b"CONNECT api.corp.test:443 HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut head = vec![0u8; 12];
+        c.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, b"HTTP/1.1 200");
     }
 }

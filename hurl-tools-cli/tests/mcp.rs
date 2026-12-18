@@ -1150,22 +1150,20 @@ impl CorpProxy {
     }
 }
 
-/// Enterprise routing: a route sends a host through the corporate proxy (with the
+/// Behind a corporate proxy: the gate chains to the project's `http.proxy` (with the
 /// proxy's credentials from .env.local), OAuth token requests go through the gate and the
-/// proxy too, the proxy's refusal is reported apart from the gate's, and the dry run
-/// shows each request's route.
+/// proxy too, loopback stays direct, the proxy's refusal is reported apart from the
+/// gate's, and the dry run shows each request's route.
 #[tokio::test(flavor = "multi_thread")]
-async fn routes_chain_to_a_corporate_proxy() {
+async fn runs_chain_to_a_corporate_proxy() {
     let echo = echo_server();
     // "alice:pa ss" in Basic.
     let proxy = corp_proxy(Some("YWxpY2U6cGEgc3M="));
     let dir = project(
         echo.port,
         json!({
-            "mcp": {
-                "hosts": ["{{host}}", "api.corp.test"],
-                "routes": [{"hosts": ["api.corp.test", "auth.corp.test"], "proxy": format!("http://alice:{{{{proxy_pw}}}}@127.0.0.1:{}", proxy.port)}]
-            },
+            "mcp": {"hosts": ["{{host}}", "api.corp.test"]},
+            "http": {"proxy": format!("http://alice:{{{{proxy_pw}}}}@127.0.0.1:{}", proxy.port)},
             "auth": {"method": "oauth2", "flow": "clientCredentials", "tokenUrl": "http://auth.corp.test/oauth/token", "clientId": "c", "clientSecret": "s"}
         }),
     );
@@ -1180,7 +1178,7 @@ async fn routes_chain_to_a_corporate_proxy() {
     let (_, info, text) = call(&client, "hurl_project", json!({})).await;
     let pol = &info["projects"][0]["agentPolicy"];
     assert_eq!(
-        pol["routes"][0]["via"],
+        pol["upstreamProxy"]["via"],
         format!("proxy 127.0.0.1:{}", proxy.port),
         "{text}"
     );
@@ -1248,7 +1246,7 @@ async fn routes_chain_to_a_corporate_proxy() {
     std::fs::write(dir.path().join(".hurl/.env.local"), "proxy_pw=wrong\n").unwrap();
     std::fs::write(
         dir.path().join(".hurl/settings.json"),
-        json!({"mcp": {"hosts": ["api.corp.test"], "routes": [{"hosts": "api.corp.test", "proxy": format!("http://alice:{{{{proxy_pw}}}}@127.0.0.1:{}", proxy.port)}]}}).to_string(),
+        json!({"mcp": {"hosts": ["api.corp.test"]}, "http": {"proxy": format!("http://alice:{{{{proxy_pw}}}}@127.0.0.1:{}", proxy.port)}}).to_string(),
     )
     .unwrap();
     let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
@@ -1258,10 +1256,11 @@ async fn routes_chain_to_a_corporate_proxy() {
     assert!(run.get("blockedByGate").is_none(), "{text}");
     client.cancel().await.ok();
 
-    // A broken route refuses runs until it's fixed, and says why.
+    // A proxy the gate can't use refuses runs until it's fixed (never a silent direct
+    // connection), and says why.
     std::fs::write(
         dir.path().join(".hurl/settings.json"),
-        json!({"mcp": {"routes": [{"hosts": "*", "proxy": "socks5://p:1080"}]}}).to_string(),
+        json!({"http": {"proxy": "socks5://p:1080"}}).to_string(),
     )
     .unwrap();
     let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
@@ -1270,12 +1269,12 @@ async fn routes_chain_to_a_corporate_proxy() {
     client.cancel().await.ok();
 }
 
-/// Fewer tokens: compact JSON, `select`, filters and pages for the request list, a
-/// shared body budget, and the audit log.
+/// Fewer tokens: compact JSON, `select`, filters and pages for the request list, and a
+/// shared body budget.
 #[tokio::test(flavor = "multi_thread")]
-async fn results_stay_small_and_actions_are_audited() {
+async fn results_stay_small() {
     let echo = echo_server();
-    let dir = project(echo.port, json!({"mcp": {"audit": true}}));
+    let dir = project(echo.port, json!({}));
     let mut many = String::new();
     for i in 0..30 {
         many.push_str(&format!(
@@ -1319,15 +1318,6 @@ async fn results_stay_small_and_actions_are_audited() {
     let (err, _, text) = call(&client, "hurl_list_requests", json!({"status": "broken"})).await;
     assert!(err, "{text}");
     client.cancel().await.ok();
-
-    let audit = std::fs::read_to_string(dir.path().join(".hurl/cache/mcp-audit.jsonl")).unwrap();
-    let line: Value = serde_json::from_str(audit.lines().next().unwrap()).unwrap();
-    assert_eq!(line["tool"], "hurl_run");
-    assert_eq!(line["client"], "test-agent");
-    assert_eq!(line["outcome"], "sent");
-    assert_eq!(line["file"], "many.hurl");
-    assert_eq!(line["statuses"].as_array().unwrap().len(), 30);
-    assert!(line["at"].as_str().unwrap().ends_with('Z'));
 }
 
 /// A sync whose source is a shell command runs it only after the person approves,
@@ -1337,7 +1327,7 @@ async fn sync_commands_need_approval() {
     let echo = echo_server();
     let dir = project(
         echo.port,
-        json!({"mcp": {"audit": true}, "sync": {"sources": [{"name": "api", "command": "echo ran > ran.txt", "from": "openapi.json"}]}}),
+        json!({"sync": {"sources": [{"name": "api", "command": "echo ran > ran.txt", "from": "openapi.json"}]}}),
     );
     std::fs::write(
         dir.path().join("openapi.json"),
@@ -1368,9 +1358,4 @@ async fn sync_commands_need_approval() {
     assert!(!err, "{text}");
     assert!(dir.path().join("ran.txt").exists());
     client.cancel().await.ok();
-    let audit = std::fs::read_to_string(dir.path().join(".hurl/cache/mcp-audit.jsonl")).unwrap();
-    assert!(
-        audit.contains("\"outcome\":\"refused\"") && audit.contains("\"outcome\":\"declined\""),
-        "{audit}"
-    );
 }

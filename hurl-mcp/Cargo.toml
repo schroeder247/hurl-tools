@@ -22,7 +22,6 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "process", "time", "sync"] }
 url = "2"
 jsonpath-rust = "0.5"
-chrono.workspace = true
 getrandom = "0.3"
 
 [dev-dependencies]
