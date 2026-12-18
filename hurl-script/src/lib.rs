@@ -39,6 +39,10 @@ const PRELUDE: &str = include_str!("js/prelude.js");
 /// Default limit for one hook call.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The most heap one hook may use. Past it the hook is stopped with an error; without a
+/// limit V8 aborts the whole process when it runs out of memory.
+pub const HEAP_LIMIT: usize = 512 * 1024 * 1024;
+
 /// When a hook runs relative to its request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -512,8 +516,21 @@ impl ScriptHost {
             inspector: self.debugging.is_some(),
             is_main: true,
             extensions: vec![hurl_ops::init()],
+            create_params: Some(deno_core::v8::CreateParams::default().heap_limits(0, HEAP_LIMIT)),
             ..Default::default()
         });
+        // Near the heap limit: stop the hook (it fails with an error) and give V8 room to
+        // unwind, instead of letting it abort the process.
+        let out_of_memory = Rc::new(std::cell::Cell::new(false));
+        {
+            let handle = runtime.v8_isolate().thread_safe_handle();
+            let flag = out_of_memory.clone();
+            runtime.add_near_heap_limit_callback(move |current, _initial| {
+                flag.set(true);
+                handle.terminate_execution();
+                current * 2
+            });
+        }
         if let Some(runner) = runner {
             runtime.op_state().borrow_mut().put::<RunFn>(runner);
         }
@@ -563,6 +580,13 @@ impl ScriptHost {
         let result = self.evaluate(&mut runtime, root, script, input).await;
         let _ = done_tx.send(());
         let timed_out = watchdog.join().unwrap_or(false);
+        if out_of_memory.get() {
+            bail!(
+                "{} ran out of memory (hooks may use up to {} MB)",
+                display_name(root, script),
+                HEAP_LIMIT / (1024 * 1024)
+            );
+        }
         if timed_out {
             bail!(
                 "{} timed out after {} ms",

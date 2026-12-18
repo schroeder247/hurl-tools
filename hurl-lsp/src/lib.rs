@@ -39,6 +39,29 @@ fn log(msg: &str) {
     tracing::debug!(target: "hurl_lsp", "{msg}");
 }
 
+/// Byte offset in `line` of the LSP column `character` (UTF-16 code units), on a char
+/// boundary and clamped to the line's end. Slicing a line with the raw column panics on
+/// any line with a non-ASCII character before the cursor.
+fn byte_col(line: &str, character: u32) -> usize {
+    let mut units = 0usize;
+    for (i, c) in line.char_indices() {
+        if units >= character as usize {
+            return i;
+        }
+        units += c.len_utf16();
+    }
+    line.len()
+}
+
+/// The LSP column (UTF-16 code units) of byte offset `byte` in `line`.
+fn utf16_col(line: &str, byte: usize) -> u32 {
+    let mut b = byte.min(line.len());
+    while !line.is_char_boundary(b) {
+        b -= 1;
+    }
+    line[..b].encode_utf16().count() as u32
+}
+
 // ============================================================================
 // Constants
 // ============================================================================
@@ -2689,10 +2712,10 @@ fn find_current_entry_method(lines: &[&str], current_line: usize) -> Option<Stri
 fn get_completion_context(content: &str, position: Position) -> CompletionContext {
     let lines: Vec<&str> = content.lines().collect();
     let line_num = position.line as usize;
-    let col = position.character as usize;
 
     let current_line = lines.get(line_num).copied().unwrap_or("");
-    let text_before_cursor = &current_line[..col.min(current_line.len())];
+    let col = byte_col(current_line, position.character);
+    let text_before_cursor = &current_line[..col];
     let trimmed = text_before_cursor.trim();
 
     // Check for HTTP response line - user typing "HTTP" or "HTTP " or "HTTP/1.1 "
@@ -4308,7 +4331,7 @@ impl HurlLanguageServer {
     ) -> Vec<CompletionItem> {
         let line = position.line as usize;
         let current = lines.get(line).copied().unwrap_or("");
-        if current[..(position.character as usize).min(current.len())].contains(':') {
+        if current[..byte_col(current, position.character)].contains(':') {
             return Vec::new();
         }
         let Some(root) = self.get_workspace_root(uri) else {
@@ -4351,7 +4374,7 @@ impl HurlLanguageServer {
         let line = position.line as usize;
         let current = lines.get(line).copied().unwrap_or("");
         // Only at the start of a field, not in its value.
-        if current[..(position.character as usize).min(current.len())].contains(':') {
+        if current[..byte_col(current, position.character)].contains(':') {
             return Vec::new();
         }
         let Some(root) = self.get_workspace_root(uri) else {
@@ -4607,7 +4630,7 @@ impl HurlLanguageServer {
         if let Some(eq_pos) = line.find('=') {
             let key = line[..eq_pos].trim();
             // Check if cursor is on the key
-            if (position.character as usize) <= eq_pos && !key.is_empty() {
+            if byte_col(line, position.character) <= eq_pos && !key.is_empty() {
                 return Some(key.to_string());
             }
         }
@@ -4890,17 +4913,22 @@ impl HurlLanguageServer {
                     line_content.to_string()
                 };
 
-                // Calculate error span
-                let error_len = self.get_error_span_length(&e.kind, line_content, col_idx);
+                // Calculate error span. Hurl counts columns in chars: slice by bytes and
+                // answer in UTF-16 units.
+                let byte_idx = line_content
+                    .char_indices()
+                    .nth(col_idx)
+                    .map_or(line_content.len(), |(i, _)| i);
+                let error_len = self.get_error_span_length(&e.kind, line_content, byte_idx);
 
                 let range = Range {
                     start: Position {
                         line: line_idx as u32,
-                        character: col_idx as u32,
+                        character: utf16_col(line_content, byte_idx),
                     },
                     end: Position {
                         line: line_idx as u32,
-                        character: (col_idx + error_len) as u32,
+                        character: utf16_col(line_content, byte_idx + error_len),
                     },
                 };
 
@@ -4961,7 +4989,7 @@ impl HurlLanguageServer {
             UrlIllegalCharacter(_) => 1,
             _ => {
                 // Try to find word boundary
-                let remaining = &line[col.min(line.len())..];
+                let remaining = line.get(col.min(line.len())..).unwrap_or("");
                 remaining
                     .find(|c: char| c.is_whitespace() || c == ']' || c == '}')
                     .unwrap_or(remaining.len())
@@ -5646,10 +5674,10 @@ impl HurlLanguageServer {
     fn get_variable_at_position(&self, content: &str, position: Position) -> Option<String> {
         let lines: Vec<&str> = content.lines().collect();
         let line = lines.get(position.line as usize)?;
-        let col = position.character as usize;
+        let col = byte_col(line, position.character);
 
         // First, check if we're in a {{var}} reference
-        let before = &line[..col.min(line.len())];
+        let before = &line[..col];
         if let Some(start) = before.rfind("{{") {
             let after = &line[start..];
             if let Some(end) = after.find("}}") {
@@ -5696,7 +5724,7 @@ impl HurlLanguageServer {
     fn get_status_code_hover(&self, content: &str, position: Position) -> Option<String> {
         let lines: Vec<&str> = content.lines().collect();
         let line = lines.get(position.line as usize)?;
-        let col = position.character as usize;
+        let col = byte_col(line, position.character);
 
         let trimmed = line.trim();
         if !trimmed.starts_with("HTTP") {
@@ -6874,8 +6902,8 @@ impl HurlLanguageServer {
                 // Get current line context
                 let lines: Vec<&str> = content.lines().collect();
                 let current_line = lines.get(position.line as usize).copied().unwrap_or("");
-                let col = position.character as usize;
-                let text_before_cursor = &current_line[..col.min(current_line.len())];
+                let col = byte_col(current_line, position.character);
+                let text_before_cursor = &current_line[..col];
 
                 // Extract the URL part after the method
                 let current_url_part = HTTP_METHODS
@@ -7776,13 +7804,13 @@ impl HurlLanguageServer {
 
                 // Back up over any quotes before cursor, and consume any quote after cursor
                 let current_line = lines.get(position.line as usize).copied().unwrap_or("");
-                let col = position.character as usize;
+                let col = byte_col(current_line, position.character);
                 let bytes = current_line.as_bytes();
                 let mut sc = col;
                 while sc > 0 && bytes.get(sc - 1) == Some(&b'"') {
                     sc -= 1;
                 }
-                let start_col = sc as u32;
+                let start_col = utf16_col(current_line, sc);
                 let end_col = if bytes.get(col) == Some(&b'"') {
                     position.character + 1
                 } else {
@@ -7791,7 +7819,7 @@ impl HurlLanguageServer {
 
                 // Check if cursor is in a value position (after "key":)
                 // If so, skip schema property key suggestions and offer value completions instead
-                let text_before = &current_line[..col.min(current_line.len())];
+                let text_before = &current_line[..col];
                 let value_context = JSON_PROP_KEY_RE
                     .captures(text_before)
                     .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()));
@@ -8750,8 +8778,10 @@ enum CompletionContext {
 pub async fn main() {
     // Set up panic hook to log panics
     std::panic::set_hook(Box::new(|panic_info| {
+        // stderr shows in the editor's language server output; the log may be off.
         let msg = format!("PANIC: {}", panic_info);
-        log(&msg);
+        eprintln!("hurl-lsp: {msg}");
+        tracing::error!(target: "hurl_lsp", "{msg}");
     }));
 
     log("hurl-lsp starting");
@@ -13562,5 +13592,70 @@ mod format_tests {
     #[test]
     fn leaves_unparseable_content_alone() {
         assert!(format_hurl("GET\n{{{").is_none());
+    }
+}
+
+#[cfg(test)]
+mod unicode_position_tests {
+    use super::*;
+
+    #[test]
+    fn columns_convert_between_utf16_and_bytes() {
+        let line = "a é 🚀 b";
+        assert_eq!(byte_col(line, 0), 0);
+        assert_eq!(byte_col(line, 3), 4); // after "a é" (é is 2 bytes, 1 unit)
+        assert_eq!(byte_col(line, 4), 5); // the emoji starts at unit 4, byte 5
+        assert_eq!(byte_col(line, 5), 9); // inside the emoji's pair: next boundary
+        assert_eq!(byte_col(line, 6), 9);
+        assert_eq!(byte_col(line, 99), line.len());
+        assert_eq!(utf16_col(line, 9), 6);
+        assert_eq!(utf16_col(line, 6), 4); // mid-char byte: the char's start
+    }
+
+    /// Any non-ASCII character before the cursor used to panic (a UTF-16 column used as
+    /// a byte index), which killed the server.
+    #[tokio::test]
+    async fn every_position_of_non_ascii_lines_is_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+        let text = "\u{feff}# 🚀 é\nGET {{host}}/🚀/é?q=𝕏\nX-Ü: 👍🏽 {{host}}\n{\"😀\": \"𝕏\"}\nHTTP 200\n[Asserts]\njsonpath \"$.😀\" == \"𝕏\"\n# @before 🚀.js\nGET http://x/é 🚀 {\n";
+        let uri = Url::from_file_path(dir.path().join("u.hurl")).unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        server
+            .did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem::new(uri.clone(), "hurl".into(), 1, text.into()),
+            })
+            .await;
+        let _ = server.get_diagnostics(&uri, text).await;
+        for (line, l) in text.lines().enumerate() {
+            for character in 0..=(l.encode_utf16().count() as u32 + 1) {
+                let at = TextDocumentPositionParams::new(
+                    TextDocumentIdentifier::new(uri.clone()),
+                    Position::new(line as u32, character),
+                );
+                let _ = server
+                    .hover(HoverParams {
+                        text_document_position_params: at.clone(),
+                        work_done_progress_params: Default::default(),
+                    })
+                    .await;
+                let _ = server
+                    .completion(CompletionParams {
+                        text_document_position: at.clone(),
+                        work_done_progress_params: Default::default(),
+                        partial_result_params: Default::default(),
+                        context: None,
+                    })
+                    .await;
+                let _ = server
+                    .goto_definition(GotoDefinitionParams {
+                        text_document_position_params: at,
+                        work_done_progress_params: Default::default(),
+                        partial_result_params: Default::default(),
+                    })
+                    .await;
+            }
+        }
     }
 }

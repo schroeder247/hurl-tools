@@ -31,6 +31,7 @@ once_cell = "1.19"
 regex.workspace = true
 smallvec = "1.13"
 globwalk.workspace = true
+tempfile.workspace = true
 
 [features]
 # JavaScript hooks on V8. Without it, files with hooks fail with a clear error.
