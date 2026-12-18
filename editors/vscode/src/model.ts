@@ -284,7 +284,11 @@ export function sectionInsertion(
     status: number | undefined
 ): { atLine: number; text: string } {
     const lines = text.split(/\r?\n/);
-    const end = entry.endLine;
+    // The comments above the next request (`# @name`, hooks) are its own: insert before them.
+    let end = entry.endLine;
+    while (end > (entry.statusLine ?? entry.line) && /^\s*(#|$)/.test(lines[end])) {
+        end--;
+    }
     if (entry.statusLine === undefined) {
         return { atLine: end + 1, text: `HTTP ${status ?? '*'}\n[${section}]\n${line}\n` };
     }
