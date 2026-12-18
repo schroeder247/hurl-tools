@@ -873,14 +873,21 @@ mod tests {
 
     /// An https:// proxy: TLS with a certificate made here, then CONNECT and echo.
     async fn fake_tls_proxy() -> (u16, String) {
-        let cert = rcgen::generate_simple_self_signed(vec![
+        // RSA, since SChannel (Windows) imports only RSA keys from PKCS#8.
+        use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+        let rsa = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+        let key_pem = rsa.to_pkcs8_pem(LineEnding::LF).unwrap();
+        let key = rcgen::KeyPair::from_pem(&key_pem).unwrap();
+        let cert = rcgen::CertificateParams::new(vec![
             "localhost".to_string(),
             "127.0.0.1".to_string(),
         ])
+        .unwrap()
+        .self_signed(&key)
         .unwrap();
         let identity = tokio_native_tls::native_tls::Identity::from_pkcs8(
-            cert.cert.pem().as_bytes(),
-            cert.signing_key.serialize_pem().as_bytes(),
+            cert.pem().as_bytes(),
+            key_pem.as_bytes(),
         )
         .unwrap();
         let acceptor = tokio_native_tls::TlsAcceptor::from(
@@ -913,7 +920,7 @@ mod tests {
                 });
             }
         });
-        (port, cert.cert.pem())
+        (port, cert.pem())
     }
 
     #[tokio::test]

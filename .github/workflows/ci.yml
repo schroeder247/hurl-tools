@@ -58,7 +58,7 @@ jobs:
         run: cargo build --workspace --all-targets --locked $CARGO_FEATURES
       - name: Test
         shell: bash
-        run: cargo test --workspace --locked $CARGO_FEATURES
+        run: cargo test --workspace --locked --no-fail-fast $CARGO_FEATURES
 
   lint:
     name: Rust lint (clippy, rustfmt)
