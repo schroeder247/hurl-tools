@@ -34,6 +34,13 @@ scripts and schemas. The `hurl` MCP server (`hurl-tools mcp`) reads all of it fo
    hook produces each variable and where outside inputs are defined; without a file,
    `variable` lists every producer and reader across the project.
 
+## Auth
+
+If the project has `auth` in `.hurl/settings.json`, runs add credentials on their own.
+`hurl_auth` shows whether a token is ready. When a sign-in is needed, `hurl_auth` with
+`action: "login"` returns a URL (and a code) for the person: show it, wait, check
+`status`. You never see tokens or secret values, and you should never ask for them in chat.
+
 ## Hurl in one screen
 
 ```hurl

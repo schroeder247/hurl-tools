@@ -1954,6 +1954,55 @@
         "id": "hurl.mcpServers",
         "label": "Hurl"
       }
+    ],
+    "languageModelTools": [
+      {
+        "name": "hurl_currentRequest",
+        "displayName": "Hurl: Current Request",
+        "toolReferenceName": "hurlRequest",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(file-code)",
+        "tags": [
+          "hurl",
+          "http"
+        ],
+        "userDescription": "The Hurl request under the cursor in the active editor.",
+        "modelDescription": "The Hurl request under the cursor in the active .hurl editor: file (workspace-relative), 1-based line, method, URL template, `# @name`, its full text with comments and response sections, whether the file has unsaved changes, the project's active profile, and the selected text if any. Use it when the person says 'this request' or 'here'. To run it, call the hurl MCP server's hurl_run with the file and line.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "hurl_showResponse",
+        "displayName": "Hurl: Show Response",
+        "toolReferenceName": "hurlShowResponse",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(preview)",
+        "tags": [
+          "hurl",
+          "http"
+        ],
+        "userDescription": "Open a request's latest response in the Hurl response viewer.",
+        "modelDescription": "Open the latest response of a Hurl request in the editor's response viewer, so the person can see it (status, headers, body tree, timings). Sends nothing: use the latest run from this session or the project's cache. Pass `file` (workspace-relative) with `line` or `name`, or nothing for the request under the cursor.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string",
+              "description": "The .hurl file, relative to the workspace."
+            },
+            "line": {
+              "type": "number",
+              "description": "A 1-based line in the request."
+            },
+            "name": {
+              "type": "string",
+              "description": "The request's # @name."
+            }
+          }
+        }
+      }
     ]
   },
   "scripts": {

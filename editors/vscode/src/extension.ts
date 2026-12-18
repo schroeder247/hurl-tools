@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { registerMcpServers } from './mcp';
+import { registerLmTools } from './lmTools';
 import * as path from 'path';
 import { setWebviewAssetRoot } from './response';
 import { FormPanel, registerFormPanel } from './formPanel';
@@ -102,6 +103,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
 
     // `hurl-tools mcp` for VS Code's agents, one server per workspace folder.
     registerMcpServers(context, (root) => workflows.secrets.env(root));
+    registerLmTools(context, workflows.store, (file) => workflows.profileFor(file));
 
     // Register task provider
     context.subscriptions.push(
