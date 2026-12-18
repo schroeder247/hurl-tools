@@ -578,7 +578,8 @@ describe('Regression: realistic workflows', function () {
             await form().apply({ op: 'set', kind: 'form', index: 0, name: 'city', value: 'São Paulo & Co = 1+1' });
             // Ten rows at once: each is computed on the text the previous one left.
             await Promise.all(Array.from({ length: 10 }, (_, i) => form().apply({ op: 'add', kind: 'query', name: `q${i}`, value: String(i) })));
-            const text = ed.document.getText();
+            // Windows checkouts may be CRLF; the form keeps whichever the file uses.
+            const text = ed.document.getText().replace(/\r\n/g, '\n');
             assert.ok(text.includes('# comments between rows stay\ncity: São Paulo & Co = 1+1'), text);
             assert.ok(text.includes(`city: São Paulo & Co = 1+1\n[Query]\n${Array.from({ length: 10 }, (_, i) => `q${i}: ${i}`).join('\n')}\nHTTP 200`), text);
             await ed.document.save();
