@@ -190,8 +190,10 @@ jobs:
           - { vsce: linux-x64, os: ubuntu-22.04, arch: x86_64 }
           - { vsce: linux-arm64, os: ubuntu-22.04-arm, arch: aarch64 }
     steps:
+      # All four are in AlmaLinux's own repos: leaving EPEL out keeps an EPEL mirror outage
+      # from failing the build.
       - name: Build dependencies
-        run: dnf install -y clang-devel zlib-devel perl cmake
+        run: dnf install -y --disablerepo=epel clang-devel zlib-devel perl cmake
 
       - uses: actions/checkout@v4
 
