@@ -16,8 +16,8 @@ function anatomy(document: vscode.TextDocument): EntryAnatomy[] {
 /**
  * Shows the anatomy of each request with native editor features (Thomas preferred no text
  * headings, so the parts are marked by rules and folding only):
- * - a faint rule between requests and a dotted one between a request and its response,
- *   drawn under the line above so they stay above the next line's CodeLens;
+ * - a faint rule between requests, drawn under the line above so it stays above the
+ *   request's CodeLens;
  * - folding by request and by area.
  * `hurl.editor.anatomy` turns the rules off; folding stays.
  */
@@ -61,12 +61,6 @@ export class AnatomyRules implements vscode.Disposable {
         borderStyle: 'solid',
         borderColor: new vscode.ThemeColor('editorIndentGuide.background1'),
     });
-    private readonly response = vscode.window.createTextEditorDecorationType({
-        isWholeLine: true,
-        borderWidth: '0 0 1px 0',
-        borderStyle: 'dotted',
-        borderColor: new vscode.ThemeColor('editorIndentGuide.background1'),
-    });
     private readonly subs: vscode.Disposable[] = [];
     private timer: NodeJS.Timeout | undefined;
 
@@ -97,30 +91,21 @@ export class AnatomyRules implements vscode.Disposable {
             return;
         }
         const between: vscode.Range[] = [];
-        const response: vscode.Range[] = [];
         if (enabled()) {
             for (const e of anatomy(editor.document)) {
-                // Rules sit under the line above, so they also stay above the CodeLens of
-                // the line below.
+                // The rule sits under the line above, so it stays above the CodeLens.
                 if (e.index > 1 && e.top > 0) {
                     between.push(new vscode.Range(e.top - 1, 0, e.top - 1, 0));
-                }
-                for (const a of e.areas) {
-                    if (a.kind === 'response') {
-                        response.push(new vscode.Range(a.start - 1, 0, a.start - 1, 0));
-                    }
                 }
             }
         }
         editor.setDecorations(this.between, between);
-        editor.setDecorations(this.response, response);
     }
 
     dispose(): void {
         clearTimeout(this.timer);
         this.subs.forEach((s) => s.dispose());
         this.between.dispose();
-        this.response.dispose();
     }
 }
 

@@ -92,12 +92,12 @@ token, and the measured palette holds with semantic highlighting on or off.
 Color alone does not say where one request ends and its response starts, so the editor also
 marks the parts of each request (`src/anatomy.ts`, `src/anatomyView.ts`) with native features:
 
-- a faint rule between requests, and a dotted one where the response starts;
+- a faint rule between requests;
 - folding by request, by part (headers, each section, the body, the response with its
   sections), and inside JSON and XML bodies.
 
-Text headings for each part were tried and dropped as noise. `hurl.editor.anatomy: false`
-turns the rules off.
+Text headings for each part and a dotted rule before each response were tried and dropped
+as noise. `hurl.editor.anatomy: false` turns the rule off.
 
 ## Customizing
 

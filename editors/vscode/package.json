@@ -221,7 +221,7 @@
         "hurl.editor.anatomy": {
           "type": "boolean",
           "default": true,
-          "description": "Draw faint rules in .hurl files between requests, and a dotted one where each response starts."
+          "description": "Draw a faint line between requests in .hurl files."
         },
         "hurl.codeLens.enabled": {
           "type": "boolean",
