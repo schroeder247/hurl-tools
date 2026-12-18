@@ -101,8 +101,9 @@ it. Click ▶ at the top to run everything; failures show inline, the same as in
 
 The same files run in a terminal, which is what CI does. **Hurl: Run File in Terminal
 (Verbose)** (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) runs this
-file through the bundled `hurl-tools` in VS Code's terminal, with every request and
-response printed. With the CLI installed ([how](Other-editors#the-cli-on-its-own)):
+file in VS Code's terminal, with every request and response printed. You can also type
+the command yourself: VS Code's terminal already has the bundled `hurl-tools` on its
+`PATH`.
 
 ```bash
 hurl-tools run project.hurl
