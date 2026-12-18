@@ -83,7 +83,7 @@ export default defineConfig({
           items: [
             { text: 'How data flows', link: '/DATA-FLOW' },
             { text: 'Control flow and tracing', link: '/CONTROL-FLOW' },
-            { text: 'Auth methods', link: '/AUTH' },
+            { text: 'Auth reference', link: '/AUTH' },
           ],
         },
       ],
