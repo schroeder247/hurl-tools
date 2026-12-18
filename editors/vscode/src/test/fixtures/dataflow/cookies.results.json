@@ -1,0 +1,5 @@
+{
+  "1": {"calls": [{"request": {"headers": []}, "response": {"headers": [{"name": "Set-Cookie", "value": "sid=abc; Path=/"}]}}], "captures": []},
+  "4": {"calls": [{"request": {"headers": [{"name": "Cookie", "value": "sid=abc; lang=en"}]}, "response": {"headers": []}}], "captures": [{"name": "n", "value": 3}]},
+  "7": {"calls": [{"request": {"headers": [], "cookies": [{"name": "sid"}]}, "response": {"headers": []}}], "captures": [{"name": "s", "value": "text"}]}
+}

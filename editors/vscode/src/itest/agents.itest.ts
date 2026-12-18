@@ -74,18 +74,22 @@ describe('AI agents (MCP)', function () {
 
     after(() => api?.close());
 
-    it('offers the Hurl server to agents, with its six tools', async () => {
+    it('offers the Hurl server to agents, with its tools', async () => {
         await startServers();
         const names = hurlTools()
             .map((t) => t.name.replace(/^mcp_.*?_hurl_/, 'hurl_'))
             .sort();
         assert.deepStrictEqual(names, [
             'hurl_check',
+            'hurl_graph',
+            'hurl_history',
             'hurl_last_result',
             'hurl_list_requests',
             'hurl_project',
             'hurl_run',
+            'hurl_schema',
             'hurl_send',
+            'hurl_sync',
         ]);
     });
 
@@ -136,6 +140,18 @@ describe('AI agents (MCP)', function () {
         assert.match(text, /blockedByGate|not on this project's list|blocked/i, text);
         await show('hurl_run to a host outside the project', text);
         await shot('03-gate-blocked');
+    });
+
+    it('shows history and data flow to agents', async () => {
+        await call('hurl_run', { file: 'users.hurl', name: 'list' });
+        const history = await call('hurl_history', { file: 'users.hurl', compare: true, name: 'list' });
+        assert.ok(history.json?.after?.status === 200, history.text);
+        await show('hurl_history: what changed between the last two runs', history.text);
+        await shot('06-history-compare');
+        const graph = await call('hurl_graph', { file: 'users.hurl' });
+        assert.ok(graph.json?.inputs?.some((i: { name: string }) => i.name === 'host'), graph.text);
+        await show('hurl_graph users.hurl', graph.text);
+        await shot('07-graph');
     });
 
     it('shows the server in the MCP output', async () => {

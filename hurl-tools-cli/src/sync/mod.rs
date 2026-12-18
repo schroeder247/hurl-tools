@@ -1152,7 +1152,7 @@ fn seed_hosts(root: &Path, sources: &[Source], only: &Option<String>) {
         let files = [env.clone(), root.join(".hurl/.env.local")];
         let defined = hurl_runner::hooks::read_dotenv_files(&files).contains_key(var)
             || std::env::var(format!("HURL_{var}")).is_ok()
-            || settings.contains(&format!("\"{var}\""));
+            || settings_defines(&settings, var);
         if defined {
             continue;
         }
@@ -1165,6 +1165,20 @@ fn seed_hosts(root: &Path, sources: &[Source], only: &Option<String>) {
             println!("Set {var}={server} in .hurl/.env");
         }
     }
+}
+
+/// Whether settings.json gives `var` a value: in `variables.inline` or a profile's
+/// `variables` (not just mentions it, as a source's `hostVariable` does).
+fn settings_defines(settings: &str, var: &str) -> bool {
+    let Ok(doc) = serde_json::from_str::<Value>(settings) else {
+        return false;
+    };
+    doc["variables"]["inline"].get(var).is_some()
+        || doc["profiles"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(_, p)| p["variables"].get(var).is_some())
 }
 
 fn print_summary(plan: &Plan, preview: bool) {

@@ -440,6 +440,41 @@ fn hook_view(h: &Value) -> Value {
     out
 }
 
+/// Variables among `names` that an `[Options]` section of `file` sets with `variable:`,
+/// with the 1-based line. Hurl gives those precedence over passed variables.
+pub fn options_variables<'a>(
+    file: &Path,
+    names: impl Iterator<Item = &'a String>,
+) -> Vec<(String, usize)> {
+    let names: Vec<&String> = names.collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let mut in_options = false;
+    let mut out = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let l = raw.trim();
+        if l.starts_with('[') {
+            in_options = l == "[Options]";
+            continue;
+        }
+        if crate::policy::starts_with_method(l) || l.starts_with("HTTP") {
+            in_options = false;
+            continue;
+        }
+        if in_options {
+            if let Some(rest) = l.strip_prefix("variable:") {
+                let name = rest.trim().split('=').next().unwrap_or("").trim();
+                if names.iter().any(|n| n.as_str() == name) {
+                    out.push((name.to_string(), i + 1));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Puts each Hurl error (parse, undefined variable, connection...) on the entry it belongs to,
 /// so a failed entry never reads as a success, with a hint where the fix is known.
 fn attach_errors(obj: &mut Map<String, Value>, log: &str, file: &Path) {
@@ -587,7 +622,7 @@ pub fn cut(text: &str, max: usize) -> (String, bool) {
     (text[..end].to_string(), true)
 }
 
-fn tail(text: &str, max: usize) -> String {
+pub fn tail(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }

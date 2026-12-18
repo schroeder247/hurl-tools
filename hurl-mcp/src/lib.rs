@@ -9,6 +9,7 @@
 //! recorded in run history as coming from the agent.
 
 pub mod gate;
+mod insight;
 pub mod policy;
 pub mod project;
 pub mod runs;

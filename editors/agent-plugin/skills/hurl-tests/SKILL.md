@@ -25,7 +25,14 @@ scripts and schemas. The `hurl` MCP server (`hurl-tools mcp`) reads all of it fo
    and `response.json`. `blockedByGate` means the host isn't allowed for agents: tell
    the person and point to `"mcp": {"hosts": [...]}` in `.hurl/settings.json`. Don't
    edit that setting yourself unless asked.
-6. **Earlier results** are in `hurl_last_result`, without sending anything again.
+6. **Earlier results** are in `hurl_last_result`, without sending anything again, and
+   `hurl_history` compares runs ("what changed since it last passed?").
+7. **Writing against an API description:** `hurl_schema` gives the operation, parameters
+   and JSON schemas behind a request, so bodies and asserts match the API. Synced
+   requests live in `.hurl/generated/`; `hurl_sync` shows what a re-sync would change.
+8. **Where does a value come from?** `hurl_graph` with the file shows which request or
+   hook produces each variable and where outside inputs are defined; without a file,
+   `variable` lists every producer and reader across the project.
 
 ## Hurl in one screen
 
@@ -89,3 +96,4 @@ duration < 1000
 | `blockedByGate` | Host not allowed for agents | Ask the person; don't widen `hosts` on your own |
 | `redirectNote` | A 301/302 re-sent a POST as GET | Send to `finalUrl`, or turn off `location` |
 | Refused, needs approval | The person declined or the client can't ask | Explain; offer `dryRun` |
+| `warnings` about `[Options]` | The file sets that variable itself, which wins | Edit the `variable:` line, or ask |

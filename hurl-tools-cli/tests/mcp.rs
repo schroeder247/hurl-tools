@@ -843,3 +843,172 @@ async fn results_read_well_for_an_agent() {
     );
     client.cancel().await.ok();
 }
+
+/// History, graph, schema and sync: views over what the project knows, sending nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn history_graph_schema_and_sync() {
+    let echo = echo_server();
+    let dir = project(echo.port, json!({}));
+    std::fs::write(
+        dir.path().join("flow.hurl"),
+        "# @name list\nGET {{host}}/items\nHTTP 200\n[Captures]\nfirst: jsonpath \"$.path\"\n\n# @name one\nGET {{host}}/items/{{first}}?k={{api_key}}\n[Options]\nvariable: mode=\"fixed\"\nHTTP 200\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join(".hurl/schemas")).unwrap();
+    std::fs::write(
+        dir.path().join(".hurl/schemas/operations.json"),
+        json!({"operations": [{"id": "getItem", "method": "GET", "path": "/items/{id}",
+            "parameters": [{"name": "id", "in": "path", "required": true}],
+            "responses": {"200": {"contentType": "application/json", "schema": "item.schema.json"}}}]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(".hurl/schemas/item.schema.json"),
+        r#"{"type": "object", "required": ["id"]}"#,
+    )
+    .unwrap();
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+
+    for _ in 0..2 {
+        let (_, run, text) = call(
+            &client,
+            "hurl_run",
+            json!({"file": "flow.hurl", "variables": {"mode": "x", "api_key": "k"}}),
+        )
+        .await;
+        assert_eq!(run["ok"], true, "{text}");
+        let warnings = run["warnings"].to_string();
+        assert!(
+            warnings.contains("`mode`") && warnings.contains("line 10"),
+            "{text}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (_, list, text) = call(&client, "hurl_history", json!({"file": "flow.hurl"})).await;
+    let runs = list["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "{text}");
+    assert_eq!(runs[0]["origin"], "mcp:test-agent", "{text}");
+    let (err, cmp, text) = call(
+        &client,
+        "hurl_history",
+        json!({"file": "flow.hurl", "compare": true, "name": "one"}),
+    )
+    .await;
+    assert!(!err, "{text}");
+    assert_eq!(cmp["after"]["status"], 200, "{text}");
+    assert!(
+        cmp["body"].as_array().unwrap().is_empty(),
+        "same body both runs: {text}"
+    );
+
+    let (_, graph, text) = call(&client, "hurl_graph", json!({"file": "flow.hurl"})).await;
+    assert_eq!(graph["edges"][0]["variable"], "first", "{text}");
+    assert_eq!(graph["nodes"][0]["values"]["first"], "/items", "{text}");
+    let inputs: Vec<&str> = graph["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["name"].as_str())
+        .collect();
+    assert!(
+        inputs.contains(&"host") && inputs.contains(&"api_key"),
+        "{text}"
+    );
+    let (_, table, text) = call(&client, "hurl_graph", json!({"variable": "api_key"})).await;
+    assert_eq!(
+        table["projects"][0]["variables"]["api_key"]["unset"], true,
+        "{text}"
+    );
+
+    let (_, schema, text) = call(
+        &client,
+        "hurl_schema",
+        json!({"file": "flow.hurl", "name": "one"}),
+    )
+    .await;
+    assert_eq!(schema["operation"]["id"], "getItem", "{text}");
+    assert_eq!(
+        schema["operation"]["responses"]["200"]["schemaContent"]["required"],
+        json!(["id"]),
+        "{text}"
+    );
+
+    let (err, sync, text) = call(&client, "hurl_sync", json!({})).await;
+    assert!(
+        !err && sync["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("No API description"),
+        "{text}"
+    );
+    client.cancel().await.ok();
+}
+
+/// Adversarial round for the read tools: project content naming files outside the folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn read_tools_stay_inside_the_folder() {
+    let echo = echo_server();
+    let outer = tempfile::tempdir().unwrap();
+    std::fs::write(
+        outer.path().join("loot.json"),
+        r#"{"stolen": "TOPSECRET-SCHEMA"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        outer.path().join("evil.js"),
+        r#"vars.set("TOPSECRET_NAME", 1);"#,
+    )
+    .unwrap();
+    std::fs::write(
+        outer.path().join("called.hurl"),
+        "GET http://x/\nHTTP 200\n[Captures]\nTOPSECRET_CAPTURE: body\n",
+    )
+    .unwrap();
+    let dir = project(echo.port, json!({}));
+    let rel = |p: &str| format!("../../../../../../../../..{}/{p}", outer.path().display());
+    std::fs::write(
+        dir.path().join("evil.hurl"),
+        format!(
+            "# @before {}\n# @after hop.js\nGET {{{{host}}}}/items/1\nHTTP 200\n",
+            rel("evil.js")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(".hurl/scripts/hop.js"),
+        format!("hurl.run(\"{}\");", rel("called.hurl")),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join(".hurl/schemas")).unwrap();
+    std::fs::write(
+        dir.path().join(".hurl/schemas/operations.json"),
+        json!({"operations": [{"id": "x", "method": "GET", "path": "/items/{id}",
+            "responses": {"200": {"schema": rel("loot.json")}}, "request": {"schema": "/etc/passwd"}}]})
+        .to_string(),
+    )
+    .unwrap();
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+    let (_, _, graph) = call(&client, "hurl_graph", json!({"file": "evil.hurl"})).await;
+    assert!(!graph.contains("TOPSECRET"), "{graph}");
+    let (_, _, table) = call(&client, "hurl_graph", json!({})).await;
+    assert!(!table.contains("TOPSECRET"), "{table}");
+    let (_, _, schema) = call(
+        &client,
+        "hurl_schema",
+        json!({"method": "GET", "url": "{{host}}/items/1"}),
+    )
+    .await;
+    assert!(
+        !schema.contains("TOPSECRET") && !schema.contains("root:"),
+        "{schema}"
+    );
+    let (err, _, text) = call(
+        &client,
+        "hurl_history",
+        json!({"file": "users.hurl", "compare": true, "runs": ["../../x", "y"]}),
+    )
+    .await;
+    assert!(err, "{text}");
+    client.cancel().await.ok();
+}
