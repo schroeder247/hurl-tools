@@ -542,6 +542,93 @@ describe('Regression: realistic workflows', function () {
         fs.unlinkSync(f('who.hurl'));
     });
 
+    it('edits requests in the form: hostile values round-trip through a real send, schemas drive fields', async () => {
+        await closeAll();
+        const original = fs.readFileSync(f('forms.hurl'), 'utf8');
+        try {
+            let ed = await open('forms.hurl', lineOf('forms.hurl', 'signup'));
+            await exec('hurl.editForm');
+            await eventually('the form tab', () => webview('hurl.form'));
+            const form = () => api.form()!;
+            const signup = lineOf('forms.hurl', 'signup') - 1;
+            await eventually('the signup form', () => form().state.form?.line === signup || undefined);
+            const schema = await eventually('the signup schema from the language server', () => form().state.schemas?.multipart ?? undefined, 30000);
+            assert.deepStrictEqual(schema.required, ['name', 'email', 'role']);
+            assert.strictEqual(schema.properties.avatar.format, 'binary');
+
+            // Values that break naive writers: #, backslashes, unicode, a template, spaces at the end.
+            const hostile = 'a#b \\ c ✓ {{host}} ';
+            await form().apply({ op: 'add', kind: 'multipart', name: 'email', value: 'ada+test@example.com' });
+            await form().apply({ op: 'add', kind: 'multipart', name: 'note', value: hostile });
+            await form().apply({ op: 'add', kind: 'multipart', name: 'avatar', value: 'data/note.txt', file: true, contentType: 'text/plain' });
+            await form().apply({ op: 'add', kind: 'headers', name: 'X-Odd', value: 'x # y' });
+            const fields = form().state.form!.sections.multipart!.fields;
+            await eventually('the form reads its own rows back', () => api.form()!.state.form!.sections.multipart!.fields.length === 4 || undefined);
+            assert.strictEqual(api.form()!.state.form!.sections.multipart!.fields[2].value, hostile.trim(), `read back ${JSON.stringify(fields)}`);
+            await shot('21-request-form');
+            ed = await vscode.window.showTextDocument(ed.document);
+            await ed.document.save();
+            const sent = await newRun(() => exec('hurl.sendRequest', uri('forms.hurl'), signup + 1));
+            const echo = JSON.parse(entries(sent)[0].calls[0].response.bodyText ?? '{}');
+            assert.match(echo.contentType, /^multipart\/form-data/);
+            assert.ok(echo.body.includes(`name="note"\r\n\r\na#b \\ c ✓ ${mock.url}\r\n`), `the hostile value arrives as typed:\n${echo.body}`);
+            assert.ok(/filename="data\/note.txt"\r\nContent-Type: text\/plain\r\n\r\nplain text upload/.test(echo.body), `the file arrives:\n${echo.body}`);
+            assert.strictEqual(echo.headers['x-odd'], 'x # y');
+            await shot('21b-response-multipart');
+
+            // Form bodies: characters URL encoding must handle; a comment between rows stays.
+            const profile = lineOf('forms.hurl', 'profile') - 1;
+            ed.selection = new vscode.Selection(profile + 2, 0, profile + 2, 0);
+            await eventually('the form follows the cursor', () => form().state.form?.line === profile || undefined);
+            await form().apply({ op: 'set', kind: 'form', index: 0, name: 'city', value: 'São Paulo & Co = 1+1' });
+            // Ten rows at once: each is computed on the text the previous one left.
+            await Promise.all(Array.from({ length: 10 }, (_, i) => form().apply({ op: 'add', kind: 'query', name: `q${i}`, value: String(i) })));
+            // Windows checkouts may be CRLF; the form keeps whichever the file uses.
+            const text = ed.document.getText().replace(/\r\n/g, '\n');
+            assert.ok(text.includes('# comments between rows stay\ncity: São Paulo & Co = 1+1'), text);
+            assert.ok(text.includes(`city: São Paulo & Co = 1+1\n[Query]\n${Array.from({ length: 10 }, (_, i) => `q${i}: ${i}`).join('\n')}\nHTTP 200`), text);
+            await ed.document.save();
+            const sent2 = await newRun(() => exec('hurl.sendRequest', uri('forms.hurl'), profile + 1));
+            const echo2 = JSON.parse(entries(sent2)[0].calls[0].response.bodyText ?? '{}');
+            assert.strictEqual(new URLSearchParams(echo2.body).get('city'), 'São Paulo & Co = 1+1');
+            assert.strictEqual(echo2.query.q9, '9');
+            assert.ok(await form().apply({ op: 'convert', from: 'form', to: 'multipart' }));
+            assert.ok(ed.document.getText().includes('[MultipartFormData]'), 'the long name stays long');
+            assert.ok(await form().apply({ op: 'convert', from: 'multipart', to: 'form' }));
+
+            // JSON from a schema: a snippet in the editor, valid once filled with its defaults.
+            const order = lineOf('forms.hurl', 'order') - 1;
+            ed.selection = new vscode.Selection(order, 0, order, 0);
+            await eventually('the order form with its JSON schema', () => (form().state.form?.line === order && form().state.schemas?.json) || undefined, 30000);
+            await form().insertJson();
+            await exec('leaveSnippet');
+            await eventually('the JSON body', () => ed.document.getText().includes('"sku"') || undefined);
+            await ed.document.save();
+            await shot('22-json-from-schema');
+            const sent3 = await newRun(() => exec('hurl.sendRequest', uri('forms.hurl'), order + 1));
+            const echo3 = JSON.parse(entries(sent3)[0].calls[0].response.bodyText ?? '{}');
+            const body = JSON.parse(echo3.body);
+            assert.ok('sku' in body && 'quantity' in body, echo3.body);
+            await exec('hurl.showResponse');
+            await shot('23-response-viewer');
+
+            // CRLF files stay CRLF.
+            fs.writeFileSync(f('crlf.hurl'), 'POST {{host}}/echo\r\n[Form]\r\na: 1\r\nHTTP 200\r\n');
+            const crlf = await open('crlf.hurl');
+            await exec('hurl.editForm', uri('crlf.hurl'), 1);
+            await eventually('the CRLF form', () => form().state.fileName === 'crlf.hurl' || undefined);
+            await form().apply({ op: 'add', kind: 'form', name: 'b', value: '2' });
+            await form().apply({ op: 'add', kind: 'headers', name: 'X-A', value: '1' });
+            const raw = crlf.document.getText();
+            assert.strictEqual(raw, 'POST {{host}}/echo\r\nX-A: 1\r\n[Form]\r\na: 1\r\nb: 2\r\nHTTP 200\r\n');
+            await crlf.document.save();
+        } finally {
+            await closeAll();
+            fs.writeFileSync(f('forms.hurl'), original);
+            fs.rmSync(f('crlf.hurl'), { force: true });
+        }
+    });
+
     it('runs the whole workspace and reports the deliberate failures only', async () => {
         await closeAll();
         const count = (p: string) => mock.hits.filter((h) => h.endsWith(p)).length;

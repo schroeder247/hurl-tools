@@ -8707,6 +8707,102 @@ impl HurlLanguageServer {
     }
 }
 
+/// Params of `hurl/requestSchema`: the request at `line` (0-based) of `uri`.
+#[derive(Debug, serde::Deserialize)]
+pub struct RequestSchemaParams {
+    pub uri: Url,
+    pub line: u32,
+}
+
+impl HurlLanguageServer {
+    /// `hurl/requestSchema`: what the project's schemas say about the request at a line,
+    /// for the request form. `form` and `multipart` are the JSON schemas matched by URL and
+    /// media type (`name`, `path`, `required`, `properties`); `query` lists the synced
+    /// operation's query parameters. Missing parts are null.
+    pub async fn request_schema(
+        &self,
+        params: RequestSchemaParams,
+    ) -> tower_lsp::jsonrpc::Result<serde_json::Value> {
+        let content = match self.documents.get(&params.uri.to_string()) {
+            Some(c) => c.clone(),
+            None => params
+                .uri
+                .to_file_path()
+                .ok()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_default(),
+        };
+        Ok(self.request_schema_for(&params.uri, &content, params.line as usize))
+    }
+
+    fn request_schema_for(&self, uri: &Url, content: &str, line: usize) -> serde_json::Value {
+        let lines: Vec<&str> = content.lines().collect();
+        let (Some(root), Some(url)) = (
+            self.get_workspace_root(uri),
+            find_current_entry_url(&lines, line.min(lines.len().saturating_sub(1))),
+        ) else {
+            return serde_json::json!({ "form": null, "multipart": null, "json": null, "query": null });
+        };
+        let method = find_current_entry_method(&lines, line);
+        let root_key = root.to_string_lossy().to_string();
+        let schemas = self
+            .schemas
+            .entry(root_key)
+            .or_insert_with(|| self.load_schemas(&root));
+        let pick = |media: &str| -> serde_json::Value {
+            match self.find_schema(
+                &schemas.request_schemas,
+                &url,
+                Some(media),
+                method.as_deref(),
+            ) {
+                Some(s) => serde_json::json!({
+                    "name": payloads::schema_name(&s.path),
+                    "path": s.path.to_string_lossy(),
+                    "required": s.schema_json.get("required").cloned().unwrap_or(serde_json::json!([])),
+                    "additionalProperties": s.schema_json.get("additionalProperties").cloned().unwrap_or(serde_json::Value::Null),
+                    "properties": s.schema_json.get("properties").cloned().unwrap_or(serde_json::json!({})),
+                }),
+                None => serde_json::Value::Null,
+            }
+        };
+        let form = pick("application/x-www-form-urlencoded");
+        let multipart = pick("multipart/form-data");
+        // A JSON body: the same snippet as typing `{` gives, to insert and Tab through.
+        let json = match self.find_schema(
+            &schemas.request_schemas,
+            &url,
+            Some("application/json"),
+            method.as_deref(),
+        ) {
+            Some(s) => serde_json::json!({
+                "name": payloads::schema_name(&s.path),
+                "path": s.path.to_string_lossy(),
+                "snippet": s.generate_snippet(schemas.type_defaults.as_ref()),
+            }),
+            None => serde_json::Value::Null,
+        };
+        drop(schemas);
+        let ops = query_params::operations(&root);
+        let query = method
+            .as_deref()
+            .and_then(|m| query_params::match_operation(&ops, m, &url))
+            .map(|op| {
+                serde_json::json!({
+                    "operation": op.id,
+                    "params": op.query.iter().map(|p| serde_json::json!({
+                        "name": p.name,
+                        "required": p.required,
+                        "schema": p.schema,
+                        "description": p.description,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .unwrap_or(serde_json::Value::Null);
+        serde_json::json!({ "form": form, "multipart": multipart, "json": json, "query": query })
+    }
+}
+
 impl HurlLanguageServer {
     fn get_word_at_position(line: &str, col: usize) -> Option<String> {
         let chars: Vec<char> = line.chars().collect();
@@ -8862,7 +8958,9 @@ pub async fn main() {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
 
-    let (service, socket) = LspService::new(HurlLanguageServer::new);
+    let (service, socket) = LspService::build(HurlLanguageServer::new)
+        .custom_method("hurl/requestSchema", HurlLanguageServer::request_schema)
+        .finish();
     Server::new(stdin, stdout, socket).serve(service).await;
 
     log("hurl-lsp exiting");
@@ -9571,6 +9669,33 @@ mod tests {
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, vec!["title", "tags"]);
         assert_eq!(items[1].insert_text.as_deref(), Some("tags: ${1|a,b|}"));
+    }
+
+    #[tokio::test]
+    async fn request_schema_returns_the_form_schema_for_the_request_form() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".hurl/schemas/request")).unwrap();
+        std::fs::write(
+            root.join(".hurl/schemas/request/upload.schema.json"),
+            json!({"x-url": "**/upload", "x-method": "POST", "x-content-type": "multipart/form-data",
+                "type": "object", "required": ["photo"],
+                "properties": {"title": {"type": "string"}, "photo": {"type": "string", "format": "binary"}}})
+            .to_string(),
+        )
+        .unwrap();
+        let src = "GET http://x/other\n\nPOST http://x/upload\n[Multipart]\ntitle: t\n";
+        let uri = Url::from_file_path(root.join("a.hurl")).unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let v = service.inner().request_schema_for(&uri, src, 2);
+        assert_eq!(v["multipart"]["name"], "upload");
+        assert_eq!(v["multipart"]["required"], json!(["photo"]));
+        assert_eq!(v["multipart"]["properties"]["photo"]["format"], "binary");
+        assert!(v["form"].is_null());
+        assert!(v["query"].is_null());
+        assert!(v["json"].is_null(), "the upload schema is multipart only");
+        let other = service.inner().request_schema_for(&uri, src, 0);
+        assert!(other["multipart"].is_null(), "GET /other matches no schema");
     }
 
     #[test]
