@@ -1,0 +1,163 @@
+{
+  "nodes": [
+    {
+      "index": 1,
+      "label": "POST /login",
+      "line": 1,
+      "reads": [
+        "host",
+        "user",
+        "password"
+      ],
+      "captures": [
+        "token",
+        "user_id"
+      ],
+      "hooks": [],
+      "cookiesSent": [],
+      "cookiesSet": [],
+      "values": {}
+    },
+    {
+      "index": 2,
+      "label": "GET /users/{{user_id}}",
+      "line": 10,
+      "reads": [
+        "host",
+        "user_id"
+      ],
+      "captures": [],
+      "hooks": [
+        {
+          "phase": "before",
+          "script": "bearer.js",
+          "line": 9,
+          "writes": [],
+          "reads": [
+            "token"
+          ],
+          "runs": [],
+          "cookies": [
+            "trace"
+          ],
+          "persists": []
+        }
+      ],
+      "cookiesSent": [
+        "trace"
+      ],
+      "cookiesSet": [
+        "trace"
+      ],
+      "values": {}
+    },
+    {
+      "index": 3,
+      "label": "GET /orders",
+      "line": 17,
+      "reads": [
+        "host"
+      ],
+      "captures": [],
+      "hooks": [
+        {
+          "phase": "after",
+          "script": "pick.js",
+          "line": 16,
+          "writes": [
+            "order",
+            "note"
+          ],
+          "reads": [
+            "debug",
+            "steps.me"
+          ],
+          "runs": [
+            "audit.hurl"
+          ],
+          "cookies": [],
+          "persists": []
+        }
+      ],
+      "cookiesSent": [
+        "theme"
+      ],
+      "cookiesSet": [],
+      "values": {}
+    },
+    {
+      "index": 4,
+      "label": "GET /orders/{{order}}",
+      "line": 22,
+      "reads": [
+        "host",
+        "order",
+        "note"
+      ],
+      "captures": [],
+      "hooks": [],
+      "cookiesSent": [],
+      "cookiesSet": [],
+      "values": {}
+    }
+  ],
+  "inputs": [
+    {
+      "name": "host",
+      "usedBy": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "name": "user",
+      "usedBy": [
+        1
+      ]
+    },
+    {
+      "name": "password",
+      "usedBy": [
+        1
+      ]
+    },
+    {
+      "name": "debug",
+      "usedBy": [
+        3
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": 1,
+      "to": 2,
+      "variable": "token",
+      "kind": "capture",
+      "line": 5
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "variable": "user_id",
+      "kind": "capture",
+      "line": 6
+    },
+    {
+      "from": 3,
+      "to": 4,
+      "variable": "order",
+      "kind": "hook",
+      "line": 16
+    },
+    {
+      "from": 3,
+      "to": 4,
+      "variable": "note",
+      "kind": "hook",
+      "line": 16
+    }
+  ]
+}

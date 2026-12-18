@@ -129,6 +129,14 @@ dap.configurations.hurl = {
 
 The [Hurl Tools](https://github.com/schroeder247/zed-hurl-tools) extension locates the binaries via `PATH`.
 
+### AI agents (MCP)
+
+`hurl-tools mcp` is an MCP server that lets agents (Copilot, Claude Code, Cursor) read, check
+and run your Hurl projects, kept to the project's hosts, with your approval for requests that
+change data. The VS Code extension offers it automatically; elsewhere install the agent
+plugin (`/plugin marketplace add schroeder247/hurl-tools`) or run `claude mcp add hurl --
+hurl-tools mcp`. See [AI agents](docs/guide/agents.md).
+
 ## Usage
 
 ### Project setup

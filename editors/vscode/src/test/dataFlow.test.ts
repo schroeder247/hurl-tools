@@ -71,3 +71,34 @@ describe('data flow', () => {
         assert.match(called, /e1 -. "@after hurl.run" .-> run__login_hurl/);
     });
 });
+
+/**
+ * Fixtures shared with the Rust port (hurl-runner/src/dataflow.rs): both must produce the
+ * same `*.expected.json`, so the pipeline view and `hurl-tools mcp` agree. Set
+ * UPDATE_DATAFLOW_FIXTURES=1 to rewrite them from this implementation.
+ */
+describe('data flow fixtures shared with Rust', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = require('fs') as typeof import('fs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const path = require('path') as typeof import('path');
+    const dir = path.join(__dirname, '../../src/test/fixtures/dataflow');
+    for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.hurl'))) {
+        it(name, () => {
+            const base = path.join(dir, name.replace(/\.hurl$/, ''));
+            const text = fs.readFileSync(path.join(dir, name), 'utf8');
+            const results = fs.existsSync(`${base}.results.json`) ? JSON.parse(fs.readFileSync(`${base}.results.json`, 'utf8')) : {};
+            const flow = buildDataFlow(
+                text,
+                (s) => (fs.existsSync(path.join(dir, 'scripts', s)) ? fs.readFileSync(path.join(dir, 'scripts', s), 'utf8') : undefined),
+                () => undefined,
+                (line) => results[String(line)]
+            );
+            const actual = JSON.parse(JSON.stringify(flow));
+            if (process.env.UPDATE_DATAFLOW_FIXTURES) {
+                fs.writeFileSync(`${base}.expected.json`, JSON.stringify(actual, null, 2) + '\n');
+            }
+            assert.deepStrictEqual(actual, JSON.parse(fs.readFileSync(`${base}.expected.json`, 'utf8')));
+        });
+    }
+});
