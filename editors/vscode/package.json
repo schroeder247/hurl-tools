@@ -485,7 +485,7 @@
         "command": "hurl.selectProfile",
         "title": "Select Profile...",
         "category": "Hurl",
-        "icon": "$(settings-gear)"
+        "icon": "$(server-environment)"
       },
       {
         "command": "hurl.response.addAssert",
@@ -785,6 +785,12 @@
         "title": "Edit Request as Form",
         "category": "Hurl",
         "icon": "$(symbol-field)"
+      },
+      {
+        "command": "hurl.add",
+        "title": "Add...",
+        "category": "Hurl",
+        "icon": "$(add)"
       }
     ],
     "menus": {
@@ -1096,6 +1102,10 @@
         {
           "command": "hurl.editForm",
           "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.add",
+          "when": "hurl.workspaceHasHurl"
         }
       ],
       "editor/title/run": [
@@ -1281,9 +1291,9 @@
       ],
       "view/title": [
         {
-          "command": "hurl.newRequest",
-          "when": "view == hurl.requests",
-          "group": "navigation@1"
+          "submenu": "hurl.add",
+          "when": "view =~ /^hurl\\.(requests|variables|scripts)$/",
+          "group": "navigation@0"
         },
         {
           "command": "hurl.selectProfile",
@@ -1296,29 +1306,9 @@
           "group": "navigation@3"
         },
         {
-          "command": "hurl.initProject",
-          "when": "view == hurl.requests",
-          "group": "1_project@1"
-        },
-        {
-          "command": "hurl.setSecret",
-          "when": "view == hurl.requests",
-          "group": "1_project@2"
-        },
-        {
           "command": "hurl.showLog",
           "when": "view == hurl.requests",
           "group": "2_log@1"
-        },
-        {
-          "command": "hurl.var.add",
-          "when": "view == hurl.variables",
-          "group": "navigation@1"
-        },
-        {
-          "command": "hurl.profile.add",
-          "when": "view == hurl.variables",
-          "group": "navigation@2"
         },
         {
           "command": "hurl.vars.showLevels",
@@ -1329,11 +1319,6 @@
           "command": "hurl.vars.refresh",
           "when": "view == hurl.variables",
           "group": "navigation@4"
-        },
-        {
-          "command": "hurl.script.new",
-          "when": "view == hurl.scripts",
-          "group": "navigation@1"
         },
         {
           "command": "hurl.responses.clearSession",
@@ -1358,17 +1343,7 @@
         {
           "command": "hurl.runWorkspace",
           "when": "view == hurl.requests",
-          "group": "navigation@0"
-        },
-        {
-          "command": "hurl.addCi",
-          "when": "view == hurl.requests",
-          "group": "1_project@3"
-        },
-        {
-          "command": "hurl.sync.pull",
-          "when": "view == hurl.requests && config.hurl.sync.enabled",
-          "group": "1_project@4"
+          "group": "navigation@1"
         },
         {
           "command": "hurl.sync.run",
@@ -1688,6 +1663,47 @@
           "when": "config.hurl.sync.enabled",
           "group": "2_new@3"
         }
+      ],
+      "hurl.add": [
+        {
+          "command": "hurl.newRequest",
+          "when": "hurl.workspaceHasHurl",
+          "group": "1_request@1"
+        },
+        {
+          "command": "hurl.sync.pull",
+          "when": "config.hurl.sync.enabled",
+          "group": "1_request@2"
+        },
+        {
+          "command": "hurl.var.add",
+          "group": "2_values@1"
+        },
+        {
+          "command": "hurl.profile.add",
+          "group": "2_values@2"
+        },
+        {
+          "command": "hurl.setSecret",
+          "group": "2_values@3"
+        },
+        {
+          "command": "hurl.auth.configure",
+          "group": "2_values@4"
+        },
+        {
+          "command": "hurl.script.new",
+          "group": "3_scripts@1"
+        },
+        {
+          "command": "hurl.initProject",
+          "group": "4_project@1"
+        },
+        {
+          "command": "hurl.addCi",
+          "when": "hurl.hasProject",
+          "group": "4_project@2"
+        }
       ]
     },
     "keybindings": [
@@ -1871,6 +1887,11 @@
       {
         "id": "hurl.explorer",
         "label": "Hurl"
+      },
+      {
+        "id": "hurl.add",
+        "label": "Add",
+        "icon": "$(add)"
       }
     ],
     "notebooks": [
@@ -1889,13 +1910,13 @@
       {
         "id": "gettingStarted",
         "title": "Get Started with Hurl",
-        "description": "Write HTTP requests as plain text, send them, test them and share them with your repo.",
+        "description": "Plain-text HTTP requests you send, test and commit.",
         "when": "true",
         "steps": [
           {
             "id": "project",
-            "title": "Create or add a Hurl project",
-            "description": "Hurl keeps its settings in a .hurl folder. Put it at the root of a new API project, or in a subfolder of a repo you already have.\n[Create Hurl Project](command:hurl.initProject)",
+            "title": "Start a project",
+            "description": "Hurl keeps settings, environments and scripts in a .hurl folder, at the root of a repo or in any subfolder. Commit it, and anyone with the extension can run your requests.\n[Create Hurl Project](command:hurl.initProject)\nAlready have .hurl files? Open their folder and skip ahead.",
             "media": {
               "markdown": "walkthrough/project.md"
             },
@@ -1906,19 +1927,20 @@
           },
           {
             "id": "send",
-            "title": "Send a request",
-            "description": "Click Send above any request, or put the cursor in it and press Ctrl+Enter (Cmd+Enter on Mac). Captures from earlier requests are reused.\n[Send Request](command:hurl.sendRequest)",
+            "title": "Send your first request",
+            "description": "Click **Send** above a request, or put the cursor in it and press Ctrl+Enter (Cmd+Enter on Mac). Captures carry over to later requests.\n[New Request File](command:hurl.newRequest)\n[Send Request at Cursor](command:hurl.sendRequest)",
             "media": {
               "markdown": "walkthrough/send.md"
             },
             "completionEvents": [
-              "onCommand:hurl.sendRequest"
+              "onCommand:hurl.sendRequest",
+              "onCommand:hurl.runFile"
             ]
           },
           {
             "id": "response",
-            "title": "Explore the response",
-            "description": "The response opens beside the file: status, time and size up top, then Body, Headers, Cookies, Timings, Asserts and more. Right-click any JSON value to add an assert or capture it.\n[Show Last Response](command:hurl.showResponse)",
+            "title": "Read the response",
+            "description": "Status, headers, cookies, timings and asserts in tabs beside your file. Right-click any JSON or XML value to assert on it or capture it.\n[Show Last Response](command:hurl.showResponse)",
             "media": {
               "markdown": "walkthrough/response.md"
             },
@@ -1928,60 +1950,65 @@
             ]
           },
           {
-            "id": "forms",
-            "title": "Fill requests in a form",
-            "description": "Edit headers, query parameters and form or multipart bodies as rows that stay in sync with the .hurl text. Schemas add types, choices and required fields.\n[Edit Request as Form](command:hurl.editForm)",
-            "media": {
-              "markdown": "walkthrough/forms.md"
-            },
-            "completionEvents": [
-              "onCommand:hurl.editForm"
-            ]
-          },
-          {
             "id": "tests",
-            "title": "Run requests as tests",
-            "description": "Every .hurl file and request is a test in the Testing view, so you can run a folder, a file or one request, and failures point at the assert.\n[Open Testing](command:workbench.view.testing.focus)",
+            "title": "Test it, locally and in CI",
+            "description": "Each file and request is a test in the Testing view, and failures point at the assert. The same files run in CI.\n[Open Testing](command:workbench.view.testing.focus)\n[Add CI Workflow](command:hurl.addCi)",
             "media": {
               "markdown": "walkthrough/tests.md"
             },
             "completionEvents": [
-              "onView:workbench.view.testing"
+              "onView:workbench.view.testing",
+              "onCommand:hurl.addCi"
             ]
           },
           {
-            "id": "profiles",
-            "title": "Switch environments",
-            "description": "Define profiles such as dev and staging in .hurl/settings.json, then pick one from the status bar. Each project remembers its own.\n[Select Profile](command:hurl.selectProfile)",
+            "id": "variables",
+            "title": "Variables, profiles and secrets",
+            "description": "Use {{variables}} from .env or settings.json, switch between dev and staging with a profile, and keep tokens in your OS keychain.\n[Select Profile](command:hurl.selectProfile)\n[Set Secret](command:hurl.setSecret)\n[Configure Auth](command:hurl.auth.configure)",
             "media": {
-              "markdown": "walkthrough/profiles.md"
+              "markdown": "walkthrough/variables.md"
             },
             "completionEvents": [
               "onCommand:hurl.selectProfile",
               "onCommand:hurl.profile.use",
+              "onCommand:hurl.setSecret",
+              "onCommand:hurl.auth.configure",
               "onView:hurl.variables"
             ]
           },
           {
-            "id": "secrets",
-            "title": "Keep secrets out of git",
-            "description": "List the secret names your project needs under variables.requiredSecrets. Each person stores the values in their OS keychain, and Hurl redacts them in all output.\n[Set Secret](command:hurl.setSecret)",
+            "id": "scripts",
+            "title": "Add a script when you need code",
+            "description": "Sign a request, compute a value or check what asserts cannot: a plain JavaScript file, attached with one comment.\n[Add Script Hook](command:hurl.addHook)",
             "media": {
-              "markdown": "walkthrough/secrets.md"
+              "markdown": "walkthrough/scripts.md"
             },
             "completionEvents": [
-              "onCommand:hurl.setSecret"
+              "onCommand:hurl.addHook",
+              "onCommand:hurl.script.new"
             ]
           },
           {
-            "id": "pipeline",
-            "title": "See the pipeline, or open as a notebook",
-            "description": "See how requests feed each other through captures, or open a file as a notebook with each request as a runnable cell.\n[Show Pipeline](command:hurl.showPipeline)\n[Open as Notebook](command:hurl.openAsNotebook)",
+            "id": "forms",
+            "title": "Forms, schemas and OpenAPI",
+            "description": "Edit headers, query and form bodies as rows, get completion from JSON schemas, or generate requests from an OpenAPI or Swagger spec.\n[Edit Request as Form](command:hurl.editForm)\n[Pull from OpenAPI/Swagger](command:hurl.sync.pull)",
             "media": {
-              "markdown": "walkthrough/pipeline.md"
+              "markdown": "walkthrough/forms.md"
             },
             "completionEvents": [
-              "onCommand:hurl.showPipeline"
+              "onCommand:hurl.editForm",
+              "onCommand:hurl.sync.pull"
+            ]
+          },
+          {
+            "id": "cheatsheet",
+            "title": "Cheat sheet",
+            "description": "Keys, syntax and where everything is, on one page. The full user guide covers every feature.\n[Open User Guide](https://schroeder247.github.io/hurl-tools/)\n[All Hurl Commands](command:workbench.action.quickOpen?%5B%22%3EHurl%3A%20%22%5D)",
+            "media": {
+              "markdown": "walkthrough/cheatsheet.md"
+            },
+            "completionEvents": [
+              "onLink:https://schroeder247.github.io/hurl-tools/"
             ]
           }
         ]
@@ -2003,7 +2030,11 @@
       },
       {
         "view": "hurl.scripts",
-        "contents": "Script hooks run JavaScript before a request or after its response, to sign requests, set variables or check responses.\n[New Script Hook](command:hurl.script.new)"
+        "contents": "Script hooks are plain JavaScript that runs before a request or after its response: sign requests, set variables, check what asserts cannot.\n[New Script Hook](command:hurl.script.new)\nAttach one with a comment above a request: # @before sign.js"
+      },
+      {
+        "view": "hurl.responses",
+        "contents": "No responses yet. Send a request (Send above it, or Ctrl+Enter / Cmd+Enter) and it shows here, with this session's runs, the last result of each request and the run history.\n[Run All Requests in Workspace](command:hurl.runWorkspace)"
       }
     ],
     "viewsContainers": {

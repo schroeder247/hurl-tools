@@ -28,7 +28,7 @@ import { findHurlFiles } from './discovery';
 import { RunDiagnostics } from './problems';
 import { ApiSync } from './sync';
 import { RESTRICTED_MESSAGE } from './trust';
-import { readText, ResponsesView, ScriptsView, VariablesView } from './sidebar';
+import { readText, ResponsesView, ScriptsView, targetProject, VariablesView } from './sidebar';
 import { nodeFile, RequestsView, requestArgs } from './views';
 
 /**
@@ -213,6 +213,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         }
     };
 
+    let passedMessage: vscode.Disposable | undefined;
     /** Runs every request in `file` and reports the outcome. */
     const runFile = async (file: string, explicitProfile?: string) => {
         const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file);
@@ -236,8 +237,11 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             ResponsePanel.show({ file, line: shown.line, result: shown });
         }
         const message = `${name}: ${requests} request${requests === 1 ? '' : 's'}, ${failed ? `${failed} failed` : 'all passed'} (${time} ms)`;
+        // A newer run replaces the last "all passed", so it never sits beside a failure.
+        passedMessage?.dispose();
+        passedMessage = undefined;
         if (!failed) {
-            vscode.window.setStatusBarMessage(`$(pass) ${message}`, 5000);
+            passedMessage = vscode.window.setStatusBarMessage(`$(pass) ${message}`, 5000);
             return;
         }
         // Not awaited: the command finishes with the run, not when the message closes.
@@ -457,21 +461,59 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     reg('hurl.runWorkspace', async () => runTests(await tests.allFiles(), 'No Hurl requests in this workspace.'));
 
     reg('hurl.newRequest', async (uri?: vscode.Uri) => {
-        const dir = uri?.fsPath ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        // Beside the open .hurl file, else in the project (asked when there are several).
+        const active = vscode.window.activeTextEditor?.document;
+        const dir = uri?.fsPath
+            ?? (active?.languageId === 'hurl' && active.uri.scheme === 'file' ? path.dirname(active.uri.fsPath) : undefined)
+            ?? (await targetProject('Add the request to which project?'))
+            ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         if (!dir) {
             return;
         }
-        const name = await vscode.window.showInputBox({ title: 'New Hurl request', prompt: 'File name', value: 'request.hurl', validateInput: (v) => (v.trim() ? undefined : 'Enter a name') });
+        const target = (v: string) => path.join(dir, v.trim().endsWith('.hurl') ? v.trim() : `${v.trim()}.hurl`);
+        const name = await vscode.window.showInputBox({
+            title: 'New Hurl request',
+            prompt: `File name, in ${vscode.workspace.asRelativePath(dir, true)}`,
+            value: 'request.hurl',
+            valueSelection: [0, 'request'.length],
+            validateInput: (v) => (!v.trim() ? 'Enter a name' : fs.existsSync(target(v)) ? `${path.basename(target(v))} already exists` : undefined)
+        });
         if (!name) {
             return;
         }
-        const file = vscode.Uri.file(path.join(dir, name.endsWith('.hurl') ? name : `${name}.hurl`));
+        const file = vscode.Uri.file(target(name));
         await vscode.workspace.fs.writeFile(file, Buffer.from('GET https://example.org\nHTTP 200\n'));
         await vscode.window.showTextDocument(file);
     });
 
     reg('hurl.initProject', async (uri?: vscode.Uri) => {
         await newProject(tool, output, uri);
+    });
+
+    // One Add entry point: the sidebar's Add drop-down, and this quick pick for the palette.
+    reg('hurl.add', async () => {
+        const syncOn = vscode.workspace.getConfiguration('hurl').get<boolean>('sync.enabled', true);
+        type Pick = vscode.QuickPickItem & { command?: string };
+        const sep = (label: string): Pick => ({ label, kind: vscode.QuickPickItemKind.Separator });
+        const items: Pick[] = [
+            sep('Requests'),
+            { label: '$(new-file) New Request File...', detail: 'A .hurl file with one request to start from', command: 'hurl.newRequest' },
+            ...(syncOn ? [{ label: '$(cloud-download) Pull from OpenAPI/Swagger...', detail: 'Generate requests and schemas from an API description', command: 'hurl.sync.pull' }] : []),
+            sep('Values'),
+            { label: '$(symbol-variable) Add Variable...', detail: 'In settings.json, a .env file or the keychain', command: 'hurl.var.add' },
+            { label: '$(layers) Add Profile...', detail: 'An environment such as dev or staging', command: 'hurl.profile.add' },
+            { label: '$(key) Set Secret...', detail: 'Stored in your OS keychain, never in git', command: 'hurl.setSecret' },
+            { label: '$(shield) Configure Auth...', detail: 'OAuth 2, API key, bearer, Basic and more', command: 'hurl.auth.configure' },
+            sep('Scripts'),
+            { label: '$(file-code) New Script Hook...', detail: 'JavaScript that runs before or after a request', command: 'hurl.script.new' },
+            sep('Project'),
+            { label: '$(new-folder) Create Hurl Project...', detail: 'A .hurl folder with settings, environments and an example', command: 'hurl.initProject' },
+            { label: '$(github-action) Add CI Workflow...', detail: 'Run your requests on every push', command: 'hurl.addCi' }
+        ];
+        const pick = await vscode.window.showQuickPick(items, { title: 'Add to Hurl', placeHolder: 'What do you want to add?', matchOnDetail: true });
+        if (pick?.command) {
+            await vscode.commands.executeCommand(pick.command);
+        }
     });
 
     reg('hurl.gettingStarted', () =>
