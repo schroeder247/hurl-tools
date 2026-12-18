@@ -1,0 +1,15 @@
+{
+  "variables": {
+    "inline": { "odata": "https://services.odata.org/V4" }
+  },
+  "auth": {
+    "method": "apiKey",
+    "in": "header",
+    "name": "X-Demo-Key",
+    "value": { "secret": "demo_key" }
+  },
+  "scripts": { "before": ["session.js"] },
+  "profiles": {
+    "readonly": { "variables": { "readonly": "true" } }
+  }
+}

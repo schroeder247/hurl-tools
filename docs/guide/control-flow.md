@@ -35,8 +35,9 @@ vars.set("names", names.join(","));
 test("got every user", () => expect(names).toEqual(["Ada", "Linus"]));
 ```
 
-The result has `passed`, `failed`, `exitCode`, `captures` (every capture of the file),
-`steps` (each request's status, captures, failures and retries), `tests` and `ms`.
+The result has `passed` and `failed` (booleans), `exitCode`, `captures` (every capture of
+the file), `steps` (an array, one item per request: status, captures, failures and
+retries), `tests` and `ms`.
 
 `key` names each run, such as a user id. It shows in Test Explorer, the trace and reports,
 so `_user.hurl[2]` tells you which iteration failed.

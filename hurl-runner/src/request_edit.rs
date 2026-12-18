@@ -219,11 +219,23 @@ pub struct EditedFile {
     pub old_end: usize,
     pub new_end: usize,
     pub method_line: usize,
+    /// Set when every line after the changed request has the same number in the copy as
+    /// in the original file, so Hurl can report the copy under the original file's name:
+    /// how many lines the changed request itself moved up.
+    pub moved_up: Option<usize>,
 }
 
 impl EditedFile {
     /// The line in the original file of `line` in the copy.
     pub fn original_line(&self, line: usize) -> usize {
+        if let Some(moved_up) = self.moved_up {
+            return if line > self.old_end || line + moved_up < self.method_line {
+                line
+            } else {
+                // Inside the changed request, which may have moved up.
+                self.method_line
+            };
+        }
         if line > self.new_end {
             line + self.old_end - self.new_end
         } else if line > self.old_end.min(self.new_end) {
@@ -408,9 +420,11 @@ pub fn apply(content: &str, written: &WrittenRequest, edits: &RequestEdits) -> E
             out.push(body_line(b));
         }
     }
+    let old_end = layout.end_line;
+    let moved_up = keep_line_numbers(&mut out, start, old_end);
     let new_end = out.len();
     out.extend(
-        lines[layout.end_line.min(lines.len())..]
+        lines[old_end.min(lines.len())..]
             .iter()
             .map(|l| l.to_string()),
     );
@@ -418,10 +432,44 @@ pub fn apply(content: &str, written: &WrittenRequest, edits: &RequestEdits) -> E
     content_out.push('\n');
     EditedFile {
         content: content_out,
-        old_end: layout.end_line,
+        old_end,
         new_end,
         method_line: start,
+        moved_up,
     }
+}
+
+/// Makes the lines after the changed request keep their numbers, so Hurl's messages about
+/// the copy (an assert at line 40) are right about the real file. `out` holds the copy up
+/// to the end of the changed request, which starts at line `start` and ended at `old_end`.
+///
+/// A request that got shorter is padded with blank lines. One that grew gives up as many
+/// blank or comment lines above it (earlier requests don't run in the copy); the request
+/// itself then moves up by that much, which is returned. Returns `None`, changing nothing,
+/// when there aren't enough such lines.
+fn keep_line_numbers(out: &mut Vec<String>, start: usize, old_end: usize) -> Option<usize> {
+    let len = out.len();
+    if len <= old_end {
+        out.resize(old_end, String::new());
+        return Some(0);
+    }
+    let extra = len - old_end;
+    let spare: Vec<usize> = (0..start - 1)
+        .rev()
+        .filter(|&i| {
+            let t = out[i].trim_start();
+            t.is_empty() || t.starts_with('#')
+        })
+        .take(extra)
+        .collect();
+    if spare.len() < extra {
+        return None;
+    }
+    // `spare` is in descending order, so removing one doesn't move the next.
+    for i in spare {
+        out.remove(i);
+    }
+    Some(extra)
 }
 
 /// A body Hurl sends as is, with no `{{templates}}`: base64 of the text.
@@ -518,6 +566,48 @@ mod tests {
             e.content
         );
         hurl_core::parser::parse_hurl_file(&e.content).expect("still parses");
-        assert_eq!(e.original_line(17), 15);
+        // Two blank lines above the request made room for the two new ones, so
+        // `HTTP 201` is still line 15 and Hurl's messages about the copy are right.
+        assert_eq!(e.moved_up, Some(2));
+        assert_eq!(e.content.lines().nth(14), Some("HTTP 201"));
+        assert_eq!(e.original_line(15), 15);
+        assert_eq!(e.original_line(10), 12);
+    }
+
+    #[test]
+    fn a_request_that_got_shorter_keeps_the_lines_after_it() {
+        let w = written_request(FILE, 1, &vars()).unwrap();
+        let edits = RequestEdits {
+            headers: vec![ParamEdit {
+                op: "delete".into(),
+                name: "X-Old".into(),
+                value: None,
+            }],
+            ..Default::default()
+        };
+        let e = apply(FILE, &w, &edits);
+        hurl_core::parser::parse_hurl_file(&e.content).expect("still parses");
+        assert_eq!(e.moved_up, Some(0));
+        assert_eq!(e.content.lines().count(), FILE.lines().count());
+        assert_eq!(e.content.lines().nth(9), Some("status == 200"));
+        assert!(!e.content.contains("X-Old"));
+    }
+
+    #[test]
+    fn a_request_without_room_above_it_is_reported_as_a_copy() {
+        let w = written_request(FILE, 1, &vars()).unwrap();
+        let edits = RequestEdits {
+            headers: (0..3)
+                .map(|i| ParamEdit {
+                    op: "add".into(),
+                    name: format!("X-{i}"),
+                    value: Some("1".into()),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let e = apply(FILE, &w, &edits);
+        assert_eq!(e.moved_up, None);
+        assert_eq!(e.original_line(13), 10);
     }
 }

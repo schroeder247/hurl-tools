@@ -28,6 +28,11 @@ sed -e 's/^fn main() -> ExitCode {/pub fn main_with_args<I, T>(args: I) -> ExitC
     "$src/src/main.rs" > "$dest/entry.rs"
 grep -q 'pub fn main_with_args' "$dest/entry.rs" || { echo "entry point patch failed" >&2; exit 1; }
 
+# hurl-tools runs a copy of a file whose request a hook changed: Hurl reads that copy's
+# text but keeps the real file's name in messages and reports (see `read_input` in lib.rs).
+sed -i.bak 's/^        let content = filename.read_to_string();$/        let content = crate::read_input(\&filename);/' "$dest/run.rs" && rm "$dest/run.rs.bak"
+grep -q 'crate::read_input' "$dest/run.rs" || { echo "input patch failed" >&2; exit 1; }
+
 # The CLI reports its own package version; pin it to the vendored Hurl version.
 sed -i.bak "s/env!(\"CARGO_PKG_VERSION\")/\"$version\"/" "$dest/cli/options/mod.rs" && rm "$dest/cli/options/mod.rs.bak"
 

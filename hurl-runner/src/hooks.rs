@@ -710,8 +710,15 @@ impl EntryRunner {
     pub fn run_entry(&mut self, index: u32, last: bool) -> Result<EntryOutcome> {
         let max = self.run.scripts.max_retries.unwrap_or(2);
         let mut attempt = 0;
+        // Console output of earlier attempts and their onError handlers, printed with the
+        // final attempt's so a retried request keeps every line its scripts logged.
+        let mut earlier_logs: Vec<(String, String, String)> = Vec::new();
         loop {
             let mut outcome = self.run_entry_once(index, last)?;
+            if !earlier_logs.is_empty() {
+                earlier_logs.append(&mut outcome.logs);
+                outcome.logs = std::mem::take(&mut earlier_logs);
+            }
             outcome.retries = attempt;
             if attempt > 0 {
                 // The report keeps only this attempt: say how many came before it.
@@ -799,7 +806,21 @@ impl EntryRunner {
                             self.vars.insert(k.clone(), v.clone());
                             self.dynamic.insert(k.clone(), v.clone());
                         }
+                        if !vars.is_empty() {
+                            let shown: serde_json::Map<String, Value> = vars
+                                .iter()
+                                .map(|(k, v)| (k.clone(), redact_value(v, &self.run.secrets)))
+                                .collect();
+                            trace::event(
+                                "var.set",
+                                &step,
+                                Some((self.file.as_path(), b.line)),
+                                Some(&b.script),
+                                Value::Object(shown),
+                            );
+                        }
                     }
+                    earlier_logs = std::mem::take(&mut outcome.logs);
                     // The failed attempt's result gives way to the next one.
                     drop_last_file_result(&self.report)?;
                     attempt += 1;
@@ -1005,6 +1026,11 @@ impl EntryRunner {
         } else if written.is_none() && !edits.is_empty() {
             tracing::warn!(file = %self.file.display(), index, "a hook changed a request that could not be read; the change was not applied");
         }
+        // Environment for Hurl: secrets it reads itself.
+        let mut env_secrets: Vec<(String, String)> = Vec::new();
+        // A copy that keeps the real file's line numbers: Hurl runs its text under the real
+        // file's name, so its messages point at the real file.
+        let mut text_from: Option<PathBuf> = None;
         let input = match &edited {
             Some(e) => {
                 let path = self
@@ -1013,7 +1039,12 @@ impl EntryRunner {
                     .join(format!("edited-{}-{index}.hurl", self.start));
                 fs::write(&path, &e.content)
                     .with_context(|| format!("writing {}", path.display()))?;
-                path
+                if e.moved_up.is_some() {
+                    text_from = Some(path);
+                    self.file.clone()
+                } else {
+                    path
+                }
             }
             None => self.file.clone(),
         };
@@ -1043,7 +1074,10 @@ impl EntryRunner {
             "--report-json".into(),
             self.run.report_dir.display().to_string(),
         ]);
-        if edited.is_some() && !self.has_file_root {
+        if self.jar.exists() {
+            args.extend(["--cookie".into(), self.jar.display().to_string()]);
+        }
+        if input != self.file && !self.has_file_root {
             // Files the request reads stay relative to the real file's folder.
             let dir = self
                 .file
@@ -1052,13 +1086,9 @@ impl EntryRunner {
                 .unwrap_or(Path::new("."));
             args.extend(["--file-root".into(), dir.display().to_string()]);
         }
-        if self.jar.exists() {
-            args.extend(["--cookie".into(), self.jar.display().to_string()]);
-        }
         args.extend(["--cookie-jar".into(), self.jar.display().to_string()]);
         // Hurl reads `HURL_SECRET_<name>` itself and refuses the same secret twice, so
         // those secrets go through the environment and the rest as `--secret`.
-        let mut env_secrets: Vec<(String, String)> = Vec::new();
         for (name, value) in &self.run.secrets {
             let var = format!("HURL_SECRET_{name}");
             if std::env::var_os(&var).is_some() {
@@ -1098,6 +1128,11 @@ impl EntryRunner {
                 .context("locating the hurl-tools executable")?
                 .args(&args)
                 .envs(env_secrets.iter().map(|(k, v)| (k, v)))
+                .envs(
+                    text_from
+                        .iter()
+                        .map(|p| (hurl_embedded::INPUT_TEXT_FROM_ENV, p.as_os_str())),
+                )
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .status()
@@ -1110,10 +1145,12 @@ impl EntryRunner {
                 // reads the environment while Hurl runs.
                 unsafe { std::env::set_var(k, v) };
             }
-            hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
-                std::iter::once(std::ffi::OsString::from("hurl"))
-                    .chain(args.iter().map(std::ffi::OsString::from)),
-            ))
+            let args = std::iter::once(std::ffi::OsString::from("hurl"))
+                .chain(args.iter().map(std::ffi::OsString::from));
+            hurl_embedded::exit_code_to_i32(match &text_from {
+                Some(p) => hurl_embedded::run_cli_with_text_from(args, p),
+                None => hurl_embedded::run_cli(args),
+            })
         };
         if !earlier.is_empty() {
             let mut all = earlier;

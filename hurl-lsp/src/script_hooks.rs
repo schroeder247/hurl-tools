@@ -58,23 +58,51 @@ pub fn parse_directive(line: &str) -> Option<Directive> {
 }
 
 /// Variables that the hooks bound in `content` set with `vars.set("name", ...)`, so
-/// `{{name}}` in the file is not reported as undefined.
+/// `{{name}}` in the file is not reported as undefined. That includes the hooks for every
+/// request in `.hurl/settings.json` (`"scripts": {"before": [...]}`) of the project and
+/// the workspace levels above it.
 pub fn set_variables(content: &str, scripts_dir: &Path) -> HashSet<String> {
     let mut names = HashSet::new();
     let mut seen = HashSet::new();
-    for line in content.lines() {
-        let Some(d) = parse_directive(line) else {
-            continue;
-        };
-        if !seen.insert(d.name.clone()) {
+    let bound = content
+        .lines()
+        .filter_map(parse_directive)
+        .map(|d| d.name)
+        .chain(settings_hooks(scripts_dir));
+    for name in bound {
+        if !seen.insert(name.clone()) {
             continue;
         }
-        if let Some(source) = resolve(scripts_dir, &d.name).and_then(|p| fs::read_to_string(p).ok())
-        {
+        if let Some(source) = resolve(scripts_dir, &name).and_then(|p| fs::read_to_string(p).ok()) {
             names.extend(VARS_SET.captures_iter(&source).map(|c| c[1].to_string()));
         }
     }
     names
+}
+
+/// The hooks for every request named in the settings of the project that owns
+/// `scripts_dir` and of the levels it inherits from.
+pub fn settings_hooks(scripts_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for dir in script_dirs(scripts_dir) {
+        let Some(settings) = dir
+            .parent()
+            .and_then(|hurl| fs::read_to_string(hurl.join("settings.json")).ok())
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        else {
+            continue;
+        };
+        for phase in ["before", "after", "onError"] {
+            out.extend(
+                settings["scripts"][phase]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_string)),
+            );
+        }
+    }
+    out
 }
 
 static HURL_RUN: Lazy<Regex> =
@@ -398,6 +426,32 @@ mod tests {
             fs::write(p, body).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn variables_set_by_hooks_from_settings_at_any_level_are_defined() {
+        let root = scripts(&[
+            (".git/HEAD", ""),
+            (
+                ".hurl/settings.json",
+                r#"{"scripts": {"before": ["identify.js"]}}"#,
+            ),
+            (".hurl/scripts/identify.js", "vars.set(\"client_id\", 1);"),
+            (
+                "odata/.hurl/settings.json",
+                r#"{"scripts": {"before": ["session.js"]}}"#,
+            ),
+            (
+                "odata/.hurl/scripts/session.js",
+                "if (!vars.has(\"base\")) vars.set(\"base\", \"x\");",
+            ),
+        ]);
+        let names = set_variables(
+            "GET {{base}}/People\n",
+            &root.path().join("odata/.hurl/scripts"),
+        );
+        assert!(names.contains("base"), "{names:?}");
+        assert!(names.contains("client_id"), "{names:?}");
     }
 
     #[test]
