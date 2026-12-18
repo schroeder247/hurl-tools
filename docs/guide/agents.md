@@ -22,26 +22,63 @@ server named **Hurl**, using the binary it bundles. It needs VS Code 1.101 or la
 trusted folder: Restricted Mode offers no server. Run **MCP: List Servers** to see it, and
 turn it off with `hurl.mcp.enabled`.
 
-## In other agents
+## The Hurl agent plugin
 
-Point the agent at `hurl-tools mcp` in your project folder. For Claude Code:
+The plugin bundles the server with a **hurl-tests** skill: how to write Hurl in a Hurl Tools
+project, which tools to call in which order, and what to do when a run fails. It uses the
+Claude plugin format, which Claude Code, GitHub Copilot in VS Code and Copilot CLI all read.
+
+| Agent | Install |
+|---|---|
+| Claude Code | `/plugin marketplace add schroeder247/hurl-tools`, then `/plugin install hurl@hurl-tools` |
+| Copilot CLI | the same two `/plugin` commands in a Copilot session |
+| VS Code | add `"schroeder247/hurl-tools"` to `chat.plugins.marketplaces`, then install **hurl** from the Agent Customizations view. The extension already offers the server, so the plugin adds the skill |
+
+The plugin starts `hurl-tools mcp` from your `PATH`, in the folder the agent works in. Install
+the CLI from the [releases](https://github.com/schroeder247/hurl-tools/releases) or a
+package (see [CLI and CI](./cli-ci.md)).
+
+## Without the plugin
+
+Every agent can start the server itself. Run it in the project folder, or pass `--root`.
+
+**Claude Code**
 
 ```sh
-claude mcp add hurl -- hurl-tools mcp --root .
+claude mcp add hurl -- hurl-tools mcp
 ```
 
-For any client that takes a JSON server list (Cursor, Copilot CLI, …):
+**Cursor:** `.cursor/mcp.json` in the project. **Copilot CLI:** `.mcp.json` in the project,
+`~/.copilot/mcp-config.json`, or `/mcp add`. Both take the usual server list:
 
 ```json
 {
   "mcpServers": {
-    "hurl": { "command": "hurl-tools", "args": ["mcp", "--root", "/path/to/project"] }
+    "hurl": { "command": "hurl-tools", "args": ["mcp"] }
   }
 }
 ```
 
 Secrets come from `HURL_SECRET_<name>` environment variables, as in CI. `--tools read`
-offers only the tools that never send a request.
+offers only the tools that never send a request, which suits an agent you don't want
+sending anything.
+
+### Working with an agent
+
+Ask in plain words: "add a test that lists airlines and checks each has a name", "why does
+`checkout.hurl` fail on staging?". A good agent run looks like this:
+
+1. `hurl_project` to learn profiles, variables and what it may do.
+2. `hurl_list_requests` to reuse the files and names you have.
+3. It writes or edits the `.hurl` file, then `hurl_check` until there are no problems.
+4. `hurl_run` (with `dryRun` first when requests change data; you approve those).
+5. It reads `failedAsserts`, `error` and `response.json`, and fixes the test or tells you
+   what the API did.
+
+Run results are made for agents: JSON bodies arrive parsed, a failure sits on the request
+it belongs to with a hint when the fix is known (for example `through: true` for a missing
+capture), redirects are listed with the final URL, and what your hooks tested, logged and
+set is included.
 
 ## Tools
 
