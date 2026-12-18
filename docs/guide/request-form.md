@@ -4,6 +4,8 @@ The request form shows the request under your cursor as rows you edit: headers, 
 parameters, and a form or multipart body. It is a second way to edit the same text. The
 `.hurl` file stays the source of truth, and nothing in the form is saved anywhere else.
 
+![The request form beside a .hurl file, with fields from a multipart schema](../images/request-form.jpg)
+
 ## Opening it
 
 - Click **Edit as Form** above a `[Query]`, `[Form]` or `[Multipart]` section.
@@ -59,7 +61,7 @@ Query parameters come from the synced OpenAPI operation the same way.
 
 For a request with no body and a matching **JSON** schema, **Insert JSON body** writes the
 schema's snippet into the editor. Press **Tab** to step from field to field; completion
-and enum choices work at each stop. See [Schemas in the editor](schemas.md).
+and enum choices work at each stop. See [Schemas in the editor](./schemas.md).
 
 ## Settings
 

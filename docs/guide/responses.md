@@ -5,17 +5,30 @@ with any earlier run, all without leaving VS Code.
 
 ## The response viewer
 
-**Send** opens the response beside your file. Its tabs:
+**Send** opens the response beside your file.
+
+![The response viewer: summary bar, tabs with counts and a JSON tree](../images/response-viewer.jpg)
+
+The bar at the top shows the **method**, the **URL** (its origin dimmed, so the path
+stands out), the **status** with its reason phrase (`201 Created`: green for 2xx, blue for
+3xx, red for 4xx and 5xx, grey when a hook skipped the request), the **time**, **body
+size**, **HTTP version**, any `@onError` **retries**, and a link to the request's line.
+Its buttons are **Open in Editor**, **Save Body**, **Copy as cURL** and **Pin**. When an
+assert fails, a red banner shows the first failure with Hurl's actual and expected values,
+and the viewer opens on **Asserts**.
 
 | Tab | Shows |
 |---|---|
-| **Body** | A tree for JSON, XML and HTML; raw text; an HTML or image preview; a hex view for binary |
-| **Headers** | Response headers |
-| **Cookies** | Cookies received and sent |
-| **Timings** | DNS lookup, TCP connect, TLS handshake, waiting (TTFB), download and total, as bars |
-| **Asserts** | Every assert and script `test()`, passed or failed |
-| **Captures** | What each capture got |
+| **Body** | A tree for JSON, XML and HTML (with a **Filter** box); raw text; an HTML or image preview; a hex view for binary |
+| **Headers** | Response and request headers, each with a copy button |
+| **Query** | The query parameters sent, when there were any |
+| **Cookies** | Cookies received, with Domain, Path, Expires, Secure and HttpOnly |
+| **Timings** | A waterfall of DNS lookup, TCP connect, TLS handshake, waiting (TTFB) and download |
+| **Asserts** | Every assert and script `test()` as written in the file, failures first, each linked to its line |
+| **Captures** | What each capture got, with copy buttons |
 | **cURL** | The request as a `curl` command |
+
+Tab labels carry counts, and the Asserts count turns red when one failed.
 
 ![The response viewer showing an XML tree](../images/03-response-xml.jpg)
 

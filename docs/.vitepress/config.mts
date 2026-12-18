@@ -46,6 +46,7 @@ export default defineConfig({
             { text: 'Getting started', link: '/guide/getting-started' },
             { text: 'Writing and sending requests', link: '/guide/requests' },
             { text: 'Responses, history and diffs', link: '/guide/responses' },
+            { text: 'The request form', link: '/guide/request-form' },
           ],
         },
         {
@@ -55,6 +56,7 @@ export default defineConfig({
             { text: 'Variables and secrets', link: '/guide/variables' },
             { text: 'Auth', link: '/guide/auth' },
             { text: 'API sync from OpenAPI', link: '/guide/api-sync' },
+            { text: 'Schemas in the editor', link: '/guide/schemas' },
           ],
         },
         {
