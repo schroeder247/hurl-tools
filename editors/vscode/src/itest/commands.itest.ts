@@ -270,6 +270,20 @@ describe('Every Hurl command', function () {
                 assert.doesNotMatch(await clip(), /--(max-redirs|connect-timeout|max-time) 0\b/, 'no zero-value flags');
             }
         }],
+        ['hurl.pasteCurl', {
+            how: 'palette, a browser "Copy as cURL" on the clipboard, cursor at the end of api.hurl',
+            run: async () => {
+                await vscode.env.clipboard.writeText("curl 'https://api.example.com/users' -H 'accept: application/json' --data-raw '{\"name\":\"Ada\"}' --compressed -sS");
+                const editor = await open('api.hurl');
+                const end = editor.document.lineAt(editor.document.lineCount - 1).range.end;
+                editor.selection = new vscode.Selection(end, end);
+                await exec('hurl.pasteCurl');
+                const text = editor.document.getText();
+                assert.match(text, /\n\nPOST https:\/\/api\.example\.com\/users\naccept: application\/json/);
+                assert.match(text, /compressed: true/);
+                await exec('workbench.action.files.revert');
+            }
+        }],
         ['hurl.testing.copyAsCurl', {
             how: 'Test Explorer context menu on the first request',
             run: async () => {
