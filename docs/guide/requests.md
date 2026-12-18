@@ -38,15 +38,16 @@ A `# @name login` comment above a request gives it a stable name. Scripts read i
 
 ## Reading a request
 
-Every part of a request gets its own kind of color from your theme: the method, header names,
-query and form keys, section names, `{{variables}}`, and on assert lines the query, filters and
-predicate. Values (header values, query values, form values) all share one color, so data reads
-as data. The scheme was measured across 24 popular themes, including both High Contrast themes;
+Colors stay calm and consistent: all keys (header names, query and form keys, options,
+capture names) share one color, all values share another, and `{{variables}}` stand out
+inside them. On assert lines the query and filters share a color and the predicate stays
+quiet. The scheme was measured across 24 popular themes, including both High Contrast themes;
 see [syntaxes/README.md](https://github.com/schroeder247/hurl-tools/blob/main/editors/vscode/syntaxes/README.md)
-for the scopes and how to restyle any of them with `editor.tokenColorCustomizations`.
+for the scopes and how to restyle any of them.
 
-A `{{variable}}` set by a capture earlier in the file takes the color of the capture's name, so
-you can see which values come from a previous response.
+The editor also shows each request's parts: small headings for **Headers**, **Body · JSON**
+(or XML, GraphQL, text, file…) and **Response**, a faint rule between requests, and folding
+by request and by part. Turn the headings and rules off with `hurl.editor.anatomy`.
 
 ## IntelliSense
 

@@ -132,7 +132,7 @@
     "semanticTokenModifiers": [
       {
         "id": "captured",
-        "description": "A {{variable}} set by a capture earlier in the file: a value from a previous response."
+        "description": "A {{variable}} set by a capture earlier in the file: a value from a previous response. Same color as other variables unless a theme or setting styles it."
       }
     ],
     "semanticTokenScopes": [
@@ -143,7 +143,7 @@
             "support.function.query.hurl"
           ],
           "hurlFilter": [
-            "variable.function.filter.hurl"
+            "support.function.filter.hurl"
           ],
           "hurlPredicate": [
             "keyword.operator.predicate.hurl"
@@ -151,11 +151,8 @@
           "hurlVariable": [
             "variable.other.constant.template.hurl"
           ],
-          "hurlVariable.captured": [
-            "entity.name.variable.capture.hurl"
-          ],
           "hurlVariable.declaration": [
-            "entity.name.variable.capture.hurl"
+            "variable.parameter.capture.hurl"
           ],
           "hurlFunction": [
             "support.function.builtin.hurl"
@@ -220,6 +217,11 @@
           ],
           "default": "off",
           "description": "Trace communication between VS Code and the Hurl language server."
+        },
+        "hurl.editor.anatomy": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the parts of each request in .hurl files: quiet headings above headers, the body (with its kind) and the response, and faint rules between requests."
         },
         "hurl.codeLens.enabled": {
           "type": "boolean",

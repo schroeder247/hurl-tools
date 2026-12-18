@@ -73,7 +73,7 @@
       "match": "^\\s*([A-Z]+)\\s+(\\S.*?)\\s*(?=#|$)",
       "captures": {
         "1": {
-          "name": "keyword.control.method.hurl"
+          "name": "keyword.other.method.hurl"
         },
         "2": {
           "name": "entity.name.url.hurl",
@@ -105,14 +105,11 @@
           "name": "meta.section.asserts.hurl",
           "begin": "^\\s*(\\[)(Asserts)(\\])\\s*(#.*)?$",
           "beginCaptures": {
-            "0": {
-              "name": "markup.heading.section.hurl"
-            },
             "1": {
               "name": "punctuation.definition.section.begin.hurl"
             },
             "2": {
-              "name": "entity.name.section.hurl"
+              "name": "keyword.control.section.hurl"
             },
             "3": {
               "name": "punctuation.definition.section.end.hurl"
@@ -135,14 +132,11 @@
           "name": "meta.section.captures.hurl",
           "begin": "^\\s*(\\[)(Captures)(\\])\\s*(#.*)?$",
           "beginCaptures": {
-            "0": {
-              "name": "markup.heading.section.hurl"
-            },
             "1": {
               "name": "punctuation.definition.section.begin.hurl"
             },
             "2": {
-              "name": "entity.name.section.hurl"
+              "name": "keyword.control.section.hurl"
             },
             "3": {
               "name": "punctuation.definition.section.end.hurl"
@@ -160,7 +154,7 @@
               "begin": "^\\s*([A-Za-z0-9_\\-.\\[\\]@$]+)\\s*(:)\\s*",
               "beginCaptures": {
                 "1": {
-                  "name": "entity.name.variable.capture.hurl"
+                  "name": "variable.parameter.capture.hurl"
                 },
                 "2": {
                   "name": "punctuation.separator.key-value.hurl"
@@ -183,14 +177,11 @@
           "name": "meta.section.options.hurl",
           "begin": "^\\s*(\\[)(Options)(\\])\\s*(#.*)?$",
           "beginCaptures": {
-            "0": {
-              "name": "markup.heading.section.hurl"
-            },
             "1": {
               "name": "punctuation.definition.section.begin.hurl"
             },
             "2": {
-              "name": "entity.name.section.hurl"
+              "name": "keyword.control.section.hurl"
             },
             "3": {
               "name": "punctuation.definition.section.end.hurl"
@@ -208,7 +199,7 @@
               "begin": "^\\s*(http2\\-prior\\-knowledge|no\\-jsonpath\\-coercion|location\\-trusted|connect\\-timeout|fail\\-with\\-body|netrc\\-optional|retry\\-interval|pinnedpubkey|very\\-verbose|unix\\-socket|compressed|connect\\-to|limit\\-rate|max\\-redirs|netrc\\-file|path\\-as\\-is|aws\\-sigv4|negotiate|no\\-header|verbosity|insecure|location|max\\-time|variable|http1\\.0|http1\\.1|resolve|tls\\-max|tls\\-min|verbose|cacert|digest|header|output|repeat|delay|http2|http3|netrc|proxy|retry|cert|ipv4|ipv6|ntlm|skip|user|key)\\s*(:)",
               "beginCaptures": {
                 "1": {
-                  "name": "keyword.other.option.hurl"
+                  "name": "variable.parameter.option.hurl"
                 },
                 "2": {
                   "name": "punctuation.separator.key-value.hurl"
@@ -271,14 +262,11 @@
           "name": "meta.section.multipart.hurl",
           "begin": "^\\s*(\\[)(Multipart|MultipartFormData)(\\])\\s*(#.*)?$",
           "beginCaptures": {
-            "0": {
-              "name": "markup.heading.section.hurl"
-            },
             "1": {
               "name": "punctuation.definition.section.begin.hurl"
             },
             "2": {
-              "name": "entity.name.section.hurl"
+              "name": "keyword.control.section.hurl"
             },
             "3": {
               "name": "punctuation.definition.section.end.hurl"
@@ -329,14 +317,11 @@
           "name": "meta.section.key-value.hurl",
           "begin": "^\\s*(\\[)(Query|QueryStringParams|Form|FormParams|Cookies|BasicAuth)(\\])\\s*(#.*)?$",
           "beginCaptures": {
-            "0": {
-              "name": "markup.heading.section.hurl"
-            },
             "1": {
               "name": "punctuation.definition.section.begin.hurl"
             },
             "2": {
-              "name": "entity.name.section.hurl"
+              "name": "keyword.control.section.hurl"
             },
             "3": {
               "name": "punctuation.definition.section.end.hurl"
@@ -390,7 +375,7 @@
       "begin": "^\\s*([A-Za-z0-9_\\-.\\[\\]@$]+)\\s*(:)",
       "beginCaptures": {
         "1": {
-          "name": "keyword.other.header.hurl",
+          "name": "variable.parameter.header.hurl",
           "patterns": [
             {
               "include": "#template"
@@ -441,7 +426,7 @@
         },
         {
           "match": "(?<![\\w-])(base64UrlSafeDecode|base64UrlSafeEncode|charsetDecode|daysBeforeNow|urlQueryParam|base64Decode|base64Encode|daysAfterNow|htmlUnescape|replaceRegex|dateFormat|htmlEscape|utf8Decode|utf8Encode|urlDecode|urlEncode|jsonpath|location|toString|replace|toFloat|decode|format|toDate|count|first|regex|split|toHex|toInt|xpath|last|nth)(?![\\w-])",
-          "name": "variable.function.filter.hurl"
+          "name": "support.function.filter.hurl"
         },
         {
           "include": "#value"

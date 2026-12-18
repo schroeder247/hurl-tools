@@ -1,3 +1,4 @@
+import { registerAnatomy } from './anatomyView';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -86,6 +87,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         tests,
         new ResultDecorations(store),
         vscode.languages.registerCodeLensProvider({ language: 'hurl', scheme: 'file' }, lenses),
+        ...registerAnatomy(),
         registerSnippets(),
         registerQuickFixes(),
         ...registerNotebook(tool, store, profile),
