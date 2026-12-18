@@ -1026,8 +1026,11 @@ impl EntryRunner {
         } else if written.is_none() && !edits.is_empty() {
             tracing::warn!(file = %self.file.display(), index, "a hook changed a request that could not be read; the change was not applied");
         }
-        // Environment for Hurl: secrets it reads itself, and the edited copy's text.
+        // Environment for Hurl: secrets it reads itself.
         let mut env_secrets: Vec<(String, String)> = Vec::new();
+        // A copy that keeps the real file's line numbers: Hurl runs its text under the real
+        // file's name, so its messages point at the real file.
+        let mut text_from: Option<PathBuf> = None;
         let input = match &edited {
             Some(e) => {
                 let path = self
@@ -1037,12 +1040,7 @@ impl EntryRunner {
                 fs::write(&path, &e.content)
                     .with_context(|| format!("writing {}", path.display()))?;
                 if e.moved_up.is_some() {
-                    // The copy keeps the real file's line numbers, so Hurl runs its text
-                    // under the real file's name and its messages point at the real file.
-                    env_secrets.push((
-                        hurl_embedded::INPUT_TEXT_FROM_ENV.to_string(),
-                        path.display().to_string(),
-                    ));
+                    text_from = Some(path);
                     self.file.clone()
                 } else {
                     path
@@ -1050,7 +1048,6 @@ impl EntryRunner {
             }
             None => self.file.clone(),
         };
-        let text_from_copy = !env_secrets.is_empty();
         let mut args = self.run.base_args.clone();
         args.extend(auth_args);
         args.extend([
@@ -1111,6 +1108,11 @@ impl EntryRunner {
                 .context("locating the hurl-tools executable")?
                 .args(&args)
                 .envs(env_secrets.iter().map(|(k, v)| (k, v)))
+                .envs(
+                    text_from
+                        .iter()
+                        .map(|p| (hurl_embedded::INPUT_TEXT_FROM_ENV, p.as_os_str())),
+                )
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .status()
@@ -1123,15 +1125,12 @@ impl EntryRunner {
                 // reads the environment while Hurl runs.
                 unsafe { std::env::set_var(k, v) };
             }
-            let code = hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
-                std::iter::once(std::ffi::OsString::from("hurl"))
-                    .chain(args.iter().map(std::ffi::OsString::from)),
-            ));
-            if text_from_copy {
-                // SAFETY: as above; the next request must read its own file.
-                unsafe { std::env::remove_var(hurl_embedded::INPUT_TEXT_FROM_ENV) };
-            }
-            code
+            let args = std::iter::once(std::ffi::OsString::from("hurl"))
+                .chain(args.iter().map(std::ffi::OsString::from));
+            hurl_embedded::exit_code_to_i32(match &text_from {
+                Some(p) => hurl_embedded::run_cli_with_text_from(args, p),
+                None => hurl_embedded::run_cli(args),
+            })
         };
         if !earlier.is_empty() {
             let mut all = earlier;
