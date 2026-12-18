@@ -1012,3 +1012,33 @@ async fn read_tools_stay_inside_the_folder() {
     assert!(err, "{text}");
     client.cancel().await.ok();
 }
+
+/// Friction reported by a second agent driving the server against public APIs.
+#[tokio::test(flavor = "multi_thread")]
+async fn arguments_and_secrets_are_explicit() {
+    let echo = echo_server();
+    let dir = project(
+        echo.port,
+        json!({"auth": {"type": "apiKey", "in": "header", "name": "X-Key", "value": {"secret": "demo_key"}}}),
+    );
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+    // A misspelled argument is an error, not silently ignored.
+    let (err, _, text) = call(&client, "hurl_list_requests", json!({"file": "users.hurl"})).await;
+    assert!(err && text.contains("unknown field"), "{text}");
+    // The snake-case spelling of dryRun still means a dry run: nothing is sent.
+    let (_, dry, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "users.hurl", "dry_run": true}),
+    )
+    .await;
+    assert_eq!(dry["dryRun"], true, "{text}");
+    assert!(echo.seen().is_empty());
+    // Secrets that auth uses by reference are listed, so the agent knows what to ask for.
+    let (_, p, text) = call(&client, "hurl_project", json!({})).await;
+    assert!(
+        p["projects"][0]["secrets"].to_string().contains("demo_key"),
+        "{text}"
+    );
+    client.cancel().await.ok();
+}

@@ -203,6 +203,20 @@ impl Project {
                     .map(|(k, _)| k.clone()),
             )
             .collect();
+        // Secrets the settings use by reference, such as auth's `{"secret": "demo_key"}`.
+        fn refs(v: &Value, out: &mut Vec<String>) {
+            match v {
+                Value::Object(o) => {
+                    if let Some(Value::String(name)) = o.get("secret") {
+                        out.push(name.clone());
+                    }
+                    o.values().for_each(|x| refs(x, out));
+                }
+                Value::Array(a) => a.iter().for_each(|x| refs(x, out)),
+                _ => {}
+            }
+        }
+        refs(&self.settings, &mut names);
         names.sort();
         names.dedup();
         names
