@@ -54,8 +54,8 @@ pub struct FileArgs {
 #[serde(rename_all = "camelCase")]
 pub struct CheckArgs {
     /// The .hurl file to check, relative to the served folder. With `text`, the path the
-    /// text is checked as (it need not exist yet).
-    pub file: String,
+    /// text is checked as (it need not exist yet; default `draft.hurl`).
+    pub file: Option<String>,
     /// Hurl text to check instead of the file's saved content, such as a draft.
     pub text: Option<String>,
 }
@@ -231,7 +231,12 @@ impl HurlMcp {
         &self,
         Parameters(args): Parameters<CheckArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let path = match self.resolve_new(&args.file) {
+        let file = match (&args.file, &args.text) {
+            (Some(f), _) => f.clone(),
+            (None, Some(_)) => "draft.hurl".to_string(),
+            (None, None) => return Ok(error_result("pass `file`, `text`, or both")),
+        };
+        let path = match self.resolve_new(&file) {
             Ok(p) => p,
             Err(e) => return Ok(error_result(e)),
         };
@@ -239,7 +244,7 @@ impl HurlMcp {
             Some(t) => t.clone(),
             None => match std::fs::read_to_string(&path) {
                 Ok(t) => t,
-                Err(e) => return Ok(error_result(format!("can't read {}: {e}", args.file))),
+                Err(e) => return Ok(error_result(format!("can't read {file}: {e}"))),
             },
         };
         let dir = project::project_of(&path, &self.root);
@@ -437,6 +442,43 @@ impl HurlMcp {
     }
 }
 
+/// `template` with each `{{name}}` replaced by the value a run would use (agent variables,
+/// then the winning definition), sensitive values masked. Names with no value (captures,
+/// `newUuid`...) stay as written and are listed.
+fn resolve_template(
+    template: &str,
+    known: &BTreeMap<String, Vec<project::VarSource>>,
+    extra: &BTreeMap<String, String>,
+) -> (String, Vec<String>) {
+    let mut out = String::new();
+    let mut unresolved = Vec::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let Some(end) = rest[start..].find("}}") else {
+            break;
+        };
+        let name = rest[start + 2..start + end].trim();
+        let value = extra.get(name).cloned().or_else(|| {
+            known
+                .get(name)
+                .and_then(|v| v.last())
+                .map(|v| v.value.clone())
+        });
+        match value {
+            Some(_) if project::is_sensitive(name) => out.push_str("***"),
+            Some(v) => out.push_str(&v),
+            None => {
+                out.push_str(&rest[start..start + end + 2]);
+                unresolved.push(name.to_string());
+            }
+        }
+        rest = &rest[start + end + 2..];
+    }
+    out.push_str(rest);
+    (out, unresolved)
+}
+
 impl HurlMcp {
     #[allow(clippy::too_many_arguments)]
     async fn run_file(
@@ -480,9 +522,19 @@ impl HurlMcp {
                     "it can't run: this profile denies requests that change data"
                 }
             };
+            let mut plan_json = plan.to_json(&self.root);
+            let known = project.variables(profile.as_deref());
+            for r in plan_json["requests"].as_array_mut().into_iter().flatten() {
+                let template = r["url"].as_str().unwrap_or_default().to_string();
+                let (url, unresolved) = resolve_template(&template, &known, &variables);
+                r["resolvedUrl"] = json!(url);
+                if !unresolved.is_empty() {
+                    r["unresolved"] = json!(unresolved);
+                }
+            }
             return Ok(text_result(json!({
                 "dryRun": true,
-                "plan": plan.to_json(&self.root),
+                "plan": plan_json,
                 "profile": profile,
                 "policy": policy.summary(),
                 "approvalNeeded": needs,

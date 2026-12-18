@@ -775,3 +775,71 @@ async fn adversarial_round() {
         echo.seen()
     );
 }
+
+/// Friction found by using the server as an agent against real APIs.
+#[tokio::test(flavor = "multi_thread")]
+async fn results_read_well_for_an_agent() {
+    let echo = echo_server();
+    let dir = project(echo.port, json!({}));
+    std::fs::write(
+        dir.path().join("chain.hurl"),
+        "# @name first\nGET {{host}}/a\nHTTP 200\n[Captures]\nid: jsonpath \"$.path\"\n\n# @name second\nGET {{host}}/b?{{id}}\nHTTP 200\n",
+    )
+    .unwrap();
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+
+    // A JSON body comes back parsed.
+    let (_, run, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "chain.hurl", "name": "first"}),
+    )
+    .await;
+    assert_eq!(
+        run["entries"][0]["response"]["json"]["path"], "/a",
+        "{text}"
+    );
+
+    // A request whose capture is missing fails on that entry, with the way out.
+    let (_, run, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "chain.hurl", "name": "second"}),
+    )
+    .await;
+    let entry = &run["entries"][0];
+    assert_eq!(entry["success"], false, "{text}");
+    let error = entry["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("Undefined variable") && error.contains("through: true"),
+        "{text}"
+    );
+
+    // Dry runs show the URL a run would use.
+    let (_, dry, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "chain.hurl", "dryRun": true}),
+    )
+    .await;
+    let reqs = dry["plan"]["requests"].as_array().unwrap();
+    assert_eq!(
+        reqs[0]["resolvedUrl"],
+        format!("http://127.0.0.1:{}/a", echo.port),
+        "{text}"
+    );
+    assert_eq!(reqs[1]["unresolved"], json!(["id"]), "{text}");
+
+    // Drafts can be checked without naming a file.
+    let (err, check, text) = call(
+        &client,
+        "hurl_check",
+        json!({"text": "GET {{host}}/x\nHTTP 200\n"}),
+    )
+    .await;
+    assert!(
+        !err && check["problems"].as_array().unwrap().is_empty(),
+        "{text}"
+    );
+    client.cancel().await.ok();
+}
