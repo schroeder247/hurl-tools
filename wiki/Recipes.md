@@ -8,6 +8,7 @@ the guide.
 - [Bring in a request from cURL or the browser](#bring-in-a-request-from-curl-or-the-browser)
 - [Upload a file](#upload-a-file)
 - [Generate unique test data](#generate-unique-test-data)
+- [Sign a request with HMAC](#sign-a-request-with-hmac)
 
 **Flows**
 - [Log in once and send the token everywhere](#log-in-once-and-send-the-token-everywhere)
@@ -79,6 +80,37 @@ For anything else, set a variable in a `@before` script. It's ordinary JavaScrip
 const n = Math.floor(Math.random() * 1e6);
 vars.set("username", `test-user-${n}`);
 ```
+
+## Sign a request with HMAC
+
+Many APIs want a signature header: an HMAC of the method, path, a timestamp and the body,
+made with a shared secret. A `@before` hook computes it with `hurl.hmac`:
+
+```js
+// .hurl/scripts/sign.js  (@before): sign the method, path, timestamp and body.
+const timestamp = String(Math.floor(Date.now() / 1000));
+const path = request.url.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
+const payload = [request.method, path, timestamp, request.body.text()].join("\n");
+
+request.headers.set("X-Timestamp", timestamp);
+request.headers.set("X-Signature", hurl.hmac("sha256", secrets.get("api_secret"), payload, "hex"));
+```
+
+```hurl
+# @before sign.js
+POST {{host}}/orders
+{ "item": "book", "qty": 1 }
+HTTP 200
+```
+
+Keep `api_secret` in the keychain (**Hurl: Set Secret**, and list it under
+`variables.requiredSecrets`), or in `HURL_SECRET_api_secret` in CI. Change the payload's
+parts and order to match your API's spec, and use `"base64"` if it wants base64. To sign
+every request in a project, list `sign.js` under `scripts.before` in settings instead.
+
+`hurl.hash("sha256", data)` gives a plain digest, and `crypto.subtle` works too, so
+signing code written for browsers or Node carries over. See
+[Sign a request](https://schroeder247.github.io/hurl-tools/guide/scripts#sign-a-request).
 
 ## Log in once and send the token everywhere
 
