@@ -473,16 +473,18 @@ pub fn filter_items(sort_prefix: char) -> Vec<CompletionItem> {
 }
 
 pub fn predicate_items(sort_prefix: char) -> Vec<CompletionItem> {
+    // In the manual's order: `==` first.
     let mut items: Vec<CompletionItem> = PREDICATES
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(i, p)| {
             snippet_item(
                 p.name,
                 CompletionItemKind::OPERATOR,
                 p.summary.lines().next().unwrap_or_default().to_string(),
                 predicate_markdown(p),
                 p.snippet,
-                format!("{sort_prefix}{}", p.name),
+                format!("{sort_prefix}{i:02}"),
             )
         })
         .collect();
@@ -492,7 +494,7 @@ pub fn predicate_items(sort_prefix: char) -> Vec<CompletionItem> {
         detail: Some("Negates the predicate that follows".to_string()),
         documentation: md_doc("`not contains \"x\"`, `not exists`, `not isEmpty`…".to_string()),
         insert_text: Some("not ".to_string()),
-        sort_text: Some(format!("{sort_prefix}~not")),
+        sort_text: Some(format!("{sort_prefix}99not")),
         command: Some(retrigger()),
         ..Default::default()
     });
@@ -841,6 +843,61 @@ mod tests {
                 (5, 28, 34, "format", "dateFormat")
             ]
         );
+    }
+
+    /// Every assert and capture line in the Hurl docs reads with no unknown token:
+    /// `HURL_DOCS=/path/to/hurl/docs cargo test -p hurl-lsp spec_docs -- --ignored`.
+    #[test]
+    #[ignore]
+    fn spec_docs_lines_read_without_unknown_tokens() {
+        let dir = std::env::var("HURL_DOCS").expect("HURL_DOCS");
+        let block = regex::Regex::new(r"(?s)```hurl\n(.*?)\n```").unwrap();
+        let (mut lines, mut bad) = (0, Vec::new());
+        for f in std::fs::read_dir(dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(f.path()).unwrap_or_default();
+            for m in block.captures_iter(&text) {
+                let mut section = "";
+                for line in m[1].lines() {
+                    let t = line.trim();
+                    if t.starts_with('[') && t.ends_with(']') {
+                        section = if t == "[Asserts]" || t == "[Captures]" {
+                            t
+                        } else {
+                            ""
+                        };
+                        continue;
+                    }
+                    if t.is_empty()
+                        || t.starts_with('#')
+                        || t.starts_with("HTTP")
+                        || t.starts_with("```")
+                        || section.is_empty()
+                    {
+                        continue;
+                    }
+                    if t.split_whitespace()
+                        .next()
+                        .is_some_and(|w| w.chars().all(|c| c.is_ascii_uppercase()))
+                    {
+                        section = "";
+                        continue;
+                    }
+                    lines += 1;
+                    let toks = tokenize(t);
+                    let r = roles(&toks, section == "[Captures]");
+                    if r.contains(&Role::Unknown) {
+                        bad.push(format!("{section} {t:?} {r:?}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{lines} lines, {} misread:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
+        assert!(lines > 200, "{lines}");
     }
 
     #[test]
