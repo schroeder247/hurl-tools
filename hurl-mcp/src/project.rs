@@ -264,6 +264,83 @@ impl Project {
     }
 }
 
+impl Project {
+    /// Values that must never reach an agent: secrets (`HURL_SECRET_*`, settings
+    /// `variables.secrets`), values of variables with sensitive names (`API_KEY`, `token`,
+    /// …) in any profile, and cached auth tokens. Short values are left out, so masking
+    /// them doesn't garble ordinary text.
+    pub fn sensitive_values(&self) -> Vec<String> {
+        let mut out: Vec<String> = std::env::vars()
+            .filter(|(k, _)| k.starts_with("HURL_SECRET_"))
+            .map(|(_, v)| v)
+            .collect();
+        out.extend(
+            self.settings["variables"]["secrets"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(_, v)| v.as_str().map(str::to_string)),
+        );
+        let mut profiles: Vec<Option<String>> = vec![None];
+        profiles.extend(self.profiles().into_iter().map(Some));
+        for p in profiles {
+            for (name, defs) in self.variables(p.as_deref()) {
+                if is_sensitive(&name) {
+                    out.extend(defs.into_iter().map(|d| d.value));
+                }
+            }
+        }
+        let mut dirs: Vec<PathBuf> = self.levels.iter().map(|l| l.dir.clone()).collect();
+        dirs.push(self.dir.clone());
+        for dir in dirs {
+            let Ok(read) = fs::read_dir(dir.join(hurl_runner::auth::TOKEN_CACHE_DIR)) else {
+                continue;
+            };
+            for e in read.flatten() {
+                let Ok(text) = fs::read_to_string(e.path()) else {
+                    continue;
+                };
+                let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                for key in ["access_token", "refresh_token", "id_token"] {
+                    if let Some(v) = doc[key].as_str() {
+                        out.push(v.to_string());
+                    }
+                }
+            }
+        }
+        let mut out: Vec<String> = out
+            .into_iter()
+            .map(|v| v.trim().trim_matches('"').to_string())
+            .filter(|v| v.chars().count() >= 6)
+            .collect();
+        // Longest first, so a value that contains another is masked whole.
+        out.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        out.dedup();
+        out
+    }
+}
+
+/// Replaces every occurrence of a sensitive value in the strings of `value` with `***`.
+pub fn redact(value: &mut Value, secrets: &[String]) {
+    if secrets.is_empty() {
+        return;
+    }
+    match value {
+        Value::String(s) => {
+            for secret in secrets {
+                if s.contains(secret.as_str()) {
+                    *s = s.replace(secret.as_str(), "***");
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| redact(v, secrets)),
+        Value::Object(map) => map.values_mut().for_each(|v| redact(v, secrets)),
+        _ => {}
+    }
+}
+
 /// `name=value` pairs of an env file, read the way runs read it.
 pub fn read_env_file(path: &Path) -> Vec<(String, String)> {
     let Ok(text) = fs::read_to_string(path) else {
@@ -344,6 +421,30 @@ mod tests {
         for n in ["host", "user_id", "keyboard", "base_url"] {
             assert!(!is_sensitive(n), "{n}");
         }
+    }
+
+    #[test]
+    fn sensitive_values_are_masked() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".hurl/cache/auth")).unwrap();
+        fs::write(
+            dir.path().join(".hurl/.env"),
+            "API_KEY=key-abcdef\nhost=http://x\nshort_token=abc\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(".hurl/cache/auth/t.json"),
+            r#"{"access_token":"eyJ.token.value","obtained_at":1}"#,
+        )
+        .unwrap();
+        let p = Project::load(dir.path());
+        let secrets = p.sensitive_values();
+        let mut v = json!({"a": ["key-abcdef here", {"b": "Bearer eyJ.token.value"}], "host": "http://x", "s": "abc"});
+        redact(&mut v, &secrets);
+        assert_eq!(
+            v,
+            json!({"a": ["*** here", {"b": "Bearer ***"}], "host": "http://x", "s": "abc"})
+        );
     }
 
     #[test]
