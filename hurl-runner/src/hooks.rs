@@ -207,6 +207,9 @@ pub struct ScriptedRun {
     pub call_path: String,
     /// How many `hurl.run()` calls deep this run is.
     pub depth: u32,
+    /// Auth for each request (settings `auth`): a request's own credentials or
+    /// `# @auth none` win.
+    pub auth: Option<crate::auth::Applied>,
 }
 
 /// A hook `test()`: where it is bound, its message, and whether it passed.
@@ -286,6 +289,8 @@ pub struct EntryRunner {
     workspace: Option<ProjectInfo>,
     run_info: RunInfo,
     has_file_root: bool,
+    /// What each request says about auth (own credentials, `# @auth none`), by index - 1.
+    auth_requests: Vec<crate::auth::RequestAuth>,
 }
 
 /// What hooks see as `workspace`: the levels above project `root`, with the variables
@@ -401,9 +406,16 @@ impl EntryRunner {
             hurl_version: hurl_embedded::HURL_VERSION.trim().to_string(),
             tools_version: env!("CARGO_PKG_VERSION").to_string(),
         };
+        let content = fs::read_to_string(file).unwrap_or_default();
+        let auth_requests = if run.auth.is_some() {
+            crate::auth::requests(&content)
+        } else {
+            Vec::new()
+        };
         Self {
             file: file.to_path_buf(),
-            content: fs::read_to_string(file).unwrap_or_default(),
+            content,
+            auth_requests,
             steps,
             entries,
             jar: jar.unwrap_or_else(|| run.report_dir.join(format!("cookies-{start}.txt"))),
@@ -938,6 +950,39 @@ impl EntryRunner {
             });
         }
 
+        // Auth for this request: none if it says `# @auth none` or brings its own
+        // credentials (also ones a before hook set).
+        let mut auth_args = Vec::new();
+        if let Some(a) = &self.run.auth {
+            let mut req = self
+                .auth_requests
+                .get(index as usize - 1)
+                .cloned()
+                .unwrap_or_default();
+            req.headers.extend(
+                edits
+                    .headers
+                    .iter()
+                    .filter(|e| e.op != "delete")
+                    .map(|e| e.name.clone()),
+            );
+            req.query.extend(
+                edits
+                    .query
+                    .iter()
+                    .filter(|e| e.op != "delete")
+                    .map(|e| e.name.clone()),
+            );
+            auth_args = a.entry_args(&req);
+            if let Some((name, value)) = a.entry_query(&req) {
+                edits.query.push(ParamEdit {
+                    op: "add".into(),
+                    name,
+                    value: Some(value),
+                });
+            }
+        }
+
         // A before hook that changed the request runs a copy of the file with that change.
         let edited = match (&written, edits.is_empty()) {
             (Some(w), false) => Some(request_edit::apply(&self.content, w, &edits)),
@@ -974,6 +1019,7 @@ impl EntryRunner {
         };
 
         let mut args = self.run.base_args.clone();
+        args.extend(auth_args);
         args.extend([
             "--report-json".into(),
             self.run.report_dir.display().to_string(),
