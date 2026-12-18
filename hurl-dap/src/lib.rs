@@ -623,9 +623,41 @@ impl HurlDebugSession {
                     .iter()
                     .map(|(k, v)| (k.clone(), Value::String(v.clone()))),
             );
-            let secrets: BTreeMap<String, String> = std::env::vars()
+            let mut secrets: BTreeMap<String, String> = std::env::vars()
                 .filter_map(|(k, v)| k.strip_prefix("HURL_SECRET_").map(|n| (n.to_string(), v)))
                 .collect();
+
+            // Auth from settings, as a run has it. Sign-in that needs a person happens
+            // before debugging (Hurl: Sign In), never in the middle of a session.
+            let auth = {
+                let (cfg, _) = hurl_runner::auth::load(&self.root, self.profile.as_deref())?;
+                match cfg {
+                    Some(cfg) => {
+                        let text: BTreeMap<String, String> = vars
+                            .iter()
+                            .filter_map(|(k, v)| match v {
+                                Value::String(s) => Some((k.clone(), s.clone())),
+                                Value::Number(_) | Value::Bool(_) => {
+                                    Some((k.clone(), v.to_string()))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        let cx = hurl_runner::auth::AuthContext {
+                            resolver: hurl_runner::auth::Resolver::new(text, secrets.clone()),
+                            cache_root: hurl_runner::auth::cache_root(&self.root),
+                            http: Default::default(),
+                            interaction: hurl_runner::auth::Interaction::Never,
+                            profile: self.profile.clone(),
+                            force_refresh: false,
+                        };
+                        let applied = hurl_runner::auth::prepare(&cfg, &cx)?;
+                        secrets.extend(applied.secrets.clone());
+                        Some(applied)
+                    }
+                    None => None,
+                }
+            };
 
             let mut host = hurl_script::ScriptHost::new(self.root.join(".hurl/scripts"))
                 .with_inherited_dirs(hurl_runner::levels::inherited_script_dirs(&self.root));
@@ -656,6 +688,7 @@ impl HurlDebugSession {
                 scripts: self.scripts.clone(),
                 call_path: String::new(),
                 depth: 0,
+                auth,
             };
             self.report_dir = Some(report_dir);
             self.runner = Some(EntryRunner::new(run, &file, entries));

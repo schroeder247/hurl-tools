@@ -32,6 +32,12 @@ regex.workspace = true
 smallvec = "1.13"
 globwalk.workspace = true
 tempfile.workspace = true
+curl = { version = "0.4", default-features = false }
+url = "2"
+sha2 = "0.10"
+hmac = "0.12"
+rsa = { version = "0.9", features = ["sha2"] }
+getrandom = "0.3"
 
 [features]
 # JavaScript hooks on V8. Without it, files with hooks fail with a clear error.

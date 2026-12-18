@@ -20,6 +20,7 @@
 //! - Lazy static initialization for default values
 //! - Minimal string allocations using static strings where possible
 
+pub mod auth;
 pub mod cookie_jar;
 pub mod dotenv;
 pub mod history;
@@ -196,6 +197,12 @@ struct HurlConfig {
     /// The settings file each inline variable came from, when levels were merged.
     #[serde(skip)]
     inline_origins: HashMap<String, PathBuf>,
+    /// Authentication for every request (`docs/AUTH.md`): an object, `"none"` or absent.
+    #[serde(default)]
+    auth: Value,
+    /// `auth`, ready for requests (tokens fetched, credentials read).
+    #[serde(skip)]
+    auth_applied: Option<auth::Applied>,
 }
 
 /// HTTP-related configuration options.
@@ -413,6 +420,8 @@ struct ProfileConfig {
     #[serde(default)]
     insecure: bool,
     retry: Option<i32>,
+    /// Laid over the settings' `auth`: key by key, or replacing it for another method.
+    auth: Option<Value>,
 }
 
 // ============================================================================
@@ -578,6 +587,9 @@ impl HurlConfig {
             }
             if let Some(retry) = profile.retry {
                 self.run.retry = retry;
+            }
+            if let Some(a) = &profile.auth {
+                auth::overlay(&mut self.auth, a);
             }
         } else {
             anyhow::bail!("Profile '{}' not found", profile_name);
@@ -1152,6 +1164,10 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         config.variables.secrets_file = args.secrets_file.clone();
     }
 
+    // Auth: credentials read, OAuth 2 tokens cached, refreshed or fetched, before any
+    // request runs. Every value it sends is a secret, so it is masked like the others.
+    prepare_auth(&mut config, &args).context("setting up auth (.hurl/settings.json \"auth\")")?;
+
     // A secrets file can supply anything, so only warn without one.
     if config.variables.secrets_file.is_none() {
         let missing =
@@ -1250,6 +1266,183 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
 
     // Always run with --report-json to capture assertion results
     run_hurl_with_report(args, config, &cache_file)
+}
+
+/// What `hurl-tools auth` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthAction {
+    /// Method, where it is set, token state (reads the cache only).
+    Status,
+    /// Get a token now: sign in in the browser or with a device code if the flow needs it.
+    Login,
+    /// Get a new token even if the cached one is still valid.
+    Refresh,
+    /// Forget the cached token.
+    Logout,
+    /// The cached token's JWT header and claims (never the token).
+    Claims,
+}
+
+/// `hurl-tools auth <action>` for the project at `root` (default: the nearest folder with
+/// `.hurl/`). With `json`, prints one JSON document (and sign-in steps as JSON lines).
+pub fn auth_command(
+    action: AuthAction,
+    root: Option<&Path>,
+    profile: Option<&str>,
+    json: bool,
+) -> Result<i32> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let root = match root {
+        Some(r) => absolute(r, &cwd),
+        None => cwd
+            .ancestors()
+            .find(|d| d.join(".hurl").is_dir())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cwd.clone()),
+    };
+    std::env::set_current_dir(&root)
+        .with_context(|| format!("entering the project {}", root.display()))?;
+    let mut config = HurlConfig::load(None).context("loading .hurl/settings.json")?;
+    let env_files = discover_env_files();
+    config.variables.files.retain(|f| !env_files.contains(f));
+    let named = std::mem::take(&mut config.variables.files);
+    config.variables.files = env_files.iter().cloned().chain(named).collect();
+    let cache = root.join(".hurl/.env.cache");
+    if cache.exists() {
+        config.variables.files.push(cache);
+    }
+    shadow_inline_by_nearer_env(&mut config, &env_files);
+    if let Some(p) = profile {
+        config.apply_profile(p)?;
+    }
+    let cfg = auth::AuthConfig::from_value(&config.auth)?;
+    let (_, defined_in) = auth::load(&root, profile).unwrap_or((None, None));
+    let cx = auth::AuthContext {
+        resolver: auth_resolver(&config),
+        cache_root: auth::cache_root(&root),
+        http: auth_http(&config),
+        interaction: if json {
+            auth::Interaction::Json
+        } else {
+            auth::Interaction::Terminal
+        },
+        profile: profile.map(String::from),
+        force_refresh: action == AuthAction::Refresh,
+    };
+    let print = |v: &Value| {
+        if json {
+            println!("{}", serde_json::json!({"event": "result", "result": v}));
+        } else {
+            println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+        }
+    };
+    let Some(cfg) = cfg else {
+        if action == AuthAction::Status {
+            print(&auth::status(None, &cx, None));
+            return Ok(0);
+        }
+        anyhow::bail!("this project has no \"auth\" in .hurl/settings.json");
+    };
+    match action {
+        AuthAction::Status => print(&auth::status(Some(&cfg), &cx, defined_in.as_deref())),
+        AuthAction::Logout => {
+            let had = auth::clear(&cfg, &cx);
+            print(&serde_json::json!({"cleared": had}));
+        }
+        AuthAction::Login | AuthAction::Refresh => {
+            if cfg.method() == "oauth2" {
+                auth::oauth2_token(&cfg, &cx)?;
+            } else {
+                // Other methods have no sign-in: check that their credentials resolve.
+                auth::prepare(&cfg, &cx)?;
+            }
+            print(&auth::status(Some(&cfg), &cx, defined_in.as_deref()));
+        }
+        AuthAction::Claims => {
+            let token = if cfg.method() == "oauth2" {
+                auth::read_cached(&auth::cache_file(&cfg, &cx.resolver, &cx.cache_root))
+                    .map(|t| t.access_token)
+            } else {
+                auth::prepare(&cfg, &cx)?.token.map(|t| t.access_token)
+            };
+            let Some(token) = token else {
+                anyhow::bail!("not signed in: no token yet");
+            };
+            match auth::decode_jwt(&token) {
+                Some(j) => print(&j),
+                None => print(&serde_json::json!({"opaque": true})),
+            }
+        }
+    }
+    Ok(0)
+}
+
+/// Reads the settings' `auth` and gets it ready for requests ([`auth::prepare`]).
+fn prepare_auth(config: &mut HurlConfig, args: &RunArgs) -> Result<()> {
+    let Some(cfg) = auth::AuthConfig::from_value(&config.auth)? else {
+        return Ok(());
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let interactive = !args.json
+        && std::env::var_os("CI").is_none()
+        && std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let cx = auth::AuthContext {
+        resolver: auth_resolver(config),
+        cache_root: auth::cache_root(&cwd),
+        http: auth_http(config),
+        interaction: if interactive {
+            auth::Interaction::Terminal
+        } else {
+            auth::Interaction::Never
+        },
+        profile: args.profile.clone(),
+        force_refresh: false,
+    };
+    let applied = auth::prepare(&cfg, &cx)?;
+    tracing::debug!(method = %applied.method, "auth ready");
+    config.variables.secrets.extend(applied.secrets.clone());
+    config.auth_applied = Some(applied);
+    Ok(())
+}
+
+/// What auth credentials read `{{variables}}` and secrets from: the run's variables
+/// (environment, env files, settings and profile), then its secrets.
+fn auth_resolver(config: &HurlConfig) -> auth::Resolver {
+    let text = |v: &Value| match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    let mut vars: BTreeMap<String, String> = BTreeMap::new();
+    for (k, v) in hooks::env_variables()
+        .into_iter()
+        .chain(hooks::read_dotenv_files(&config.variables.files))
+    {
+        if let Some(t) = text(&v) {
+            vars.insert(k, t);
+        }
+    }
+    for (k, v) in &config.variables.inline {
+        if let Some(t) = text(v) {
+            vars.insert(k.clone(), t);
+        }
+    }
+    auth::Resolver::new(vars, secret_values(config))
+}
+
+/// The run's proxy, CA and certificate settings, for token requests.
+fn auth_http(config: &HurlConfig) -> auth::HttpOpts {
+    auth::HttpOpts {
+        proxy: config.http.proxy.clone(),
+        noproxy: config.http.noproxy.clone(),
+        cacert: config.http.cacert.clone(),
+        insecure: config.http.insecure,
+        cert: config.http.cert.clone(),
+        key: config.http.key.as_ref().map(|k| k.display().to_string()),
+        timeout: config.http.max_time.map(std::time::Duration::from_secs),
+    }
 }
 
 /// Drops inline settings variables that a nearer level's env file also defines.
@@ -1511,6 +1704,15 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     };
     // Build args with --report-json
     let mut hurl_args = build_hurl_args(&hurl_config, &args.files);
+    // Files whose requests all get auth run in one go with it; the others (own
+    // credentials, `# @auth none`, a query parameter) run request by request.
+    let auth_args = config
+        .auth_applied
+        .as_ref()
+        .map(|a| a.args())
+        .unwrap_or_default();
+    let files_at = hurl_args.len() - args.files.len();
+    hurl_args.splice(files_at..files_at, auth_args);
     hurl_args.push("--report-json".to_string());
     hurl_args.push(report_dir.display().to_string());
     if args.json {
@@ -1529,7 +1731,7 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     }
 
     // Files with JavaScript hooks run request by request; the rest run in one Hurl call.
-    let scripted = scripted_files(&args.files, &config.scripts);
+    let scripted = scripted_files(&args.files, &config.scripts, config.auth_applied.as_ref());
     let exit_code = if scripted.is_empty() {
         // Execute hurl - output goes to stdout, report goes to temp dir
         // Run the embedded Hurl CLI in-process: no separate `hurl` install is needed.
@@ -1741,13 +1943,15 @@ fn trace_report_steps(report_dir: &Path, skip: &[&PathBuf]) {
 fn scripted_files(
     files: &[PathBuf],
     scripts: &hooks::ScriptsConfig,
+    auth: Option<&auth::Applied>,
 ) -> Vec<(PathBuf, Vec<hooks::EntryHooks>)> {
     files
         .iter()
         .filter_map(|f| {
             let content = fs::read_to_string(f).ok()?;
             let entries = hooks::entry_hooks(&content, scripts)?;
-            hooks::has_hooks(&entries).then(|| (f.clone(), entries))
+            let per_request = auth.is_some_and(|a| a.per_request(&content));
+            (hooks::has_hooks(&entries) || per_request).then(|| (f.clone(), entries))
         })
         .collect()
 }
@@ -1881,9 +2085,13 @@ fn run_with_hooks(
                 scripts: config.scripts.clone(),
                 call_path: String::new(),
                 depth: 0,
+                auth: config.auth_applied.clone(),
             };
             hooks::run_file(run, file, entries)?
         } else {
+            if let Some(a) = &config.auth_applied {
+                file_args.extend(a.args());
+            }
             file_args.extend(["--report-json".into(), report_dir.display().to_string()]);
             if args.json {
                 file_args.push("--no-output".into());

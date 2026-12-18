@@ -171,7 +171,9 @@ export function runProblems(run: LogRun): RunProblem[] {
     if (reported.length) {
         return reported;
     }
-    return run.files.flatMap((f) => f.entries.flatMap((e) =>
+    // A skipped request (an onError `skip` after failed attempts) keeps its last attempt's
+    // asserts in the report, but it is not a failure.
+    return run.files.flatMap((f) => f.entries.filter((e) => !e.skipped).flatMap((e) =>
         e.asserts.filter((a) => !a.success).map((a) => ({ line: Math.max(a.line - 1, 0), column: 0, message: a.message ?? 'Assert failed' }))
     ));
 }

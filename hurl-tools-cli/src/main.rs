@@ -129,11 +129,40 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Sign in and manage the auth of .hurl/settings.json ("auth"): OAuth 2 tokens are
+    /// cached in .hurl/cache/auth/ and refreshed on their own.
+    Auth {
+        #[command(subcommand)]
+        action: AuthCommand,
+        /// Profile whose auth to use
+        #[arg(short, long, global = true)]
+        profile: Option<String>,
+        /// Project folder (default: the nearest folder with .hurl/)
+        #[arg(long, global = true)]
+        root: Option<PathBuf>,
+        /// Print JSON: sign-in steps as JSON lines, then {"event":"result",...}
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Manage JSON schemas for body validation
     Schemas {
         #[command(subcommand)]
         action: SchemasCommand,
     },
+}
+
+#[derive(clap::Subcommand, Debug, Clone, Copy)]
+enum AuthCommand {
+    /// Show the method, where it is set and the token's state (never the token)
+    Status,
+    /// Sign in now (browser or device code for those flows) and cache the token
+    Login,
+    /// Get a new token even if the cached one is still valid
+    Refresh,
+    /// Forget the cached token
+    Logout,
+    /// Show the token's decoded JWT header and claims (not the token)
+    Claims,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -207,6 +236,31 @@ fn main() -> Result<()> {
             std::process::exit(code);
         }
         Command::Check { root, json } => check::run(root, json),
+        Command::Auth {
+            action,
+            profile,
+            root,
+            json,
+        } => {
+            let action = match action {
+                AuthCommand::Status => hurl_runner::AuthAction::Status,
+                AuthCommand::Login => hurl_runner::AuthAction::Login,
+                AuthCommand::Refresh => hurl_runner::AuthAction::Refresh,
+                AuthCommand::Logout => hurl_runner::AuthAction::Logout,
+                AuthCommand::Claims => hurl_runner::AuthAction::Claims,
+            };
+            match hurl_runner::auth_command(action, root.as_deref(), profile.as_deref(), json) {
+                Ok(code) => std::process::exit(code),
+                Err(e) if json => {
+                    println!(
+                        "{}",
+                        serde_json::json!({"event": "error", "message": format!("{e:#}")})
+                    );
+                    std::process::exit(1);
+                }
+                Err(e) => Err(e),
+            }
+        }
         Command::Schemas { action } => match action {
             SchemasCommand::Pull { from, output } => schemas::pull_schemas(&from, &output),
             SchemasCommand::List => schemas::list_schemas(),
