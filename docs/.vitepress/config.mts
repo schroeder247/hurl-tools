@@ -67,6 +67,7 @@ export default defineConfig({
             { text: 'Loops, retries and skips', link: '/guide/control-flow' },
             { text: 'The pipeline graph', link: '/guide/graph' },
             { text: 'CLI and CI', link: '/guide/cli-ci' },
+            { text: 'AI agents (MCP)', link: '/guide/agents' },
           ],
         },
         {
@@ -75,6 +76,7 @@ export default defineConfig({
             { text: 'Commands, settings and keys', link: '/reference/extension' },
             { text: '.hurl/settings.json', link: '/reference/settings-json' },
             { text: 'The .hurl/ folder', link: '/reference/project-files' },
+            { text: 'Hurl support', link: '/reference/hurl-support' },
             { text: 'Security and enterprise', link: '/guide/security' },
             { text: 'Troubleshooting', link: '/guide/troubleshooting' },
           ],

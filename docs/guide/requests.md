@@ -24,6 +24,16 @@ Above every request, CodeLens offers:
 - **Debug**: the same, but stops at breakpoints. See [Debugging](./testing.md#debugging).
 - **Copy as cURL**: the request as a `curl` command, with variables filled in.
 
+The other way round, **Hurl: Paste cURL as Hurl** turns the cURL command on the clipboard
+(a browser's "Copy as cURL", a snippet from API docs) into a Hurl request at the cursor. It
+uses Hurl's own converter (`hurlfmt --in curl`), also on the command line as
+`hurl-tools import curl`.
+
+**Hurl: Export File as JSON** opens Hurl's JSON model of the file (`hurlfmt --out json`),
+for scripts and other tools to read; **Export File as HTML** opens it as a highlighted HTML
+page (`hurlfmt --out html`) to publish. Both are in the editor's Hurl menu, and on the command
+line as `hurl-tools export json|html FILE`.
+
 At the top of the file, **Run file** runs everything and **Run with profile...** picks a
 profile for one run. **Hurl: Rerun Last Request** repeats whatever you ran last, from any
 file. Turn CodeLens off with `hurl.codeLens.enabled`.
@@ -40,8 +50,13 @@ A `# @name login` comment above a request gives it a stable name. Scripts read i
 
 Completion works throughout the file:
 
-- HTTP methods, sections (`[Asserts]`, `[Captures]`, `[Options]`...), headers, status codes,
-  queries, predicates and filters.
+- HTTP methods, sections (`[Asserts]`, `[Captures]`, `[Options]`...), headers and status codes.
+- Every query, filter, predicate and option of Hurl, in the place it can go: an assert line
+  offers queries first, then filters and predicates (only predicates after `not`), and nothing
+  while a query or filter still needs its argument. Arguments are snippet placeholders, so
+  `split` inserts `split ","` with the separator selected.
+- `[Options]` values: `true`/`false`, `brief`/`verbose`/`debug` for `verbosity`, TLS versions,
+  duration units.
 - `{{` completes every variable the file can see: from settings, `.env` files, profiles,
   secret names and earlier captures, across [workspace levels](./workspaces.md).
 - **From the last response.** In `[Asserts]` and `[Captures]`, `jsonpath "$.`, `xpath "/` and
@@ -54,8 +69,10 @@ Completion works throughout the file:
 
 ![JSONPath completion offering the keys of the last real response](../images/11-jsonpath-completion.jpg)
 
-Hover a variable to see its current value and where it comes from. Hover a status code,
-query or predicate for its documentation. <kbd>F12</kbd> on a variable goes to where it is
+Hover a variable to see its current value and where it comes from. Hover a status code, a
+section, a query, filter, predicate or option, a function like `{{newUuid}}` or a ```` ```graphql ````
+block for its documentation from the Hurl manual, with a link to hurl.dev. A word is read in
+its place, so `regex` after a query is the filter, and `location` in `[Options]` is the option. <kbd>F12</kbd> on a variable goes to where it is
 defined: the `.env` line, the settings key or the capture.
 
 ![Hover on a variable: its value and where it comes from](../images/tour-03-hover-variable.jpg)

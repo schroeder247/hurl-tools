@@ -270,6 +270,51 @@ describe('Every Hurl command', function () {
                 assert.doesNotMatch(await clip(), /--(max-redirs|connect-timeout|max-time) 0\b/, 'no zero-value flags');
             }
         }],
+        ['hurl.pasteCurl', {
+            how: 'palette, a browser "Copy as cURL" on the clipboard, cursor at the end of api.hurl',
+            run: async () => {
+                await vscode.env.clipboard.writeText("curl 'https://api.example.com/users' -H 'accept: application/json' --data-raw '{\"name\":\"Ada\"}' --compressed -sS");
+                const editor = await open('api.hurl');
+                const end = editor.document.lineAt(editor.document.lineCount - 1).range.end;
+                editor.selection = new vscode.Selection(end, end);
+                try {
+                    await exec('hurl.pasteCurl');
+                    const text = editor.document.getText();
+                    assert.match(text, /\r?\n\r?\nPOST https:\/\/api\.example\.com\/users\r?\naccept: application\/json/);
+                    assert.match(text, /compressed: true/);
+                } finally {
+                    await exec('workbench.action.files.revert');
+                }
+            }
+        }],
+        ['hurl.exportJson', {
+            how: 'palette, api.hurl open',
+            run: async () => {
+                await open('api.hurl');
+                await exec('hurl.exportJson');
+                const doc = await eventually('a JSON editor', () => {
+                    const d = vscode.window.activeTextEditor?.document;
+                    return d?.languageId === 'json' && d.isUntitled ? d : undefined;
+                });
+                const model = JSON.parse(doc.getText());
+                assert.strictEqual(model.entries[0].request.method, 'GET');
+                assert.match(model.entries[0].request.url, /\{\{host\}\}/);
+                await exec('workbench.action.revertAndCloseActiveEditor');
+            }
+        }],
+        ['hurl.exportHtml', {
+            how: 'editor context menu, api.hurl open',
+            run: async () => {
+                await open('api.hurl');
+                await exec('hurl.exportHtml');
+                const doc = await eventually('an HTML editor', () => {
+                    const d = vscode.window.activeTextEditor?.document;
+                    return d?.languageId === 'html' && d.isUntitled ? d : undefined;
+                });
+                assert.match(doc.getText(), /<html[\s\S]*\{\{host\}\}/);
+                await exec('workbench.action.revertAndCloseActiveEditor');
+            }
+        }],
         ['hurl.testing.copyAsCurl', {
             how: 'Test Explorer context menu on the first request',
             run: async () => {

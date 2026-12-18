@@ -631,3 +631,18 @@ fn a_description_on_a_file_host_has_no_server_and_says_so() {
         Some("https://api.example.com")
     );
 }
+
+#[test]
+fn a_host_variable_named_only_by_a_source_still_gets_its_value() {
+    // A source's own "hostVariable" mentions the name: that is not a value for it.
+    let settings = r#"{"sync": {"sources": [{"name": "crates", "hostVariable": "crates_host"}]}}"#;
+    assert!(!super::settings_defines(settings, "crates_host"));
+    assert!(super::settings_defines(
+        r#"{"variables": {"inline": {"crates_host": "https://x"}}}"#,
+        "crates_host"
+    ));
+    assert!(super::settings_defines(
+        r#"{"profiles": {"dev": {"variables": {"crates_host": "http://localhost"}}}}"#,
+        "crates_host"
+    ));
+}

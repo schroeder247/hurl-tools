@@ -50,9 +50,10 @@ HTTP request options
 | `cert` | string |  | Client certificate file and optional password. Format: CERTIFICATE[:PASSWORD] |
 | `compressed` | boolean | `false` | Request compressed response (deflate or gzip) |
 | `connectTimeout` | integer | `300` | Maximum time allowed for connection in seconds |
-| `connectTo` | string |  | Connect to alternative host:port. Format: HOST1:PORT1:HOST2:PORT2 |
+| `connectTo` | string or array |  | Connect to another host and port instead of the URL's (--connect-to). One string or a list. Format: HOST1:PORT1:HOST2:PORT2 |
+| `digest` | boolean | `false` | Use HTTP Digest authentication, with `user` (--digest). |
 | `headers` | array |  | Custom headers to pass to server |
-| `httpVersion` | string |  | HTTP version to use. One of `1.0`, `1.1`, `2`, `3`. |
+| `httpVersion` | string |  | HTTP version to use. "2-prior-knowledge" sends HTTP/2 over plain HTTP without the Upgrade request (--http2-prior-knowledge). One of `1.0`, `1.1`, `2`, `2-prior-knowledge`, `3`. |
 | `insecure` | boolean | `false` | Allow insecure SSL connections (skip certificate verification) |
 | `ipv4` | boolean | `false` | Use IPv4 addresses only |
 | `ipv6` | boolean | `false` | Use IPv6 addresses only |
@@ -64,13 +65,17 @@ HTTP request options
 | `maxRedirs` | integer | `50` | Maximum number of redirects (-1 = unlimited) |
 | `maxTime` | integer | `300` | Maximum time for entire transfer in seconds |
 | `negotiate` | boolean | `false` | Use Negotiate (SPNEGO) authentication |
+| `noHeaders` | array |  | Headers to remove from every request, by name (--no-header). |
 | `noproxy` | string |  | Hosts that should bypass proxy (comma-separated) |
 | `ntlm` | boolean | `false` | Use NTLM authentication |
 | `pathAsIs` | boolean | `false` | Don't normalize /../ or /./ in URLs |
 | `pinnedpubkey` | string |  | Pin public key for SSL verification (hash) |
 | `proxy` | string |  | Proxy server URL. Format: [PROTOCOL://]HOST[:PORT] |
-| `resolve` | string |  | Custom DNS resolution. Format: HOST:PORT:ADDR |
+| `proxyHeaders` | array |  | Headers sent only to the proxy, never to the server (--proxy-header). |
+| `resolve` | string or array |  | Custom address for a host and port (--resolve). One string or a list. Format: HOST:PORT:ADDR |
 | `sslNoRevoke` | boolean | `false` | (Windows) Disable certificate revocation checks |
+| `tlsMax` | string |  | Highest TLS version allowed (--tls-max). One of `default`, `1.0`, `1.1`, `1.2`, `1.3`. |
+| `tlsMin` | string |  | Lowest TLS version allowed (--tls-min). One of `default`, `1.0`, `1.1`, `1.2`, `1.3`. |
 | `unixSocket` | string |  | Connect through Unix domain socket path |
 | `user` | string |  | Basic authentication credentials. Format: USER:PASSWORD |
 | `userAgent` | string |  | User-Agent string |
@@ -84,6 +89,7 @@ Output formatting options
 | `color` | boolean | `true` | Colorize terminal output |
 | `curlExport` | string |  | Export requests to curl commands file path |
 | `errorFormat` | string | `"short"` | Error message format. One of `short`, `long`. |
+| `failWithBody` | boolean | `false` | Print the last response body even when the run fails (--fail-with-body). |
 | `includeHeaders` | boolean | `false` | Include HTTP headers in output |
 | `json` | boolean | `false` | Output results as JSON |
 | `noOutput` | boolean | `false` | Suppress response body output |
@@ -92,6 +98,7 @@ Output formatting options
 | `pretty` | boolean | `true` | Prettify JSON response output |
 | `progressBar` | boolean | `true` | Show progress bar in test mode |
 | `verbose` | boolean | `false` | Verbose output (show request/response headers) |
+| `verbosity` | string |  | How much --verbose prints: brief, verbose, or debug (like veryVerbose) (--verbosity). One of `brief`, `verbose`, `debug`. |
 | `veryVerbose` | boolean | `false` | Very verbose output (includes libcurl debug info) |
 
 ### `run`
@@ -103,8 +110,9 @@ Execution options
 | `continueOnError` | boolean | `false` | Continue executing even if a request fails |
 | `delay` | integer | `0` | Delay before each request in milliseconds |
 | `fromEntry` | integer |  | Start execution from entry number (1-based) |
-| `ignoreAsserts` | boolean | `false` | Ignore all asserts in the file |
+| `ignoreAsserts` | boolean | `false` | Skip every assert: run the requests only (--no-assert). |
 | `jobs` | integer | `1` | Maximum parallel jobs (0 = sequential) |
+| `noJsonpathCoercion` | boolean | `false` | Compare JSONPath results as they are, without coercing a one-item list to its item (--no-jsonpath-coercion). |
 | `parallel` | boolean | `false` | Run files in parallel |
 | `repeat` | integer | `1` | Repeat execution N times (-1 = infinite) |
 | `retry` | integer | `0` | Maximum retry attempts (0 = no retry, -1 = unlimited) |
@@ -147,6 +155,7 @@ Cookie handling options
 
 | Key | Type | Default | Description |
 |---|---|---|---|
+| `enabled` | boolean | `true` | false turns Hurl's cookie engine off: requests share no cookies and none are kept; input, output and persist are then ignored (--no-cookie-store). |
 | `input` | string |  | Read cookies from this file before requests |
 | `output` | string |  | Write cookies to this file after requests |
 | `persist` | boolean | `true` | Keep cookies in the project's jar (.hurl/cache/cookies.txt) between requests, files and runs, so a login in one file serves the others. Ignored when input or output names a file. |
@@ -186,7 +195,7 @@ JavaScript hooks in .hurl/scripts that run for every request. Bind a hook to one
 ### `profiles`
 
 Named profiles for different environments. Each profile can set `variables` (an object),
-`auth` (overrides the project's auth), `insecure` (boolean) and `retry` (integer), and is picked from the status bar or with
+`auth` (overrides the project's auth), `insecure` (boolean), `retry` (integer) and `mcp` (the agent policy), and is picked from the status bar or with
 `--profile`. See [Profiles](../guide/workspaces.md#profiles).
 
 Type: object.
@@ -200,6 +209,19 @@ Run history in .hurl/history/: the last runs of each file, to compare responses.
 | `enabled` | boolean | `true` | Record each run. |
 | `maxRuns` | integer | `10` | Runs kept per .hurl file (pinned runs come on top). |
 | `maxSizeMb` | number | `50` | Size cap for the whole history, in MB; the oldest unpinned runs go first. |
+
+### `mcp`
+
+What AI agents may do through `hurl-tools mcp`; see [AI agents](../guide/agents.md#what-agents-may-do).
+A profile can override it under `profiles.<name>.mcp`.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `hosts` | array |  | Hosts agent runs may reach, replacing the default (localhost and the hosts of URL-valued variables): `api.example.com`, `api.example.com:8443`, `host:*`, `*.example.com`, `{{host}}`, or `*` for any host. Cloud metadata addresses are never reachable. |
+| `mutating` | string | `"confirm"` | Requests that change data: `confirm` asks the person first, `allow` sends them, `deny` never sends them. |
+| `scripts` | boolean | `true` | Run JavaScript hooks in agent runs. When false, agent runs of files with hooks are refused. |
+| `maxBodyBytes` | integer | `65536` | The most of each response body an agent sees; longer bodies are cut. |
+| `timeoutSeconds` | integer | `120` | Longest an agent run may take before it is stopped. |
 
 ### `sync`
 
