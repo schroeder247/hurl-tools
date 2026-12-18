@@ -8,6 +8,14 @@ across minor versions. Release tags are `vscode-v<version>`.
 
 ## [Unreleased]
 
+### Fixed
+- **Nearest level wins, for every kind of value.** A project's own `.env` now beats a value in the workspace's `settings.json`, in runs, hooks (`project.variables`) and hovers alike. Before, settings from any level beat `.env` files from every level, so a nested project sent the workspace's value. Hovers name the level of each source (`orders/.hurl/.env`), and an env file that `HURL_ENV` doesn't select (`.env.staging`) ranks last instead of winning.
+- **The debugger follows workspace levels.** Debugging a file in a nested project read only that project's `.hurl/`, so values from the workspace (`{{host}}`, shared settings, hooks) were missing. It now loads the levels, env files and settings exactly like a run.
+- **Workspace hooks reach projects.** A hook named in a project's file or settings is found in the project's `.hurl/scripts/`, else in the nearest workspace level above. The runner, debugger, language server (completion, go to definition, missing-script errors) and `hurl-tools check` all follow it.
+- **Helper files stay out of test runs.** A file that a hook runs with `hurl.run("item.hurl", { vars: { id } })` and that reads one of those variables is a helper: Test Explorer, Run Workspace, Run Folder and `files.patterns` runs leave it out, so a healthy workspace no longer shows it failing. The Requests view marks it "helper · run by loop.js". `_x.hurl` and `# @library` still work.
+- **`files.patterns` runs only request files.** `*.hurl` also matched the `.hurl/` folder and run-history folders, so a run tried to run them and failed.
+- **No "add a space after the colon" hint on request lines** with a port (`GET http://localhost:8080`).
+
 ### Added
 - **Query parameters.** A query value in the URL that needs encoding (a space or quote in `{{user}}`) gets a warning and a "Move query parameters to [Query]" quick fix, which is also offered on any request line with a query. The run error explains the fix. `[Query]` suggests and checks parameters from a synced API description (type, enum, range, required). The response viewer has a Query tab. Typing `[Qu` suggests `[Query]`.
 - **More hook expectations.** `expect(x).toBeUndefined()`, `toBeGreaterThanOrEqual()` and `toBeLessThanOrEqual()`.
