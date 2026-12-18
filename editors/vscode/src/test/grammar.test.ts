@@ -52,10 +52,10 @@ function scopeOf(text: string, lineNo: number, word: string): string {
 describe('Hurl grammar', () => {
     it('scopes every query, filter and predicate of the catalog in [Asserts]', () => {
         for (const q of catalog('QUERIES')) {
-            assert.match(scopeOf(`GET http://x\nHTTP 200\n[Asserts]\n${q} == 1`, 3, q), /support\.function\.query/, q);
+            assert.match(scopeOf(`GET http://x\nHTTP 200\n[Asserts]\n${q} == 1`, 3, q), /entity\.name\.type\.query/, q);
         }
         for (const f of catalog('FILTERS')) {
-            assert.match(scopeOf(`GET http://x\nHTTP 200\n[Asserts]\nbody ${f} exists`, 3, f), /support\.function\.(filter|query)/, f);
+            assert.match(scopeOf(`GET http://x\nHTTP 200\n[Asserts]\nbody ${f} exists`, 3, f), /entity\.name\.type\.(filter|query)/, f);
         }
         for (const p of catalog('PREDICATES')) {
             assert.match(scopeOf(`GET http://x\nHTTP 200\n[Asserts]\nbody ${p} 1`, 3, p), /keyword\.operator/, p);
@@ -65,7 +65,7 @@ describe('Hurl grammar', () => {
 
     it('scopes every [Options] key, and flags unknown ones', () => {
         for (const o of catalog('OPTIONS')) {
-            assert.match(scopeOf(`GET http://x\n[Options]\n${o}: true`, 2, o), /support\.type\.property-name\.option/, o);
+            assert.match(scopeOf(`GET http://x\n[Options]\n${o}: true`, 2, o), /variable\.parameter\.option/, o);
         }
         assert.match(scopeOf('GET http://x\n[Options]\nvariables-file: a', 2, 'variables-file'), /invalid/);
         assert.match(scopeOf('GET http://x\n[Options]\ndelay: 500ms', 2, 'ms'), /unit/);
@@ -82,7 +82,7 @@ describe('Hurl grammar', () => {
 
     it('reads every section name and alias', () => {
         for (const s of ['Query', 'QueryStringParams', 'Form', 'FormParams', 'Multipart', 'MultipartFormData', 'Cookies', 'BasicAuth', 'Options', 'Captures', 'Asserts']) {
-            assert.match(scopeOf(`GET http://x\n[${s}]`, 1, s), /entity\.name\.section/, s);
+            assert.match(scopeOf(`GET http://x\n[${s}]`, 1, s), /keyword\.control\.section/, s);
         }
     });
 
@@ -100,7 +100,7 @@ describe('Hurl grammar', () => {
             'jsonpath "$.n" == null',
         ].join('\n');
         assert.match(scopeOf(text, 1, 'newUuid'), /support\.function\.builtin/);
-        assert.match(scopeOf(text, 4, 'token'), /variable\.other\.capture/);
+        assert.match(scopeOf(text, 4, 'token'), /variable\.parameter\.capture/);
         assert.match(scopeOf(text, 4, 'redact'), /storage\.modifier/);
         assert.match(scopeOf(text, 6, 'hex'), /storage\.type\.bytes/);
         assert.match(scopeOf(text, 7, '^a'), /string\.regexp/);
@@ -145,7 +145,7 @@ describe('Hurl grammar', () => {
     it('a section ends at the next request', () => {
         const text = 'GET http://x\nHTTP 200\n[Asserts]\nstatus == 200\n\nGET http://y\nAccept: */*';
         assert.match(scopeOf(text, 5, 'GET'), /keyword\.other\.method/);
-        assert.match(scopeOf(text, 6, 'Accept'), /entity\.name\.tag\.header/);
+        assert.match(scopeOf(text, 6, 'Accept'), /variable\.parameter\.header/);
     });
 
     it('reads hurl-tools directives in comments', () => {
