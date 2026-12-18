@@ -282,6 +282,9 @@ pub async fn run(spec: RunSpec<'_>, root: &Path) -> anyhow::Result<Value> {
     let doc: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let mut result = shape(&doc, &spec, root);
+    // A server can echo a secret, a token or an API key back, in a body, a header or a
+    // capture: none of them reach the agent.
+    project::redact(&mut result, &spec.project.sensitive_values());
     let obj = result.as_object_mut().expect("object");
     obj.insert("exitCode".into(), json!(output.status.code()));
     let blocked = gate.blocked();
@@ -290,7 +293,9 @@ pub async fn run(spec: RunSpec<'_>, root: &Path) -> anyhow::Result<Value> {
     }
     let log = tail(&strip_ansi(&stderr), 6000);
     if !log.trim().is_empty() {
-        obj.insert("log".into(), json!(log));
+        let mut log = json!(log);
+        project::redact(&mut log, &spec.project.sensitive_values());
+        obj.insert("log".into(), log);
     }
     Ok(result)
 }

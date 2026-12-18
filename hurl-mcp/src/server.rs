@@ -329,6 +329,8 @@ impl HurlMcp {
                 })
             })
             .collect();
+        let mut entries = Value::Array(entries);
+        project::redact(&mut entries, &project.sensitive_values());
         Ok(text_result(json!({
             "file": display_path(&path, &self.root),
             "ranAt": cache["timestamp"],

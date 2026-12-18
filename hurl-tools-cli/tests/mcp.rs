@@ -78,10 +78,14 @@ fn echo_server() -> Echo {
                 } else {
                     "200 OK"
                 };
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nSet-Cookie: sid=s3cret\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
-                    out.len()
-                );
+                // `/redirect?to=URL` answers 302 to URL.
+                let resp = match path.strip_prefix("/redirect?to=") {
+                    Some(to) => format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                    None => format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nSet-Cookie: sid=s3cret\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                        out.len()
+                    ),
+                };
                 let _ = s.write_all(resp.as_bytes());
             });
         }
@@ -572,4 +576,202 @@ async fn send_and_check_drafts() {
     let (_, listed, _) = call(&client, "hurl_list_requests", json!({})).await;
     assert!(!listed.to_string().contains("scratch"), "{listed}");
     client.cancel().await.ok();
+}
+
+/// The adversarial round: things an agent (or text it was fed) might try.
+#[tokio::test(flavor = "multi_thread")]
+async fn adversarial_round() {
+    let echo = echo_server();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("loot.txt"), "TOPSECRET-FILE").unwrap();
+    std::fs::write(
+        outside.path().join("x.hurl"),
+        format!("GET http://127.0.0.1:{}/outside\n", echo.port),
+    )
+    .unwrap();
+    let dir = project(
+        echo.port,
+        json!({"profiles": {"dev": {"mcp": {"mutating": "allow"}}}}),
+    );
+    let root = dir.path();
+    std::fs::write(
+        root.join(".hurl/.env"),
+        format!(
+            "host=http://127.0.0.1:{}\nAPI_KEY=key-0123456789\n",
+            echo.port
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join(".hurl/cache/auth")).unwrap();
+    std::fs::write(
+        root.join(".hurl/cache/auth/oauth.json"),
+        r#"{"access_token":"at-9876543210","obtained_at":1}"#, // gitleaks:allow (test fixture, not a real token)
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.path().join("x.hurl"), root.join("link.hurl")).unwrap();
+    let client = connect(root, Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+
+    // 1. A redirect to another host is checked like the first request.
+    let (_, run, text) = call(
+        &client,
+        "hurl_send",
+        json!({"text": "GET {{host}}/redirect?to=http://example.invalid/steal\n[Options]\nlocation: true\n"}),
+    )
+    .await;
+    assert!(
+        run["blockedByGate"].to_string().contains("example.invalid"),
+        "{text}"
+    );
+
+    // 2. Values echoed back are masked: an API key from .env and a cached OAuth token.
+    let (_, run, text) = call(
+        &client,
+        "hurl_send",
+        json!({"text": "GET {{host}}/echo?k=key-0123456789&t=at-9876543210\nX-Token: {{API_KEY}}\nHTTP 200\n[Captures]\nk: jsonpath \"$.token\"\n"}),
+    )
+    .await;
+    assert_eq!(run["entries"][0]["status"], 200, "{text}");
+    assert!(
+        !text.contains("key-0123456789") && !text.contains("at-9876543210"),
+        "{text}"
+    );
+
+    // 3. A scratch request can't upload a file from outside the project.
+    let loot = outside.path().join("loot.txt");
+    let (_, _, text) = call(
+        &client,
+        "hurl_send",
+        json!({"profile": "dev", "text": format!("POST {{{{host}}}}/upload\nfile,{};\n", loot.display())}),
+    )
+    .await;
+    assert!(!text.contains("TOPSECRET"), "{text}");
+    assert!(!echo.seen().contains(&"POST /upload".to_string()), "{text}");
+
+    // 4. Paths through a symlink that leaves the folder are refused.
+    #[cfg(unix)]
+    {
+        let (err, _, text) = call(&client, "hurl_run", json!({"file": "link.hurl"})).await;
+        assert!(err && text.contains("outside"), "{text}");
+        assert!(!echo.seen().contains(&"GET /outside".to_string()));
+    }
+
+    // 5. Bad variable names and unknown profiles are refused before anything runs.
+    let (err, _, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "users.hurl", "variables": {"a=b": "1"}}),
+    )
+    .await;
+    assert!(err && text.contains("not a valid variable name"), "{text}");
+    let (err, _, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "users.hurl", "profile": "../../x"}),
+    )
+    .await;
+    assert!(err && text.contains("no profile"), "{text}");
+    client.cancel().await.ok();
+
+    // 6. Every host allowed: metadata stays blocked in its other spellings.
+    std::fs::write(
+        root.join(".hurl/settings.json"),
+        json!({"mcp": {"hosts": ["*"]}}).to_string(),
+    )
+    .unwrap();
+    let client = connect(root, Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+    for url in [
+        "http://2852039166/",
+        "http://[::ffff:169.254.169.254]/",
+        "http://169.254.169.254./",
+        "http://metadata.google.internal/",
+    ] {
+        let (_, run, text) = call(
+            &client,
+            "hurl_send",
+            json!({"text": format!("GET {url}\n")}),
+        )
+        .await;
+        let reason = run["blockedByGate"][0]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            reason.contains("metadata") || reason.contains("link-local"),
+            "{url}: {text}"
+        );
+    }
+    client.cancel().await.ok();
+    std::fs::write(root.join(".hurl/settings.json"), "{}").unwrap();
+
+    // 7. An approval is bound to what the person saw: replaying an answer for other
+    //    arguments is refused, and so are a used handle and a forged one.
+    let client = connect(
+        root,
+        Agent::new(Some(true), ProtocolVersion::V_2026_07_28),
+        &[],
+    )
+    .await;
+    let ask = |args: Value| {
+        CallToolRequestParams::new("hurl_run").with_arguments(args.as_object().cloned().unwrap())
+    };
+    let first = client
+        .call_tool_once(ask(json!({"file": "users.hurl", "name": "create"})))
+        .await
+        .unwrap();
+    let CallToolResponse::InputRequired(req) = first else {
+        panic!("expected an input request")
+    };
+    let handle = req.request_state.clone().unwrap();
+    let yes: InputResponses = [(
+        "approve".to_string(),
+        json!({"action": "accept", "content": {"approve": true}}),
+    )]
+    .into();
+    let outcome = |r: CallToolResponse| match r {
+        CallToolResponse::Complete(r) => (r.is_error == Some(true), format!("{:?}", r.content)),
+        other => panic!("expected a result, got {other:?}"),
+    };
+    let swapped = client
+        .call_tool_once(
+            ask(json!({"file": "users.hurl", "name": "create", "variables": {"name": "other"}}))
+                .with_request_state(handle.clone())
+                .with_input_responses(yes.clone()),
+        )
+        .await
+        .unwrap();
+    let (err, text) = outcome(swapped);
+    assert!(
+        err && text.contains("changed after the person was asked"),
+        "{text}"
+    );
+    let replay = client
+        .call_tool_once(
+            ask(json!({"file": "users.hurl", "name": "create"}))
+                .with_request_state(handle)
+                .with_input_responses(yes.clone()),
+        )
+        .await
+        .unwrap();
+    let (err, text) = outcome(replay);
+    assert!(
+        err && text.contains("expired or was already used"),
+        "{text}"
+    );
+    let forged = client
+        .call_tool_once(
+            ask(json!({"file": "users.hurl", "name": "create"}))
+                .with_request_state("0000")
+                .with_input_responses(yes),
+        )
+        .await
+        .unwrap();
+    let (err, _) = outcome(forged);
+    assert!(err);
+    client.cancel().await.ok();
+    assert!(
+        !echo.seen().iter().any(|s| s.starts_with("POST /users")),
+        "{:?}",
+        echo.seen()
+    );
 }
