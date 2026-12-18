@@ -289,7 +289,15 @@ pub async fn run(spec: RunSpec<'_>, root: &Path) -> anyhow::Result<Value> {
     obj.insert("exitCode".into(), json!(output.status.code()));
     let blocked = gate.blocked();
     if !blocked.is_empty() {
-        obj.insert("blockedByGate".into(), Value::Array(blocked));
+        // Put the refusal next to "ok", where an agent reads first.
+        let rest = std::mem::take(obj);
+        for (k, v) in rest {
+            let first = k == "ok";
+            obj.insert(k, v);
+            if first {
+                obj.insert("blockedByGate".into(), Value::Array(blocked.clone()));
+            }
+        }
     }
     let log = tail(&strip_ansi(&stderr), 6000);
     if !log.trim().is_empty() {
