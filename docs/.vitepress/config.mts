@@ -73,6 +73,7 @@ export default defineConfig({
             { text: 'Commands, settings and keys', link: '/reference/extension' },
             { text: '.hurl/settings.json', link: '/reference/settings-json' },
             { text: 'The .hurl/ folder', link: '/reference/project-files' },
+            { text: 'Hurl support', link: '/reference/hurl-support' },
             { text: 'Security and enterprise', link: '/guide/security' },
             { text: 'Troubleshooting', link: '/guide/troubleshooting' },
           ],
