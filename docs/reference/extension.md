@@ -33,6 +33,7 @@ Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
 | Run All Requests in Workspace | Runs every project |
 | Rerun Last Request | Runs whatever you ran last again |
 | Copy Request as cURL | Copies the request as a `curl` command |
+| Edit Request as Form | Opens the [request form](../guide/request-form.md) for the request under the cursor |
 
 ### Responses and history
 
@@ -97,6 +98,7 @@ instead.
 | `hurl.server.path` | `""` | Path to a `hurl-tools` binary to use instead of the one bundled with the extension. Leave empty to use the bundled binary. |
 | `hurl.trace.server` | `"off"` | Trace communication between VS Code and the Hurl language server. One of `off`, `messages`, `verbose`. |
 | `hurl.codeLens.enabled` | `true` | Show Send, Run to Here, Debug and Copy as cURL above each request. |
+| `hurl.form.codeLens` | `true` | Show **Edit as Form** above `[Query]`, `[Form]` and `[Multipart]` sections. |
 | `hurl.log.level` | `"full"` | How much of each run the **Hurl** output channel logs. Secrets are redacted. One of `off`, `summary`, `headers`, `full`. |
 | `hurl.log.showOnRun` | `"onFailure"` | When to bring the **Hurl** output channel to the front after a run. One of `never`, `onFailure`, `always`. |
 | `hurl.response.showAfterRun` | `true` | Open the response viewer after **Run All Requests in File**, on the first failure or else the last response. |
