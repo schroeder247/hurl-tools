@@ -11,6 +11,8 @@ and proxy settings.
   install or run time. API sync fetches a description URL only when you pull or sync it.
 - **Secrets stay local.** Values live in the OS keychain (or `HURL_SECRET_*` in CI), never
   in the repo, and are masked as `***` in responses, logs, reports, traces and history.
+  Auth tokens are cached in private files under `.hurl/cache/auth/`, never committed, and
+  masked the same way.
 
 ## Workspace Trust
 
@@ -30,7 +32,8 @@ They can import only other files in `.hurl/scripts/`, and each call has a time l
 - Runs use VS Code's `http.proxy` and `http.noProxy`, unless `HTTPS_PROXY` and `NO_PROXY`
   are already set in the environment.
 - For a corporate CA, set `"http": { "cacert": "path/to/ca.pem" }` in `.hurl/settings.json`.
-- For client certificates (mTLS), set `http.cert` and `http.key`. See [Auth](./auth.md#client-certificates-mtls-and-custom-cas).
+- For client certificates (mTLS), add `certificate` to the project's `auth`, with the key in
+  the keychain. See [Auth](./auth.md#methods).
 
 ## Remote development
 

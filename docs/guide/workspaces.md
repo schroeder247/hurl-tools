@@ -90,8 +90,8 @@ Profiles switch environments without editing files. Define them in `.hurl/settin
 }
 ```
 
-A profile can set `variables`, `insecure` (skip TLS verification, for local self-signed
-certificates) and `retry`.
+A profile can set `variables`, [`auth`](./auth.md), `insecure` (skip TLS verification, for
+local self-signed certificates) and `retry`.
 
 **Pick the active profile** from the status bar (**Hurl: default**), or with **Hurl:
 Select Profile...**. Each project remembers its own choice. Send, Run, Test Explorer,
