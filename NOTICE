@@ -28,3 +28,8 @@ Binaries built from this repository also statically link other open-source
 libraries (for example libcurl, OpenSSL and libxml2, depending on platform)
 under their own licenses. `cargo about` or `cargo license` lists the full set
 of Rust dependencies and their licenses.
+
+The VS Code extension's webviews use the Codicons icon font from Microsoft
+(https://github.com/microsoft/vscode-codicons), licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). It is copied, unmodified, into
+editors/vscode/media/codicons/ when the extension is built.

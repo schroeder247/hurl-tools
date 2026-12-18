@@ -1,6 +1,9 @@
 import * as vscode from 'vscode';
 import { registerMcpServers } from './mcp';
 import * as path from 'path';
+import { setWebviewAssetRoot } from './response';
+import { FormPanel, registerFormPanel } from './formPanel';
+import type { RequestSchemas } from './formView';
 import { describeSource, resolveTool, ToolCommand } from './server';
 import { logEnv, projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
@@ -32,10 +35,13 @@ export interface HurlExtensionApi {
     profileFor(file: string): string | undefined;
     /** The Testing view's Hurl tree, one indented label per line (and its description), down to files. */
     testTree(): Promise<string>;
+    /** The open request form: what it shows, and a change as the form makes it. */
+    form(): { state: import('./formView').FormState; apply(op: import('./formModel').FormOp): Promise<boolean>; insertJson(): Promise<void> } | undefined;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<HurlExtensionApi> {
     extensionPath = context.extensionPath;
+    setWebviewAssetRoot(context.extensionUri);
     // Extension and language server messages; requests and responses go to "Hurl".
     outputChannel = vscode.window.createOutputChannel('Hurl Language Server');
     context.subscriptions.push(outputChannel);
@@ -51,6 +57,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     // Start the language server without blocking activation: commands, tests and
     // CodeLens work without it, and a failure only shows a notification.
     void startLanguageServer(context);
+
+    // The request form asks the language server which schemas fit a request.
+    registerFormPanel(context, async (uri, line) =>
+        client?.isRunning() ? client.sendRequest<RequestSchemas>('hurl/requestSchema', { uri: uri.toString(), line }) : undefined);
 
     // Register commands
     context.subscriptions.push(
@@ -104,7 +114,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
         setSecret: (file, name, value) => workflows.secrets.store(projectRoot(file), name, value),
         secretNames: async (file) => Object.keys(await workflows.secrets.all(projectRoot(file))),
         profileFor: (file) => workflows.profileFor(file),
-        testTree: () => workflows.tests.tree()
+        testTree: () => workflows.tests.tree(),
+        form: () => {
+            const p = FormPanel.active;
+            return p ? { state: p.state(), apply: (op) => p.apply(op), insertJson: () => p.insertJson() } : undefined;
+        }
     };
 }
 

@@ -268,6 +268,11 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Offer this workspace's Hurl projects to AI agents in VS Code (such as Copilot agent mode) as an MCP server, `hurl-tools mcp`. Agents can read the project, check requests and run them, limited to the project's hosts, with your approval for requests that change data. Set the rules in `.hurl/settings.json` under `\"mcp\"`. Not offered in Restricted Mode."
+        },
+        "hurl.form.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show **Edit as Form** above `[Query]`, `[Form]` and `[Multipart]` sections. The command **Hurl: Edit Request as Form** works without it."
         }
       }
     },
@@ -700,6 +705,12 @@
         "title": "Show Workspace Levels",
         "category": "Hurl",
         "icon": "$(type-hierarchy-super)"
+      },
+      {
+        "command": "hurl.editForm",
+        "title": "Edit Request as Form",
+        "category": "Hurl",
+        "icon": "$(symbol-field)"
       }
     ],
     "menus": {
@@ -995,6 +1006,10 @@
         {
           "command": "hurl.vars.showLevels",
           "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.editForm",
+          "when": "editorLangId == hurl"
         }
       ],
       "editor/title/run": [
@@ -1072,6 +1087,10 @@
         {
           "command": "hurl.showLog",
           "group": "4_view@4"
+        },
+        {
+          "command": "hurl.editForm",
+          "group": "4_view@0"
         }
       ],
       "editor/lineNumber/context": [
@@ -1801,13 +1820,24 @@
           {
             "id": "response",
             "title": "Explore the response",
-            "description": "Responses open in tabs: Body, Headers, Cookies, Timings, Asserts, Captures and cURL. Right-click any JSON value to add an assert or capture it.\n[Show Last Response](command:hurl.showResponse)",
+            "description": "The response opens beside the file: status, time and size up top, then Body, Headers, Cookies, Timings, Asserts and more. Right-click any JSON value to add an assert or capture it.\n[Show Last Response](command:hurl.showResponse)",
             "media": {
               "markdown": "walkthrough/response.md"
             },
             "completionEvents": [
               "onCommand:hurl.showResponse",
               "onCommand:hurl.sendRequest"
+            ]
+          },
+          {
+            "id": "forms",
+            "title": "Fill requests in a form",
+            "description": "Edit headers, query parameters and form or multipart bodies as rows that stay in sync with the .hurl text. Schemas add types, choices and required fields.\n[Edit Request as Form](command:hurl.editForm)",
+            "media": {
+              "markdown": "walkthrough/forms.md"
+            },
+            "completionEvents": [
+              "onCommand:hurl.editForm"
             ]
           },
           {
@@ -1928,13 +1958,14 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run bundle",
-    "bundle": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --target=node18 --main-fields=module,main --minify --sourcemap",
+    "bundle": "node scripts/copy-codicons.js && esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --target=node18 --main-fields=module,main --minify --sourcemap",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "lint": "eslint src --ext ts",
     "test": "npm run compile && mocha out-test/test/**/*.test.js",
     "test:integration": "npm run bundle && npm run compile && node out-test/itest/runTest.js",
-    "package": "npx @vscode/vsce package"
+    "package": "npx @vscode/vsce package",
+    "codicons": "node scripts/copy-codicons.js"
   },
   "dependencies": {
     "jsonc-parser": "^3.3.1",
@@ -1946,6 +1977,7 @@
     "@types/vscode": "^1.85.0",
     "@typescript-eslint/eslint-plugin": "^6.13.0",
     "@typescript-eslint/parser": "^6.13.0",
+    "@vscode/codicons": "^0.0.46-24",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^2.22.0",
     "esbuild": "^0.25.12",

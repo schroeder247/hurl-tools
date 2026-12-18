@@ -457,6 +457,36 @@ describe('Every Hurl command', function () {
                 assert.ok(vscode.window.tabGroups.all.length <= 2, 'Hurl panels share one group beside the editor');
             }
         }],
+        ['hurl.editForm', {
+            how: 'palette, cursor in the second request: the form edits the text, and the text the form',
+            run: async () => {
+                let ed = await open('api.hurl');
+                // Earlier cases may have added lines: find the requests by their text.
+                const lineOf = (prefix: string) => ed.document.getText().split(/\r?\n/).findIndex((l) => l.startsWith(prefix));
+                const second = lineOf('GET {{host}}/hello');
+                const first = lineOf('GET {{host}}/json');
+                ed.selection = new vscode.Selection(second, 0, second, 0);
+                await exec('hurl.editForm');
+                await eventually('the form tab', () => webview('hurl.form'));
+                const form = () => api.form()!;
+                await eventually('the form of the second request', () => form().state.form?.line === second || undefined);
+                assert.ok(await form().apply({ op: 'add', kind: 'query', name: 'page', value: '2 # not a comment' }));
+                assert.ok(await form().apply({ op: 'add', kind: 'headers', name: 'X-Trace', value: '{{id}}' }));
+                const text = ed.document.getText().replace(/\r\n/g, '\n');
+                assert.match(text, /GET \{\{host\}\}\/hello\?id=\{\{id\}\}\nX-Trace: \{\{id\}\}\n\[Query\]\npage: 2 \\# not a comment\n/);
+                // Typing in the file shows in the form.
+                ed = await vscode.window.showTextDocument(ed.document);
+                const page = second + 3;
+                await ed.edit((e) => e.replace(new vscode.Range(page, 0, page, ed.document.lineAt(page).text.length), 'page: 3'));
+                await eventually('the form follows the text', () => form().state.form?.sections.query?.fields[0]?.value === '3' || undefined);
+                assert.ok(await form().apply({ op: 'remove', kind: 'query', index: 0 }));
+                assert.ok(!ed.document.getText().includes('[Query]'), 'the last row takes its section header along');
+                // The form follows the cursor to another request.
+                ed.selection = new vscode.Selection(first + 1, 0, first + 1, 0);
+                await eventually('the form of the first request', () => form().state.form?.line === first || undefined);
+                await vscode.commands.executeCommand('workbench.action.files.revert');
+            }
+        }],
         ['hurl.copyPipelineMermaid', {
             how: 'palette, api.hurl open',
             run: async () => {

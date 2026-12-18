@@ -25,7 +25,7 @@ export async function startMockApi(): Promise<{ url: string; hits: string[]; clo
     if (p === '/users' && req.method === 'POST') { let b: Record<string, unknown> = {}; try { b = JSON.parse(body.toString()); } catch { return json(400, { error: 'bad json' }); } return json(201, { id: 3, ...b }, { Location: '/users/3' }); }
     let m;
     if ((m = /^\/users\/(\d+)$/.exec(p))) { const x = users.find((y) => y.id === Number(m![1])); return x ? json(200, x) : json(404, { error: 'not found' }); }
-    if (p === '/echo') return json(200, { method: req.method, query: Object.fromEntries(u.searchParams), queryRaw: u.search, headers: req.headers, contentType: req.headers['content-type'] || null, body: body.toString('utf8'), bodyB64: body.toString('base64'), len: body.length });
+    if (p === '/echo' || p.startsWith('/echo/')) return json(200, { method: req.method, query: Object.fromEntries(u.searchParams), queryRaw: u.search, headers: req.headers, contentType: req.headers['content-type'] || null, body: body.toString('utf8'), bodyB64: body.toString('base64'), len: body.length });
     if (p === '/xml') { res.writeHead(200, { 'Content-Type': 'application/xml' }); return res.end('<?xml version="1.0"?><catalog xmlns="urn:books"><book id="b1"><title>Dune</title><price>9.99</price></book><book id="b2"><title>Emma</title><price>5.50</price></book></catalog>'); }
     if (p === '/html') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end('<html><head><title>Mock Page</title></head><body><h1 class="t">Hello</h1><a href="/x">x</a></body></html>'); }
     if (p === '/text') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('line one\nline two\ncafé ✓\n'); }
