@@ -21,6 +21,7 @@ across minor versions. Release tags are `vscode-v<version>`.
 - **Response viewer buttons and tabs.** Since #28, a syntax error in the viewer's script left every tab (Headers, Asserts, Timings, cURL), Pin, Open in Editor and Save Body dead, and the XML and HTML trees blank. A unit test now parses every webview script.
 - **Send Request from a `# @name` or hook comment** sends the request below it, as its CodeLens shows, instead of the one above (or nothing, above the first request). The CLI's `--at-line` no longer runs the whole file for a line before the first request, and ignores `GET …` lines inside ``` bodies.
 - **Retried requests in Problems.** A request that an `@onError` handler retried until it passed, or skipped, no longer leaves its failed attempts in the Problems panel.
+- **Retried, then skipped.** A request that `@onError` retried and then skipped no longer shows its last failure in Problems.
 - **Test Explorer after an exclude is removed.** Removing a `hurl.testing.exclude` glob brings its files back: an older file search could finish last and win.
 - **Skipped requests** show a grey "skipped" badge and "Not sent." in the response viewer, not a red "no response".
 - **Refactor Preview for API sync** says so when nothing was applied: VS Code lists the changes unticked, so Apply alone writes nothing.
