@@ -5,7 +5,7 @@ import * as path from 'path';
 import { ResponsePanel, setWebviewAssetRoot } from './response';
 import { FormPanel, registerFormPanel } from './formPanel';
 import type { RequestSchemas } from './formView';
-import { describeSource, resolveTool, ToolCommand } from './server';
+import { describeSource, resolveTool, terminalPathDir, ToolCommand } from './server';
 import { logEnv, projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
 import { registerExport, registerImportCurl } from './importCurl';
@@ -59,6 +59,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     // VS Code's built-in dotenv language claims every file named .env by exact name,
     // which outranks our pattern. Take back only the ones inside a .hurl folder.
     claimHurlEnvFiles(context);
+
+    // `hurl-tools` in the integrated terminal is the binary the extension uses.
+    registerTerminalPath(context);
 
     // Start the language server without blocking activation: commands, tests and
     // CodeLens work without it, and a failure only shows a notification.
@@ -128,6 +131,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
         },
         showResponseTab: async (tab) => (await ResponsePanel.current()?.showTab(tab)) ?? false
     };
+}
+
+/**
+ * Puts the folder of the extension's hurl-tools on the integrated terminal's PATH (in
+ * front, so it wins over another install), unless `hurl.terminal.addToPath` is off. VS Code
+ * applies it to new terminals and offers to relaunch open ones.
+ */
+function registerTerminalPath(context: vscode.ExtensionContext): void {
+    const update = () => {
+        const env = context.environmentVariableCollection;
+        const config = vscode.workspace.getConfiguration('hurl');
+        const binary = tool('run');
+        // A folder's own settings may pick the binary the extension runs once the folder is
+        // trusted, but not what every command typed in the terminal finds first.
+        const fromFolder = binary.source === 'setting' && (() => {
+            const i = config.inspect<string>('server.path');
+            return !!(i?.workspaceValue?.trim() || i?.workspaceFolderValue?.trim());
+        })();
+        const dir = fromFolder ? undefined : terminalPathDir(binary);
+        const enabled = config.get<boolean>('terminal.addToPath', true);
+        env.clear();
+        if (!enabled || !dir) {
+            return;
+        }
+        env.description = new vscode.MarkdownString(`Puts \`hurl-tools\` (${describeSource(binary)}) on \`PATH\`. Turn off with \`hurl.terminal.addToPath\`.`);
+        env.prepend('PATH', dir + path.delimiter);
+    };
+    update();
+    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('hurl.terminal.addToPath') || e.affectsConfiguration('hurl.server.path')) {
+            update();
+        }
+    }));
 }
 
 export function deactivate(): Thenable<void> | undefined {

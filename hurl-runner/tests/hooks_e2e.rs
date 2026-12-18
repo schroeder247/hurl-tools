@@ -527,3 +527,65 @@ fn each_request_gets_auth_unless_it_opts_out() {
         assert_eq!(out.exit_code, 0, "request {i}: {:?}", out.failures);
     }
 }
+
+/// The command line holds back the error of an attempt an onError handler retried and
+/// shows it as a retry; a request that still fails shows its last error as an error.
+/// (Runs the binary: the test harness keeps its own copy of standard error.)
+#[test]
+fn retried_attempts_print_as_retries_not_errors() {
+    let p = Project::new(
+        &[
+            (
+                "retry.js",
+                r#"if (event.status === 503 && event.canRetry) retry({ vars: { code: 200 } });"#,
+            ),
+            ("always.js", r#"if (event.canRetry) retry();"#),
+        ],
+        &[
+            (
+                "flaky.hurl",
+                "# @onError retry.js\nGET {{host}}/status/{{code}}\nHTTP 200\n",
+            ),
+            (
+                "down.hurl",
+                "# @onError always.js\nGET {{host}}/status/502\nHTTP 200\n",
+            ),
+        ],
+    );
+    std::fs::write(
+        p.root.join(".hurl/settings.json"),
+        r#"{"scripts": {"maxRetries": 2}}"#,
+    )
+    .unwrap();
+    let run = |file: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_hurl-runner"))
+            .current_dir(&p.root)
+            .args([
+                "--no-color",
+                "--variable",
+                &format!("host={}", p.host),
+                "--variable",
+                "code=503",
+                file,
+            ])
+            .output()
+            .unwrap()
+    };
+    let out = run("flaky.hurl");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains("retry: Assert status code (attempt 1, retried by retry.js)"),
+        "{err}"
+    );
+    assert!(err.contains("passed after 1 retry"), "{err}");
+    assert!(!err.contains("error:"), "{err}");
+
+    let out = run("down.hurl");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "{err}");
+    assert_eq!(err.matches("retry: Assert status code").count(), 2, "{err}");
+    assert!(err.contains("(attempt 2, retried by always.js)"), "{err}");
+    assert_eq!(err.matches("error: Assert status code").count(), 1, "{err}");
+    assert!(err.contains("still failed after 2 retries"), "{err}");
+}

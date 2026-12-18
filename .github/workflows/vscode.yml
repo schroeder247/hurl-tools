@@ -3,14 +3,15 @@ name: VS Code extension
 on:
   push:
     branches: [main]
-    tags: ['vscode-v*']
   pull_request:
   workflow_dispatch:
+  # release.yml runs this whole pipeline for a v* tag, then publishes what it built.
+  workflow_call:
 
-# A new push to a PR cancels its older runs (macOS runners are scarce); main and tags
-# always finish.
+# A new push to a PR cancels its older runs (macOS runners are scarce); main and releases
+# always finish. The workflow name keeps a release's call apart from a run on its own.
 concurrency:
-  group: vscode-${{ github.ref }}
+  group: vscode-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -206,6 +207,12 @@ jobs:
         with:
           name: vsix-${{ matrix.vsce }}
           path: editors/vscode/*.vsix
+
+      # The same binary goes into the release's CLI archives (release.yml).
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-${{ matrix.vsce }}
+          path: editors/vscode/bin/hurl-tools*
 
   # Linux (glibc): built in a manylinux_2_28 container (glibc 2.28, the VS Code Remote
   # floor: RHEL/Rocky 8, Debian 10+, Ubuntu 18.10+). libcurl, OpenSSL and libxml2 (from
@@ -408,44 +415,3 @@ jobs:
         with:
           name: sbom
           path: sbom/*.cdx.json
-
-  publish:
-    name: Publish to Marketplace and Open VSX
-    if: startsWith(github.ref, 'refs/tags/vscode-v')
-    needs: [extension-tests, integration-tests, package, package-linux, linux-checks, sbom]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    env:
-      VSCE_PAT: ${{ secrets.VSCE_PAT }}
-      OVSX_PAT: ${{ secrets.OVSX_PAT }}
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: vsix-*
-          merge-multiple: true
-      - uses: actions/download-artifact@v8
-        with:
-          name: sbom
-      - name: Checksums
-        run: sha256sum *.vsix *.cdx.json > SHA256SUMS
-      # Signed SLSA build provenance: verify with `gh attestation verify <file> -R <repo>`.
-      - uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: '*.vsix'
-      - name: GitHub release with VSIXs, SBOMs and checksums
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --generate-notes *.vsix *.cdx.json SHA256SUMS
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - name: Visual Studio Marketplace
-        if: env.VSCE_PAT != ''
-        run: npx --yes @vscode/vsce publish --packagePath *.vsix
-      - name: Open VSX
-        if: env.OVSX_PAT != ''
-        run: |
-          for f in *.vsix; do npx --yes ovsx publish "$f"; done

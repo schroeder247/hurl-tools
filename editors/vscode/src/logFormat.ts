@@ -128,20 +128,23 @@ export interface RunProblem {
 
 /**
  * Problems in Hurl's error report: each `error:` block with its `--> file:line:col`
- * location and its detail lines (actual and expected values, causes).
+ * location and its detail lines (actual and expected values, causes). `retry:` blocks,
+ * attempts that an @onError script retried, are not problems.
  */
 export function parseProblems(stderr: string): RunProblem[] {
     const problems: RunProblem[] = [];
     let current: RunProblem | undefined;
     let title = '';
     for (const raw of stderr.split(/\r?\n/)) {
-        const err = /^error:\s*(.*)$/.exec(raw.trim());
+        // `retry:` is an attempt an @onError script retried: not a problem, so its
+        // location and details are skipped.
+        const err = /^(error|retry):\s*(.*)$/.exec(raw.trim());
         if (err) {
             if (current) {
                 problems.push(current);
             }
             current = undefined;
-            title = err[1];
+            title = err[1] === 'error' ? err[2] : '';
             continue;
         }
         const at = /^\s*-->\s+.*?:(\d+):(\d+)\s*$/.exec(raw);

@@ -11,15 +11,19 @@ same files in CI. This page gets you from install to a passing test in a few min
 The extension bundles everything it needs: the language server, the debugger, the runner
 and Hurl 8.1 itself. You don't need to install `hurl`, `hurlfmt`, Node or anything else.
 
-::: info Preview builds
+::: info Pre-release
 The extension is not on the Visual Studio Marketplace or Open VSX yet. Until it is, install
-a preview build from GitHub:
+it from GitHub:
 
-1. Open the latest successful [VS Code extension workflow run](https://github.com/schroeder247/hurl-tools/actions/workflows/vscode.yml?query=branch%3Amain+is%3Asuccess) on `main`.
-2. Under **Artifacts**, download the one for your machine: `vsix-darwin-arm64` (Apple
-   silicon), `vsix-darwin-x64` (Intel Mac), `vsix-win32-x64`, `vsix-linux-x64`,
-   `vsix-linux-arm64` or `vsix-alpine-x64`.
-3. Unzip it, then in VS Code run **Extensions: Install from VSIX...** and pick the `.vsix`.
+1. Open the newest [release](https://github.com/schroeder247/hurl-tools/releases) (a
+   pre-release, for now).
+2. Under **Assets**, download the `.vsix` for your machine: `hurl-darwin-arm64-…` (Apple
+   silicon), `hurl-darwin-x64-…` (Intel Mac), `hurl-win32-x64-…`, `hurl-linux-x64-…`,
+   `hurl-linux-arm64-…` or `hurl-alpine-x64-…`.
+3. In VS Code, run **Extensions: Install from VSIX...** and pick it.
+
+To check a download came from this repository's release build:
+`gh attestation verify <file> -R schroeder247/hurl-tools`.
 :::
 
 It works in VS Code 1.91 or later, and in Remote SSH, WSL, Dev Containers and Codespaces:
@@ -53,7 +57,8 @@ the repo and installs the extension can run the same requests. See
 
 ::: tip Prefer the terminal?
 `hurl-tools init api-tests --base-url https://api.example.com --examples` creates the same
-layout. See [CLI and CI](./cli-ci.md).
+layout. The extension puts `hurl-tools` on `PATH` in VS Code's integrated terminal, so it
+works there with nothing to install. See [CLI and CI](./cli-ci.md).
 :::
 
 ## Send your first request
