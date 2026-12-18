@@ -1,0 +1,83 @@
+{
+  "version": 3,
+  "hurl_version": "8.1.0",
+  "file": "/home/user/hurl-tools/editors/vscode/src/itest/fixture/failing.hurl",
+  "timestamp": "2026-12-18 03:33:41 UTC",
+  "success": false,
+  "time_ms": 1,
+  "entries": [
+    {
+      "index": 1,
+      "line": 1,
+      "end_line": 5,
+      "content_hash": "dc7a61871ff2201b",
+      "request": "GET http://127.0.0.1:39523/hello",
+      "success": false,
+      "status": 200,
+      "time_ms": 1,
+      "asserts": [
+        {
+          "line": 2,
+          "success": true
+        },
+        {
+          "line": 2,
+          "success": true
+        },
+        {
+          "line": 4,
+          "success": false,
+          "message": "Assert failure\n  --> /home/user/hurl-tools/editors/vscode/src/itest/fixture/failing.hurl:4:0\n   |\n   | GET {{host}}/hello\n   | ...\n 4 | body == \"not hi\"\n   |   actual:   string <hi>\n   |   expected: string <not hi>\n   |"
+        }
+      ],
+      "captures": [],
+      "response": {
+        "headers": [
+          {
+            "name": "Date",
+            "value": "Fri, 18 Dec 2026 03:33:41 GMT"
+          },
+          {
+            "name": "Connection",
+            "value": "keep-alive"
+          },
+          {
+            "name": "Keep-Alive",
+            "value": "timeout=5"
+          },
+          {
+            "name": "Content-Length",
+            "value": "2"
+          }
+        ],
+        "body_ref": "94e12d83d4ec08a8"
+      },
+      "started_at": "2026-12-18T03:33:41.859684Z",
+      "finished_at": "2026-12-18T03:33:41.860924Z",
+      "sent": {
+        "method": "GET",
+        "url": "http://127.0.0.1:39523/hello",
+        "headers": [
+          {
+            "name": "Host",
+            "value": "127.0.0.1:39523"
+          },
+          {
+            "name": "Accept",
+            "value": "*/*"
+          },
+          {
+            "name": "User-Agent",
+            "value": "hurl/8.1.0"
+          }
+        ]
+      },
+      "variables": [
+        {
+          "name": "host",
+          "source": "env HURL_VARIABLE_host"
+        }
+      ]
+    }
+  ]
+}

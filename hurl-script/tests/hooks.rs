@@ -430,7 +430,7 @@ fn skip_works_only_before_and_hurl_run_needs_a_runner() {
     let err = host(&tmp)
         .run(Path::new("late.js"), &input(Phase::After))
         .unwrap_err();
-    assert!(format!("{err:#}").contains("only works in a before hook"));
+    assert!(format!("{err:#}").contains("only works in a @before or @onError script"));
     let err = host(&tmp)
         .run(Path::new("run.js"), &input(Phase::Before))
         .unwrap_err();
@@ -460,4 +460,142 @@ fn a_project_runs_hooks_it_inherits_from_the_workspace() {
         .run(Path::new("missing.js"), &input(Phase::Before))
         .unwrap_err();
     assert!(err.to_string().contains("workspace levels above"), "{err}");
+}
+
+#[test]
+fn plain_scripts_run_top_to_bottom_with_the_context_in_scope() {
+    let tmp = project(&[
+        ("util.js", "export const sign = (s) => `sig-${s.length}`;"),
+        (
+            "auth.js",
+            "// Signs the request.\nimport { sign } from \"./util.js\";\nconst token = secrets.get(\"token\");\nrequest.headers.set(\"Authorization\", sign(token));\nvars.set(\"where\", `${vars.get(\"host\")} ${request.method} ${profile}`);\n",
+        ),
+        (
+            "check.js",
+            "const body = response.json();\nvars.set(\"first\", body.users[0].id);\ntest(\"status is 200\", () => expect(response.status).toBe(200));\ntest(\"later\", async () => { await null; expect(body.users).toHaveLength(2); });\n",
+        ),
+        // Names of its own, even ones that shadow the context's.
+        ("shadow.js", "const vars = 1;\nconst request = vars + 1;\nconsole.log(`r=${request}`);\n"),
+    ]);
+    let out = host(&tmp)
+        .run(Path::new("auth.js"), &input(Phase::Before))
+        .unwrap();
+    assert_eq!(out.vars["where"], json!("http://x GET dev"));
+    let edits = serde_json::to_value(&out.request).unwrap();
+    assert!(edits.to_string().contains("sig-6"), "{edits}");
+
+    let mut i = input(Phase::After);
+    i.response = Some(ResponseInfo {
+        status: 200,
+        body: Some(r#"{"users":[{"id":7}]}"#.into()),
+        ..Default::default()
+    });
+    let out = host(&tmp).run(Path::new("check.js"), &i).unwrap();
+    assert_eq!(out.vars["first"], json!(7));
+    let results: Vec<_> = out
+        .tests
+        .iter()
+        .map(|t| (t.name.as_str(), t.passed))
+        .collect();
+    assert_eq!(results, vec![("status is 200", true), ("later", false)]);
+
+    let out = host(&tmp)
+        .run(Path::new("shadow.js"), &input(Phase::Before))
+        .unwrap();
+    assert_eq!(out.logs[0].message, "r=2");
+}
+
+#[test]
+fn plain_scripts_report_errors_at_their_own_lines() {
+    let tmp = project(&[
+        ("bad.js", "const a = 1;\n\nnull.x;\n"),
+        ("early.js", "const s = response.status;\n"),
+        ("first.js", "null.x;\n"),
+    ]);
+    let err = format!(
+        "{:#}",
+        host(&tmp)
+            .run(Path::new("bad.js"), &input(Phase::Before))
+            .unwrap_err()
+    );
+    assert!(err.contains("bad.js:3"), "{err}");
+    let err = format!(
+        "{:#}",
+        host(&tmp)
+            .run(Path::new("first.js"), &input(Phase::Before))
+            .unwrap_err()
+    );
+    assert!(err.contains("first.js:1"), "{err}");
+    let err = format!(
+        "{:#}",
+        host(&tmp)
+            .run(Path::new("early.js"), &input(Phase::Before))
+            .unwrap_err()
+    );
+    assert!(
+        err.contains("response is only available in @after and @onError scripts"),
+        "{err}"
+    );
+}
+
+#[test]
+fn plain_on_error_scripts_decide_with_retry_skip_and_abort() {
+    let tmp = project(&[
+        (
+            "retry.js",
+            "if (event.canRetry) retry({ vars: { n: event.attempt } });\n",
+        ),
+        (
+            "give_up.js",
+            "if (event.status === 503) skip(\"down\");\nelse abort(\"broken\");\n",
+        ),
+        ("nothing.js", "console.log(event.kind);\n"),
+        ("wrong.js", "retry();\n"),
+    ]);
+    let mut i = input(Phase::Error);
+    i.event = Some(json!({"kind": "assertFailed", "attempt": 1, "canRetry": true, "status": 503}));
+    let out = host(&tmp).run(Path::new("retry.js"), &i).unwrap();
+    assert_eq!(
+        out.decision,
+        Some(json!({"action": "retry", "vars": {"n": 1}}))
+    );
+    let out = host(&tmp).run(Path::new("give_up.js"), &i).unwrap();
+    assert_eq!(
+        out.decision,
+        Some(json!({"action": "skip", "reason": "down"}))
+    );
+    i.event = Some(json!({"kind": "httpError", "attempt": 1, "canRetry": false}));
+    let out = host(&tmp).run(Path::new("give_up.js"), &i).unwrap();
+    assert_eq!(
+        out.decision,
+        Some(json!({"action": "abort", "reason": "broken"}))
+    );
+    let out = host(&tmp).run(Path::new("nothing.js"), &i).unwrap();
+    assert_eq!(out.decision, Some(json!({"action": "continue"})));
+    let err = format!(
+        "{:#}",
+        host(&tmp)
+            .run(Path::new("wrong.js"), &input(Phase::Before))
+            .unwrap_err()
+    );
+    assert!(
+        err.contains("retry() only works in an @onError script"),
+        "{err}"
+    );
+}
+
+#[test]
+fn module_scripts_still_work_and_say_how_to_fix_a_missing_phase() {
+    let tmp = project(&[(
+        "only_after.js",
+        "export function after({ retry }) { return typeof retry; }",
+    )]);
+    let err = format!(
+        "{:#}",
+        host(&tmp)
+            .run(Path::new("only_after.js"), &input(Phase::Before))
+            .unwrap_err()
+    );
+    assert!(err.contains("(it exports after())"), "{err}");
+    assert!(err.contains("plain code with no exports"), "{err}");
 }

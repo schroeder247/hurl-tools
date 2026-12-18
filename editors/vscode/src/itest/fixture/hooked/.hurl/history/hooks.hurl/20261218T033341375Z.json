@@ -1,0 +1,98 @@
+{
+  "version": 3,
+  "hurl_version": "8.1.0",
+  "file": "/home/user/hurl-tools/editors/vscode/src/itest/fixture/hooked/hooks.hurl",
+  "timestamp": "2026-12-18 03:33:41 UTC",
+  "success": true,
+  "time_ms": 1,
+  "entries": [
+    {
+      "index": 1,
+      "line": 2,
+      "end_line": 5,
+      "content_hash": "f10a33d181ba4231",
+      "request": "GET http://127.0.0.1:39523/signed",
+      "success": true,
+      "status": 200,
+      "time_ms": 0,
+      "asserts": [
+        {
+          "line": 4,
+          "success": true
+        },
+        {
+          "line": 4,
+          "success": true
+        }
+      ],
+      "captures": [],
+      "response": {
+        "headers": [
+          {
+            "name": "Date",
+            "value": "Fri, 18 Dec 2026 03:33:41 GMT"
+          },
+          {
+            "name": "Connection",
+            "value": "keep-alive"
+          },
+          {
+            "name": "Keep-Alive",
+            "value": "timeout=5"
+          },
+          {
+            "name": "Content-Length",
+            "value": "2"
+          }
+        ],
+        "body_ref": "94e12d83d4ec08a8"
+      },
+      "started_at": "2026-12-18T03:33:41.309836Z",
+      "finished_at": "2026-12-18T03:33:41.310704Z",
+      "sent": {
+        "method": "GET",
+        "url": "http://127.0.0.1:39523/signed",
+        "headers": [
+          {
+            "name": "Host",
+            "value": "127.0.0.1:39523"
+          },
+          {
+            "name": "Accept",
+            "value": "*/*"
+          },
+          {
+            "name": "x-sig",
+            "value": "signed"
+          },
+          {
+            "name": "User-Agent",
+            "value": "hurl/8.1.0"
+          }
+        ]
+      },
+      "variables": [
+        {
+          "name": "host",
+          "source": "env HURL_VARIABLE_host"
+        },
+        {
+          "name": "sig",
+          "source": "hook sign.js (request 1)"
+        }
+      ],
+      "hooks": [
+        {
+          "phase": "before",
+          "script": "sign.js",
+          "line": 1,
+          "vars": {
+            "sig": "signed"
+          },
+          "tests": [],
+          "logs": []
+        }
+      ]
+    }
+  ]
+}
