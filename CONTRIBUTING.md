@@ -3,6 +3,12 @@
 Thanks for your interest! Bug reports, ideas and pull requests are all welcome.
 By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
+The wiki has the details: [Building from source](https://github.com/schroeder247/hurl-tools/wiki/Building-from-source),
+[Architecture](https://github.com/schroeder247/hurl-tools/wiki/Architecture),
+[Testing](https://github.com/schroeder247/hurl-tools/wiki/Testing) (including the real-VS Code
+suites) and [Writing docs](https://github.com/schroeder247/hurl-tools/wiki/Writing-docs). This
+page is the short version.
+
 ## Where things live
 
 | Path | What |
@@ -13,6 +19,8 @@ By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 | `hurl-runner/` | Config-aware runner (profiles, env files, capture cache) |
 | `hurl-tools-cli/` | The single `hurl-tools` binary the extension bundles |
 | `hurl-embedded/` | The Hurl CLI, vendored from the `hurl` crate (do not edit by hand) |
+| `docs/` | The [user guide](https://schroeder247.github.io/hurl-tools/) |
+| `wiki/` | The [wiki](https://github.com/schroeder247/hurl-tools/wiki), published from `main`: edit it here, not on github.com |
 
 ## Building and testing
 

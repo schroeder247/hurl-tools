@@ -130,5 +130,6 @@ open, or asks which project when the workspace has several.
 | Sign in with OAuth 2, API keys or certificates | [Auth](./auth.md) |
 | Generate requests from an OpenAPI spec | [API sync](./api-sync.md) |
 | Run everything as tests, and debug | [Test Explorer and debugging](./testing.md) |
-| Sign requests, loop or retry with JavaScript | [Scripts and hooks](./scripts.md) |
+| Loop, retry or change requests with JavaScript | [Scripts and hooks](./scripts.md) |
+| Follow a tutorial, or find a recipe for a common task | The [wiki](https://github.com/schroeder247/hurl-tools/wiki): tutorials against real APIs, recipes and an FAQ |
 | Run the same files in GitHub Actions or GitLab | [CLI and CI](./cli-ci.md) |

@@ -72,7 +72,7 @@ HTTP 200
 jsonpath "$.name" == "Ada"
 ```
 
-**4. Keep secrets out of git.** List `"requiredSecrets": ["password"]` in settings and run
+**4. Keep secrets out of git.** Name it under `variables.requiredSecrets` in `.hurl/settings.json` and run
 **Hurl: Set Secret**. In CI, set `HURL_SECRET_password`.
 
 **5. Run it everywhere.** The Testing view runs every file and request. In CI,
@@ -92,4 +92,6 @@ jsonpath "$.name" == "Ada"
 | `.hurl/` | Settings, `.env`, scripts and schemas: commit it, except cache and history |
 
 New here? Read [Getting started](/guide/getting-started), then
-[Workspaces, projects and profiles](/guide/workspaces).
+[Workspaces, projects and profiles](/guide/workspaces). Prefer to learn by doing? The
+[wiki](https://github.com/schroeder247/hurl-tools/wiki) has step-by-step tutorials against
+real public APIs, recipes and an FAQ.
