@@ -699,6 +699,9 @@ fn hooks_hash_sign_and_encode_with_standard_apis() {
         let badHash = "ok";
         try { hurl.hash("md5", "x"); } catch (e) { badHash = e.message; }
         vars.set("badHash", badHash);
+        let noKey = "ok";
+        try { hurl.hmac("sha256", secrets.get("missing"), "x"); } catch (e) { noKey = e.message; }
+        vars.set("noKey", noKey);
         "#,
     )]);
     let out = host(&tmp)
@@ -743,5 +746,9 @@ fn hooks_hash_sign_and_encode_with_standard_apis() {
         v("badHash").as_str().unwrap().contains("unsupported hash"),
         "{}",
         v("badHash")
+    );
+    assert_eq!(
+        v("noKey"),
+        json!("hurl.hmac key is undefined (is the secret set?)")
     );
 }

@@ -253,7 +253,10 @@
     throw new TypeError(`${what}: expected an ArrayBuffer or a typed array, got ${typeof data === "string" ? "a string (encode it with new TextEncoder().encode(text))" : show(data)}`);
   };
   // For hurl.hash/hmac: text (UTF-8) as well.
-  const anyBytes = (data, what) => (typeof data === "string" ? encodeUtf8(data) : bufferSource(data, what));
+  const anyBytes = (data, what) => {
+    if (data == null) throw new TypeError(`${what} is ${data}${what.endsWith("key") ? " (is the secret set?)" : ""}`);
+    return typeof data === "string" ? encodeUtf8(data) : bufferSource(data, what);
+  };
   const copyBuffer = (bytes) => bytes.slice().buffer;
   const HASHES = ["SHA-1", "SHA-256", "SHA-384", "SHA-512"];
   const hashName = (alg, what) => {
