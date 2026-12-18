@@ -1,0 +1,122 @@
+# Writing and sending requests
+
+A `.hurl` file is a list of requests, each optionally followed by the response it expects.
+The extension adds what you'd want from an API client on top of that text: run buttons,
+completion from your schemas and from real responses, and problems flagged as you type.
+
+The [Hurl file format](https://hurl.dev/docs/hurl-file.html) is documented on hurl.dev.
+This page covers what the editor does with it.
+
+## Run requests
+
+| Action | Windows / Linux | macOS |
+|---|---|---|
+| Send the request under the cursor and open the response | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Enter</kbd> |
+| Run every request in the file (also ▷ in the editor title) | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>Enter</kbd> |
+| Run the file in a terminal with Hurl's verbose output | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> |
+
+Above every request, CodeLens offers:
+
+- **Send**: runs this request only. Captures from earlier requests are reused from their
+  last run, so you don't have to re-run a login every time.
+- **Run to here**: runs every request from the top of the file through this one, so
+  captures are fresh.
+- **Debug**: the same, but stops at breakpoints. See [Debugging](./testing.md#debugging).
+- **Copy as cURL**: the request as a `curl` command, with variables filled in.
+
+At the top of the file, **Run file** runs everything and **Run with profile...** picks a
+profile for one run. **Hurl: Rerun Last Request** repeats whatever you ran last, from any
+file. Turn CodeLens off with `hurl.codeLens.enabled`.
+
+After a run, each request line shows its result (`200 · 4 ms`), and a pass or fail mark in
+the gutter.
+
+::: tip Name your requests
+A `# @name login` comment above a request gives it a stable name. Scripts read it as
+`steps.login`, the [graph](./graph.md) shows it, and Test Explorer uses it as the test name.
+:::
+
+## IntelliSense
+
+Completion works throughout the file:
+
+- HTTP methods, sections (`[Asserts]`, `[Captures]`, `[Options]`...), headers, status codes,
+  queries, predicates and filters.
+- `{{` completes every variable the file can see: from settings, `.env` files, profiles,
+  secret names and earlier captures, across [workspace levels](./workspaces.md).
+- **From the last response.** In `[Asserts]` and `[Captures]`, `jsonpath "$.`, `xpath "/` and
+  `header "` complete from the request's last cached response, so you pick real keys instead
+  of guessing them.
+- **From schemas.** JSON bodies complete property names and enum values from the body schema
+  that matches the request's URL, whether you wrote it or [synced it from OpenAPI](./api-sync.md).
+  Type `{` on the line after a request to get the whole body as a snippet. `[Form]` and
+  `[Multipart]` fields complete the same way.
+
+![JSONPath completion offering the keys of the last real response](../images/11-jsonpath-completion.jpg)
+
+Hover a variable to see its current value and where it comes from. Hover a status code,
+query or predicate for its documentation. <kbd>F12</kbd> on a variable goes to where it is
+defined: the `.env` line, the settings key or the capture.
+
+![Hover on a variable: its value and where it comes from](../images/tour-03-hover-variable.jpg)
+
+## Snippets
+
+Type a prefix and press <kbd>Tab</kbd>:
+
+| Prefix | Inserts |
+|---|---|
+| `get`, `post`, `put`, `delete` | A request, with a JSON body for `post` and `put` |
+| `bearer`, `basic` | A request with Bearer or Basic auth |
+| `captures`, `asserts` | The section with a first line |
+| `jsonpath` | A JSONPath assert |
+
+![A snippet with placeholders to tab through](../images/12-snippet.jpg)
+
+## Problems while you type
+
+The language server checks each file as you edit, and puts findings in the Problems panel
+with quick fixes where it can:
+
+- Syntax errors, with Hurl's own message.
+- **Undefined variables**, with three ways to define one: in `.env`, in settings or as a
+  capture.
+- **Bodies**: JSON and XML must be well formed. When a schema matches the URL, the JSON body
+  is checked against it (missing required fields, wrong types, unknown enum values).
+- **Files**: a `file,data.json;` body or multipart file that doesn't exist. Paths resolve
+  from the `.hurl` file's folder, or `files.root` when set, the same rule Hurl uses.
+- **URLs**: a variable whose value can't go in a URL as-is, such as one with a space.
+
+![Mistakes flagged while typing: a missing file, an undefined variable and an unencoded URL value](../images/13-authoring-problems.jpg)
+
+Problems from the extension are labelled `hurl` (requests) or `Hurl config` (files under
+`.hurl/`), so they never mix with your app's own linters.
+
+## Bodies and payloads
+
+Hurl supports every body type, and the editor helps with each:
+
+| Body | In the request | Editor help |
+|---|---|---|
+| JSON | a `{...}` or `[...]` block | Schema completion and checks, `{` snippet |
+| XML | a `<...>` block | Well-formedness checks |
+| Form | `[Form]` section | Field completion from the schema |
+| Multipart | `[Multipart]` with `field: file,photo.png;` | Field completion, missing-file checks |
+| GraphQL | a ` ```graphql ` block | Sent as Hurl's GraphQL request |
+| Text | a ` ``` ` multiline string, optionally with a language hint | Kept as written |
+| File or bytes | `file,data.bin;`, `base64,...;`, `hex,...;` | Missing-file checks |
+
+![Requests with JSON, XML, form, multipart and file bodies after a run](../images/02-bodies-run.jpg)
+
+## Formatting
+
+**Format Document** (<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd>) formats `.hurl` files with
+Hurl's own formatter, built in.
+
+## Notebooks
+
+**Hurl: Open File as Notebook** opens a `.hurl` file with each request as a runnable cell
+and its response under it. Saving writes plain Hurl back, so the file stays diffable and
+runs the same in CI.
+
+![A .hurl file opened as a notebook, with status and capture chips on each cell](../images/17-notebook.jpg)

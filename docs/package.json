@@ -1,0 +1,14 @@
+{
+  "name": "hurl-tools-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "medium-zoom": "^1.1.2",
+    "vitepress": "^1.6.4"
+  }
+}
