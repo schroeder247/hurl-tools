@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { explainError, formatRun, LogRun, MAX_BODY, parseProblems, runProblems, summarize } from '../logFormat';
+import { explainError, formatRun, LogEntry, LogRun, MAX_BODY, parseProblems, runProblems, summarize } from '../logFormat';
 
 const run = (over: Partial<LogRun> = {}): LogRun => ({
     file: '/p/api.hurl',
@@ -90,6 +90,21 @@ describe('run problems', () => {
     it('falls back to failed asserts from the JSON result', () => {
         const problems = runProblems(run());
         assert.deepStrictEqual(problems, [{ line: 3, column: 0, message: 'actual: 1' }]);
+    });
+
+    it('drops the failed attempts of a request that passed after retries, or was skipped', () => {
+        const attempt = (line: number) => ['error: Assert status code', `  --> a.hurl:${line}:6`, '   |', `${line} | HTTP 200`, '   |      ^^^ actual value is <503>', '   |'];
+        const stderr = [...attempt(3), ...attempt(3), ...attempt(9), ...attempt(14)].join('\n');
+        const entry = (line: number, more: object) => ({ line, calls: [{}], captures: [], asserts: [{ line: line + 1, success: true }], time: 0, ...more });
+        const problems = runProblems({
+            file: 'a.hurl', exitCode: 1, stderr, finishedAt: new Date(),
+            files: [{ entries: [
+                entry(2, { retries: 2 }),
+                entry(8, { skipped: 'onError: skip', calls: [] }),
+                entry(13, { retries: 2, asserts: [{ line: 14, success: false, message: 'actual value is <503>' }] })
+            ] as unknown as LogEntry[] }]
+        });
+        assert.deepStrictEqual(problems.map((p) => p.line + 1), [14], 'only the request that still fails');
     });
 
     it('explains a URL that needs encoding', () => {

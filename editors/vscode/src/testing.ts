@@ -92,6 +92,8 @@ export class HurlTestController implements vscode.Disposable {
         return this.discovered;
     }
 
+    private generation = 0;
+
     private rediscoverSoon(): void {
         if (!this.discovered) {
             return; // Not discovered yet: the first discovery will see the change.
@@ -101,8 +103,14 @@ export class HurlTestController implements vscode.Disposable {
     }
 
     private async discover(): Promise<void> {
+        // Settings can change while a search runs: only the newest discovery fills the tree,
+        // or an older search (an exclude just removed) can finish last and win.
+        const generation = ++this.generation;
         // Library files (`_x.hurl`, `# @library`) are run by hooks, not as tests.
         const uris = (await findHurlFiles()).filter((u) => !isLibraryFile(u.fsPath));
+        if (generation !== this.generation) {
+            return;
+        }
         this.controller.items.replace([]);
         this.files.clear();
         // Folders other projects inherit from are workspaces, even when they are projects too.

@@ -69,6 +69,9 @@ describe('grouped pipeline', () => {
         assert.match(html, /data-cmd="hurl.variables.focus"/, 'a secret opens the Variables view');
         assert.match(html, /webviewSection&quot;:&quot;pipelineItem/, 'items have a right-click menu');
         assert.match(html, /host · profile dev/);
+        for (const [, script] of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) {
+            assert.doesNotThrow(() => new Function(script), 'the webview script parses');
+        }
 
         const folded = renderGroupedPipeline(flow, {
             file, fileLabel: 'pets.hurl', profiles: [], state: new Map(), expanded: new Set(), hasSettings: () => false
