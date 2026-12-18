@@ -14,6 +14,8 @@ interface Scenario {
     trusted: boolean;
     /** Opens a fresh copy of the workspace, for suites that change its files. */
     copy?: boolean;
+    /** Talks to public APIs on the internet: runs only with HURL_ITEST_NETWORK=1. */
+    network?: boolean;
 }
 
 const SCENARIOS: Scenario[] = [
@@ -23,7 +25,8 @@ const SCENARIOS: Scenario[] = [
     { name: 'every command', workspace: 'commands', suite: 'commands.itest.js', trusted: true, copy: true },
     { name: 'authoring with IntelliSense', workspace: 'authoring', suite: 'authoring.itest.js', trusted: true, copy: true },
     { name: 'automating with scripts', workspace: 'scripts', suite: 'scripts.itest.js', trusted: true, copy: true },
-    { name: 'realistic workflows', workspace: 'regression', suite: 'regression.itest.js', trusted: true, copy: true }
+    { name: 'realistic workflows', workspace: 'regression', suite: 'regression.itest.js', trusted: true, copy: true },
+    { name: 'scripting against public APIs', workspace: '../../../../examples/public-apis', suite: 'publicApis.itest.js', trusted: true, copy: true, network: true }
     // Restricted Mode cannot be tested here: VS Code trusts every workspace while it
     // runs extension tests.
 ];
@@ -37,6 +40,10 @@ async function main(): Promise<void> {
 
     for (const scenario of SCENARIOS) {
         if (only && !scenario.suite.startsWith(only)) {
+            continue;
+        }
+        if (scenario.network && process.env.HURL_ITEST_NETWORK !== '1') {
+            console.log(`\n=== Skipped (needs HURL_ITEST_NETWORK=1): ${scenario.name} ===`);
             continue;
         }
         console.log(`\n=== Scenario: ${scenario.name} ===`);
