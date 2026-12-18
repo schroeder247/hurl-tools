@@ -83,10 +83,23 @@ export const JSCONFIG = JSON.stringify({
         target: 'ES2022',
         lib: ['ES2022'],
         types: [],
-        strict: false
+        strict: false,
+        // Each script is its own module, so plain scripts can reuse names.
+        moduleDetection: 'force'
     },
     include: ['scripts/**/*.js', 'types/**/*.d.ts']
 }, null, 2) + '\n';
+
+/** A jsconfig.json this extension wrote before plain scripts, which is safe to replace. */
+export function isOldJsconfig(text: string): boolean {
+    try {
+        const old = JSON.parse(JSCONFIG);
+        delete old.compilerOptions.moduleDetection;
+        return JSON.stringify(JSON.parse(text)) === JSON.stringify(old);
+    } catch {
+        return false;
+    }
+}
 
 /** The TypeScript type of a variable's value as hooks see it. */
 function tsType(value: unknown): string {
@@ -233,36 +246,60 @@ export function parseDotenv(text: string): Record<string, string> {
 /** The phases a `# @<phase> script.js` comment can bind. */
 export type HookPhase = 'before' | 'after' | 'onError';
 
-/** Hook template for a new script. */
+/**
+ * Template for a new script: plain code that runs top to bottom, with `request`,
+ * `response`, `vars`, `test` and the rest already in scope.
+ */
 export function hookTemplate(phase: HookPhase): string {
     if (phase === 'onError') {
         return [
-            '/** Runs when the request fails. Return "retry", "skip", "continue" or "abort". */',
-            '/** @param {HurlErrorContext} ctx */',
-            'export function onError({ event }) {',
-            '    if (event.status === 503 && event.canRetry) return "retry";',
-            '    return "continue";',
-            '}',
+            '// Runs when the request fails. Call retry(), skip() or abort(); doing nothing goes on with the run.',
+            'if (event.status === 503 && event.canRetry) retry();',
             ''
         ].join('\n');
     }
     return phase === 'before'
         ? [
-            '/** Runs before the request is sent. Set variables the request uses with vars.set(). */',
-            '/** @param {HurlBeforeContext} ctx */',
-            'export function before({ request, vars, secrets }) {',
-            '    // vars.set("timestamp", Date.now());',
-            '}',
+            '// Runs before the request is sent. Values set with vars.set() fill {{name}} in the request.',
+            'vars.set("timestamp", Date.now());',
             ''
         ].join('\n')
         : [
-            '/** Runs after the response arrives. Check it with test() and expect(). */',
-            '/** @param {HurlAfterContext} ctx */',
-            'export async function after({ response, vars, test, expect }) {',
-            '    await test("responds with 2xx", () => expect(response.status).toBeLessThan(300));',
-            '}',
+            '// Runs after the response arrives. Check it with test() and expect(), keep values with vars.set().',
+            'test("responds with 2xx", () => expect(response.status).toBeLessThan(300));',
             ''
         ].join('\n');
+}
+
+/**
+ * When a script is meant to run: from what a module script exports, else from the name
+ * Add Script Hook gives it (`x.after.js`), else from what a plain script reads (`event`
+ * or `retry()` for onError, `response` for after). Undefined when nothing says.
+ */
+export function scriptPhase(text: string, fileName: string): HookPhase | undefined {
+    const exported = (p: string) => new RegExp(`^\\s*export\\s+(async\\s+)?function\\s*\\*?\\s*${p}\\b`, 'm').test(text);
+    const exports = (['before', 'after', 'onError'] as const).filter(exported);
+    if (exports.length === 1) {
+        return exports[0];
+    }
+    if (exports.length > 1) {
+        return exports.includes('before') ? 'before' : exports[0];
+    }
+    const named = /\.(before|after|onError)\.m?js$/i.exec(fileName)?.[1];
+    if (named) {
+        return (['before', 'after', 'onError'] as const).find((p) => p.toLowerCase() === named.toLowerCase());
+    }
+    if (/^\s*export\b/m.test(text)) {
+        return undefined;
+    }
+    const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    if (/\b(event\s*\.|retry\s*\(|abort\s*\()/.test(code)) {
+        return 'onError';
+    }
+    if (/\bresponse\b/.test(code)) {
+        return 'after';
+    }
+    return undefined;
 }
 
 /** A hook export with no JSDoc type, so its context (`steps`, `vars`, ...) is `any`. */

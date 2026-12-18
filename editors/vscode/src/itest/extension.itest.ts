@@ -175,13 +175,15 @@ describe('Hurl extension', () => {
             proxy.close();
         }
     });
-    it('stops at a breakpoint in a JavaScript hook while debugging', async function () {
-        this.timeout(120000);
-        const file = path.resolve(__dirname, '../../src/itest/fixture/hooked/hooks.hurl');
-        const script = path.resolve(__dirname, '../../src/itest/fixture/hooked/.hurl/scripts/sign.js');
+
+    /** Debugs `hurlFile` and checks that a breakpoint at 0-based `line` of `scriptName` stops there; returns the paused frame's value of `expr`. */
+    const breakInHook = async (hurlFile: string, scriptName: string, line: number, expr?: string): Promise<string | undefined> => {
+        const file = path.resolve(__dirname, '../../src/itest/fixture/hooked', hurlFile);
+        const script = path.resolve(__dirname, '../../src/itest/fixture/hooked/.hurl/scripts', scriptName);
         vscode.debug.addBreakpoints([
-            new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(script), new vscode.Position(1, 0)))
+            new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(script), new vscode.Position(line, 0)))
         ]);
+        let value: string | undefined;
 
         // A log of every debug adapter message, printed if a stage times out.
         const log: string[] = [];
@@ -228,8 +230,15 @@ describe('Hurl extension', () => {
             const [js, threadId] = await stage('the JavaScript debugger to stop in the hook', scriptStopped, 60000);
             const trace = await js.customRequest('stackTrace', { threadId });
             const top = trace.stackFrames[0];
-            assert.ok(String(top.source?.path).endsWith('sign.js'), JSON.stringify(top.source));
-            assert.strictEqual(top.line, 2);
+            assert.ok(String(top.source?.path).endsWith(scriptName), JSON.stringify(top.source));
+            assert.strictEqual(top.line, line + 1);
+            if (expr) {
+                // Step over the line, then read a value the script just computed.
+                await js.customRequest('next', { threadId });
+                await new Promise((r) => setTimeout(r, 500));
+                const frames = await js.customRequest('stackTrace', { threadId });
+                value = (await js.customRequest('evaluate', { expression: expr, frameId: frames.stackFrames[0].id, context: 'watch' })).result;
+            }
             try {
                 await js.customRequest('continue', { threadId });
             } catch (e) {
@@ -241,5 +250,16 @@ describe('Hurl extension', () => {
             vscode.debug.removeBreakpoints(vscode.debug.breakpoints);
             await Promise.resolve(vscode.debug.stopDebugging()).catch((e) => note(`stopDebugging: ${e}`));
         }
+        return value;
+    };
+
+    it('stops at a breakpoint in a JavaScript hook while debugging', async function () {
+        this.timeout(120000);
+        await breakInHook('hooks.hurl', 'sign.js', 1);
+    });
+
+    it('stops at a breakpoint in a plain script, on the script\'s own line', async function () {
+        this.timeout(120000);
+        assert.strictEqual(await breakInHook('plain.hurl', 'stamp.js', 1, 'sig'), "'plain-GET'");
     });
 });
