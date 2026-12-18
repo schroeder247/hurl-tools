@@ -1,226 +1,113 @@
-# Distribution Guide
+# Distribution
 
-This document explains how to build, package, and distribute hurl-tools for various platforms.
+How hurl-tools and the VS Code extension are built, released and published.
 
-## Supported Platforms
+## What a release contains
 
-| Platform | Architecture | Binary | Package Formats |
-|----------|--------------|--------|-----------------|
-| Linux | x86_64 | glibc, musl (static) | .tar.gz, .deb, .rpm, AUR |
-| Linux | aarch64 | glibc | .tar.gz |
-| macOS | x86_64 | - | .tar.gz, Homebrew |
-| macOS | aarch64 (M1+) | - | .tar.gz, Homebrew |
-| Windows | x86_64 | MSVC | .zip |
+Everything ships as one self-contained binary, `hurl-tools` (runner, embedded Hurl,
+language server, debug adapter, MCP server), built once per platform by
+`.github/workflows/vscode.yml` and used twice:
 
-## Quick Install
+| File | What it is |
+|---|---|
+| `hurl-<platform>-<version>.vsix` | The VS Code extension with `hurl-tools` bundled |
+| `hurl-tools-<version>-<platform>.tar.gz` (`.zip` on Windows) | The CLI: `hurl-tools`, plus `hurl-lsp`, `hurl-dap` and `hurl-runner` launchers for editors that look those up on PATH (Zed, Neovim) |
+| `hurl-tools.cdx.json`, `vscode-extension.cdx.json` | CycloneDX SBOMs of the binary and the extension |
+| `SHA256SUMS` | Checksums of all of the above |
 
-### Script (Linux/macOS)
+Platforms: `linux-x64` and `linux-arm64` (glibc 2.28+, OpenSSL, curl and libxml2 linked in),
+`alpine-x64` (musl, best effort), `darwin-x64`, `darwin-arm64`, `win32-x64`.
+
+Every VSIX and archive has a signed [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations),
+and each CLI archive an SBOM attestation:
+
+```bash
+gh attestation verify hurl-linux-x64-0.1.0.vsix -R schroeder247/hurl-tools
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+The binaries are not code-signed: macOS Gatekeeper and Windows SmartScreen may warn about a
+downloaded archive (not about the copy inside a VSIX, which VS Code installs).
+
+## Installing the CLI
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash
+# a given version, elsewhere:
+curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/v0.1.0/scripts/install.sh \
+  | HURL_TOOLS_VERSION=0.1.0 HURL_TOOLS_INSTALL_DIR=/usr/local/bin bash
 ```
 
-Or with custom options:
-```bash
-HURL_TOOLS_VERSION=0.1.0 HURL_TOOLS_INSTALL_DIR=/usr/local/bin ./install.sh
-```
+With no version it takes the newest release, pre-releases included (set `GITHUB_TOKEN` on
+a CI runner that hits GitHub's anonymous rate limit). It checks the archive against
+`SHA256SUMS` and installs into `~/.local/bin`. **Hurl: Add CI Workflow...** in VS Code
+writes the pinned form, with the extension's own version.
 
-### Homebrew (macOS/Linux)
+## Versions
 
-```bash
-brew tap schroeder247/tap
-brew install hurl-tools
-```
+`Cargo.toml` (workspace) and `editors/vscode/package.json` carry the same version,
+`major.minor.patch` only (the Marketplace allows nothing else). Following VS Code's
+convention, an **odd minor** (0.1.x, 0.3.x) is a **pre-release** and an even minor a release:
+the VSIX is packaged with `--pre-release`, the GitHub release is marked pre-release, and the
+stores list it under "Switch to Pre-Release Version".
 
-### Arch Linux (AUR)
+## Cutting a release
 
-```bash
-yay -S hurl-tools
-# or
-paru -S hurl-tools
-```
+1. Set the version in `Cargo.toml` and `editors/vscode/package.json`, run `cargo check`
+   (updates `Cargo.lock`) and `npm install --package-lock-only` in `editors/vscode`.
+2. In `editors/vscode/CHANGELOG.md`, rename `[Unreleased]` to `[<version>] - <date>`. Its
+   text becomes the release notes.
+3. Merge, then tag `main`: `git tag v<version> && git push origin v<version>`.
 
-### Debian/Ubuntu
+`.github/workflows/release.yml` then checks the tag matches both versions, runs the whole
+extension pipeline (unit and integration tests on Linux, macOS and Windows, the Linux
+distribution checks), packs the CLI archives, attests everything, creates the GitHub
+release, and publishes to the stores if they are set up.
 
-```bash
-# Download the .deb from releases
-wget https://github.com/schroeder247/hurl-tools/releases/download/v0.1.0/hurl-tools_0.1.0_amd64.deb
-sudo dpkg -i hurl-tools_0.1.0_amd64.deb
-```
+**Dry run:** Actions > Release > Run workflow, on any branch. It builds and checks
+everything and uploads the release's files as the `release` artifact, without attesting,
+tagging or publishing.
 
-### Windows
+## Publishing to the stores (one-time setup)
 
-1. Download `hurl-tools-VERSION-x86_64-pc-windows-msvc.zip` from releases
-2. Extract to a directory (e.g., `C:\Program Files\hurl-tools`)
-3. Add to PATH
+Store publishing runs only when the repository variable `PUBLISH_STORES` is `true`.
 
-### Cargo (from source)
+### Visual Studio Marketplace
 
-```bash
-cargo install --git https://github.com/schroeder247/hurl-tools hurl-lsp
-cargo install --git https://github.com/schroeder247/hurl-tools hurl-dap
-cargo install --git https://github.com/schroeder247/hurl-tools hurl-runner
-```
+Azure DevOps personal access tokens no longer work for the Marketplace (December 2026), so
+the workflow signs in with Microsoft Entra ID through GitHub's OIDC token: no secret is
+stored.
 
-## Building from Source
+1. Create the publisher `schroeder247` at <https://marketplace.visualstudio.com/manage>
+   (the `publisher` in `package.json`).
+2. In the [Azure portal](https://portal.azure.com), create a **user-assigned managed
+   identity** (any resource group; it needs no Azure roles). Under **Federated
+   credentials**, add one for *GitHub Actions*: organization `schroeder247`, repository
+   `hurl-tools`, entity **Environment**, name `marketplace`. The subject is
+   `repo:schroeder247/hurl-tools:environment:marketplace`.
+3. In the repository's settings, create the environments `marketplace` and `open-vsx`
+   (optionally with yourself as required reviewer, so each publish waits for a click), and
+   the repository **variables** `AZURE_CLIENT_ID` (the identity's client ID) and
+   `AZURE_TENANT_ID` (your directory's tenant ID).
+4. Run Actions > Release > Run workflow once. The **Marketplace identity (setup)** job
+   prints an ID: add it as a member of the publisher, role **Contributor**, at
+   <https://marketplace.visualstudio.com/manage/publishers/schroeder247>.
 
-### Prerequisites
+### Open VSX
 
-- Rust 1.75+ (install via [rustup](https://rustup.rs))
-- C compiler (gcc, clang, or MSVC on Windows)
+1. Sign in at <https://open-vsx.org> with GitHub, link an Eclipse Foundation account and
+   sign the Publisher Agreement (Settings > Profile).
+2. Create an access token (Settings > Access Tokens) and save it as the secret `OVSX_PAT`
+   of the `open-vsx` environment.
+3. Create the namespace once: `npx ovsx create-namespace schroeder247 -p <token>`.
 
-### Standard Build
+Then set the variable `PUBLISH_STORES` to `true`. The next tag publishes; to publish a
+release that already exists, re-run its Release workflow run.
 
-```bash
-git clone https://github.com/schroeder247/hurl-tools
-cd hurl-tools
-cargo build --release
-```
+## Building from source
 
-Binaries will be in `target/release/`.
+See the wiki's [Building from source](https://github.com/schroeder247/hurl-tools/wiki/Building-from-source).
+`scripts/package-vsix.sh <platform>` builds a VSIX for the machine it runs on, and
+`scripts/package-cli.sh` packs CLI archives from built binaries.
 
-### Cross-Compilation
-
-#### Linux ARM64 (from x86_64)
-
-```bash
-# Install cross
-cargo install cross
-
-# Build
-cross build --release --target aarch64-unknown-linux-gnu
-```
-
-#### Static Linux Binary (musl)
-
-```bash
-# Install musl toolchain
-sudo apt install musl-tools
-
-# Add target
-rustup target add x86_64-unknown-linux-musl
-
-# Build
-cargo build --release --target x86_64-unknown-linux-musl
-```
-
-#### Windows (from Linux)
-
-```bash
-# Install MinGW
-sudo apt install mingw-w64
-
-# Add target
-rustup target add x86_64-pc-windows-gnu
-
-# Build
-cargo build --release --target x86_64-pc-windows-gnu
-```
-
-## Release Process
-
-### 1. Update Version
-
-Edit `Cargo.toml` in the workspace root:
-```toml
-[workspace.package]
-version = "X.Y.Z"
-```
-
-### 2. Create Tag
-
-```bash
-git tag -a v0.1.0 -m "Release v0.1.0"
-git push origin v0.1.0
-```
-
-### 3. GitHub Actions
-
-The release workflow will automatically:
-1. Build for all supported platforms
-2. Create `.tar.gz` (Unix) and `.zip` (Windows) archives
-3. Build `.deb` package for Debian/Ubuntu
-4. Create a draft GitHub release with all artifacts
-
-### 4. Publish Release
-
-1. Go to GitHub Releases
-2. Edit the draft release
-3. Review the auto-generated release notes
-4. Publish
-
-## Package Maintenance
-
-### Homebrew
-
-After each release, update `packaging/homebrew/hurl-tools.rb`:
-1. Update `version`
-2. Update SHA256 checksums from `.sha256` files
-
-Submit to homebrew-core or maintain your own tap.
-
-### AUR
-
-After each release, update `packaging/arch/PKGBUILD`:
-1. Update `pkgver`
-2. Update checksums
-3. Test with `makepkg -si`
-4. Push to AUR
-
-### Debian Repository
-
-For hosting your own APT repository, consider:
-- [Gemfury](https://gemfury.com)
-- [Cloudsmith](https://cloudsmith.io)
-- Self-hosted with [reprepro](https://wiki.debian.org/DebianRepository/SetupWithReprepro)
-
-## Binary Size Optimization
-
-Current optimizations in `Cargo.toml`:
-
-```toml
-[profile.release]
-lto = "fat"           # Link-time optimization
-codegen-units = 1     # Better optimization, slower build
-panic = "abort"       # Smaller binaries
-opt-level = 3         # Maximum optimization
-strip = "symbols"     # Remove debug symbols
-```
-
-### Further Size Reduction (optional)
-
-```toml
-[profile.release]
-# ... existing settings ...
-
-# UPX compression (post-build)
-# upx --best target/release/hurl-lsp
-
-# Or use cargo-bloat to analyze
-# cargo bloat --release
-```
-
-## Verification
-
-### Checksums
-
-Each release includes `.sha256` files for verification:
-
-```bash
-# Linux/macOS
-sha256sum -c hurl-tools-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
-
-# Windows (PowerShell)
-Get-FileHash .\hurl-tools-0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
-```
-
-### Signatures (optional)
-
-For GPG signing, add to the release workflow:
-
-```yaml
-- name: Sign release
-  run: |
-    echo "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --import
-    gpg --detach-sign --armor dist/*.tar.gz
-```
+The Homebrew formula and AUR `PKGBUILD` in `packaging/` are drafts: neither is published yet.

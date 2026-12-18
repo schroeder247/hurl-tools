@@ -54,11 +54,11 @@ export async function addCi(): Promise<void> {
         if (fs.existsSync(target) && (await vscode.window.showWarningMessage(`${path.basename(target)} exists. Replace it?`, { modal: true }, 'Replace')) !== 'Replace') {
             return;
         }
-        await writeText(target, githubWorkflow(name, dir, secrets));
+        await writeText(target, githubWorkflow(name, dir, secrets, extensionVersion()));
     } else if (choice.id === 'gitlab') {
         target = path.join(repo, '.gitlab-ci.yml');
         const existing = readText(target);
-        await writeText(target, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${existing ? '\n' : ''}${gitlabJob(name, dir, secrets)}`);
+        await writeText(target, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${existing ? '\n' : ''}${gitlabJob(name, dir, secrets, extensionVersion())}`);
     } else {
         target = pkg!;
         const text = readText(target);
@@ -69,6 +69,12 @@ export async function addCi(): Promise<void> {
     if (secrets.length && choice.id !== 'npm') {
         void vscode.window.showInformationMessage(`Add ${secrets.map((s) => s.toUpperCase()).join(', ')} to your CI secrets: the workflow passes ${secrets.length === 1 ? 'it' : 'them'} as HURL_SECRET_*.`);
     }
+}
+
+/** This extension's version, which CI templates pin hurl-tools to. */
+function extensionVersion(): string | undefined {
+    const v = vscode.extensions.getExtension('schroeder247.hurl')?.packageJSON?.version;
+    return typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v) ? v : undefined;
 }
 
 function findPackageJson(from: string, stop: string): string | undefined {

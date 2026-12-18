@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { githubWorkflow, gitlabJob, npmScript } from '../ciTemplates';
+import { githubWorkflow, gitlabJob, installCommand, npmScript } from '../ciTemplates';
 
 describe('CI templates', () => {
     it('runs the project from its folder with secrets from the CI secret store', () => {
@@ -14,5 +14,13 @@ describe('CI templates', () => {
         assert.match(gitlabJob('api tests', 'api-tests', ['token']), /^api-tests-api-tests:/);
         assert.strictEqual(npmScript('api-tests'), 'cd api-tests && hurl-tools run');
         assert.strictEqual(npmScript('.'), 'hurl-tools run');
+    });
+
+    it('installs the hurl-tools release that matches the extension', () => {
+        const yml = githubWorkflow('p', '.', [], '0.1.0');
+        assert.match(yml, /raw\.githubusercontent\.com\/schroeder247\/hurl-tools\/v0\.1\.0\/scripts\/install\.sh \| HURL_TOOLS_VERSION=0\.1\.0 bash/);
+        assert.match(yml, /name: Install hurl-tools 0\.1\.0$/m);
+        assert.match(gitlabJob('p', '.', [], '0.1.0'), /HURL_TOOLS_VERSION=0\.1\.0 bash/);
+        assert.match(installCommand(), /\/main\/scripts\/install\.sh \| bash$/);
     });
 });
