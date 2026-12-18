@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as path from 'path';
-import { hookScriptBase, hookTemplate, isValidSecretName, JSCONFIG, missingSecrets, parseDotenv, parseSettings, projectLocation, projectTypes, proxyEnvFrom, secretEnv } from '../project';
+import { hookScriptBase, hookTemplate, isOldJsconfig, scriptPhase, isValidSecretName, JSCONFIG, missingSecrets, parseDotenv, parseSettings, projectLocation, projectTypes, proxyEnvFrom, secretEnv } from '../project';
 
 describe('project settings', () => {
     it('reads profiles and required secrets', () => {
@@ -56,8 +56,26 @@ describe('script types', () => {
     });
 
     it('writes hook templates and a jsconfig that checks scripts', () => {
-        assert.ok(hookTemplate('before').includes('export function before('));
-        assert.ok(hookTemplate('after').includes('@param {HurlAfterContext}'));
+        // When an existing script runs, for attaching it to another request.
+        assert.strictEqual(scriptPhase('export async function after(ctx) {}', 'x.js'), 'after');
+        assert.strictEqual(scriptPhase('export function before() {}\nexport function after() {}', 'x.js'), 'before');
+        assert.strictEqual(scriptPhase('vars.set("a", 1);', 'login.onError.js'), 'onError');
+        assert.strictEqual(scriptPhase('if (event.canRetry) retry();', 'x.js'), 'onError');
+        assert.strictEqual(scriptPhase('test("ok", () => expect(response.status).toBe(200));', 'x.js'), 'after');
+        assert.strictEqual(scriptPhase('// reads the response later\nvars.set("a", 1);', 'x.js'), undefined);
+        assert.strictEqual(scriptPhase('export const helper = 1;', 'x.js'), undefined);
+        // New scripts are plain code: no export, no JSDoc line.
+        for (const phase of ['before', 'after', 'onError'] as const) {
+            assert.doesNotMatch(hookTemplate(phase), /export|@param/);
+        }
+        assert.match(hookTemplate('after'), /test\("responds with 2xx"/);
+        assert.match(hookTemplate('onError'), /retry\(\)/);
+        assert.strictEqual(JSON.parse(JSCONFIG).compilerOptions.moduleDetection, 'force');
+        const old = JSON.parse(JSCONFIG);
+        delete old.compilerOptions.moduleDetection;
+        assert.ok(isOldJsconfig(JSON.stringify(old, null, 2)));
+        assert.ok(!isOldJsconfig(JSCONFIG));
+        assert.ok(!isOldJsconfig('{"compilerOptions": {"checkJs": false}}'));
         assert.strictEqual(JSON.parse(JSCONFIG).compilerOptions.checkJs, true);
     });
 });

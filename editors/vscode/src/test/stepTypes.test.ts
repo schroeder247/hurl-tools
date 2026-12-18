@@ -96,6 +96,39 @@ describe('typed steps for hooks', () => {
         fs.rmSync(root, { recursive: true, force: true });
     });
 
+    it('types plain scripts with no export or JSDoc, each in its own scope', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hurl-plain-'));
+        const hurl = path.join(root, '.hurl');
+        fs.mkdirSync(path.join(hurl, 'scripts'), { recursive: true });
+        fs.mkdirSync(path.join(hurl, 'types'), { recursive: true });
+        fs.writeFileSync(path.join(hurl, 'jsconfig.json'), JSCONFIG);
+        fs.copyFileSync(path.join(__dirname, '..', '..', 'types', 'hurl.d.ts'), path.join(hurl, 'types', 'hurl.d.ts'));
+        fs.writeFileSync(path.join(hurl, 'types', 'project.d.ts'), projectTypes({ host: 'x' }, ['token'], []));
+        const a = path.join(hurl, 'scripts', 'a.js');
+        const b = path.join(hurl, 'scripts', 'b.js');
+        fs.writeFileSync(a, [
+            'const names = response.json();',
+            'request.headers.set("Authorization", `Bearer ${secrets.get("token")}`);',
+            'vars.set("n", hurl.newUuid());',
+            'test("ok", () => expect(response.status).toBe(200));',
+            'if (event.canRetry) retry({ vars: { n: 1 } }); else skip("no");',
+            '/** @type {string} */',
+            'const wrong = response.status;',
+            ''
+        ].join('\n'));
+        // The same top-level name in another script is fine: each file is its own module.
+        fs.writeFileSync(b, 'const names = [1];\nconsole.log(names, profile, steps, cookies, project.variables, run.phase);\n');
+        const config = ts.parseJsonConfigFileContent(JSON.parse(JSCONFIG), ts.sys, hurl);
+        const program = ts.createProgram(config.fileNames, config.options);
+        const mine = [a, b].map((f) => f.replace(/\\/g, '/'));
+        const messages = ts.getPreEmitDiagnostics(program)
+            .filter((d) => d.file && mine.includes(d.file.fileName))
+            .map((d) => `${path.basename(d.file!.fileName)}:${d.file!.getLineAndCharacterOfPosition(d.start!).line + 1}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`);
+        assert.strictEqual(messages.length, 1, messages.join('\n'));
+        assert.match(messages[0], /^a\.js:7: Type 'number' is not assignable to type 'string'/);
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+
     it('types the whole hook API: request, response, cookies, project, built-ins and run', () => {
         const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hurl-api-'));
         const hurl = path.join(root, '.hurl');

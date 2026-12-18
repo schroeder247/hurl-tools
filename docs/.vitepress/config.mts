@@ -15,7 +15,7 @@ export default defineConfig({
   base: '/hurl-tools/',
   cleanUrls: true,
   lastUpdated: true,
-  srcExclude: ['README.md', 'node_modules/**'],
+  srcExclude: ['**/README.md', 'node_modules/**'],
   head: [['meta', { name: 'theme-color', content: '#ff0288' }]],
   markdown: {
     image: { lazyLoading: true },
