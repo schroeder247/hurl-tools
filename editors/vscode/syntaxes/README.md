@@ -89,16 +89,15 @@ token, and the measured palette holds with semantic highlighting on or off.
 
 ## Request anatomy
 
-Color alone does not say where the headers end and the body starts, so the editor also draws
-the parts of each request (`src/anatomy.ts`, `src/anatomyView.ts`), with native features only:
+Color alone does not say where one request ends and its response starts, so the editor also
+marks the parts of each request (`src/anatomy.ts`, `src/anatomyView.ts`) with native features:
 
-- quiet headings above the parts that have none of their own: **Headers**, **Body · JSON**
-  (XML, GraphQL, Text, Base64, Hex, File · name), **Response**. Sections already head
-  themselves (`[Query]`, `[Asserts]`);
-- a faint rule between requests, and a dotted one between a request and its response;
-- folding by request, by part, and by response (with its sections).
+- a faint rule between requests, and a dotted one where the response starts;
+- folding by request, by part (headers, each section, the body, the response with its
+  sections), and inside JSON and XML bodies.
 
-`hurl.editor.anatomy: false` turns the headings and rules off.
+Text headings for each part were tried and dropped as noise. `hurl.editor.anatomy: false`
+turns the rules off.
 
 ## Customizing
 

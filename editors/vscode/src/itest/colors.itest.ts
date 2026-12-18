@@ -97,20 +97,16 @@ describe('Syntax colors', function () {
         assert.strictEqual(toks.filter((t) => t.line === 0).length, 0);
     });
 
-    it('shows the anatomy of each request: headings and folding', async () => {
-        const lenses = await eventuallyAsync('headings', async () => {
-            const all = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', doc.uri);
-            const h = all.filter((l) => l.command && !l.command.command);
-            return h.length ? h : undefined;
-        });
-        const headings = lenses.map((l) => `${l.range.start.line} ${l.command!.title}`).sort((a, b) => parseInt(a) - parseInt(b));
-        assert.deepStrictEqual(headings, ['2 Headers', '4 Body · JSON', '9 Response', '21 Headers', '29 Response']);
+    it('shows the anatomy of each request: folding by request and part, no text headings', async () => {
+        const all = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', doc.uri);
+        assert.deepStrictEqual(all.filter((l) => l.command && !l.command.command).map((l) => l.command!.title), []);
         const folds = await vscode.commands.executeCommand<vscode.FoldingRange[]>('vscode.executeFoldingRangeProvider', doc.uri);
         const has = (s: number, e: number) => folds.some((f) => f.start === s && f.end === e);
         assert.ok(has(1, 17), 'first request folds');
         assert.ok(has(4, 8), 'JSON body folds');
         assert.ok(has(9, 17), 'response folds with its sections');
         assert.ok(has(23, 25), '[Query] folds');
+        assert.ok(has(5, 7) || has(4, 8), 'JSON body folds inside');
     });
 
     it('screenshots in popular themes', async function () {

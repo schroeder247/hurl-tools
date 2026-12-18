@@ -50,9 +50,9 @@ quiet. The scheme was measured across 24 popular themes, including both High Con
 see [syntaxes/README.md](https://github.com/schroeder247/hurl-tools/blob/main/editors/vscode/syntaxes/README.md)
 for the scopes and how to restyle any of them.
 
-The editor also shows each request's parts: small headings for **Headers**, **Body · JSON**
-(or XML, GraphQL, text, file…) and **Response**, a faint rule between requests, and folding
-by request and by part. Turn the headings and rules off with `hurl.editor.anatomy`.
+The editor also marks each request's parts: a faint rule between requests, a dotted one
+where the response starts, and folding by request, by part (headers, each section, body,
+response) and inside JSON and XML bodies. Turn the rules off with `hurl.editor.anatomy`.
 
 ## IntelliSense
 
