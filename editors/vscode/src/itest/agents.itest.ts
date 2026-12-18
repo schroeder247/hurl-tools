@@ -3,6 +3,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { mcpProvider } from '../mcp';
 import { eventually, startEchoServer, within } from './helpers';
 
 /**
@@ -27,6 +28,10 @@ describe('AI agents (MCP)', function () {
         } catch (err) {
             console.log(`screenshot ${name} failed: ${err}`);
         }
+    };
+    const vscodeExtension = () => {
+        const extension = vscode.extensions.getExtension('schroeder247.hurl')!;
+        return { extension, extensionPath: extension.extensionPath };
     };
     const root = () => vscode.workspace.workspaceFolders![0].uri.fsPath;
     const hurlTools = () => vscode.lm.tools.filter((t) => /^mcp_.*_hurl_/.test(t.name));
@@ -93,6 +98,15 @@ describe('AI agents (MCP)', function () {
             'hurl_send',
             'hurl_sync',
         ]);
+    });
+
+    it('gives VS Code no secrets to save, only to a starting server', async () => {
+        const provider = mcpProvider(vscodeExtension(), async () => ({ HURL_SECRET_token: 's3cret' }))!;
+        const [server] = await provider.provideMcpServerDefinitions();
+        // VS Code keeps these definitions in plain text in its workspace storage.
+        assert.ok(!JSON.stringify(server).includes('s3cret'));
+        const resolved = await provider.resolveMcpServerDefinition(server);
+        assert.strictEqual(resolved.env.HURL_SECRET_token, 's3cret');
     });
 
     it('describes the project without showing secrets', async () => {
