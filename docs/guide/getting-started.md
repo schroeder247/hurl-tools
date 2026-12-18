@@ -1,0 +1,122 @@
+# Getting started
+
+Hurl for VS Code turns plain-text [Hurl](https://hurl.dev) files into a full API client:
+send requests from the editor, see rich responses, run everything as tests, and run the
+same files in CI. This page gets you from install to a passing test in a few minutes.
+
+![The Hurl sidebar, a .hurl file with pass marks on each request, and the response viewer](../images/tour-02-sidebar-and-response.jpg)
+
+## Install
+
+The extension bundles everything it needs: the language server, the debugger, the runner
+and Hurl 8.1 itself. You don't need to install `hurl`, `hurlfmt`, Node or anything else.
+
+::: info Preview builds
+The extension is not on the Visual Studio Marketplace or Open VSX yet. Until it is, install
+a preview build from GitHub:
+
+1. Open the latest successful [VS Code extension workflow run](https://github.com/schroeder247/hurl-tools/actions/workflows/vscode.yml?query=branch%3Amain+is%3Asuccess) on `main`.
+2. Under **Artifacts**, download the one for your machine: `vsix-darwin-arm64` (Apple
+   silicon), `vsix-darwin-x64` (Intel Mac), `vsix-win32-x64`, `vsix-linux-x64`,
+   `vsix-linux-arm64` or `vsix-alpine-x64`.
+3. Unzip it, then in VS Code run **Extensions: Install from VSIX...** and pick the `.vsix`.
+:::
+
+It works in VS Code 1.85 or later, and in Remote SSH, WSL, Dev Containers and Codespaces:
+the extension runs where your files are and uses the binary for that machine.
+
+## Create a project
+
+A Hurl project is any folder with a `.hurl/` folder in it. Run **Hurl: Create Hurl
+Project...** from the Command Palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, or
+<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> on a Mac) and choose where it goes:
+
+- **A repo of its own** for API tests: pick the repo's root.
+- **Inside an existing app** (Node, .NET, Rust, Python...): pick a subfolder such as
+  `api-tests/`. Everything Hurl needs stays in `api-tests/.hurl/`, and your app's own
+  `.env`, tests and tooling are left alone.
+
+You get this:
+
+```text
+api-tests/
+├── .hurl/
+│   ├── settings.json   variables, profiles, options (committed)
+│   ├── .env            shared variables (committed)
+│   └── .gitignore      keeps cache, history and .env.local out of git
+└── example.hurl
+```
+
+Everything in `.hurl/` except per-user files is meant to be committed, so anyone who clones
+the repo and installs the extension can run the same requests. See
+[The .hurl/ folder](../reference/project-files.md) for every file.
+
+::: tip Prefer the terminal?
+`hurl-tools init api-tests --base-url https://api.example.com --examples` creates the same
+layout. See [CLI and CI](./cli-ci.md).
+:::
+
+## Send your first request
+
+Create `users.hurl` (or run **Hurl: New Request File...**) and type:
+
+```hurl
+GET https://jsonplaceholder.typicode.com/users/1
+HTTP 200
+[Asserts]
+jsonpath "$.name" == "Leanne Graham"
+```
+
+Put the cursor anywhere in the request and press <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
+(<kbd>Cmd</kbd>+<kbd>Enter</kbd> on a Mac), or click **Send** above it. The response opens
+beside the file, and the request line shows its status and time, like `200 · 84 ms`.
+
+![CodeLens above each request: Send, Run to here, Debug and Copy as cURL, with the last status inline](../images/01-codelens.jpg)
+
+That's the whole loop. A few lines of Hurl are a request **and** a test: `HTTP 200` and
+everything under `[Asserts]` are checked on every run.
+
+## Chain requests with captures
+
+Capture a value from one response and use it in the next with `{{name}}`:
+
+```hurl
+POST {{host}}/login
+{ "user": "ada", "password": "{{password}}" }
+HTTP 200
+[Captures]
+token: jsonpath "$.token"
+
+GET {{host}}/me
+Authorization: Bearer {{token}}
+HTTP 200
+[Asserts]
+jsonpath "$.name" == "Ada"
+```
+
+**Send** on the second request reuses `token` from the last run of the first. **Run to
+here** runs every request above it first, so the token is fresh. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Enter</kbd> runs the whole file.
+
+`{{host}}` comes from `.hurl/settings.json` or `.hurl/.env`, and `{{password}}` should be a
+secret: see [Variables and secrets](./variables.md).
+
+## Take the tour
+
+**Hurl: Get Started with Hurl** opens a short walkthrough inside VS Code: create a project,
+send, explore the response, run tests, switch profiles, keep secrets out of git, and see
+the pipeline.
+
+![The Get Started walkthrough](../images/tour-01-walkthrough.jpg)
+
+## Where to next
+
+| I want to... | Read |
+|---|---|
+| Learn the editor features: completion, snippets, problems | [Writing and sending requests](./requests.md) |
+| Inspect JSON, XML, images and compare runs | [Responses, history and diffs](./responses.md) |
+| Switch between dev, staging and prod | [Workspaces, projects and profiles](./workspaces.md) |
+| Keep tokens and passwords out of git | [Variables and secrets](./variables.md) |
+| Generate requests from an OpenAPI spec | [API sync](./api-sync.md) |
+| Run everything as tests, and debug | [Test Explorer and debugging](./testing.md) |
+| Sign requests, loop or retry with JavaScript | [Scripts and hooks](./scripts.md) |
+| Run the same files in GitHub Actions or GitLab | [CLI and CI](./cli-ci.md) |

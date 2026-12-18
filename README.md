@@ -7,6 +7,10 @@
 
 Language tooling for [Hurl](https://hurl.dev) HTTP testing files: LSP server, debug adapter, runner, and project CLI.
 
+**Using the VS Code extension?** Start with the [user guide](https://schroeder247.github.io/hurl-tools/)
+([source in docs/](docs/README.md)): getting started, workspaces and profiles, scripts,
+API sync, Test Explorer, and running the same files in CI.
+
 ## Components
 
 | Binary | Description |

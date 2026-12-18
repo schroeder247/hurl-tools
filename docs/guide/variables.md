@@ -1,0 +1,97 @@
+# Variables and secrets
+
+Use `{{name}}` anywhere in a request: the URL, headers, bodies, asserts. This page covers
+where values come from, which one wins, and how to keep secrets out of git.
+
+## Where variables come from
+
+| Source | Where | Committed? | Good for |
+|---|---|---|---|
+| `settings.json` | `"variables": { "inline": { ... } }` | yes | Shared defaults, such as `host` |
+| `.env` | `.hurl/.env` | yes | Shared values in dotenv form |
+| `.env.local` | `.hurl/.env.local` | no | Your own overrides |
+| `.env.<name>` | `.hurl/.env.staging`, selected with `HURL_ENV=staging` | your choice | Environment files you'd rather keep apart |
+| Profiles | `"profiles": { "dev": { "variables": { ... } } }` | yes | Switching environments from the status bar |
+| Secrets | OS keychain, or `HURL_SECRET_<name>` | never | Tokens, passwords, API keys |
+| Environment | `HURL_VARIABLE_<name>` | | Values from the shell or CI |
+| Captures | `[Captures]` in an earlier request | | Values from responses |
+| Scripts | `vars.set(...)` in a [hook](./scripts.md) | | Computed values |
+
+`.env` files use plain `name=value` lines. Only the `.env` files inside `.hurl/` are read, so
+an app's own `.env` is never touched.
+
+```dotenv
+# .hurl/.env
+host=https://api.example.com
+region=eu
+```
+
+## Precedence
+
+From lowest to highest; a later source overrides an earlier one:
+
+1. `HURL_VARIABLE_<name>` environment variables.
+2. Each [level](./workspaces.md), from the workspace down to the file's project. In each
+   level: `.env`, then `.env.local`, then `.env.<HURL_ENV>`, then `settings.json`.
+3. The active profile.
+4. Secrets.
+5. Captures and `vars.set()` from earlier requests in the same run.
+
+So the nearest level wins: a project's `.env` overrides a value the workspace's
+`settings.json` sets.
+
+Hover any `{{name}}` to see its value and where it came from. The **Variables & Profiles**
+view in the sidebar lists every value by level, and you can add, edit, rename or delete
+them there. **Copy {{name}}** copies a reference to paste into a request.
+
+## Captured values between runs
+
+**Send** on a single request reuses the captures from the last run of the requests above
+it, read from `.hurl/cache/`. So you can log in once and then send any later request on its
+own. **Hurl: Clear Captured Values** forgets them.
+
+On the command line, `hurl-tools run --cache-captures` writes captures to `.hurl/.env.cache`
+so the next run, or another file, can use them.
+
+## Secrets
+
+Secrets never go in the repo. A project lists the names it needs, and each person stores
+their own values in the OS keychain.
+
+1. Name them in `.hurl/settings.json`:
+
+   ```json
+   { "variables": { "requiredSecrets": ["API_KEY", "password"] } }
+   ```
+
+2. Use them like any variable:
+
+   ```hurl
+   GET {{host}}/orders
+   Authorization: Bearer {{API_KEY}}
+   ```
+
+3. Each person runs **Hurl: Set Secret...** once per secret. The value is stored in the OS
+   keychain (macOS Keychain, Windows Credential Manager, libsecret on Linux) for that
+   project. **Hurl: Remove Secret...** deletes it.
+
+Hurl treats them as secrets: values are replaced with `***` in responses, logs, reports,
+traces and history. When you open a file of a project with a required secret you haven't
+set, VS Code offers **Set Secrets** right away.
+
+**In CI**, set `HURL_SECRET_<name>` as a masked CI variable, for example
+`HURL_SECRET_API_KEY`. **Hurl: Add CI Workflow...** wires them up for you: see
+[CLI and CI](./cli-ci.md).
+
+::: warning
+Don't put a secret in `.env` or `settings.json`, even temporarily: both are committed. Use
+`.env.local` only for values that are private to you but not sensitive, since it is a
+plain file on disk.
+:::
+
+## Values a script saves
+
+A hook can persist a value for future runs with `vars.persist(name, value)`, which writes
+`.hurl/.env`, or `vars.persist(name, value, { local: true })` for `.hurl/.env.local`. It can
+store a secret with `secrets.set(name, value)`: in the keychain when run from VS Code, for
+that run only from a terminal or CI. See [Scripts and hooks](./scripts.md).

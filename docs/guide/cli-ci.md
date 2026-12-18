@@ -1,0 +1,134 @@
+# CLI and CI
+
+The extension is a front end for one binary, `hurl-tools`. The same binary runs your
+requests in a terminal and in CI, with the same settings, profiles, `.env` files, secrets,
+scripts and results as the editor. If it passes in VS Code, it passes in CI.
+
+## Install the CLI
+
+```bash
+# macOS and Linux: installs to ~/.local/bin (set HURL_TOOLS_INSTALL_DIR to change it)
+curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash
+
+# Homebrew
+brew install schroeder247/tap/hurl-tools
+```
+
+Or build it from source with `cargo build --release` in the
+[repository](https://github.com/schroeder247/hurl-tools). The binary includes Hurl 8.1, so
+nothing else is needed.
+
+## Run requests
+
+```bash
+hurl-tools run users.hurl                 # one file
+hurl-tools run                            # every file in files.patterns (see below)
+hurl-tools run --profile staging          # with a profile
+hurl-tools run --to-line 20 users.hurl    # the requests up to line 20
+hurl-tools run --at-line 20 users.hurl    # only the request at line 20
+hurl-tools run --secret API_KEY=... users.hurl
+```
+
+With no files, `run` uses `files.patterns` from `.hurl/settings.json`:
+
+```json
+{ "files": { "patterns": ["**/*.hurl"] } }
+```
+
+Helper files (`_*.hurl`, `# @library`) are left out. When the files belong to several
+projects, each project's files run with that project's own settings.
+
+The exit code is `0` when everything passed, and non-zero when a request or assert failed,
+so a pipeline fails on a broken API.
+
+### Reports
+
+```bash
+hurl-tools run --format junit --output results.xml    # JUnit, for CI test tabs
+hurl-tools run --format html  --output report/        # an HTML report folder
+hurl-tools run --format tap   --output results.tap
+hurl-tools run --format json  --output results.json
+```
+
+Or set them once in settings: `"reports": { "junit": "results.xml", "html": "report/" }`.
+
+### Logs and traces
+
+```bash
+hurl-tools run --log-level debug users.hurl        # every step, hook, variable and cookie
+hurl-tools run --trace trace.json users.hurl       # the run's ordered trace as JSON
+hurl-tools run -v users.hurl                       # Hurl's verbose request/response output
+```
+
+`HURL_TOOLS_LOG=debug` does the same as `--log-level` for any command.
+
+## Secrets and variables in CI
+
+Secrets come from `HURL_SECRET_<name>` environment variables, and are masked in all
+output. Any variable can be set with `HURL_VARIABLE_<name>`. Pick a profile with
+`--profile`. See [Variables and secrets](./variables.md#precedence) for the order they apply
+in.
+
+## Add a CI workflow
+
+**Hurl: Add CI Workflow...** (Command Palette, or the Requests view's menu) writes one for
+the project you pick:
+
+- **GitHub Actions**: `.github/workflows/api-tests-<project>.yml`
+- **GitLab CI**: a job appended to `.gitlab-ci.yml`
+- **npm**: a `test:api` script in the nearest `package.json`
+
+It also sets `files.patterns` if the project has none, and passes each required secret as
+`HURL_SECRET_<name>`, so you only add the secret values in your CI's settings. The GitHub
+workflow looks like this:
+
+```yaml
+name: API tests (my-api)
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  hurl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install hurl-tools
+        run: curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Run the requests as tests
+        working-directory: api-tests
+        env:
+          HURL_SECRET_API_KEY: ${{ secrets.API_KEY }}
+        run: hurl-tools run
+```
+
+Add `--profile ci` and `--format junit --output results.xml` to taste.
+
+### Recommended checks
+
+| Step | Command | Fails when |
+|---|---|---|
+| Configuration | `hurl-tools check` | `.hurl/` files have errors (unknown settings, bad schemas) |
+| API drift | `hurl-tools sync --check` | The OpenAPI description changed since the last sync |
+| Tests | `hurl-tools run` | A request or assert fails |
+
+## All commands
+
+| Command | Does |
+|---|---|
+| `hurl-tools init [PATH] [-u URL] [--examples]` | Creates a project: `.hurl/settings.json`, `.env`, `.gitignore` |
+| `hurl-tools run [FILES]` | Runs requests with settings, profiles, `.env`, secrets and scripts |
+| `hurl-tools sync` | Generates and refreshes requests from OpenAPI or Swagger. See [API sync](./api-sync.md) |
+| `hurl-tools check [--root DIR] [--json]` | Checks every project's `.hurl/` configuration |
+| `hurl-tools profiles` | Lists profiles |
+| `hurl-tools schemas pull --from FILE` / `schemas list` | Writes or lists body schemas |
+| `hurl-tools hurl ...` | The embedded Hurl CLI, exactly like `hurl` |
+| `hurl-tools lsp`, `hurl-tools dap` | The language server and debug adapter, for other editors |
+
+`hurl-tools <command> --help` lists every option.
+
+::: tip Plain Hurl still works
+`.hurl` files are plain Hurl, so `hurl users.hurl` (or `hurl-tools hurl users.hurl`) runs
+them without settings, profiles or scripts. Use `hurl-tools run` to get those.
+:::

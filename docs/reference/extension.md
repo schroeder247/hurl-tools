@@ -1,0 +1,110 @@
+# Commands, settings and keys
+
+Every feature has a **Hurl:** command in the Command Palette
+(<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>
+on a Mac). Type `Hurl:` to browse them.
+
+![The Command Palette filtered to Hurl commands](../images/tour-07-command-palette.jpg)
+
+## Keyboard shortcuts
+
+| Command | Windows / Linux | macOS |
+|---|---|---|
+| Send Request (the one under the cursor) | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Enter</kbd> |
+| Run All Requests in File | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>Enter</kbd> |
+| Run File in Terminal (Verbose) | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> |
+| Start debugging | <kbd>F5</kbd> | <kbd>F5</kbd> |
+
+Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
+
+## Commands
+
+### Run and send
+
+| Command | Does |
+|---|---|
+| Send Request | Runs the request under the cursor and opens its response |
+| Run Requests up to Here | Runs every request from the top through this one |
+| Debug Requests up to Here | The same, in the debugger |
+| Run All Requests in File | Runs the file |
+| Run All Requests in File with Profile... | Runs the file once with another profile |
+| Run File in Terminal (Verbose) | Runs the file with Hurl's verbose output in a terminal |
+| Run Folder... | Runs every file in a folder |
+| Run All Requests in Workspace | Runs every project |
+| Rerun Last Request | Runs whatever you ran last again |
+| Copy Request as cURL | Copies the request as a `curl` command |
+
+### Responses and history
+
+| Command | Does |
+|---|---|
+| Show Last Response | Opens the response viewer |
+| Show Request Log | Opens the Hurl output channel |
+| Add Assert for This Value / Capture as Variable... | From a value in the response tree |
+| Copy JSONPath / Copy XPath / Copy Value | From a value in the response tree |
+| Save Response Body As... / Open Response Body in Editor | Keep or inspect the body |
+| Compare with Previous Response / Compare with Another Response... / Compare Runs... | Diffs in VS Code's diff editor |
+| Pin Run / Unpin Run / Delete Recorded Results... | Manage run history |
+| Open Run Trace | The ordered trace of a run |
+| Clear Session History / Clear Response Cache / Clear Run History | Forget results |
+
+### Projects, variables and secrets
+
+| Command | Does |
+|---|---|
+| Create Hurl Project... | Sets up `.hurl/` in a folder |
+| New Request File... | Creates a `.hurl` file |
+| Select Profile... | Picks the active profile (also in the status bar) |
+| Add Profile... / Rename Profile... / Delete Profile | Edit profiles in `settings.json` |
+| Add Variable... / Edit Value... / Rename Variable... / Delete Variable | Edit variables where they're defined |
+| Set Secret... / Remove Secret... | Keychain secrets for this project |
+| Clear Captured Values | Forgets cached captures |
+| Show Workspace Levels | Lists the `.hurl/` levels a file sees |
+| Check Project Configuration | Re-checks `.hurl/` files |
+| Add CI Workflow... | GitHub Actions, GitLab CI or an npm script |
+
+### Scripts, sync and views
+
+| Command | Does |
+|---|---|
+| Add Script Hook... | Adds `# @before`/`# @after`/`# @onError` and creates the script |
+| New Script Hook... / Attach to Request... / Delete Script | From the Scripts view |
+| Pull from OpenAPI/Swagger... | Generates requests from a description |
+| Sync API Schemas | Refreshes every sync source |
+| Show Request Pipeline and Data Flow | Opens the [graph](../guide/graph.md) |
+| Copy Request Pipeline as Mermaid | The graph as a Mermaid diagram |
+| Open File as Notebook | Each request as a runnable cell |
+| Format File | Formats with Hurl's formatter |
+| Get Started with Hurl | Opens the walkthrough |
+| Restart Language Server | Restarts completion and diagnostics |
+
+## Settings
+
+These are VS Code settings (**Preferences: Open Settings**, search `hurl`). Project settings
+that should be shared with your team live in [`.hurl/settings.json`](./settings-json.md)
+instead.
+
+| Setting | Default | Description |
+|---|---|---|
+| `hurl.server.path` | `""` | Path to a `hurl-tools` binary to use instead of the one bundled with the extension. Leave empty to use the bundled binary. |
+| `hurl.trace.server` | `"off"` | Trace communication between VS Code and the Hurl language server. One of `off`, `messages`, `verbose`. |
+| `hurl.codeLens.enabled` | `true` | Show Send, Run to Here, Debug and Copy as cURL above each request. |
+| `hurl.log.level` | `"full"` | How much of each run the **Hurl** output channel logs. Secrets are redacted. One of `off`, `summary`, `headers`, `full`. |
+| `hurl.log.showOnRun` | `"onFailure"` | When to bring the **Hurl** output channel to the front after a run. One of `never`, `onFailure`, `always`. |
+| `hurl.response.showAfterRun` | `true` | Open the response viewer after **Run All Requests in File**, on the first failure or else the last response. |
+| `hurl.testing.include` | `["**/*.hurl"]` | Globs of the `.hurl` files that are requests and tests. |
+| `hurl.testing.exclude` | `[]` | Globs of `.hurl` files to leave out, for example `**/fixtures/**`. `files.exclude` and `search.exclude` also apply. |
+| `hurl.testing.onlyInProjects` | `"auto"` | Whether `.hurl` files outside Hurl projects (such as fixtures of the app's own tests) count as requests and tests. One of `auto`, `always`, `never`. |
+| `hurl.configCheck.enabled` | `true` | Check each project's own configuration (.hurl/settings.json, .env files, schemas, sync lock, cache) and show problems, such as unknown settings, missing files or malformed .env lines, in Problems. The same check runs in CI as `hurl-tools check`. |
+| `hurl.sync.enabled` | `true` | Generate and refresh requests from OpenAPI and Swagger descriptions (`sync.sources` in .hurl/settings.json), and report requests that changed upstream in Problems. Turn off to hide the commands and stop the background checks. |
+| `hurl.sync.previewChanges` | `false` | Review the files an API sync writes in the Refactor Preview before applying them, ticking the ones to write. Off: the sync applies them as one edit that Undo reverts. |
+| `hurl.logLevel` | `"warn"` | How much `hurl-tools` logs to the Hurl output and the language server log: `warn` shows problems only, `debug` every step, hook, variable and cookie change, `trace` everything. Applies to runs right away and to the language server and debugger after a restart. One of `off`, `error`, `warn`, `info`, `debug`, `trace`. |
+
+## Snippets
+
+| Prefix | Inserts |
+|---|---|
+| `get`, `post`, `put`, `delete` | A request (JSON body for `post` and `put`) |
+| `bearer`, `basic` | A request with Bearer or Basic auth |
+| `captures`, `asserts` | The section |
+| `jsonpath` | A JSONPath assert |
