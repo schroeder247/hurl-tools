@@ -241,11 +241,12 @@ impl Project {
     pub fn summary(&self, root: &Path) -> Value {
         let rel = |p: &Path| display_path(p, root);
         let vars = self.variables(None);
+        let proxy_names = self.proxy_variable_names();
         let variables: Vec<Value> = vars
             .iter()
             .map(|(name, defs)| {
                 let winner = defs.last();
-                let hidden = is_sensitive(name);
+                let hidden = is_sensitive(name) || proxy_names.contains(name);
                 json!({
                     "name": name,
                     "value": if hidden { Value::Null } else { winner.map(|w| Value::String(w.value.clone())).unwrap_or(Value::Null) },
@@ -287,6 +288,34 @@ impl Project {
     /// `variables.secrets`), values of variables with sensitive names (`API_KEY`, `token`,
     /// …) in any profile, and cached auth tokens. Short values are left out, so masking
     /// them doesn't garble ordinary text.
+    /// Variables used in proxy URLs (`http.proxy`, `mcp.routes[].proxy`, in the settings
+    /// or a profile): they hold proxy credentials, whatever their names.
+    pub fn proxy_variable_names(&self) -> Vec<String> {
+        let mut scopes = vec![&self.settings];
+        if let Some(ps) = self.settings["profiles"].as_object() {
+            scopes.extend(ps.values());
+        }
+        let mut urls = Vec::new();
+        for scope in scopes {
+            urls.extend(scope["http"]["proxy"].as_str());
+            for r in scope["mcp"]["routes"].as_array().into_iter().flatten() {
+                urls.extend(r["proxy"].as_str());
+            }
+        }
+        let mut names = Vec::new();
+        for url in urls {
+            let mut rest = url;
+            while let Some(start) = rest.find("{{") {
+                let Some(end) = rest[start..].find("}}") else {
+                    break;
+                };
+                names.push(rest[start + 2..start + end].trim().to_string());
+                rest = &rest[start + end + 2..];
+            }
+        }
+        names
+    }
+
     pub fn sensitive_values(&self) -> Vec<String> {
         let mut out: Vec<String> = std::env::vars()
             .filter(|(k, _)| k.starts_with("HURL_SECRET_"))
@@ -301,9 +330,10 @@ impl Project {
         );
         let mut profiles: Vec<Option<String>> = vec![None];
         profiles.extend(self.profiles().into_iter().map(Some));
+        let proxy_names = self.proxy_variable_names();
         for p in profiles {
             for (name, defs) in self.variables(p.as_deref()) {
-                if is_sensitive(&name) {
+                if is_sensitive(&name) || proxy_names.contains(&name) {
                     out.extend(defs.into_iter().map(|d| d.value));
                 }
             }

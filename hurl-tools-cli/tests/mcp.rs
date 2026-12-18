@@ -292,14 +292,22 @@ async fn runs_reads_and_reports_without_credentials() {
     assert!(!err, "{text}");
     assert_eq!(run["ok"], true, "{text}");
     assert_eq!(run["entries"][0]["status"], 200);
+    // By default only key headers come back; with `detail: full` every one, masked.
+    assert_eq!(run["entries"][0]["response"]["headersOmitted"], 3, "{text}");
+    let (_, run, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "users.hurl", "name": "list", "detail": "full"}),
+    )
+    .await;
     let cookie = run["entries"][0]["response"]["headers"]
         .as_array()
         .unwrap()
         .iter()
         .find(|h| h["name"] == "Set-Cookie")
-        .unwrap();
+        .unwrap_or_else(|| panic!("{text}"));
     assert_eq!(cookie["value"], "***");
-    assert_eq!(echo.seen(), vec!["GET /users"]);
+    assert_eq!(echo.seen(), vec!["GET /users", "GET /users"]);
 
     // The cache now has the result, and the run is in history as the agent's.
     let (_, last, text) = call(
@@ -1069,4 +1077,300 @@ async fn auth_status_and_login_never_show_a_token() {
     let (err, _, text) = call(&client, "hurl_auth", json!({"action": "logout"})).await;
     assert!(err, "{text}");
     client.cancel().await.ok();
+}
+
+/// A fake corporate proxy: records each request head, wants `Proxy-Authorization`
+/// when `user` is set, and answers plain requests itself (as if it fetched the URL):
+/// `/oauth/token` with a token, anything else with JSON naming the URL it was asked for.
+struct CorpProxy {
+    port: u16,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+fn corp_proxy(user: Option<&'static str>) -> CorpProxy {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let mut s = stream;
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head_end = loop {
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i;
+                    }
+                    match s.read(&mut chunk) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                log.lock().unwrap().push(head.clone());
+                let authorized = user.is_none_or(|u| {
+                    let want = format!("Proxy-Authorization: Basic {u}");
+                    head.lines().any(|l| l == want)
+                });
+                if !authorized {
+                    let _ = s.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
+                let target = head
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string();
+                let out = if target.ends_with("/oauth/token") {
+                    json!({"access_token": "aaaaaaaaaaaa", "token_type": "Bearer", "expires_in": 3600}).to_string()
+                } else {
+                    json!({"via": "corp-proxy", "url": target, "auth": head.lines().find_map(|l| l.strip_prefix("Authorization: ")).unwrap_or_default()}).to_string()
+                };
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                        out.len()
+                    )
+                    .as_bytes(),
+                );
+            });
+        }
+    });
+    CorpProxy { port, seen }
+}
+
+impl CorpProxy {
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+/// Enterprise routing: a route sends a host through the corporate proxy (with the
+/// proxy's credentials from .env.local), OAuth token requests go through the gate and the
+/// proxy too, the proxy's refusal is reported apart from the gate's, and the dry run
+/// shows each request's route.
+#[tokio::test(flavor = "multi_thread")]
+async fn routes_chain_to_a_corporate_proxy() {
+    let echo = echo_server();
+    // "alice:pa ss" in Basic.
+    let proxy = corp_proxy(Some("YWxpY2U6cGEgc3M="));
+    let dir = project(
+        echo.port,
+        json!({
+            "mcp": {
+                "hosts": ["{{host}}", "api.corp.test"],
+                "routes": [{"hosts": ["api.corp.test", "auth.corp.test"], "proxy": format!("http://alice:{{{{proxy_pw}}}}@127.0.0.1:{}", proxy.port)}]
+            },
+            "auth": {"method": "oauth2", "flow": "clientCredentials", "tokenUrl": "http://auth.corp.test/oauth/token", "clientId": "c", "clientSecret": "s"}
+        }),
+    );
+    std::fs::write(dir.path().join(".hurl/.env.local"), "proxy_pw=pa ss\n").unwrap();
+    std::fs::write(
+        dir.path().join("corp.hurl"),
+        "GET http://api.corp.test/orders\nHTTP 200\n",
+    )
+    .unwrap();
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+
+    let (_, info, text) = call(&client, "hurl_project", json!({})).await;
+    let pol = &info["projects"][0]["agentPolicy"];
+    assert_eq!(
+        pol["routes"][0]["via"],
+        format!("proxy 127.0.0.1:{}", proxy.port),
+        "{text}"
+    );
+    assert!(!text.contains("alice") && !text.contains("pa ss"), "{text}");
+
+    let (_, dry, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "corp.hurl", "dryRun": true}),
+    )
+    .await;
+    assert_eq!(
+        dry["plan"]["requests"][0]["route"],
+        format!("proxy 127.0.0.1:{}", proxy.port),
+        "{text}"
+    );
+
+    // The run gets a token through the gate and the proxy (a POST, without approval:
+    // it is the project's own token endpoint), then the request goes the same way.
+    let (err, run, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "corp.hurl", "select": "$.url"}),
+    )
+    .await;
+    assert!(!err && run["ok"] == true, "{text}");
+    assert_eq!(
+        run["entries"][0]["response"]["selected"], "http://api.corp.test/orders",
+        "{text}"
+    );
+    assert!(
+        !text.contains("aaaaaaaaaaaa"),
+        "the token never shows: {text}"
+    );
+    let seen = proxy.seen();
+    assert!(
+        seen[0].starts_with("POST http://auth.corp.test/oauth/token "),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|h| h.starts_with("GET http://api.corp.test/orders ")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().all(|h| !h.contains("Proxy-Connection")),
+        "{seen:?}"
+    );
+    // Loopback still goes direct.
+    let (_, run, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "users.hurl", "name": "list", "detail": "summary"}),
+    )
+    .await;
+    assert_eq!(run["ok"], true, "{text}");
+    assert!(
+        run["entries"][0].get("response").is_none(),
+        "summary: {text}"
+    );
+    assert_eq!(echo.seen(), vec!["GET /users"]);
+    client.cancel().await.ok();
+
+    // Wrong proxy credentials: reported as the proxy's refusal, not the gate's.
+    std::fs::write(dir.path().join(".hurl/.env.local"), "proxy_pw=wrong\n").unwrap();
+    std::fs::write(
+        dir.path().join(".hurl/settings.json"),
+        json!({"mcp": {"hosts": ["api.corp.test"], "routes": [{"hosts": "api.corp.test", "proxy": format!("http://alice:{{{{proxy_pw}}}}@127.0.0.1:{}", proxy.port)}]}}).to_string(),
+    )
+    .unwrap();
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+    let (_, run, text) = call(&client, "hurl_run", json!({"file": "corp.hurl"})).await;
+    assert_eq!(run["ok"], false, "{text}");
+    assert_eq!(run["entries"][0]["status"], 407, "{text}");
+    assert!(run.get("blockedByGate").is_none(), "{text}");
+    client.cancel().await.ok();
+
+    // A broken route refuses runs until it's fixed, and says why.
+    std::fs::write(
+        dir.path().join(".hurl/settings.json"),
+        json!({"mcp": {"routes": [{"hosts": "*", "proxy": "socks5://p:1080"}]}}).to_string(),
+    )
+    .unwrap();
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+    let (err, _, text) = call(&client, "hurl_run", json!({"file": "corp.hurl"})).await;
+    assert!(err && text.contains("socks5:// proxies"), "{text}");
+    client.cancel().await.ok();
+}
+
+/// Fewer tokens: compact JSON, `select`, filters and pages for the request list, a
+/// shared body budget, and the audit log.
+#[tokio::test(flavor = "multi_thread")]
+async fn results_stay_small_and_actions_are_audited() {
+    let echo = echo_server();
+    let dir = project(echo.port, json!({"mcp": {"audit": true}}));
+    let mut many = String::new();
+    for i in 0..30 {
+        many.push_str(&format!(
+            "GET {{{{host}}}}/items/{i}\n```\n{}\n```\nHTTP 200\n\n",
+            "x".repeat(4000)
+        ));
+    }
+    std::fs::write(dir.path().join("many.hurl"), many).unwrap();
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+
+    let (_, run, text) = call(&client, "hurl_run", json!({"file": "many.hurl"})).await;
+    assert_eq!(run["ok"], true, "{text}");
+    assert!(!text.contains("\n  "), "compact JSON");
+    assert!(!text.contains(":null"), "no null fields");
+    assert!(
+        text.len() < 90_000,
+        "the body budget holds: {} bytes",
+        text.len()
+    );
+    assert!(run["hint"].as_str().unwrap().contains("select"), "{text}");
+
+    let (_, picked, text) = call(
+        &client,
+        "hurl_last_result",
+        json!({"file": "many.hurl", "line": 9, "select": "$.path"}),
+    )
+    .await;
+    assert_eq!(
+        picked["entries"][0]["response"]["selected"], "/items/1",
+        "{text}"
+    );
+
+    let (_, list, text) = call(&client, "hurl_list_requests", json!({"limit": 5})).await;
+    assert_eq!(list["total"], 32, "{text}");
+    assert_eq!(list["nextOffset"], 5, "{text}");
+    let (_, list, text) = call(&client, "hurl_list_requests", json!({"filter": "POST"})).await;
+    assert_eq!(list["total"], 1, "{text}");
+    assert_eq!(list["files"][0]["requests"][0]["name"], "create", "{text}");
+    let (_, list, text) = call(&client, "hurl_list_requests", json!({"status": "notRun"})).await;
+    assert_eq!(list["total"], 2, "{text}");
+    let (err, _, text) = call(&client, "hurl_list_requests", json!({"status": "broken"})).await;
+    assert!(err, "{text}");
+    client.cancel().await.ok();
+
+    let audit = std::fs::read_to_string(dir.path().join(".hurl/cache/mcp-audit.jsonl")).unwrap();
+    let line: Value = serde_json::from_str(audit.lines().next().unwrap()).unwrap();
+    assert_eq!(line["tool"], "hurl_run");
+    assert_eq!(line["client"], "test-agent");
+    assert_eq!(line["outcome"], "sent");
+    assert_eq!(line["file"], "many.hurl");
+    assert_eq!(line["statuses"].as_array().unwrap().len(), 30);
+    assert!(line["at"].as_str().unwrap().ends_with('Z'));
+}
+
+/// A sync whose source is a shell command runs it only after the person approves,
+/// even for the plan.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_commands_need_approval() {
+    let echo = echo_server();
+    let dir = project(
+        echo.port,
+        json!({"mcp": {"audit": true}, "sync": {"sources": [{"name": "api", "command": "echo ran > ran.txt", "from": "openapi.json"}]}}),
+    );
+    std::fs::write(
+        dir.path().join("openapi.json"),
+        r#"{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{}}"#,
+    )
+    .unwrap();
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+    let (err, _, text) = call(&client, "hurl_sync", json!({})).await;
+    assert!(err && text.contains("runs commands"), "{text}");
+    assert!(!dir.path().join("ran.txt").exists());
+    client.cancel().await.ok();
+
+    let agent = Agent::new(Some(false), ProtocolVersion::V_2025_11_25);
+    let client = connect(dir.path(), agent.clone(), &[]).await;
+    let (err, _, text) = call(&client, "hurl_sync", json!({})).await;
+    assert!(err && text.contains("did not approve"), "{text}");
+    assert!(!dir.path().join("ran.txt").exists());
+    assert!(agent.messages.lock().unwrap()[0].contains("echo ran > ran.txt"));
+    client.cancel().await.ok();
+
+    let client = connect(
+        dir.path(),
+        Agent::new(Some(true), ProtocolVersion::V_2025_11_25),
+        &[],
+    )
+    .await;
+    let (err, _, text) = call(&client, "hurl_sync", json!({})).await;
+    assert!(!err, "{text}");
+    assert!(dir.path().join("ran.txt").exists());
+    client.cancel().await.ok();
+    let audit = std::fs::read_to_string(dir.path().join(".hurl/cache/mcp-audit.jsonl")).unwrap();
+    assert!(
+        audit.contains("\"outcome\":\"refused\"") && audit.contains("\"outcome\":\"declined\""),
+        "{audit}"
+    );
 }
