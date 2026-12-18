@@ -327,6 +327,16 @@
         "icon": "$(clippy)"
       },
       {
+        "command": "hurl.exportJson",
+        "title": "Export File as JSON",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.exportHtml",
+        "title": "Export File as HTML",
+        "category": "Hurl"
+      },
+      {
         "command": "hurl.showResponse",
         "title": "Show Last Response",
         "category": "Hurl"
@@ -789,6 +799,14 @@
           "when": "editorLangId == hurl || !editorIsOpen"
         },
         {
+          "command": "hurl.exportJson",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.exportHtml",
+          "when": "editorLangId == hurl"
+        },
+        {
           "command": "hurl.showResponse",
           "when": "editorLangId == hurl"
         },
@@ -1076,6 +1094,14 @@
         {
           "command": "hurl.pasteCurl",
           "group": "3_copy@2"
+        },
+        {
+          "command": "hurl.exportJson",
+          "group": "3_copy@3"
+        },
+        {
+          "command": "hurl.exportHtml",
+          "group": "3_copy@4"
         },
         {
           "command": "hurl.showResponse",
