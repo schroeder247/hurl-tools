@@ -734,12 +734,33 @@ export class ScriptsView implements vscode.TreeDataProvider<ScriptNode>, vscode.
             return;
         }
         const uses = (await this.getChildren(node)).length;
+        const name = path.basename(node.file);
+        // Remote SSH, Dev Containers, WSL and code-server have no trash: deleting to it fails there.
+        const permanent = vscode.env.remoteName !== undefined;
         const ok = await vscode.window.showWarningMessage(
-            `Delete ${path.basename(node.file)}?${uses ? ` ${uses} request${uses === 1 ? '' : 's'} still use${uses === 1 ? 's' : ''} it.` : ''}`, { modal: true }, 'Delete');
-        if (ok === 'Delete') {
-            await vscode.workspace.fs.delete(vscode.Uri.file(node.file), { useTrash: true });
-            this.refresh();
+            `Delete ${name}?${uses ? ` ${uses} request${uses === 1 ? '' : 's'} still use${uses === 1 ? 's' : ''} it.` : ''}`,
+            { modal: true, detail: permanent ? 'There is no trash on this remote, so the file is deleted permanently.' : undefined },
+            'Delete'
+        );
+        if (ok !== 'Delete') {
+            return;
         }
+        const uri = vscode.Uri.file(node.file);
+        try {
+            await vscode.workspace.fs.delete(uri, { useTrash: !permanent });
+        } catch (e) {
+            // A local disk can lack a trash too (a network share, a minimal Linux desktop).
+            if (permanent || !fs.existsSync(node.file)) {
+                throw e;
+            }
+            const again = await vscode.window.showWarningMessage(
+                `${name} can't be moved to the trash.`, { modal: true, detail: 'Delete it permanently instead?' }, 'Delete Permanently');
+            if (again !== 'Delete Permanently') {
+                return;
+            }
+            await vscode.workspace.fs.delete(uri);
+        }
+        this.refresh();
     }
 
     dispose(): void {
