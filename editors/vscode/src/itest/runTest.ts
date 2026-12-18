@@ -90,7 +90,13 @@ async function main(): Promise<void> {
     }
 }
 
-main().catch((err) => {
-    console.error(err);
-    process.exit(1);
-});
+// Exit explicitly: when a VS Code download is aborted and retried, @vscode/test-electron
+// can leave the abandoned extraction (a tar child) running, which kept this process alive
+// after every scenario had passed until CI timed the step out.
+main().then(
+    () => process.exit(0),
+    (err) => {
+        console.error(err);
+        process.exit(1);
+    }
+);
