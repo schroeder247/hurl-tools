@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-url": "**/echo/order",
+  "x-method": "POST",
+  "type": "object",
+  "required": ["sku", "quantity"],
+  "properties": {
+    "sku": { "type": "string", "example": "SKU-1" },
+    "quantity": { "type": "integer" },
+    "gift": { "type": "boolean" }
+  }
+}
