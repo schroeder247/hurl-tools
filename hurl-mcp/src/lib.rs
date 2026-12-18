@@ -8,6 +8,7 @@
 //! allow, or deny); credentials are masked and bodies capped in results; every run is
 //! recorded in run history as coming from the agent.
 
+pub mod audit;
 pub mod gate;
 mod insight;
 pub mod policy;

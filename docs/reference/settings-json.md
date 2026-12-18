@@ -222,6 +222,8 @@ A profile can override it under `profiles.<name>.mcp`.
 | `scripts` | boolean | `true` | Run JavaScript hooks in agent runs. When false, agent runs of files with hooks are refused. |
 | `maxBodyBytes` | integer | `65536` | The most of each response body an agent sees; longer bodies are cut. |
 | `timeoutSeconds` | integer | `120` | Longest an agent run may take before it is stopped. |
+| `routes` | array |  | Per host, how agent runs leave this machine: `[{"hosts": "*.corp.example.com", "proxy": "direct"}, {"hosts": ["api.partner.com"], "proxy": "http://user:{{proxy_password}}@egress:8080"}]`. First match wins; other hosts follow `http.proxy`, else the proxy environment variables. See [Corporate proxies](../guide/agents.md#corporate-proxies-and-routes). |
+| `audit` | boolean or string | `false` | `true` keeps an audit log of agent actions in `.hurl/cache/mcp-audit.jsonl`; a path keeps it there. See [Audit log](../guide/agents.md#audit-log). |
 
 ### `sync`
 

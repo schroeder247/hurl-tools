@@ -665,6 +665,54 @@
                 "type": "boolean",
                 "default": true,
                 "description": "Run JavaScript hooks in agent runs. When false, agent runs of files with hooks are refused."
+              },
+              "routes": {
+                "type": "array",
+                "description": "How agent runs leave this machine, per host, first match wins: a corporate proxy or `direct`. Hosts no route names follow `http.proxy`, else the proxy environment variables of the editor or agent (HTTPS_PROXY, http_proxy, ALL_PROXY, NO_PROXY); localhost always goes direct unless a route names it. Routes don't widen `hosts`: a host must be allowed first.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "hosts",
+                    "proxy"
+                  ],
+                  "properties": {
+                    "hosts": {
+                      "description": "Hosts this route is for, like `hosts`: `api.example.com`, `*.corp.example.com`, `host:8443`, or `*`.",
+                      "oneOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      ]
+                    },
+                    "proxy": {
+                      "type": "string",
+                      "description": "`direct`, or an http:// proxy: `http://proxy.corp:3128`, with credentials as `http://user:{{proxy_password}}@proxy.corp:3128` (keep the variable in .hurl/.env.local or a secret). `http.proxyHeaders` are sent to it too.",
+                      "examples": [
+                        "direct",
+                        "http://proxy.corp.example.com:3128"
+                      ]
+                    }
+                  }
+                }
+              },
+              "audit": {
+                "description": "Keep an audit log of agent actions (runs, sends, syncs, sign-ins: who asked, the requests, approval, gate refusals; never values or bodies), one JSON line each. `true` writes .hurl/cache/mcp-audit.jsonl; a path writes there. HURL_TOOLS_MCP_AUDIT in the server's environment adds an organization-wide file.",
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "default": false
               }
             }
           }
@@ -734,6 +782,54 @@
           "minimum": 1,
           "default": 120,
           "description": "Longest an agent run may take before it is stopped."
+        },
+        "routes": {
+          "type": "array",
+          "description": "How agent runs leave this machine, per host, first match wins: a corporate proxy or `direct`. Hosts no route names follow `http.proxy`, else the proxy environment variables of the editor or agent (HTTPS_PROXY, http_proxy, ALL_PROXY, NO_PROXY); localhost always goes direct unless a route names it. Routes don't widen `hosts`: a host must be allowed first.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "hosts",
+              "proxy"
+            ],
+            "properties": {
+              "hosts": {
+                "description": "Hosts this route is for, like `hosts`: `api.example.com`, `*.corp.example.com`, `host:8443`, or `*`.",
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                ]
+              },
+              "proxy": {
+                "type": "string",
+                "description": "`direct`, or an http:// proxy: `http://proxy.corp:3128`, with credentials as `http://user:{{proxy_password}}@proxy.corp:3128` (keep the variable in .hurl/.env.local or a secret). `http.proxyHeaders` are sent to it too.",
+                "examples": [
+                  "direct",
+                  "http://proxy.corp.example.com:3128"
+                ]
+              }
+            }
+          }
+        },
+        "audit": {
+          "description": "Keep an audit log of agent actions (runs, sends, syncs, sign-ins: who asked, the requests, approval, gate refusals; never values or bodies), one JSON line each. `true` writes .hurl/cache/mcp-audit.jsonl; a path writes there. HURL_TOOLS_MCP_AUDIT in the server's environment adds an organization-wide file.",
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": false
         }
       }
     },

@@ -54,8 +54,11 @@ describe('AI agents (MCP)', function () {
         return { text, json };
     };
     const show = async (title: string, text: string) => {
+        await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
         const doc = await vscode.workspace.openTextDocument({ language: 'jsonc', content: `// ${title}\n${text}` });
         await vscode.window.showTextDocument(doc, { preview: false });
+        // Agents get compact JSON; indent it for people reading the screenshot.
+        await vscode.commands.executeCommand('editor.action.formatDocument');
         await vscode.commands.executeCommand('notifications.clearAll');
     };
     const startServers = async () => {
@@ -120,8 +123,8 @@ describe('AI agents (MCP)', function () {
 
     it('lists and checks requests', async () => {
         const list = await call('hurl_list_requests', {});
-        assert.match(list.text, /"name": "list"/);
-        assert.match(list.text, /"name": "create"/);
+        assert.match(list.text, /"name":"list"/);
+        assert.match(list.text, /"name":"create"/);
         const check = await call('hurl_check', { file: 'users.hurl' });
         assert.ok(check.json, check.text);
     });
@@ -187,6 +190,65 @@ describe('AI agents (MCP)', function () {
         assert.match(shown, /Opened the response of .*users\.hurl:2 \(HTTP 200\)/);
         await vscode.commands.executeCommand('notifications.clearAll');
         await shot('08-show-response-tool', 2500);
+    });
+
+    it('gives agents only the part of a response they ask for', async () => {
+        const body = encodeURIComponent(JSON.stringify({ users: [{ name: 'ada', id: 1 }, { name: 'bob', id: 2 }], total: 2 }));
+        const send = (extra: object) =>
+            call('hurl_send', { text: `GET {{host}}/echo/${body}\nHTTP 200\n`, ...extra });
+        const picked = await send({ select: '$.users[*].name' });
+        assert.deepStrictEqual(picked.json?.entries?.[0]?.response?.selected, ['ada', 'bob'], picked.text);
+        assert.ok(!picked.text.includes('\n'), 'compact JSON');
+        const summary = await send({ detail: 'summary' });
+        assert.strictEqual(summary.json?.entries?.[0]?.response, undefined, summary.text);
+        const filtered = await call('hurl_list_requests', { filter: 'POST' });
+        assert.strictEqual(filtered.json?.total, 1, filtered.text);
+        await show('hurl_send with select: "$.users[*].name"', picked.text);
+        await shot('09-select');
+    });
+
+    it('routes agent runs through a corporate proxy and keeps an audit log', async () => {
+        const settingsPath = path.join(root(), '.hurl', 'settings.json');
+        const original = fs.readFileSync(settingsPath, 'utf8');
+        const settings = JSON.parse(original);
+        // The echo server stands in for the corporate proxy: it records the absolute URL.
+        settings.profiles.corp = {
+            mcp: {
+                mutating: 'deny',
+                audit: true,
+                routes: [{ hosts: '127.0.0.1', proxy: `http://agent:{{proxy_password}}@${api.url.replace('http://', '')}` }],
+            },
+        };
+        fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+        fs.writeFileSync(path.join(root(), '.hurl', '.env.local'), 'proxy_password=hunter2\n');
+        try {
+            const dry = await call('hurl_run', { file: 'users.hurl', name: 'list', profile: 'corp', dryRun: true });
+            const via = `proxy ${api.url.replace('http://', '')}`;
+            assert.strictEqual(dry.json?.plan?.requests?.[0]?.route, via, dry.text);
+            assert.ok(!dry.text.includes('hunter2'), dry.text);
+            await show('hurl_run dryRun with profile corp: each request\'s route', dry.text);
+            await shot('10-dry-run-route');
+
+            api.hits.length = 0;
+            const run = await call('hurl_run', { file: 'users.hurl', name: 'list', profile: 'corp' });
+            assert.ok(run.json?.ok, run.text);
+            assert.deepStrictEqual(api.hits, [`${api.url}/users`], 'the proxy got the absolute URL');
+            const denied = await call('hurl_run', { file: 'users.hurl', name: 'create', profile: 'corp' });
+            assert.match(denied.text, /deny/, denied.text);
+
+            const auditPath = path.join(root(), '.hurl', 'cache', 'mcp-audit.jsonl');
+            const lines = fs.readFileSync(auditPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+            assert.deepStrictEqual(lines.map((l) => l.outcome), ['sent', 'denied']);
+            assert.ok(!fs.readFileSync(auditPath, 'utf8').includes('hunter2'));
+            const doc = await vscode.workspace.openTextDocument(auditPath);
+            await vscode.window.showTextDocument(doc, { preview: false });
+            await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+            await vscode.commands.executeCommand('editor.action.toggleWordWrap');
+            await shot('11-audit-log');
+        } finally {
+            fs.writeFileSync(settingsPath, original);
+            fs.rmSync(path.join(root(), '.hurl', '.env.local'), { force: true });
+        }
     });
 
     it('shows the server in the MCP output', async () => {
