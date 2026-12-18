@@ -226,6 +226,217 @@
     return Object.seal(req);
   };
 
+  // ---- Standard globals a bare isolate lacks: TextEncoder/TextDecoder, btoa/atob and a
+  // Web Crypto subset (digest, HMAC, random values). Hashing runs in Rust (crypto.rs).
+  const core = globalThis.Deno?.core;
+  const ops = core?.ops ?? {};
+  const domError = (name, message) => {
+    const e = new Error(message);
+    e.name = name;
+    return e;
+  };
+  const toBase64 = (bytes, url = false) => {
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 3) {
+      const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+      out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
+      out += i + 1 < bytes.length ? B64[(n >> 6) & 63] : "=";
+      out += i + 2 < bytes.length ? B64[n & 63] : "=";
+    }
+    return url ? out.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") : out;
+  };
+  const encodeUtf8 = (text) => (core?.encode ? core.encode(String(text)) : utf8(text));
+  // A BufferSource (ArrayBuffer or a view on one) as bytes.
+  const bufferSource = (data, what) => {
+    if (data instanceof ArrayBuffer) return new Uint8Array(data);
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    throw new TypeError(`${what}: expected an ArrayBuffer or a typed array, got ${typeof data === "string" ? "a string (encode it with new TextEncoder().encode(text))" : show(data)}`);
+  };
+  // For hurl.hash/hmac: text (UTF-8) as well.
+  const anyBytes = (data, what) => (typeof data === "string" ? encodeUtf8(data) : bufferSource(data, what));
+  const copyBuffer = (bytes) => bytes.slice().buffer;
+  const HASHES = ["SHA-1", "SHA-256", "SHA-384", "SHA-512"];
+  const hashName = (alg, what) => {
+    const raw = typeof alg === "string" ? alg : alg?.name;
+    const key = String(raw ?? "").replace(/[-_]/g, "").toUpperCase();
+    const found = HASHES.find((h) => h.replace("-", "") === key);
+    if (!found) throw domError("NotSupportedError", `${what}: unsupported hash ${show(raw)} (use ${HASHES.join(", ")})`);
+    return found;
+  };
+  const encodeOutput = (bytes, encoding, what) => {
+    switch (encoding ?? "hex") {
+      case "hex":
+        return [...bytes].map((x) => x.toString(16).padStart(2, "0")).join("");
+      case "base64":
+        return toBase64(bytes);
+      case "base64url":
+        return toBase64(bytes, true);
+      case "bytes":
+        return bytes;
+      default:
+        throw new TypeError(`${what}: unknown encoding ${show(encoding)} (use "hex", "base64", "base64url" or "bytes")`);
+    }
+  };
+  const digestBytes = (alg, bytes) => new Uint8Array(ops.op_hurl_digest(alg, bytes));
+  const hmacBytes = (alg, key, bytes) => new Uint8Array(ops.op_hurl_hmac(alg, key, bytes));
+
+  if (typeof globalThis.TextEncoder !== "function") {
+    globalThis.TextEncoder = class TextEncoder {
+      get encoding() {
+        return "utf-8";
+      }
+      encode(input = "") {
+        return encodeUtf8(input);
+      }
+    };
+  }
+  if (typeof globalThis.TextDecoder !== "function") {
+    globalThis.TextDecoder = class TextDecoder {
+      #fatal;
+      constructor(label = "utf-8", options = {}) {
+        if (!/^\s*(utf-?8|unicode-1-1-utf-8)\s*$/i.test(String(label))) {
+          throw new RangeError(`TextDecoder: only utf-8 is supported in hooks, not ${show(label)}`);
+        }
+        this.#fatal = !!options?.fatal;
+      }
+      get encoding() {
+        return "utf-8";
+      }
+      get fatal() {
+        return this.#fatal;
+      }
+      decode(input = new Uint8Array(0)) {
+        let bytes = bufferSource(input, "TextDecoder.decode");
+        // The byte order mark is not part of the text.
+        if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.subarray(3);
+        const text = core.decode(bytes);
+        if (this.#fatal && text.includes("\uFFFD")) {
+          // Valid UTF-8 encodes back to the same bytes; bad bytes became U+FFFD.
+          const again = encodeUtf8(text);
+          if (again.length !== bytes.length || again.some((b, i) => b !== bytes[i])) {
+            throw new TypeError("TextDecoder.decode: the data is not valid UTF-8");
+          }
+        }
+        return text;
+      }
+    };
+  }
+  if (typeof globalThis.btoa !== "function") {
+    globalThis.btoa = (data) => {
+      const s = String(data);
+      const bytes = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c > 0xff) throw domError("InvalidCharacterError", "btoa: the string has characters outside Latin-1 (encode it as UTF-8 first)");
+        bytes[i] = c;
+      }
+      return toBase64(bytes);
+    };
+  }
+  if (typeof globalThis.atob !== "function") {
+    globalThis.atob = (data) => {
+      const s = String(data).replace(/[\t\n\f\r ]/g, "");
+      if (/[^A-Za-z0-9+/=]/.test(s) || s.length % 4 === 1) throw domError("InvalidCharacterError", "atob: the string is not valid base64");
+      const bytes = fromBase64(s);
+      let out = "";
+      for (let i = 0; i < bytes.length; i += 8192) out += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      return out;
+    };
+  }
+
+  // Web Crypto, the part request signing needs. Keys keep their bytes out of reach.
+  const keyBytes = new WeakMap();
+  class CryptoKey {
+    constructor() {
+      throw new TypeError("Illegal constructor: use crypto.subtle.importKey()");
+    }
+  }
+  const makeKey = (bytes, hash, extractable, usages) => {
+    const key = Object.create(CryptoKey.prototype);
+    Object.defineProperties(key, {
+      type: { value: "secret", enumerable: true },
+      extractable: { value: !!extractable, enumerable: true },
+      algorithm: { value: Object.freeze({ name: "HMAC", hash: Object.freeze({ name: hash }), length: bytes.length * 8 }), enumerable: true },
+      usages: { value: Object.freeze([...usages]), enumerable: true },
+    });
+    keyBytes.set(key, bytes.slice());
+    return Object.freeze(key);
+  };
+  const hmacKey = (key, usage, what) => {
+    const bytes = keyBytes.get(key);
+    if (!bytes) throw new TypeError(`${what}: expected a CryptoKey from crypto.subtle.importKey()`);
+    if (!key.usages.includes(usage)) throw domError("InvalidAccessError", `${what}: the key's usages don't include "${usage}"`);
+    return bytes;
+  };
+  const checkHmac = (alg, what) => {
+    const name = typeof alg === "string" ? alg : alg?.name;
+    if (String(name).toUpperCase() !== "HMAC") throw domError("NotSupportedError", `${what}: only HMAC is supported in hooks, not ${show(name)}`);
+  };
+  const supported = "digest, importKey, exportKey, sign and verify (HMAC)";
+  const unsupported = (name) => () => Promise.reject(domError("NotSupportedError", `crypto.subtle.${name} is not available in hooks; they support ${supported}`));
+  const subtle = Object.freeze({
+    digest: async (algorithm, data) => copyBuffer(digestBytes(hashName(algorithm, "crypto.subtle.digest"), bufferSource(data, "crypto.subtle.digest"))),
+    importKey: async (format, keyData, algorithm, extractable, keyUsages) => {
+      if (format !== "raw") throw domError("NotSupportedError", `crypto.subtle.importKey: only the "raw" format is supported in hooks, not ${show(format)}`);
+      checkHmac(algorithm, "crypto.subtle.importKey");
+      const hash = hashName(algorithm?.hash, "crypto.subtle.importKey");
+      const usages = [...(keyUsages ?? [])];
+      const bad = usages.find((u) => u !== "sign" && u !== "verify");
+      if (bad) throw new SyntaxError(`crypto.subtle.importKey: an HMAC key can't be used to ${show(bad)}`);
+      const bytes = bufferSource(keyData, "crypto.subtle.importKey");
+      if (bytes.length === 0) throw new TypeError("crypto.subtle.importKey: the key is empty");
+      return makeKey(bytes, hash, extractable, usages);
+    },
+    exportKey: async (format, key) => {
+      if (format !== "raw") throw domError("NotSupportedError", `crypto.subtle.exportKey: only the "raw" format is supported in hooks, not ${show(format)}`);
+      const bytes = keyBytes.get(key);
+      if (!bytes) throw new TypeError("crypto.subtle.exportKey: expected a CryptoKey");
+      if (!key.extractable) throw domError("InvalidAccessError", "crypto.subtle.exportKey: the key is not extractable");
+      return copyBuffer(bytes);
+    },
+    sign: async (algorithm, key, data) => {
+      checkHmac(algorithm, "crypto.subtle.sign");
+      const bytes = hmacKey(key, "sign", "crypto.subtle.sign");
+      return copyBuffer(hmacBytes(key.algorithm.hash.name, bytes, bufferSource(data, "crypto.subtle.sign")));
+    },
+    verify: async (algorithm, key, signature, data) => {
+      checkHmac(algorithm, "crypto.subtle.verify");
+      const bytes = hmacKey(key, "verify", "crypto.subtle.verify");
+      return ops.op_hurl_hmac_verify(
+        key.algorithm.hash.name,
+        bytes,
+        bufferSource(data, "crypto.subtle.verify"),
+        bufferSource(signature, "crypto.subtle.verify"),
+      );
+    },
+    encrypt: unsupported("encrypt"),
+    decrypt: unsupported("decrypt"),
+    generateKey: unsupported("generateKey"),
+    deriveKey: unsupported("deriveKey"),
+    deriveBits: unsupported("deriveBits"),
+    wrapKey: unsupported("wrapKey"),
+    unwrapKey: unsupported("unwrapKey"),
+  });
+  const INTEGER_ARRAYS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array];
+  const getRandomValues = (array) => {
+    if (!INTEGER_ARRAYS.some((T) => array instanceof T)) {
+      throw domError("TypeMismatchError", "crypto.getRandomValues: expected an integer typed array");
+    }
+    if (array.byteLength > 65536) throw domError("QuotaExceededError", "crypto.getRandomValues: at most 65536 bytes at a time");
+    if (!ops.op_hurl_random(new Uint8Array(array.buffer, array.byteOffset, array.byteLength))) {
+      throw new Error("crypto.getRandomValues: the system's random generator failed");
+    }
+    return array;
+  };
+  if (ops.op_hurl_digest) {
+    Object.defineProperty(globalThis, "crypto", {
+      value: Object.freeze({ subtle, getRandomValues, randomUUID: () => uuid() }),
+      writable: true,
+      configurable: true,
+    });
+    globalThis.CryptoKey = CryptoKey;
+  }
+
   const uuid = () => {
     const b = new Uint8Array(16);
     if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(b);
@@ -397,6 +608,14 @@
       newUuid: uuid,
       newDate: () => new Date().toISOString(),
       getEnv: (name) => env[name],
+      hash: (algorithm, data, encoding = "hex") =>
+        encodeOutput(digestBytes(hashName(algorithm, "hurl.hash"), anyBytes(data, "hurl.hash")), encoding, "hurl.hash"),
+      hmac: (algorithm, key, data, encoding = "hex") =>
+        encodeOutput(
+          hmacBytes(hashName(algorithm, "hurl.hmac"), anyBytes(key, "hurl.hmac key"), anyBytes(data, "hurl.hmac data")),
+          encoding,
+          "hurl.hmac",
+        ),
     });
     const run = Object.freeze({ ...(input.run ?? {}), phase: input.phase });
 

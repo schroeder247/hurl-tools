@@ -58,7 +58,8 @@ None. The extension ships a `hurl-tools` binary for your platform (Windows, macO
 Linux, Alpine) that contains the language server, debug adapter, runner, and
 Hurl 8.1 itself, so you do not need to install `hurl` or `hurlfmt`.
 
-To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary.
+To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary. Either
+way, `hurl-tools` is on `PATH` in the integrated terminal (`hurl.terminal.addToPath`).
 
 ## Usage
 
@@ -363,6 +364,7 @@ hurl-tools check --json   # machine-readable findings
 ### Extension Settings
 
 - `hurl.server.path` - A `hurl-tools` binary to use instead of the bundled one
+- `hurl.terminal.addToPath` - Put that `hurl-tools` on `PATH` in the integrated terminal (default on)
 - `hurl.codeLens.enabled` - Show Send, Run to Here, Debug and Copy as cURL above each request
 - `hurl.trace.server` - LSP tracing level (off, messages, verbose)
 - `hurl.configCheck.enabled` - Check each project's `.hurl/` configuration and show problems
