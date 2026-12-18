@@ -9,14 +9,18 @@ import { renderResponseHtml } from './responseView';
 import { WebviewAssets } from './webviewKit';
 
 /**
- * The editor group for Hurl's panels (responses, pipeline, response diffs): the group that
+ * The editor group for Hurl's panels (responses, pipeline, request form, response diffs and
+ * responses opened as text): the group that
  * already shows one, else beside the active editor. Reusing it keeps the .hurl editor wide
  * instead of adding a column per panel.
  */
 export function hurlColumn(): vscode.ViewColumn {
+    // Never the group of the .hurl file being edited, which a panel would cover.
+    const editing = vscode.window.activeTextEditor?.document.uri.scheme === 'file' ? vscode.window.activeTextEditor.viewColumn : undefined;
     for (const g of vscode.window.tabGroups.all) {
-        if (g.tabs.some((t) => (t.input instanceof vscode.TabInputWebview && /hurl\.(response|pipeline)$/.test(t.input.viewType))
-            || (t.input instanceof vscode.TabInputTextDiff && t.input.modified.scheme === 'hurl-response'))) {
+        if (g.viewColumn !== editing && g.tabs.some((t) => (t.input instanceof vscode.TabInputWebview && /hurl\.(response|pipeline|form)$/.test(t.input.viewType))
+            || (t.input instanceof vscode.TabInputTextDiff && t.input.modified.scheme === 'hurl-response')
+            || (t.input instanceof vscode.TabInputText && t.input.uri.scheme === 'hurl-response'))) {
             return g.viewColumn;
         }
     }

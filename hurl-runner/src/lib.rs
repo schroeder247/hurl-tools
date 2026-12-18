@@ -24,8 +24,10 @@ pub mod auth;
 pub mod cookie_jar;
 pub mod dataflow;
 pub mod dotenv;
+pub mod header_check;
 pub mod history;
 pub mod hooks;
+pub mod jsonc;
 pub mod levels;
 pub mod logging;
 pub mod reports;
@@ -429,6 +431,10 @@ struct CookiesConfig {
     /// `false` turns Hurl's cookie engine off (`--no-cookie-store`): requests share no
     /// cookies, and none are kept.
     enabled: Option<bool>,
+    /// This run's own copy of the project jar, merged back when the run ends, so runs at
+    /// the same time don't overwrite each other's cookies. Set by the runner, not settings.
+    #[serde(skip)]
+    run_jar: Option<PathBuf>,
 }
 
 impl CookiesConfig {
@@ -587,9 +593,11 @@ impl HurlConfig {
                 for l in &lv {
                     let p = l.settings_path();
                     if let Ok(text) = fs::read_to_string(&p) {
-                        serde_json::from_str::<serde_json::Value>(&text).with_context(|| {
-                            format!("Failed to parse JSON config: {}", p.display())
-                        })?;
+                        jsonc::parse(&text)
+                            .map_err(anyhow::Error::msg)
+                            .with_context(|| {
+                                format!("Failed to parse JSON config: {}", p.display())
+                            })?;
                     }
                 }
                 let (merged, origins) = levels::merged_settings(&lv);
@@ -611,7 +619,7 @@ impl HurlConfig {
                     .with_context(|| format!("Failed to read config: {}", path.display()))?;
 
                 if path.extension().is_some_and(|e| e == "json") {
-                    serde_json::from_str(&content)
+                    jsonc::parse_into(&content)
                         .with_context(|| format!("Failed to parse JSON config: {}", path.display()))
                 } else {
                     let toml_value: toml::Value = toml::from_str(&content).with_context(|| {
@@ -993,7 +1001,11 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
         }
     }
     if config.cookies.uses_project_jar() {
-        let jar = Path::new(COOKIE_JAR);
+        let jar = config
+            .cookies
+            .run_jar
+            .as_deref()
+            .unwrap_or(Path::new(COOKIE_JAR));
         if jar.is_file() {
             builder.option_path("--cookie", jar);
         }
@@ -1893,7 +1905,11 @@ fn swap_path_option(
 }
 
 /// Runs hurl with --report-json to capture assertion results and optionally variables.
-fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path) -> Result<()> {
+fn run_hurl_with_report(
+    args: RunArgs,
+    mut config: HurlConfig,
+    env_cache_file: &Path,
+) -> Result<()> {
     // A fresh private folder for Hurl's report (response bodies can hold tokens). It is
     // removed when the run ends, also on an error.
     let report = tempfile::Builder::new()
@@ -1915,6 +1931,45 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
     if config.cookies.uses_project_jar() && !Path::new(COOKIE_JAR).exists() {
         let _ = fs::create_dir_all(Path::new(COOKIE_JAR).parent().unwrap_or(Path::new(".")));
         let _ = fs::write(COOKIE_JAR, "# Netscape HTTP Cookie File\n");
+    }
+    // Hurl writes the run's cookies to a copy; the changes go back into the project's jar
+    // when the run ends, under a lock, so concurrent runs keep each other's cookies.
+    let jar_before = if config.cookies.uses_project_jar() {
+        let before = fs::read_to_string(COOKIE_JAR).unwrap_or_default();
+        let copy = report_dir.join("cookies.txt");
+        fs::write(&copy, &before).context("copying the project's cookie jar")?;
+        config.cookies.run_jar = Some(copy);
+        Some(cookie_jar::parse(&before))
+    } else {
+        None
+    };
+    // A value with a line break in a header would add headers of its own (header
+    // injection). HTTP forbids it, and clients such as fetch refuse it: so does the runner.
+    {
+        let mut known = hooks::env_variables();
+        known.extend(
+            config
+                .variables
+                .inline
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        known.extend(
+            secret_values(&config)
+                .into_iter()
+                .map(|(k, v)| (k, serde_json::Value::String(v))),
+        );
+        let found: Vec<String> = args
+            .files
+            .iter()
+            .flat_map(|file| {
+                let content = fs::read_to_string(file).unwrap_or_default();
+                header_check::warnings(file, &content, &known)
+            })
+            .collect();
+        if !found.is_empty() {
+            anyhow::bail!("{}", found.join("\n"));
+        }
     }
     // Hurl reads `.env` files strictly: give it copies that read the way the editor and
     // hooks read them, and stop on a bad line naming its file.
@@ -1986,6 +2041,14 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
             masked_output.as_deref(),
         )?
     };
+
+    if let (Some(before), Some(copy)) = (&jar_before, &config.cookies.run_jar) {
+        if let Err(e) =
+            cookie_jar::merge_into(Path::new(COOKIE_JAR), before, &cookie_jar::read(copy))
+        {
+            eprintln!("warning: could not update the cookie jar {COOKIE_JAR}: {e}");
+        }
+    }
 
     // A server can echo a secret back (in a body or header). Hurl only redacts what it
     // prints itself, so mask secret values in the report before the cache and `--json`.

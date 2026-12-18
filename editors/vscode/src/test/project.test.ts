@@ -9,6 +9,13 @@ describe('project settings', () => {
         assert.deepStrictEqual(s.requiredSecrets, ['API_KEY']);
     });
 
+    it('reads JSONC like VS Code settings: comments, trailing commas, a byte order mark', () => {
+        const text = '\uFEFF{\n  // profiles\n  "profiles": { "dev": {}, /* later */ },\n  "variables": { "requiredSecrets": ["TOKEN",], },\n}\n';
+        const s = parseSettings(text);
+        assert.deepStrictEqual(s.profiles, ['dev']);
+        assert.deepStrictEqual(s.requiredSecrets, ['TOKEN']);
+    });
+
     it('tolerates invalid JSON', () => {
         assert.deepStrictEqual(parseSettings('{ nope'), { profiles: [], requiredSecrets: [] });
     });

@@ -15,6 +15,7 @@
 //! Optimized with jemalloc, lazy statics, and memchr SIMD search.
 
 pub mod hurl_spec;
+mod jsonc;
 mod payloads;
 pub mod query_params;
 mod script_hooks;
@@ -1485,7 +1486,7 @@ fn inherited_levels(root: &Path) -> Vec<PathBuf> {
     let standalone = |dir: &Path| {
         fs::read_to_string(dir.join(".hurl/settings.json"))
             .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|s| jsonc::parse(&s).ok())
             .is_some_and(|v| v.get("inherit") == Some(&serde_json::Value::Bool(false)))
     };
     let home = std::env::var_os("HOME")
@@ -3612,7 +3613,9 @@ impl HurlLanguageServer {
             Err(_) => return,
         };
 
-        let config: HurlConfig = match serde_json::from_str(&content) {
+        let config: HurlConfig = match jsonc::parse(&content)
+            .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        {
             Ok(c) => c,
             Err(e) => {
                 log(&format!("Failed to parse .hurl/settings.json: {}", e));

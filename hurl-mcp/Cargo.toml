@@ -23,6 +23,10 @@ tokio = { workspace = true, features = ["net", "io-util", "process", "time", "sy
 url = "2"
 jsonpath-rust = "1.0"
 getrandom = "0.3"
+# TLS to an https:// upstream proxy, with the system's certificate store.
+tokio-native-tls = "0.3"
 
 [dev-dependencies]
 tempfile.workspace = true
+# A certificate for the https:// proxy test.
+rcgen = "0.14"

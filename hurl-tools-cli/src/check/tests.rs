@@ -72,10 +72,21 @@ fn wrong_types_are_errors_at_the_value() {
 
 #[test]
 fn invalid_json_is_reported_where_it_breaks() {
-    let dir = project(&[(".hurl/settings.json", "{\n  \"run\": { \"jobs\": 2, }\n}")]);
+    let dir = project(&[(
+        ".hurl/settings.json",
+        "{\n  \"run\": { \"jobs\": 2 \"x\": 1 }\n}",
+    )]);
     let f = check_project(dir.path());
     assert_eq!(f[0].code, "invalid-json");
     assert_eq!(f[0].line, 1);
+}
+
+#[test]
+fn settings_json_is_jsonc_like_vs_code_settings() {
+    let text = "\u{feff}{\n  // comment\n  \"run\": { \"jobs\": 2, /* two */ },\n}\n";
+    let dir = project(&[(".hurl/settings.json", text)]);
+    let f = check_project(dir.path());
+    assert!(f.is_empty(), "{f:?}");
 }
 
 #[test]
