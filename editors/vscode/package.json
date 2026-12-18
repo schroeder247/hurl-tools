@@ -221,7 +221,7 @@
         "hurl.editor.anatomy": {
           "type": "boolean",
           "default": true,
-          "description": "Show the parts of each request in .hurl files: quiet headings above headers, the body (with its kind) and the response, and faint rules between requests."
+          "description": "Draw faint rules in .hurl files between requests, and a dotted one where each response starts."
         },
         "hurl.codeLens.enabled": {
           "type": "boolean",

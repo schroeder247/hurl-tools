@@ -132,3 +132,39 @@ export function anatomy(text: string): EntryAnatomy[] {
     }
     return out;
 }
+
+/**
+ * Indentation folds inside a body (JSON objects and arrays, XML elements), the same rule
+ * VS Code uses when no folding provider exists: a line folds down to the last line after it
+ * that is indented deeper. Registering a folding provider for Hurl turns VS Code's own
+ * indentation folding off, so bodies get it back here.
+ */
+export function indentFolds(lines: string[], start: number, end: number): [number, number][] {
+    const indent = (l: string) => l.length - l.trimStart().length;
+    const out: [number, number][] = [];
+    for (let i = start; i < end; i++) {
+        if (lines[i].trim() === '') {
+            continue;
+        }
+        const base = indent(lines[i]);
+        let last = i;
+        for (let j = i + 1; j <= end; j++) {
+            if (lines[j].trim() === '') {
+                continue;
+            }
+            if (indent(lines[j]) > base) {
+                last = j;
+            } else {
+                // A closing bracket at the same depth belongs to the fold (`{` … `}`).
+                if (/^[\]}]|^<\//.test(lines[j].trim()) && last > i) {
+                    last = j;
+                }
+                break;
+            }
+        }
+        if (last > i) {
+            out.push([i, last]);
+        }
+    }
+    return out;
+}

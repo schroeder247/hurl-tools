@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { anatomy, bodyKind } from '../anatomy';
+import { anatomy, bodyKind, indentFolds } from '../anatomy';
 
 const brief = (text: string) => anatomy(text).map((e) => ({ top: e.top, areas: e.areas.map((a) => `${a.start}-${a.end} ${a.label}`) }));
 
@@ -49,6 +49,12 @@ describe('Request anatomy', () => {
     it('keeps fenced bodies whole, even when they look like Hurl', () => {
         const text = ['POST https://x', '```', 'HTTP 200', '[Asserts]', 'X: y', '```', 'HTTP 201'].join('\n');
         assert.deepStrictEqual(brief(text)[0].areas, ['1-5 Body · Text', '6-6 Response']);
+    });
+
+    it('folds JSON and XML inside a body by indentation', () => {
+        const lines = ['{', '  "a": {', '    "b": 1', '  },', '  "c": [', '    1', '  ]', '}', '<a>', '  <b/>', '</a>'];
+        assert.deepStrictEqual(indentFolds(lines, 0, 7), [[0, 7], [1, 3], [4, 6]]);
+        assert.deepStrictEqual(indentFolds(lines, 8, 10), [[8, 10]]);
     });
 
     it('survives hostile input', () => {
