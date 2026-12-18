@@ -663,3 +663,85 @@ fn a_module_using_plain_names_is_told_why() {
     );
     assert!(err.contains("export function before({ vars })"), "{err}");
 }
+
+#[test]
+fn hooks_hash_sign_and_encode_with_standard_apis() {
+    let tmp = project(&[(
+        "sign.js",
+        r#"
+        // A plain script: the standard globals and hurl's helpers, as in docs/guide/scripts.md.
+        const enc = new TextEncoder();
+        const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+        vars.set("digest", hex(await crypto.subtle.digest("SHA-256", enc.encode("abc"))));
+        const key = await crypto.subtle.importKey("raw", enc.encode("Jefe"), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+        const sig = await crypto.subtle.sign("HMAC", key, enc.encode("what do ya want for nothing?"));
+        vars.set("hmac", hex(sig));
+        vars.set("verified", await crypto.subtle.verify("HMAC", key, sig, enc.encode("what do ya want for nothing?")));
+        vars.set("forged", await crypto.subtle.verify("HMAC", key, sig, enc.encode("something else")));
+        vars.set("keyInfo", `${key.type} ${key.algorithm.name} ${key.algorithm.hash.name} ${key.extractable} ${key instanceof CryptoKey}`);
+        vars.set("export", await crypto.subtle.exportKey("raw", key).then(() => "exported", (e) => e.name));
+        vars.set("helperHex", hurl.hmac("sha256", "Jefe", "what do ya want for nothing?"));
+        vars.set("helperB64", hurl.hmac("SHA-256", secrets.get("token"), "msg", "base64"));
+        vars.set("helperB64url", hurl.hash("sha1", "abc", "base64url"));
+        vars.set("hashBytes", hurl.hash("SHA-512", new Uint8Array([1, 2, 3]), "bytes").length);
+        vars.set("btoa", btoa("hello"));
+        vars.set("atob", atob("aGVsbG8="));
+        vars.set("utf8", new TextDecoder().decode(enc.encode("héllo ✓")));
+        let fatal = "accepted";
+        try { new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array([0xff])); } catch (e) { fatal = e.name; }
+        vars.set("fatal", fatal);
+        vars.set("uuid", /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID()));
+        const r = crypto.getRandomValues(new Uint32Array(4));
+        vars.set("random", r.some((x) => x !== 0));
+        vars.set("strData", await crypto.subtle.digest("SHA-256", "abc").then(() => "ok", (e) => e.name));
+        vars.set("md5", await crypto.subtle.digest("MD5", enc.encode("x")).then(() => "ok", (e) => e.name));
+        vars.set("aes", await crypto.subtle.encrypt({ name: "AES-GCM" }, key, enc.encode("x")).then(() => "ok", (e) => e.message));
+        let badHash = "ok";
+        try { hurl.hash("md5", "x"); } catch (e) { badHash = e.message; }
+        vars.set("badHash", badHash);
+        "#,
+    )]);
+    let out = host(&tmp)
+        .run(Path::new("sign.js"), &input(Phase::Before))
+        .unwrap();
+    let v = |k: &str| out.vars[k].clone();
+    assert_eq!(
+        v("digest"),
+        json!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    );
+    let rfc4231 = json!("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    assert_eq!(v("hmac"), rfc4231);
+    assert_eq!(v("helperHex"), rfc4231);
+    assert_eq!(v("verified"), json!(true));
+    assert_eq!(v("forged"), json!(false));
+    assert_eq!(v("keyInfo"), json!("secret HMAC SHA-256 false true"));
+    assert_eq!(v("export"), json!("InvalidAccessError"));
+    // printf msg | openssl dgst -sha256 -hmac s3cret -binary | base64
+    assert_eq!(
+        v("helperB64"),
+        json!("ntryCwmbnA4bUmp1udcRFvZv45EquKcosOlKm1+9HAw=")
+    );
+    assert_eq!(v("helperB64url"), json!("qZk-NkcGgWq6PiVxeFDCbJzQ2J0"));
+    assert_eq!(v("hashBytes"), json!(64));
+    assert_eq!(v("btoa"), json!("aGVsbG8="));
+    assert_eq!(v("atob"), json!("hello"));
+    assert_eq!(v("utf8"), json!("héllo ✓"));
+    assert_eq!(v("fatal"), json!("TypeError"));
+    assert_eq!(v("uuid"), json!(true));
+    assert_eq!(v("random"), json!(true));
+    assert_eq!(v("strData"), json!("TypeError"));
+    assert_eq!(v("md5"), json!("NotSupportedError"));
+    assert!(
+        v("aes")
+            .as_str()
+            .unwrap()
+            .contains("not available in hooks"),
+        "{}",
+        v("aes")
+    );
+    assert!(
+        v("badHash").as_str().unwrap().contains("unsupported hash"),
+        "{}",
+        v("badHash")
+    );
+}

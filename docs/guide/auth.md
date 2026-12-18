@@ -159,9 +159,19 @@ provide each `{ "secret": "name" }` as `HURL_SECRET_<name>`.
 ## Other ways
 
 Auth settings cover most APIs. For anything else, such as HMAC request signing, use a
-`@before` [script](./scripts.md#change-the-request): it can read the method, URL, headers and
-body, sign them with `secrets`, and set headers. You can also log in with an ordinary
-request and capture the token:
+`@before` script: it can read the method, URL, headers and body, sign them with a secret,
+and set headers. `hurl.hmac()` and the standard `crypto.subtle` do the signing (see
+[Sign a request](./scripts.md#sign-a-request)):
+
+```js
+// .hurl/scripts/sign.js  (# @before sign.js above the request)
+const timestamp = String(Math.floor(Date.now() / 1000));
+request.headers.set("X-Timestamp", timestamp);
+request.headers.set("X-Signature",
+  hurl.hmac("sha256", secrets.get("API_SECRET"), `${timestamp}.${request.body.text()}`, "base64"));
+```
+
+You can also log in with an ordinary request and capture the token:
 
 ```hurl
 POST {{host}}/login

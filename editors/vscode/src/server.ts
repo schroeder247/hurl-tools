@@ -70,3 +70,18 @@ export function describeSource(tool: ToolCommand): string {
             return 'hurl-tools on PATH';
     }
 }
+
+/**
+ * The folder to put on the integrated terminal's PATH so that `hurl-tools` there is the
+ * binary the extension uses: the bundled one, or the one `hurl.server.path` names. None
+ * when the extension itself finds hurl-tools on PATH, or a setting names another program.
+ */
+export function terminalPathDir(tool: ToolCommand): string | undefined {
+    if (tool.source === 'bundled') {
+        return path.dirname(tool.command);
+    }
+    if (tool.source === 'setting' && path.isAbsolute(tool.command) && /^hurl-tools(\.exe)?$/i.test(path.basename(tool.command))) {
+        return path.dirname(tool.command);
+    }
+    return undefined;
+}

@@ -28,6 +28,7 @@ use deno_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod crypto;
 #[cfg(all(feature = "v8", target_os = "linux", target_env = "gnu"))]
 mod glibc_compat;
 #[cfg(feature = "v8")]
@@ -367,7 +368,16 @@ fn op_hurl_run(state: &mut OpState, #[string] request: String) -> String {
 }
 
 #[cfg(feature = "v8")]
-deno_core::extension!(hurl_ops, ops = [op_hurl_run]);
+deno_core::extension!(
+    hurl_ops,
+    ops = [
+        op_hurl_run,
+        crypto::ops::op_hurl_digest,
+        crypto::ops::op_hurl_hmac,
+        crypto::ops::op_hurl_hmac_verify,
+        crypto::ops::op_hurl_random,
+    ]
+);
 
 impl HookOutput {
     pub fn failed_tests(&self) -> impl Iterator<Item = &TestOutcome> {

@@ -97,6 +97,7 @@ instead.
 | Setting | Default | Description |
 |---|---|---|
 | `hurl.server.path` | `""` | Path to a `hurl-tools` binary to use instead of the one bundled with the extension. Leave empty to use the bundled binary. |
+| `hurl.terminal.addToPath` | `true` | Put the `hurl-tools` the extension uses on `PATH` in the integrated terminal (new terminals). A `hurl.server.path` from a folder's own settings is not put there. |
 | `hurl.trace.server` | `"off"` | Trace communication between VS Code and the Hurl language server. One of `off`, `messages`, `verbose`. |
 | `hurl.codeLens.enabled` | `true` | Show Send, Run to Here, Debug and Copy as cURL above each request. |
 | `hurl.form.codeLens` | `true` | Show **Edit as Form** above `[Query]`, `[Form]` and `[Multipart]` sections. |

@@ -10,6 +10,7 @@
     { "match": "^([<>]) ([\\w-]+)(:) (.*)$", "captures": { "1": { "name": "comment.hurl-log" }, "2": { "name": "entity.name.tag.header.hurl-log" }, "4": { "name": "string.unquoted.hurl-log" } } },
     { "match": "^\\s*✓.*$", "name": "markup.inserted.hurl-log" },
     { "match": "^\\s*✗.*$|^error:.*$", "name": "invalid.illegal.hurl-log" },
+    { "match": "^retry:.*$", "name": "markup.changed.hurl-log" },
     { "match": "^\\s*⇢ captured (\\S+)", "captures": { "1": { "name": "variable.other.hurl-log" } } },
     { "match": "^\\s*\\d+ ms$", "name": "comment.hurl-log" }
   ]

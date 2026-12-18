@@ -119,6 +119,13 @@ describe('run problems', () => {
         assert.deepStrictEqual(problems, []);
     });
 
+    it('reads retry: blocks as retried attempts, not problems', () => {
+        const block = (label: string) => [`${label}: Assert status code`, '  --> a.hurl:3:6', '   |', ' 3 | HTTP 200', '   |      ^^^ actual value is <503>', '   |'];
+        const stderr = [...block('error'), ...block('retry'), ...block('retry')].join('\n');
+        assert.deepStrictEqual(parseProblems(stderr).map((p) => p.line + 1), [3]);
+        assert.deepStrictEqual(parseProblems(block('retry').join('\n')), []);
+    });
+
     it('explains a URL that needs encoding', () => {
         const stderr = ['error: HTTP connection', '  --> a.hurl:1:5', '   |', '   | GET {{host}}/pets?b={{user}}', '   |     ^^^^^^^^^^^^^^^^^^^^^^^^^ (3) URL rejected: Malformed input to a URL function', '   |'].join('\n');
         const [p] = parseProblems(stderr);

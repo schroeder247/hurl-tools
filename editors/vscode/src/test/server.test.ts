@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as path from 'path';
-import { bundledBinaryPath, resolveTool } from '../server';
+import { bundledBinaryPath, resolveTool, terminalPathDir } from '../server';
 
 type Settings = Record<string, string | undefined>;
 const config = (s: Settings) => ({ get: <T>(key: string) => s[key] as unknown as T | undefined });
@@ -31,5 +31,25 @@ describe('resolveTool', () => {
     it('falls back to hurl-tools on PATH', () => {
         const t = resolveTool('lsp', EXT, config({}), () => false);
         assert.deepStrictEqual([t.command, t.args, t.source], [`hurl-tools${exe}`, ['lsp'], 'path']);
+    });
+});
+
+describe('terminalPathDir', () => {
+    const abs = path.resolve('/opt/tools');
+    it('puts the bundled binary\'s folder on the terminal PATH', () => {
+        const t = resolveTool('run', EXT, config({}), (p) => p === bundledBinaryPath(EXT));
+        assert.strictEqual(terminalPathDir(t), path.join(EXT, 'bin'));
+    });
+
+    it('uses the folder of hurl.server.path when it names hurl-tools', () => {
+        const command = path.join(abs, `hurl-tools${exe}`);
+        assert.strictEqual(terminalPathDir({ command, args: ['run'], source: 'setting' }), abs);
+    });
+
+    it('leaves PATH alone for other programs, relative paths and hurl-tools already on PATH', () => {
+        assert.strictEqual(terminalPathDir({ command: path.join(abs, 'my-wrapper.sh'), args: ['run'], source: 'setting' }), undefined);
+        assert.strictEqual(terminalPathDir({ command: 'hurl-tools', args: ['run'], source: 'setting' }), undefined);
+        assert.strictEqual(terminalPathDir({ command: `hurl-tools${exe}`, args: ['run'], source: 'path' }), undefined);
+        assert.strictEqual(terminalPathDir({ command: path.join(abs, 'hurl-runner'), args: [], source: 'legacy-setting' }), undefined);
     });
 });
