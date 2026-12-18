@@ -25,7 +25,7 @@ jobs:
       run:
         working-directory: editors/vscode
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -48,7 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: System libraries
         run: sudo apt-get update && sudo apt-get install -y libxml2-dev libcurl4-openssl-dev xvfb
       - uses: dtolnay/rust-toolchain@stable
@@ -108,7 +108,7 @@ jobs:
           apk add --no-cache bash git nodejs npm musl-dev pkgconf perl make clang-dev
           libxml2-dev libxml2-static icu-dev icu-static zlib-static xz-static
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         if: ${{ !matrix.container }}
@@ -234,7 +234,7 @@ jobs:
           dnf install -y --disablerepo='epel*' --setopt=timeout=60 clang-devel zlib-devel perl cmake \
             || dnf install -y --setopt=timeout=60 clang-devel zlib-devel perl cmake
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -320,7 +320,7 @@ jobs:
           - { vsce: linux-x64, os: ubuntu-22.04, itest: true }
           - { vsce: linux-arm64, os: ubuntu-22.04-arm }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v4
         with:
           name: bin-${{ matrix.vsce }}
@@ -395,7 +395,7 @@ jobs:
     name: Software bill of materials
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with:
