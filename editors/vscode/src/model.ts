@@ -31,7 +31,7 @@ const METHOD_LINE = /^\s*([A-Z][A-Z0-9_-]*)\s+(\S.*?)\s*$/;
 const STATUS_LINE = /^\s*HTTP(\/[\d.]+)?\s+(\d{3}|\*)\s*$/;
 const SECTION = /^\s*\[([A-Za-z]+)\]\s*$/;
 const CAPTURE = /^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:/;
-const VARIABLE = /\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}/g;
+const VARIABLE = /\{\{\s*([\p{L}\p{N}_-]+)\s*\}\}/gu;
 
 function isMethodLine(text: string): RegExpMatchArray | null {
     const m = METHOD_LINE.exec(text);

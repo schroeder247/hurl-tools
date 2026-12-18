@@ -10,6 +10,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod check;
 mod config;
+mod import;
 mod init;
 mod profiles;
 mod schemas;
@@ -155,10 +156,25 @@ enum Command {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// Convert other formats to Hurl and print it: `import curl [FILE]` reads cURL command
+    /// lines (one per line, `\` continues a line) from FILE or stdin.
+    Import {
+        #[command(subcommand)]
+        from: ImportCommand,
+    },
     /// Manage JSON schemas for body validation
     Schemas {
         #[command(subcommand)]
         action: SchemasCommand,
+    },
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum ImportCommand {
+    /// cURL command lines, like a browser's "Copy as cURL"
+    Curl {
+        /// File with the commands; `-` or nothing reads stdin
+        file: Option<PathBuf>,
     },
 }
 
@@ -259,6 +275,9 @@ fn main() -> Result<()> {
             std::process::exit(code);
         }
         Command::Check { root, json } => check::run(root, json),
+        Command::Import {
+            from: ImportCommand::Curl { file },
+        } => import::run(file.as_deref()),
         Command::Auth {
             action,
             profile,
