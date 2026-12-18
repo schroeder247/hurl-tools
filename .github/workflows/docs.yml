@@ -1,8 +1,7 @@
 name: Docs
 
 # Builds the user guide (VitePress, docs/) on every change to it, and publishes it to
-# GitHub Pages from main. Publishing needs Pages turned on once, with "GitHub Actions" as
-# the source (Settings > Pages); until then the deploy job is skipped over without failing.
+# GitHub Pages from main (Settings > Pages > Source: GitHub Actions).
 
 on:
   push:
@@ -45,8 +44,6 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
-    # Pages may not be turned on yet: don't fail main's checks over it.
-    continue-on-error: true
     permissions:
       pages: write
       id-token: write
