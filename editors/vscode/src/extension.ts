@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { registerMcpServers } from './mcp';
 import * as path from 'path';
 import { describeSource, resolveTool, ToolCommand } from './server';
 import { logEnv, projectRoot } from './run';
@@ -88,6 +89,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
             }
         })
     );
+
+    // `hurl-tools mcp` for VS Code's agents, one server per workspace folder.
+    registerMcpServers(context, (root) => workflows.secrets.env(root));
 
     // Register task provider
     context.subscriptions.push(
