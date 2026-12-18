@@ -28,19 +28,18 @@ nothing else to install.
 
 ## Install
 
-**VS Code.** The extension isn't on the Marketplace yet. Download the `vsix-<platform>`
-artifact from the latest [VS Code extension build](https://github.com/schroeder247/hurl-tools/actions/workflows/vscode.yml?query=branch%3Amain+is%3Asuccess),
-unzip it, and run **Extensions: Install from VSIX...**. It bundles everything, Hurl 8.1
-included.
+**VS Code.** The extension isn't on the Marketplace yet. Download the `.vsix` for your
+platform from the newest [release](https://github.com/schroeder247/hurl-tools/releases)
+and run **Extensions: Install from VSIX...**. It bundles everything, Hurl 8.1 included.
 
-**Terminal and CI.** Once there's a [release](https://github.com/schroeder247/hurl-tools/releases):
+**Terminal and CI** (Linux, macOS; Windows has a `.zip` on the release page):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash
-# or: brew install schroeder247/tap/hurl-tools
 ```
 
-Until then, [build it from source](https://github.com/schroeder247/hurl-tools/wiki/Building-from-source)
+It installs `hurl-tools` into `~/.local/bin` and checks it against the release's checksums.
+Or [build it from source](https://github.com/schroeder247/hurl-tools/wiki/Building-from-source)
 (`cargo build --release -p hurl-tools-cli`).
 
 ## 60-second start
