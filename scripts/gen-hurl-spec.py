@@ -279,6 +279,8 @@ def main():
             desc = re.split(r"<br><br>Environment variables:", desc)[0]
             desc = re.split(r"<br><br>This is a cli-only option", desc)[0]
             doc = clean(desc)
+            # "1.0       Use down to TLSv1.0." value tables -> a list.
+            doc = re.sub(r"(?m)^(\S+) {2,}(\S.*)$", r"- `\1`: \2", doc)
             url = SITE + "manual.html#" + cli
         else:
             flag, doc, url = "", short + ".", SITE + "request.html#options"
