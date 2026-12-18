@@ -277,11 +277,14 @@ describe('Every Hurl command', function () {
                 const editor = await open('api.hurl');
                 const end = editor.document.lineAt(editor.document.lineCount - 1).range.end;
                 editor.selection = new vscode.Selection(end, end);
-                await exec('hurl.pasteCurl');
-                const text = editor.document.getText();
-                assert.match(text, /\n\nPOST https:\/\/api\.example\.com\/users\naccept: application\/json/);
-                assert.match(text, /compressed: true/);
-                await exec('workbench.action.files.revert');
+                try {
+                    await exec('hurl.pasteCurl');
+                    const text = editor.document.getText();
+                    assert.match(text, /\r?\n\r?\nPOST https:\/\/api\.example\.com\/users\r?\naccept: application\/json/);
+                    assert.match(text, /compressed: true/);
+                } finally {
+                    await exec('workbench.action.files.revert');
+                }
             }
         }],
         ['hurl.testing.copyAsCurl', {
