@@ -1,7 +1,7 @@
 # Scripts and hooks
 
 Most requests need no code: captures, asserts and variables cover them. When you do need
-logic, such as signing a request, computing a value, or checking something asserts can't
+logic, such as setting a header, computing a value, or checking something asserts can't
 express, attach a JavaScript **hook** to the request.
 
 Hooks run inside the `hurl-tools` binary on an embedded V8 engine, not in VS Code, so they
