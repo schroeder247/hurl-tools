@@ -1,0 +1,2 @@
+{"seq":1,"ts":"2026-12-18T03:33:55.555653Z","kind":"run.start","data":{"files":["/home/user/hurl-tools/editors/vscode/src/itest/multiroot/standalone/health.hurl"],"profile":null}}
+{"seq":2,"ts":"2026-12-18T03:33:55.563718Z","kind":"step.end","path":"/home/user/hurl-tools/editors/vscode/src/itest/multiroot/standalone/health.hurl#1","hurl":{"file":"/home/user/hurl-tools/editors/vscode/src/itest/multiroot/standalone/health.hurl","line":1},"data":{"status":200,"url":"http://127.0.0.1:34067/echo/standalone","startedAt":"2026-12-18T03:33:55.560367Z","ms":1,"failed":[],"ran":true}}

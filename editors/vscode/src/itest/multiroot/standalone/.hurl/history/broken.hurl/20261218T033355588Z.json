@@ -1,0 +1,42 @@
+{
+  "version": 3,
+  "hurl_version": "8.1.0",
+  "file": "/home/user/hurl-tools/editors/vscode/src/itest/multiroot/standalone/broken.hurl",
+  "timestamp": "2026-12-18 03:33:55 UTC",
+  "success": false,
+  "time_ms": 0,
+  "entries": [
+    {
+      "index": 1,
+      "line": 2,
+      "end_line": 4,
+      "content_hash": "5152e6860bd421f7",
+      "request": "",
+      "success": false,
+      "status": null,
+      "time_ms": 0,
+      "asserts": [
+        {
+          "line": 1,
+          "success": false,
+          "message": "missing-in-standalone.js: scripts folder /home/user/hurl-tools/editors/vscode/src/itest/multiroot/standalone/.hurl/scripts not found"
+        }
+      ],
+      "captures": [],
+      "variables": [
+        {
+          "name": "host",
+          "source": "env HURL_VARIABLE_host"
+        }
+      ],
+      "hooks": [
+        {
+          "phase": "before",
+          "script": "missing-in-standalone.js",
+          "line": 1,
+          "error": "scripts folder /home/user/hurl-tools/editors/vscode/src/itest/multiroot/standalone/.hurl/scripts not found"
+        }
+      ]
+    }
+  ]
+}

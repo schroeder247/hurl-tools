@@ -1,0 +1,87 @@
+{
+  "version": 3,
+  "hurl_version": "8.1.0",
+  "file": "/home/user/hurl-tools/editors/vscode/src/itest/multiroot/standalone/health.hurl",
+  "timestamp": "2026-12-18 03:33:52 UTC",
+  "success": true,
+  "time_ms": 3,
+  "entries": [
+    {
+      "index": 1,
+      "line": 1,
+      "end_line": 5,
+      "content_hash": "27ed9a21a5f3a5b4",
+      "request": "GET http://127.0.0.1:34067/echo/standalone",
+      "success": true,
+      "status": 200,
+      "time_ms": 2,
+      "asserts": [
+        {
+          "line": 2,
+          "success": true
+        },
+        {
+          "line": 2,
+          "success": true
+        }
+      ],
+      "captures": [
+        {
+          "name": "who",
+          "value": "standalone"
+        }
+      ],
+      "response": {
+        "headers": [
+          {
+            "name": "Date",
+            "value": "Fri, 18 Dec 2026 03:33:52 GMT"
+          },
+          {
+            "name": "Connection",
+            "value": "keep-alive"
+          },
+          {
+            "name": "Keep-Alive",
+            "value": "timeout=5"
+          },
+          {
+            "name": "Content-Length",
+            "value": "10"
+          }
+        ],
+        "body_ref": "46a14ceeb5abd6bc"
+      },
+      "started_at": "2026-12-18T03:33:52.005942Z",
+      "finished_at": "2026-12-18T03:33:52.008566Z",
+      "sent": {
+        "method": "GET",
+        "url": "http://127.0.0.1:34067/echo/standalone",
+        "headers": [
+          {
+            "name": "Host",
+            "value": "127.0.0.1:34067"
+          },
+          {
+            "name": "Accept",
+            "value": "*/*"
+          },
+          {
+            "name": "User-Agent",
+            "value": "hurl/8.1.0"
+          }
+        ]
+      },
+      "variables": [
+        {
+          "name": "host",
+          "source": "env HURL_VARIABLE_host"
+        },
+        {
+          "name": "segment",
+          "source": ".hurl/settings.json"
+        }
+      ]
+    }
+  ]
+}

@@ -439,7 +439,7 @@ interface HurlErrorEvent {
     readonly line: number;
 }
 
-/** What an onError handler decides. A bare string is the action. */
+/** What an onError handler decides. A bare string is the action; plain scripts call retry(), skip() or abort() instead. */
 type HurlErrorDecision =
     | 'retry'
     | 'skip'
@@ -452,10 +452,52 @@ type HurlErrorDecision =
 /** What `export function onError(ctx)` receives when its request fails. Return what happens next; nothing means continue. */
 interface HurlErrorContext extends HurlContext {
     event: HurlErrorEvent;
+    /** Runs the request again, with `vars` for the next attempt. */
+    retry(options?: { vars?: Record<string, unknown> }): void;
+    /** Marks the request skipped and goes on with the next one. */
+    skip(reason?: string): void;
+    /** Stops the run here. */
+    abort(reason?: string): void;
     request: HurlSentRequest;
     /** The response, when there was one. */
     response?: HurlResponse;
 }
+
+// Plain scripts: a script with no `export` runs top to bottom when its `# @before`,
+// `# @after` or `# @onError` line says, with these names already in scope.
+
+/** The request: editable in @before scripts, as sent in @after and @onError scripts. */
+declare const request: HurlPendingRequest;
+/** The response. Only in @after and @onError scripts (in @onError, only when one arrived). */
+declare const response: HurlResponse;
+/** What failed. Only in @onError scripts. */
+declare const event: HurlErrorEvent;
+/** Variables: `vars.get("host")`, `vars.set("token", t)` for later requests. */
+declare const vars: HurlVariables;
+declare const secrets: HurlSecrets;
+/** The project's cookie jar. */
+declare const cookies: HurlCookieJar;
+/** The file's other requests and their latest responses and captures: `steps.login.response.json()`. */
+declare const steps: HurlSteps;
+/** Folder, profile and variables: `project.variables.host`. */
+declare const project: HurlProject;
+/** The workspace level above the project: `workspace.variables.region`. */
+declare const workspace: HurlWorkspace;
+/** Hurl's built-ins and control flow: `hurl.run("login.hurl")`, `hurl.newUuid()`. */
+declare const hurl: HurlBuiltins;
+/** This run: id, file, phase, OS, CI. */
+declare const run: HurlRun;
+/** The active profile. */
+declare const profile: string | undefined;
+/** Records a named check; it shows at its line, passed or failed, like an assert. */
+declare function test(name: string, fn: () => void | Promise<void>): Promise<void>;
+declare function expect(actual: unknown): HurlExpectation & { not: HurlExpectation };
+/** In a @before script: don't send this request (it counts as skipped). In an @onError script: mark it skipped and go on. */
+declare function skip(reason?: string): void;
+/** In an @onError script: run the request again, with `vars` for the next attempt. */
+declare function retry(options?: { vars?: Record<string, unknown> }): void;
+/** In an @onError script: stop the run here. */
+declare function abort(reason?: string): void;
 
 /** Console output goes to the Hurl output and test results. */
 declare var console: {

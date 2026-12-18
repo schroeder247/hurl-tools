@@ -564,6 +564,8 @@ describe('Every Hurl command', function () {
                 prompts.answer('After the response', 'New script');
                 await exec('hurl.addHook');
                 assert.ok(fs.existsSync(f('.hurl/scripts/attach-1.after.js')));
+                // A plain script: nothing to export, ready to run.
+                assert.doesNotMatch(read('.hurl/scripts/attach-1.after.js'), /export/);
                 const doc = await vscode.workspace.openTextDocument(uri('attach.hurl'));
                 assert.match(lf(doc.getText()), /^# @after attach-1\.after\.js\n/);
                 await doc.save();
@@ -691,7 +693,9 @@ describe('Every Hurl command', function () {
             run: async () => {
                 prompts.answer('after', 'check');
                 await exec('hurl.script.new');
-                assert.match(read('.hurl/scripts/check.js'), /export (async )?function after/);
+                // A plain after script: no export, it checks the response.
+                assert.match(read('.hurl/scripts/check.js'), /^test\("responds with 2xx"/m);
+                assert.doesNotMatch(read('.hurl/scripts/check.js'), /export/);
             }
         }],
         ['hurl.script.attach', {

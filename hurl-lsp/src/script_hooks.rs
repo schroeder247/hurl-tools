@@ -302,11 +302,14 @@ pub fn completions(before_cursor: &str, scripts_dir: &Path) -> Option<Vec<Comple
             let source = resolve(scripts_dir, &name)
                 .and_then(|p| fs::read_to_string(p).ok())
                 .unwrap_or_default();
-            let exports = export_line(&source, d.phase).is_some();
+            let plain = hurl_script::plain::is_plain(&source);
+            let exports = plain || export_line(&source, d.phase).is_some();
             CompletionItem {
                 label: name.clone(),
                 kind: Some(CompletionItemKind::FILE),
-                detail: Some(if exports {
+                detail: Some(if plain {
+                    "script".to_string()
+                } else if exports {
                     format!("exports {}()", d.phase)
                 } else {
                     format!("no {}() export", d.phase)
@@ -335,8 +338,8 @@ pub fn definition(line: &str, col: u32, scripts_dir: &Path) -> Option<Location> 
     })
 }
 
-/// Errors for hook comments naming a missing script, warnings for scripts that do not
-/// export the hook's function.
+/// Errors for hook comments naming a missing script, warnings for module scripts that do
+/// not export the hook's function. Plain scripts (no exports) fit every phase.
 pub fn diagnostics(content: &str, scripts_dir: &Path) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (i, line) in content.lines().enumerate() {
@@ -363,12 +366,17 @@ pub fn diagnostics(content: &str, scripts_dir: &Path) -> Vec<Diagnostic> {
             }),
             Some(path) => {
                 let source = fs::read_to_string(&path).unwrap_or_default();
-                if export_line(&source, d.phase).is_none() {
+                // A plain script (no exports) runs whole, whatever the phase.
+                if !hurl_script::plain::is_plain(&source) && export_line(&source, d.phase).is_none()
+                {
                     out.push(Diagnostic {
                         range,
                         severity: Some(DiagnosticSeverity::WARNING),
                         source: Some("hurl".into()),
-                        message: format!("{} does not export a {}() function", d.name, d.phase),
+                        message: format!(
+                            "{} exports hook functions, but not {}(). Export {}(ctx), or drop the exports and write plain code",
+                            d.name, d.phase, d.phase
+                        ),
                         ..Default::default()
                     });
                 }
@@ -460,6 +468,7 @@ mod tests {
             ("check.js", "export function after() {}"),
             ("types/hurl.d.ts", ""),
             ("lib/util.mjs", "export const x = 1"),
+            ("plain.js", "request.headers.set(\"x\", \"1\");"),
         ]);
         let phases = completions("# @b", dir.path()).unwrap();
         assert_eq!(phases.len(), 1);
@@ -467,20 +476,26 @@ mod tests {
 
         let items = completions("# @before ", dir.path()).unwrap();
         let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
-        assert_eq!(labels, ["check.js", "lib/util.mjs", "sign.js"]);
+        assert_eq!(labels, ["check.js", "lib/util.mjs", "plain.js", "sign.js"]);
         let sign = items.iter().find(|i| i.label == "sign.js").unwrap();
         assert!(sign.sort_text.as_deref().unwrap().starts_with('0'));
+        let plain = items.iter().find(|i| i.label == "plain.js").unwrap();
+        assert!(plain.sort_text.as_deref().unwrap().starts_with('0'));
+        assert_eq!(plain.detail.as_deref(), Some("script"));
         assert!(completions("GET http://x", dir.path()).is_none());
     }
 
     #[test]
     fn reports_missing_scripts_and_exports() {
-        let dir = scripts(&[("check.js", "export function after() {}")]);
+        let dir = scripts(&[
+            ("check.js", "export function after() {}"),
+            ("plain.js", "vars.set(\"a\", 1);"),
+        ]);
         let diags = diagnostics(
-            "# @before missing.js\n# @before check.js\n# @after check.js\nGET http://x\n",
+            "# @before missing.js\n# @before check.js\n# @after check.js\n# @before plain.js\n# @onError plain.js\nGET http://x\n",
             dir.path(),
         );
-        assert_eq!(diags.len(), 2);
+        assert_eq!(diags.len(), 2, "{diags:?}");
         assert_eq!(diags[0].severity, Some(DiagnosticSeverity::ERROR));
         assert_eq!(diags[0].range.start, Position::new(0, 10));
         assert_eq!(diags[1].severity, Some(DiagnosticSeverity::WARNING));

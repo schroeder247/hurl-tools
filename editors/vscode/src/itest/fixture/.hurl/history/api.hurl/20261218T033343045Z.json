@@ -1,0 +1,165 @@
+{
+  "version": 3,
+  "hurl_version": "8.1.0",
+  "file": "/home/user/hurl-tools/editors/vscode/src/itest/fixture/api.hurl",
+  "timestamp": "2026-12-18 03:33:43 UTC",
+  "success": true,
+  "time_ms": 157,
+  "entries": [
+    {
+      "index": 1,
+      "line": 1,
+      "end_line": 8,
+      "content_hash": "b693df830199d985",
+      "request": "GET http://127.0.0.1:39523/hello",
+      "success": true,
+      "status": 200,
+      "time_ms": 132,
+      "asserts": [
+        {
+          "line": 2,
+          "success": true
+        },
+        {
+          "line": 2,
+          "success": true
+        },
+        {
+          "line": 6,
+          "success": true
+        }
+      ],
+      "captures": [
+        {
+          "name": "greeting",
+          "value": "hi"
+        }
+      ],
+      "response": {
+        "headers": [
+          {
+            "name": "Date",
+            "value": "Fri, 18 Dec 2026 03:33:42 GMT"
+          },
+          {
+            "name": "Connection",
+            "value": "keep-alive"
+          },
+          {
+            "name": "Keep-Alive",
+            "value": "timeout=5"
+          },
+          {
+            "name": "Content-Length",
+            "value": "2"
+          }
+        ],
+        "body_ref": "94e12d83d4ec08a8"
+      },
+      "started_at": "2026-12-18T03:33:42.882538Z",
+      "finished_at": "2026-12-18T03:33:43.015106Z",
+      "sent": {
+        "method": "GET",
+        "url": "http://127.0.0.1:39523/hello",
+        "headers": [
+          {
+            "name": "Host",
+            "value": "127.0.0.1:39523"
+          },
+          {
+            "name": "Accept",
+            "value": "*/*"
+          },
+          {
+            "name": "User-Agent",
+            "value": "hurl/8.1.0"
+          }
+        ]
+      },
+      "variables": [
+        {
+          "name": "host",
+          "source": "env HURL_VARIABLE_host"
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "line": 8,
+      "end_line": 10,
+      "content_hash": "fee4aca97a6dc5ee",
+      "request": "GET http://127.0.0.1:39523/hello?again=hi",
+      "success": true,
+      "status": 200,
+      "time_ms": 22,
+      "asserts": [
+        {
+          "line": 9,
+          "success": true
+        },
+        {
+          "line": 9,
+          "success": true
+        }
+      ],
+      "captures": [],
+      "response": {
+        "headers": [
+          {
+            "name": "Date",
+            "value": "Fri, 18 Dec 2026 03:33:43 GMT"
+          },
+          {
+            "name": "Connection",
+            "value": "keep-alive"
+          },
+          {
+            "name": "Keep-Alive",
+            "value": "timeout=5"
+          },
+          {
+            "name": "Content-Length",
+            "value": "2"
+          }
+        ],
+        "body_ref": "94e12d83d4ec08a8"
+      },
+      "started_at": "2026-12-18T03:33:43.016772Z",
+      "finished_at": "2026-12-18T03:33:43.038945Z",
+      "sent": {
+        "method": "GET",
+        "url": "http://127.0.0.1:39523/hello?again=hi",
+        "headers": [
+          {
+            "name": "Host",
+            "value": "127.0.0.1:39523"
+          },
+          {
+            "name": "Accept",
+            "value": "*/*"
+          },
+          {
+            "name": "User-Agent",
+            "value": "hurl/8.1.0"
+          }
+        ],
+        "query": [
+          {
+            "name": "again",
+            "value": "hi"
+          }
+        ]
+      },
+      "variables": [
+        {
+          "name": "host",
+          "source": "env HURL_VARIABLE_host"
+        },
+        {
+          "name": "greeting",
+          "source": "capture (request 1)"
+        }
+      ]
+    }
+  ]
+}

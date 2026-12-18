@@ -421,28 +421,75 @@
     }
     Object.freeze(steps);
     const response = input.response ? responseApi(input.response) : undefined;
-    const test = async (name, fn) => {
-      try {
-        await fn();
-        tests.push({ name: String(name), passed: true });
-      } catch (e) {
-        tests.push({ name: String(name), passed: false, message: String(e?.message ?? e) });
-      }
+    // Tests a script does not await still finish before the hook's result is read.
+    const pending = [];
+    const test = (name, fn) => {
+      const done = (async () => {
+        try {
+          await fn();
+          tests.push({ name: String(name), passed: true });
+        } catch (e) {
+          tests.push({ name: String(name), passed: false, message: String(e?.message ?? e) });
+        }
+      })();
+      pending.push(done);
+      return done;
     };
 
-    const fn = mod[input.phase] ?? mod.default?.[input.phase];
+    // A plain script (no exports) runs as a whole; a module exports one function per phase.
+    const plain = typeof mod.__hurlPlain === "function";
+    const fn = plain ? mod.__hurlPlain : (mod[input.phase] ?? mod.default?.[input.phase]);
+    // What an @onError script decided with retry(), skip() or abort(); a returned value wins.
+    let decided = null;
+    const onlyOnError = (name) => {
+      if (input.phase !== "onError") throw new Error(`${name}() only works in an @onError script`);
+    };
+    const retry = (options = {}) => {
+      onlyOnError("retry");
+      decided = { action: "retry", ...(options?.vars ? { vars: options.vars } : {}) };
+    };
+    const abort = (reason) => {
+      onlyOnError("abort");
+      decided = { action: "abort", ...(reason != null ? { reason: String(reason) } : {}) };
+    };
     const skipRequest = (reason) => {
-      if (input.phase !== "before") throw new Error("ctx.skip() only works in a before hook");
+      if (input.phase === "onError") {
+        decided = { action: "skip", ...(reason != null ? { reason: String(reason) } : {}) };
+        return;
+      }
+      if (input.phase !== "before") throw new Error("skip() only works in a @before or @onError script");
       skip = String(reason ?? "skipped by a hook");
     };
     if (typeof fn !== "function") {
-      throw new Error(`${input.script} has no exported ${input.phase}() function`);
+      const others = ["before", "after", "onError"].filter((p) => typeof (mod[p] ?? mod.default?.[p]) === "function");
+      throw new Error(
+        `${input.script} has no exported ${input.phase}() function` +
+          (others.length ? ` (it exports ${others.map((p) => p + "()").join(", ")})` : "") +
+          `. Export ${input.phase}(ctx), or write the script as plain code with no exports.`,
+      );
     }
+    // In a plain script every name is in scope, so one that this phase lacks explains itself.
+    const unavailable = (name, where) =>
+      new Proxy(
+        {},
+        {
+          get: (_, key) => {
+            if (typeof key === "symbol" || key === "then" || key === "toJSON") return undefined;
+            throw new Error(`${name} is only available in ${where} scripts (this is a @${input.phase} script)`);
+          },
+        },
+      );
     const returned = await fn({
-      event: input.event ? Object.freeze({ ...input.event }) : undefined,
+      event: input.event
+        ? Object.freeze({ ...input.event })
+        : plain
+          ? unavailable("event", "@onError")
+          : undefined,
       skip: skipRequest,
+      retry,
+      abort,
       request,
-      response,
+      response: response ?? (plain && input.phase === "before" ? unavailable("response", "@after and @onError") : undefined),
       steps,
       vars,
       secrets,
@@ -455,6 +502,7 @@
       expect: (v) => makeExpect(v),
       profile: projectApi.profile,
     });
+    await Promise.all(pending);
     const edits = { ...requestEdits };
     if (!edits.headers?.length) delete edits.headers;
     if (!edits.query?.length) delete edits.query;
@@ -468,7 +516,12 @@
       cookies: cookieEdits,
       skip,
       stop,
-      decision: input.phase === "onError" ? (typeof returned === "string" ? { action: returned } : returned ?? { action: "continue" }) : null,
+      decision:
+        input.phase === "onError"
+          ? typeof returned === "string"
+            ? { action: returned }
+            : (returned ?? decided ?? { action: "continue" })
+          : null,
     });
   };
 })();

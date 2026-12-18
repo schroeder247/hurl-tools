@@ -71,12 +71,10 @@ and overrides are flagged.
 ## Running other files from a hook: `hurl.run`
 
 ```js
-/** @param {HurlAfterContext} ctx */
-export async function after({ hurl, response }) {
-  for (const user of response.json().users) {
-    const r = hurl.run("users/get.hurl", { vars: { id: user.id }, key: `user=${user.id}` });
-    if (r.failed) break;
-  }
+// .hurl/scripts/each-user.js, bound with # @after each-user.js
+for (const user of response.json().users) {
+  const r = hurl.run("users/get.hurl", { vars: { id: user.id }, key: `user=${user.id}` });
+  if (r.failed) break;
 }
 ```
 
@@ -86,7 +84,7 @@ export async function after({ hurl, response }) {
   another profile is not.)
 - There is deliberately no `goto` and no `setNextRequest`. Loops, conditionals and
   data-driven runs (over CSV or JSON loaded by a hook) are ordinary JavaScript around
-  `hurl.run`. A small `ctx.skip(reason)` and `hurl.stop(reason)` cover the rest.
+  `hurl.run`. A small `skip(reason)` and `hurl.stop(reason)` cover the rest.
 - Declarative options come first where they are enough: `# @data users.csv` above a
   request, and skip conditions.
 - Runs are sequential unless the hook asks for `hurl.parallel([...])`.
@@ -146,12 +144,9 @@ GET {{host}}/orders
 ```
 
 ```js
-/** @param {HurlErrorContext} ctx */
-export function onError({ event, vars, hurl }) {
-  if (event.status === 401) {
-    return { action: "retry", vars: { token: hurl.run("login.hurl").captures.token } };
-  }
-  return { action: "continue" };
+// .hurl/scripts/retry-login.js
+if (event.status === 401) {
+  retry({ vars: { token: hurl.run("login.hurl").captures.token } });
 }
 ```
 
@@ -161,7 +156,8 @@ export function onError({ event, vars, hurl }) {
   `ctx.on("assertFailed" | "httpError" | "timeout" | "hookError", fn)`.
 - **What a handler receives**: a typed event with its kind, the trace path, the `.hurl`
   and JS file:line, the error, and the request and response.
-- **What a handler returns**: one decision, which the binary carries out:
+- **What a handler decides**: one decision, by calling `retry()`, `skip()` or `abort()` (doing
+  nothing continues), or in a module script by returning it. The binary carries it out:
   - `retry`, optionally with changed variables or a changed request
   - `skip`
   - `continue`

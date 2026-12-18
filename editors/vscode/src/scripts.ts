@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { entryAtLine, parseEntries } from './model';
-import { collectSteps, hookScriptBase, inheritedLevels, hookTemplate, hookTypeComment, JSCONFIG, parseDotenv, projectTypes, readSettings, untypedHooks } from './project';
+import { collectSteps, hookScriptBase, inheritedLevels, hookTemplate, hookTypeComment, isOldJsconfig, JSCONFIG, parseDotenv, projectTypes, readSettings, untypedHooks } from './project';
 import { projectRoot } from './run';
 
 /**
@@ -157,9 +157,11 @@ export class ScriptTypes implements vscode.Disposable {
         if (!fs.existsSync(path.join(dir, 'scripts'))) {
             return;
         }
-        // A cloned project or hand-written scripts: turn on IntelliSense for them too.
-        if (!fs.existsSync(path.join(dir, 'jsconfig.json'))) {
-            fs.writeFileSync(path.join(dir, 'jsconfig.json'), JSCONFIG);
+        // A cloned project or hand-written scripts: turn on IntelliSense for them too. One
+        // this extension wrote before plain scripts is brought up to date.
+        const jsconfig = path.join(dir, 'jsconfig.json');
+        if (!fs.existsSync(jsconfig) || isOldJsconfig(fs.readFileSync(jsconfig, 'utf8'))) {
+            fs.writeFileSync(jsconfig, JSCONFIG);
         }
         ignoreTypes(root);
         const api = fs.readFileSync(path.join(this.extensionPath, 'types', 'hurl.d.ts'), 'utf8');
