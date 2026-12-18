@@ -303,6 +303,10 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         }).length;
         if (!ok || done === 0) {
             this.log.appendLine(`${title}: nothing applied (${planned.length} change(s) offered${preview ? ', none ticked in the Refactor Preview' : ''})`);
+            if (preview && planned.length) {
+                // VS Code lists changes that need confirmation unticked, so Apply alone changes nothing.
+                void vscode.window.showInformationMessage(`${title}: nothing was applied. Changes in Refactor Preview start unticked: tick the ones you want, then Apply.`);
+            }
             return false;
         }
         this.log.appendLine(`${title}: ${summary(plan)} (${done} of ${planned.length} file change(s) applied)`);

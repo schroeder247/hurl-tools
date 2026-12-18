@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { bodyFileName, bodyKind, formatBytes, hexDump, responseBytes } from '../responseBody';
+import { bodyFileName, bodyKind, formatBytes, hexDump, responseBytes, XML_TREE_SCRIPT } from '../responseBody';
 import { responseAssert, responseQuery, suggestedCaptureName, valueAtPath } from '../responseQuery';
 
 describe('bodyKind', () => {
@@ -67,6 +67,18 @@ describe('response viewer queries', () => {
         assert.strictEqual(responseAssert({ xpath: '/order/items' }), 'xpath "/order/items" exists');
         assert.strictEqual(suggestedCaptureName({ xpath: '/order/@id' }), 'id');
         assert.strictEqual(suggestedCaptureName({ xpath: '/_:feed/_:entry[2]' }), 'entry');
+    });
+});
+
+describe('XML tree script', () => {
+    // It runs in the response viewer's one <script>: a syntax error there stops every
+    // button and tab of the viewer, not just the XML tree.
+    it('parses', () => {
+        assert.doesNotThrow(() => new Function(XML_TREE_SCRIPT));
+    });
+
+    it('collapses whitespace in text nodes with a regex, not raw control characters', () => {
+        assert.doesNotMatch(XML_TREE_SCRIPT, /[\t\r]|\[ \n/);
     });
 });
 

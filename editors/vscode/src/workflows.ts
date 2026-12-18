@@ -150,7 +150,8 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             void vscode.window.showWarningMessage('Open a .hurl file and place the cursor in a request.');
             return undefined;
         }
-        const entry = entryAtLine(parseEntries(ed.document.getText()), ed.selection.active.line);
+        const text = ed.document.getText();
+        const entry = entryAtLine(parseEntries(text), ed.selection.active.line, text);
         if (!entry) {
             void vscode.window.showWarningMessage('The cursor is not inside a Hurl request.');
             return undefined;

@@ -22,7 +22,8 @@ const SCENARIOS: Scenario[] = [
     { name: 'a project without Hurl', workspace: 'plain', suite: 'plain.itest.js', trusted: true },
     { name: 'every command', workspace: 'commands', suite: 'commands.itest.js', trusted: true, copy: true },
     { name: 'authoring with IntelliSense', workspace: 'authoring', suite: 'authoring.itest.js', trusted: true, copy: true },
-    { name: 'automating with scripts', workspace: 'scripts', suite: 'scripts.itest.js', trusted: true, copy: true }
+    { name: 'automating with scripts', workspace: 'scripts', suite: 'scripts.itest.js', trusted: true, copy: true },
+    { name: 'realistic workflows', workspace: 'regression', suite: 'regression.itest.js', trusted: true, copy: true }
     // Restricted Mode cannot be tested here: VS Code trusts every workspace while it
     // runs extension tests.
 ];
@@ -74,7 +75,9 @@ async function main(): Promise<void> {
             await runTests({
                 extensionDevelopmentPath,
                 extensionTestsPath,
-                extensionTestsEnv: { HURL_ITEST_SUITE: scenario.suite },
+                extensionTestsEnv: { HURL_ITEST_SUITE: scenario.suite, HURL_ITEST_GREP: process.env.HURL_ITEST_GREP },
+                // A VS Code already on disk (for machines that cannot download one).
+                vscodeExecutablePath: process.env.HURL_ITEST_VSCODE || undefined,
                 launchArgs
             });
         } catch (err) {

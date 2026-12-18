@@ -54,6 +54,14 @@ describe('parseEntries', () => {
         assert.strictEqual(entryAtLine(entries, 40)?.index, 3);
     });
 
+    it('gives the comment block above a request (# @name, hooks) to that request', () => {
+        const text = '# Users API\n# @name list\nGET {{host}}/users\nHTTP 200\n\n# @name one\n# @before sign.js\nGET {{host}}/users/1\nHTTP 200\n';
+        const es = parseEntries(text);
+        assert.deepStrictEqual([0, 1, 2, 3, 4].map((l) => entryAtLine(es, l, text)?.index), [1, 1, 1, 1, 1]);
+        assert.deepStrictEqual([5, 6, 7].map((l) => entryAtLine(es, l, text)?.index), [2, 2, 2]);
+        assert.strictEqual(entryAtLine(es, 0), undefined, 'without the text, as before');
+    });
+
     it('labels entries without the host', () => {
         assert.strictEqual(entryLabel(entries[1]), 'GET /users/me');
         assert.strictEqual(entryLabel(entries[2]), 'DELETE /sessions/{{token}}');

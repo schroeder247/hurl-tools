@@ -145,8 +145,25 @@ function collectUses(raw: string, entry: HurlEntry | undefined): void {
     }
 }
 
-/** Returns the entry that contains `line` (0-based), or the closest one above it. */
-export function entryAtLine(entries: HurlEntry[], line: number): HurlEntry | undefined {
+/**
+ * Returns the entry that contains `line` (0-based), or the closest one above it. With the
+ * file's `text`, a line in the comment block right above a request (`# @name`, `# @before`,
+ * a description) belongs to that request, as its CodeLens shows.
+ */
+export function entryAtLine(entries: HurlEntry[], line: number, text?: string): HurlEntry | undefined {
+    if (text !== undefined) {
+        const next = entries.find((e) => e.line > line);
+        if (next) {
+            const lines = text.split(/\r?\n/);
+            let i = line;
+            while (i < next.line && lines[i]?.trim().startsWith('#')) {
+                i++;
+            }
+            if (i === next.line) {
+                return next;
+            }
+        }
+    }
     let found: HurlEntry | undefined;
     for (const e of entries) {
         if (e.line <= line) {

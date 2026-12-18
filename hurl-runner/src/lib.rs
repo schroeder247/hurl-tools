@@ -907,41 +907,52 @@ static HTTP_METHODS: &[&str] = &[
 
 /// Finds the entry number (1-indexed) that contains the given line number.
 ///
-/// Returns None if the line is before the first entry or in a comment-only area.
+/// A line in the comment block right above a request (`# @name`, `# @before`, a
+/// description) belongs to that request, and so does anything before the first request:
+/// `--at-line` must never widen to the whole file. Lines inside a ``` body never start a
+/// request. Returns None only for a file without requests.
 fn find_entry_at_line(content: &str, line_number: u32) -> Option<u32> {
-    let mut entry_count = 0u32;
-
-    for (idx, line) in content.lines().enumerate() {
-        let current_line = (idx + 1) as u32; // 1-indexed
+    let lines: Vec<&str> = content.lines().collect();
+    let mut starts: Vec<usize> = Vec::new(); // 1-indexed request lines
+    let mut fenced = false;
+    for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-
-        // Check if this line starts an entry (HTTP method)
+        if trimmed.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
         if let Some(first_byte) = trimmed.as_bytes().first() {
             if matches!(
                 first_byte,
                 b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T' | b'L' | b'U' | b'V'
-            ) && HTTP_METHODS.iter().any(|m| trimmed.starts_with(m))
+            ) && HTTP_METHODS
+                .iter()
+                .any(|m| trimmed.starts_with(m) && trimmed[m.len()..].starts_with([' ', '\t']))
             {
-                entry_count += 1;
+                starts.push(idx + 1);
             }
         }
-
-        // If we've reached the target line, return the current entry
-        if current_line == line_number {
-            return if entry_count > 0 {
-                Some(entry_count)
-            } else {
-                None
-            };
+    }
+    if starts.is_empty() {
+        return None;
+    }
+    let line = line_number as usize;
+    // The next request, when only comment lines lead from this line down to it.
+    if let Some(pos) = starts.iter().position(|&s| s > line) {
+        let next = starts[pos];
+        let comments_only = (line..next).all(|l| {
+            lines
+                .get(l - 1)
+                .is_some_and(|t| t.trim_start().starts_with('#'))
+        });
+        if comments_only || pos == 0 {
+            return Some(pos as u32 + 1);
         }
     }
-
-    // Line is past end of file, return last entry if any
-    if entry_count > 0 {
-        Some(entry_count)
-    } else {
-        None
-    }
+    Some(starts.iter().filter(|&&s| s <= line).count() as u32)
 }
 
 // ============================================================================
@@ -2836,10 +2847,35 @@ mod tests {
     #[test]
     fn entry_before_first() {
         let content = "# This is a comment\n# Another comment\nGET https://example.com\nHTTP 200\n";
-        // Line 1 is before any entry (it's a comment)
-        assert_eq!(find_entry_at_line(content, 1), None);
-        // Line 2 is also before any entry
-        assert_eq!(find_entry_at_line(content, 2), None);
+        // Comments above the first request belong to it: never the whole file.
+        assert_eq!(find_entry_at_line(content, 1), Some(1));
+        assert_eq!(find_entry_at_line(content, 2), Some(1));
+        // Blank lines before the first request too.
+        assert_eq!(
+            find_entry_at_line("\n\nGET https://example.com\n", 1),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn entry_comment_block_above_request() {
+        let content = "# @name a\nGET https://a\nHTTP 200\n\n# @name b\n# @before s.js\nGET https://b\nHTTP 200\n";
+        assert_eq!(
+            find_entry_at_line(content, 4),
+            Some(1),
+            "blank line after a"
+        );
+        assert_eq!(find_entry_at_line(content, 5), Some(2), "# @name b");
+        assert_eq!(find_entry_at_line(content, 6), Some(2), "# @before");
+        assert_eq!(find_entry_at_line(content, 8), Some(2));
+    }
+
+    #[test]
+    fn entry_ignores_methods_inside_fenced_bodies() {
+        let content =
+            "POST https://a\n```\nGET is not a request here\n```\nHTTP 200\n\nGET https://b\n";
+        assert_eq!(find_entry_at_line(content, 5), Some(1));
+        assert_eq!(find_entry_at_line(content, 7), Some(2));
     }
 
     #[test]
