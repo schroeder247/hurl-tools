@@ -30,7 +30,10 @@ scripts and schemas. The `hurl` MCP server (`hurl-tools mcp`) reads all of it fo
 7. **Writing against an API description:** `hurl_schema` gives the operation, parameters
    and JSON schemas behind a request, so bodies and asserts match the API. Synced
    requests live in `.hurl/generated/`; `hurl_sync` shows what a re-sync would change.
-8. **Where does a value come from?** `hurl_graph` with the file shows which request or
+8. **Unsure of Hurl syntax?** `hurl_reference` with a keyword (`jsonpath`, `isIsoDate`,
+   `toDate`, `retry`, `[Captures]`) gives its syntax and an example for the Hurl version
+   in use. Check there before inventing a filter or option.
+9. **Where does a value come from?** `hurl_graph` with the file shows which request or
    hook produces each variable and where outside inputs are defined; without a file,
    `variable` lists every producer and reader across the project.
 

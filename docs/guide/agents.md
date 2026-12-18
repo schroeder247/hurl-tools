@@ -93,6 +93,7 @@ set is included.
 | `hurl_history` | no | Past runs of a file (when, by whom, pass or fail), or what changed for one request between two runs: status, timing, headers and JSON body paths |
 | `hurl_graph` | no | How data moves: per file, which request or hook produces each value and which read it, with inputs and where they are defined; per project, every variable's producers and readers, and those read but never set |
 | `hurl_schema` | no | The OpenAPI operation behind a request (from `hurl-tools sync`): parameters, security, request and response schemas |
+| `hurl_reference` | no | Hurl's own syntax for the version it runs: every query, predicate, filter, `[Options]` entry, function and section, with a doc line and an example |
 | `hurl_sync` | no, writes files | The plan of an OpenAPI sync; with `apply` it asks you, then writes the generated requests (your edited requests are kept) |
 | `hurl_auth` | sign-in only | The auth method and token state (never the token); `login` starts a browser or device-code sign-in and gives the agent the URL and code to show you |
 

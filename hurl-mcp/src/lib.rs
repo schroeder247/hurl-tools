@@ -12,6 +12,7 @@ pub mod gate;
 mod insight;
 pub mod policy;
 pub mod project;
+mod reference;
 pub mod runs;
 mod server;
 

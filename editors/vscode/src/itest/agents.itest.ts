@@ -87,6 +87,7 @@ describe('AI agents (MCP)', function () {
             'hurl_last_result',
             'hurl_list_requests',
             'hurl_project',
+            'hurl_reference',
             'hurl_run',
             'hurl_schema',
             'hurl_send',
