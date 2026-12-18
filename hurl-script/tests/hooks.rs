@@ -169,6 +169,21 @@ fn runaway_hooks_are_stopped() {
     assert!(err.contains("timed out"), "{err}");
 }
 
+/// Without a heap limit V8 aborted the whole process (no results, no cache).
+#[test]
+fn hooks_that_run_out_of_memory_fail_alone() {
+    let tmp = project(&[(
+        "mem.js",
+        "export function before() { const a = []; for (;;) a.push(new Array(1e6).fill(1.5)); }",
+    )]);
+    let err = host(&tmp)
+        .with_timeout(Duration::from_secs(60))
+        .run(Path::new("mem.js"), &input(Phase::Before))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("ran out of memory"), "{err}");
+}
+
 #[test]
 fn errors_name_the_script_and_line() {
     let tmp = project(&[("bad.js", "export function before() {\n  null.x;\n}")]);

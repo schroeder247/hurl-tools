@@ -241,3 +241,11 @@ fn the_repository_samples_pass() {
     }
     assert!(checked > 0, "found sample projects");
 }
+
+#[test]
+fn dotenv_names_of_hurl_functions_are_refused() {
+    let mut out = Vec::new();
+    check_dotenv(".hurl/.env", "newUuid=1\nok=2\n", &mut out);
+    let got: Vec<(&str, u32)> = out.iter().map(|f| (f.code, f.line)).collect();
+    assert_eq!(got, vec![("env-reserved", 0)]);
+}
