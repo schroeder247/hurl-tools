@@ -19,9 +19,9 @@ brew install schroeder247/tap/hurl-tools
 
 **Before the first release**, either:
 
-- use the binary the VS Code extension bundles: it's in the extension's folder, for example
-  `~/.vscode/extensions/schroeder247.hurl-0.1.0-linux-x64/bin/hurl-tools`. Add that `bin`
-  folder to your `PATH`, or
+- use the binary the VS Code extension bundles. VS Code's own terminal has it on its `PATH`
+  already (`hurl.terminal.addToPath`). For other terminals, it's in the extension's folder,
+  for example `~/.vscode/extensions/schroeder247.hurl-0.1.0-linux-x64/bin/hurl-tools`, or
 - build it: see [Building from source](Building-from-source).
 
 Then:

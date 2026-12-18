@@ -19,8 +19,8 @@ CI runs `hurl-tools run` with no file names. That runs the files that `files.pat
 "files": { "patterns": ["**/*.hurl"] }
 ```
 
-Files whose name starts with `_` are helpers and are left out. With the CLI installed
-([how](Other-editors#the-cli-on-its-own)), try it in the project folder:
+Files whose name starts with `_` are helpers and are left out. Try it in VS Code's
+terminal, in the project folder (the bundled `hurl-tools` is on its `PATH`):
 
 ```bash
 hurl-tools run
