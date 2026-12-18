@@ -238,6 +238,15 @@ describe('Automating API tests with scripts', function () {
             assert.strictEqual(entries[2].skipped, 'not on this server');
             assert.strictEqual(entries[2].calls.length, 0);
             assert.ok(entries[3].asserts.every((a) => a.success), JSON.stringify(entries[3].asserts));
+            // item.hurl gets {{n}} from the hook, so it is a helper, not a test of its own.
+            await vscode.commands.executeCommand('testing.refreshTests');
+            let tree = '';
+            for (let i = 0; i < 20 && !/control\.hurl/.test(tree); i++) {
+                await new Promise((r) => setTimeout(r, 250));
+                tree = await api.testTree();
+            }
+            assert.match(tree, /control\.hurl/);
+            assert.doesNotMatch(tree, /item\.hurl/, tree);
             assert.strictEqual(run.exitCode, 0, run.stderr);
         });
     });

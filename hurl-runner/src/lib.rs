@@ -32,6 +32,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::Parser;
 use once_cell::sync::Lazy;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use smallvec::SmallVec;
@@ -1097,6 +1098,9 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
             .insert(insert_pos, cache_file.clone());
     }
 
+    // The nearest level wins: a value in a project's .env beats a workspace's settings.
+    shadow_inline_by_nearer_env(&mut config, &discovered_env_files);
+
     // Apply profile if specified
     if let Some(ref profile) = args.profile {
         config
@@ -1156,11 +1160,26 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
             .context("Invalid glob patterns in files.patterns")?;
 
         for entry in walker.filter_map(|e| e.ok()) {
+            // Only files: `.hurl/` itself and run history folders (`history/x.hurl/`)
+            // match `*.hurl` too. Nothing under `.hurl/` is a request of the project.
+            let in_hurl_dir = entry
+                .path()
+                .strip_prefix(root)
+                .unwrap_or(entry.path())
+                .components()
+                .any(|c| c.as_os_str() == ".hurl");
+            if !entry.file_type().is_file() || in_hurl_dir {
+                continue;
+            }
             // Library files are run by hooks (`hurl.run`), not on their own.
             if !is_library_file(entry.path()) {
                 args.files.push(entry.path().to_path_buf());
             }
         }
+        // So are helpers that a hook runs with `hurl.run(file, { vars })`.
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let helpers = called_helpers(&args.files, &cwd);
+        args.files.retain(|f| !helpers.contains(&absolute(f, &cwd)));
 
         // Sort for deterministic ordering
         args.files.sort();
@@ -1212,6 +1231,118 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
 
     // Always run with --report-json to capture assertion results
     run_hurl_with_report(args, config, &cache_file)
+}
+
+/// Drops inline settings variables that a nearer level's env file also defines.
+///
+/// Hurl lets `--variable` (settings) win over `--variables-file` (.env), which is right
+/// within one level but wrong across levels: a project's own `.env` must win over the
+/// workspace's settings, as every other value does ("nearest wins").
+fn shadow_inline_by_nearer_env(config: &mut HurlConfig, env_files: &[PathBuf]) {
+    for name in levels::shadowed_inline(&config.inline_origins, env_files) {
+        tracing::debug!(variable = %name, "a nearer level's .env overrides the workspace settings");
+        config.variables.inline.remove(&name);
+        config.inline_origins.remove(&name);
+    }
+}
+
+fn absolute(file: &Path, cwd: &Path) -> PathBuf {
+    let abs = if file.is_absolute() {
+        file.to_path_buf()
+    } else {
+        cwd.join(file)
+    };
+    abs.canonicalize().unwrap_or(abs)
+}
+
+static HOOK_COMMENT: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?m)^\s*#\s*@(?:before|after|onError)\s+(\S+)").unwrap());
+static HURL_RUN_CALL: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"\bhurl\.run\(\s*["'`]([^"'`]+)["'`]"#).unwrap());
+static RUN_CALL_VARS: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^[^)]*?\bvars\s*:\s*\{([^}]*)\}").unwrap());
+
+/// The variable names a `hurl.run(target, { vars: { a, b: 1 } })` call passes, from the
+/// text right after the target.
+fn run_call_vars(after: &str) -> Vec<String> {
+    let head: String = after.chars().take(400).collect();
+    RUN_CALL_VARS
+        .captures(&head)
+        .map(|c| {
+            c[1].split(',')
+                .map(|p| {
+                    p.split(':')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .trim_matches(|ch| ch == '"' || ch == '\'' || ch == '`')
+                        .to_string()
+                })
+                .filter(|k| !k.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Helper files among `files`: ones a hook runs with `hurl.run(file, { vars })` and that
+/// read one of the variables passed in. They get their inputs from the caller, so a run
+/// of the whole project leaves them out, like `_x.hurl` and `# @library` files. Returned
+/// as absolute, canonical paths.
+pub fn called_helpers(files: &[PathBuf], cwd: &Path) -> std::collections::HashSet<PathBuf> {
+    let known: std::collections::HashSet<PathBuf> =
+        files.iter().map(|f| absolute(f, cwd)).collect();
+    let mut helpers = std::collections::HashSet::new();
+    let mut scripts: HashMap<(PathBuf, String), Option<String>> = HashMap::new();
+    for caller in &known {
+        let Ok(text) = fs::read_to_string(caller) else {
+            continue;
+        };
+        let root = file_project(caller, cwd);
+        let dirs: Vec<PathBuf> = std::iter::once(root.join(".hurl/scripts"))
+            .chain(levels::inherited_script_dirs(&root))
+            .collect();
+        for hook in HOOK_COMMENT.captures_iter(&text) {
+            let name = hook[1].trim_start_matches("./");
+            let name = name.strip_prefix("scripts/").unwrap_or(name).to_string();
+            let source = scripts
+                .entry((root.clone(), name.clone()))
+                .or_insert_with(|| {
+                    dirs.iter()
+                        .find_map(|d| fs::read_to_string(d.join(&name)).ok())
+                })
+                .clone();
+            let Some(source) = source else {
+                continue;
+            };
+            for call in HURL_RUN_CALL.captures_iter(&source) {
+                let end = call.get(0).map_or(0, |m| m.end());
+                let passed = run_call_vars(&source[end..]);
+                if passed.is_empty() {
+                    continue;
+                }
+                let dir = caller.parent().unwrap_or(&root);
+                let Some(target) = [dir.join(&call[1]), root.join(&call[1])]
+                    .iter()
+                    .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()))
+                    .find(|p| known.contains(p))
+                else {
+                    continue;
+                };
+                if &target == caller {
+                    continue;
+                }
+                let body = fs::read_to_string(&target).unwrap_or_default();
+                let reads = passed.iter().any(|v| {
+                    Regex::new(&format!(r"\{{\{{\s*{}\s*\}}\}}", regex::escape(v)))
+                        .is_ok_and(|re| re.is_match(&body))
+                });
+                if reads {
+                    helpers.insert(target);
+                }
+            }
+        }
+    }
+    helpers
 }
 
 /// A file of requests for `hurl.run()`, not a test: its name starts with `_`, or a
@@ -1671,7 +1802,8 @@ fn run_with_hooks(
     masked_output: Option<&Path>,
 ) -> Result<i32> {
     let root = std::env::current_dir().unwrap_or_default();
-    let mut host = hurl_script::ScriptHost::new(root.join(".hurl/scripts"));
+    let mut host = hurl_script::ScriptHost::new(root.join(".hurl/scripts"))
+        .with_inherited_dirs(levels::inherited_script_dirs(&root));
     if let Some(ms) = config.scripts.timeout_ms {
         host = host.with_timeout(std::time::Duration::from_millis(ms));
     }
@@ -3116,5 +3248,104 @@ mod redact_tests {
             fs::read_to_string(dir.path().join("store/1.txt")).unwrap(),
             "{\"key\":\"***\"}"
         );
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn write(root: &Path, files: &[(&str, &str)]) {
+        for (name, body) in files {
+            let p = root.join(name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_projects_own_env_wins_over_workspace_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().canonicalize().unwrap();
+        write(
+            &ws,
+            &[
+                (".hurl/.env", "shared=ws\n"),
+                ("orders/.hurl/.env", "user=thomas o'neil\n"),
+                ("orders/.hurl/settings.json", "{}"),
+            ],
+        );
+        let mut config = HurlConfig::default();
+        for (k, v) in [("user", "thomas"), ("region", "eu"), ("own", "x")] {
+            config.variables.inline.insert(k.into(), json!(v));
+        }
+        let ws_settings = ws.join(".hurl/settings.json");
+        config
+            .inline_origins
+            .insert("user".into(), ws_settings.clone());
+        config.inline_origins.insert("region".into(), ws_settings);
+        // The project's own settings stay above its own .env.
+        config
+            .inline_origins
+            .insert("own".into(), ws.join("orders/.hurl/settings.json"));
+        write(
+            &ws,
+            &[("orders/.hurl/.env.local", "own=from-env\nregion=\n")],
+        );
+        let env = [
+            ws.join(".hurl/.env"),
+            ws.join("orders/.hurl/.env"),
+            ws.join("orders/.hurl/.env.local"),
+        ];
+        shadow_inline_by_nearer_env(&mut config, &env);
+        assert!(!config.variables.inline.contains_key("user"));
+        assert!(!config.variables.inline.contains_key("region"));
+        assert_eq!(config.variables.inline["own"], json!("x"));
+    }
+
+    #[test]
+    fn helpers_called_with_vars_are_not_run_on_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().canonicalize().unwrap();
+        write(
+            &ws,
+            &[
+                (".git/HEAD", ""),
+                (".hurl/scripts/relogin.js", "export function onError({ hurl }) { hurl.run(\"login.hurl\"); }\n"),
+                ("orders/.hurl/scripts/loop.js", "export async function after({ hurl }) {\n  for (const id of [1, 2]) hurl.run(\"item.hurl\", { vars: { id }, key: id });\n}\n"),
+                ("orders/orders.hurl", "# @after loop.js\n# @onError relogin.js\nGET http://x/orders\n"),
+                ("orders/item.hurl", "GET http://x/items/{{ id }}\n"),
+                ("orders/login.hurl", "POST http://x/login\n"),
+            ],
+        );
+        let files: Vec<PathBuf> = ["orders.hurl", "item.hurl", "login.hurl"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let helpers = called_helpers(&files, &ws.join("orders"));
+        assert_eq!(
+            helpers.into_iter().collect::<Vec<_>>(),
+            vec![ws.join("orders/item.hurl")]
+        );
+    }
+
+    #[test]
+    fn projects_inherit_the_workspaces_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().canonicalize().unwrap();
+        write(
+            &ws,
+            &[
+                (".git/HEAD", ""),
+                (".hurl/scripts/stamp.js", ""),
+                ("orders/.hurl/settings.json", "{}"),
+            ],
+        );
+        assert_eq!(
+            levels::inherited_script_dirs(&ws.join("orders")),
+            vec![ws.join(".hurl/scripts")]
+        );
+        assert!(levels::inherited_script_dirs(&ws).is_empty());
     }
 }
