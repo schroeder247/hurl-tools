@@ -24,6 +24,7 @@ globwalk.workspace = true
 hurl_core.workspace = true
 hurlfmt.workspace = true
 serde.workspace = true
+jsonc-parser.workspace = true
 serde_json.workspace = true
 regex.workspace = true
 jsonschema.workspace = true

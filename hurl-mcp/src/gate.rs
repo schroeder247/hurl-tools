@@ -10,15 +10,28 @@
 //! Code passes its `http.proxy` there), with curl's `NO_PROXY` rules. The host check
 //! happens first either way.
 
-use crate::policy::{self, Policy, Upstream, Via};
+use crate::policy::{self, Policy, ProxyKind, Upstream, Via};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// The most a request head (request line and headers) may take.
 const MAX_HEAD: usize = 64 * 1024;
+
+/// A connection out of the gate: plain TCP, or TLS to an https:// proxy.
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+type Conn = Box<dyn Io>;
+
+/// Why `open` gave no connection.
+enum OpenError {
+    /// The policy refused the host.
+    Policy(String),
+    /// The upstream proxy could not be reached or refused.
+    Upstream(String),
+}
 
 pub struct Gate {
     pub url: String,
@@ -140,7 +153,13 @@ async fn handle(mut client: TcpStream, policy: &Policy, approved: bool) -> Resul
                 }
             },
             Ok((s, None)) => s,
-            Err(reason) => {
+            Err(OpenError::Upstream(reason)) => {
+                let _ = fail(&mut client, &reason).await;
+                return Err(Refusal::Upstream(
+                    json!({"host": host, "port": port, "reason": reason}),
+                ));
+            }
+            Err(OpenError::Policy(reason)) => {
                 let _ = refuse(&mut client, &reason).await;
                 return Err(Refusal::Policy(
                     json!({"host": host, "port": port, "reason": reason}),
@@ -189,7 +208,13 @@ async fn handle(mut client: TcpStream, policy: &Policy, approved: bool) -> Resul
     }
     let (mut upstream, proxy) = match open(policy, &host, port, false).await {
         Ok(s) => s,
-        Err(reason) => {
+        Err(OpenError::Upstream(reason)) => {
+            let _ = fail(&mut client, &reason).await;
+            return Err(Refusal::Upstream(
+                json!({"host": host, "port": port, "method": method, "reason": reason}),
+            ));
+        }
+        Err(OpenError::Policy(reason)) => {
             let _ = refuse(&mut client, &reason).await;
             return Err(Refusal::Policy(
                 json!({"host": host, "port": port, "method": method, "reason": reason}),
@@ -245,39 +270,167 @@ async fn handle(mut client: TcpStream, policy: &Policy, approved: bool) -> Resul
 }
 
 /// Checks `host:port` against the policy and opens the connection its route says:
-/// straight to the host, or to an upstream proxy (returned, to speak to it).
+/// straight to the host, through a SOCKS5 proxy (which then acts like a direct
+/// connection), or to an http(s) proxy (returned, to speak to it).
 async fn open<'p>(
     policy: &'p Policy,
     host: &str,
     port: u16,
     tls: bool,
-) -> Result<(TcpStream, Option<&'p Upstream>), String> {
+) -> Result<(Conn, Option<&'p Upstream>), OpenError> {
     let name = policy::normalize_host(host);
-    check(policy, &name, port)?;
-    match policy.route_for(&name, tls) {
-        Via::Direct => connect(&name, port).await.map(|s| (s, None)),
-        Via::Proxy(p) => {
-            // The proxy resolves the name. Where this machine can resolve it too, the
-            // addresses must not be metadata ones (corporate DNS often can't, and the
-            // name was already checked against the policy).
-            if let Ok(Ok(addrs)) = tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                tokio::net::lookup_host((name.as_str(), port)),
-            )
-            .await
-            {
-                if addrs.into_iter().any(|a| policy::is_blocked_ip(a.ip())) {
-                    return Err(format!(
-                        "{name} resolves to a link-local or cloud metadata address, which an agent may never reach"
-                    ));
-                }
-            }
-            connect(&p.host, p.port)
+    check(policy, &name, port).map_err(OpenError::Policy)?;
+    let p = match policy.route_for(&name, tls) {
+        Via::Direct => {
+            return connect(&name, port)
                 .await
-                .map(|s| (s, Some(p)))
-                .map_err(|e| format!("the upstream proxy {} for {name}: {e}", p.display()))
+                .map(|s| (Box::new(s) as Conn, None))
+                .map_err(OpenError::Policy)
+        }
+        Via::Proxy(p) => p,
+    };
+    // The proxy resolves the name. Where this machine can resolve it too, the
+    // addresses must not be metadata ones (corporate DNS often can't, and the
+    // name was already checked against the policy).
+    if let Ok(Ok(addrs)) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::net::lookup_host((name.as_str(), port)),
+    )
+    .await
+    {
+        if addrs.into_iter().any(|a| policy::is_blocked_ip(a.ip())) {
+            return Err(OpenError::Policy(format!(
+                "{name} resolves to a link-local or cloud metadata address, which an agent may never reach"
+            )));
         }
     }
+    let upstream_err = |e: String| {
+        OpenError::Upstream(format!(
+            "the upstream proxy {} for {name}: {e}",
+            p.display()
+        ))
+    };
+    let tcp = connect(&p.host, p.port).await.map_err(upstream_err)?;
+    match p.kind {
+        ProxyKind::Http => Ok((Box::new(tcp), Some(p))),
+        ProxyKind::Https => {
+            let tls = tokio_native_tls::TlsConnector::from(
+                tokio_native_tls::native_tls::TlsConnector::new()
+                    .map_err(|e| upstream_err(e.to_string()))?,
+            );
+            let s = tls
+                .connect(&p.host, tcp)
+                .await
+                .map_err(|e| upstream_err(format!("TLS: {e}")))?;
+            Ok((Box::new(s), Some(p)))
+        }
+        ProxyKind::Socks5 => {
+            let s = socks5(tcp, p, &name, port).await.map_err(upstream_err)?;
+            Ok((Box::new(s), None))
+        }
+    }
+}
+
+/// SOCKS5 (RFC 1928) `CONNECT` to `host:port` by name, with username and password
+/// (RFC 1929) when the proxy URL has them.
+async fn socks5(
+    mut s: TcpStream,
+    p: &Upstream,
+    host: &str,
+    port: u16,
+) -> Result<TcpStream, String> {
+    let io = |e: std::io::Error| format!("it closed the connection ({e})");
+    let methods: &[u8] = if p.socks_credentials.is_some() {
+        &[0x00, 0x02]
+    } else {
+        &[0x00]
+    };
+    let mut hello = vec![0x05, methods.len() as u8];
+    hello.extend_from_slice(methods);
+    let talk = async {
+        s.write_all(&hello).await.map_err(io)?;
+        let mut choice = [0u8; 2];
+        s.read_exact(&mut choice).await.map_err(io)?;
+        match (choice[0], choice[1]) {
+            (0x05, 0x00) => {}
+            (0x05, 0x02) => {
+                let (user, pass) = p.socks_credentials.as_ref().ok_or("it wants credentials: put them in the proxy URL (socks5://user:{{proxy_password}}@host:port)")?;
+                if user.len() > 255 || pass.len() > 255 {
+                    return Err("its user name or password is over 255 bytes".to_string());
+                }
+                let mut auth = vec![0x01, user.len() as u8];
+                auth.extend_from_slice(user.as_bytes());
+                auth.push(pass.len() as u8);
+                auth.extend_from_slice(pass.as_bytes());
+                s.write_all(&auth).await.map_err(io)?;
+                let mut status = [0u8; 2];
+                s.read_exact(&mut status).await.map_err(io)?;
+                if status[1] != 0 {
+                    return Err("it refused the user name and password".to_string());
+                }
+            }
+            (0x05, 0xff) if p.socks_credentials.is_none() => {
+                return Err("it wants credentials: put them in the proxy URL (socks5://user:{{proxy_password}}@host:port)".to_string())
+            }
+            _ => return Err("it does not speak SOCKS5, or accepts none of our methods".to_string()),
+        }
+        if host.len() > 255 {
+            return Err("the host name is over 255 bytes".to_string());
+        }
+        // By name (ATYP 3), or as an address when it is one.
+        let mut req = vec![0x05, 0x01, 0x00];
+        match host.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(a)) => {
+                req.push(0x01);
+                req.extend_from_slice(&a.octets());
+            }
+            Ok(std::net::IpAddr::V6(a)) => {
+                req.push(0x04);
+                req.extend_from_slice(&a.octets());
+            }
+            Err(_) => {
+                req.push(0x03);
+                req.push(host.len() as u8);
+                req.extend_from_slice(host.as_bytes());
+            }
+        }
+        req.extend_from_slice(&port.to_be_bytes());
+        s.write_all(&req).await.map_err(io)?;
+        let mut head = [0u8; 4];
+        s.read_exact(&mut head).await.map_err(io)?;
+        if head[1] != 0 {
+            let why = match head[1] {
+                0x02 => "its rules refuse this host",
+                0x03 => "the network is unreachable from it",
+                0x04 => "the host is unreachable from it",
+                0x05 => "the host refused the connection",
+                0x06 => "the connection timed out",
+                _ => "it failed",
+            };
+            return Err(format!(
+                "it could not connect to {host}:{port}: {why} (SOCKS5 reply {})",
+                head[1]
+            ));
+        }
+        // The bound address that follows, which we don't need.
+        let skip = match head[3] {
+            0x01 => 4,
+            0x04 => 16,
+            0x03 => {
+                let mut n = [0u8; 1];
+                s.read_exact(&mut n).await.map_err(io)?;
+                n[0] as usize
+            }
+            _ => return Err("its answer is malformed".to_string()),
+        } + 2;
+        let mut rest = vec![0u8; skip];
+        s.read_exact(&mut rest).await.map_err(io)?;
+        Ok(())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), talk)
+        .await
+        .map_err(|_| "it did not answer within 30 s".to_string())??;
+    Ok(s)
 }
 
 /// The policy's answer for a host, before any connection.
@@ -320,12 +473,7 @@ fn proxy_lines(p: &Upstream) -> String {
 }
 
 /// Asks the upstream proxy for a tunnel to `host:port`.
-async fn tunnel(
-    mut s: TcpStream,
-    proxy: &Upstream,
-    host: &str,
-    port: u16,
-) -> Result<TcpStream, String> {
+async fn tunnel(mut s: Conn, proxy: &Upstream, host: &str, port: u16) -> Result<Conn, String> {
     let authority = if host.contains(':') {
         format!("[{host}]:{port}")
     } else {
@@ -507,6 +655,8 @@ mod tests {
             fallback: crate::policy::Fallback {
                 http: Via::Direct,
                 https: Via::Proxy(Upstream {
+                    kind: ProxyKind::Http,
+                    socks_credentials: None,
                     host: "127.0.0.1".into(),
                     port: proxy_port,
                     authorization: Some("Basic YTpi".into()),
@@ -561,6 +711,244 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(seen.lock().unwrap().len(), 1);
         assert_eq!(gate.blocked().len(), 1);
+    }
+
+    /// A fake SOCKS5 proxy: optional user/password, records the target, then echoes.
+    async fn fake_socks(
+        creds: Option<(&'static str, &'static str)>,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
+        let l = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut h = [0u8; 2];
+                    s.read_exact(&mut h).await.unwrap();
+                    let mut m = vec![0u8; h[1] as usize];
+                    s.read_exact(&mut m).await.unwrap();
+                    if let Some((user, pass)) = creds {
+                        if !m.contains(&0x02) {
+                            let _ = s.write_all(&[5, 0xff]).await;
+                            return;
+                        }
+                        s.write_all(&[5, 2]).await.unwrap();
+                        let mut v = [0u8; 2];
+                        s.read_exact(&mut v).await.unwrap();
+                        let mut u = vec![0u8; v[1] as usize];
+                        s.read_exact(&mut u).await.unwrap();
+                        let mut n = [0u8; 1];
+                        s.read_exact(&mut n).await.unwrap();
+                        let mut p = vec![0u8; n[0] as usize];
+                        s.read_exact(&mut p).await.unwrap();
+                        let ok = u == user.as_bytes() && p == pass.as_bytes();
+                        s.write_all(&[1, if ok { 0 } else { 1 }]).await.unwrap();
+                        if !ok {
+                            return;
+                        }
+                    } else {
+                        s.write_all(&[5, 0]).await.unwrap();
+                    }
+                    let mut r = [0u8; 4];
+                    s.read_exact(&mut r).await.unwrap();
+                    assert_eq!(r[3], 3, "the gate asks by name");
+                    let mut n = [0u8; 1];
+                    s.read_exact(&mut n).await.unwrap();
+                    let mut name = vec![0u8; n[0] as usize + 2];
+                    s.read_exact(&mut name).await.unwrap();
+                    let port = u16::from_be_bytes([name[name.len() - 2], name[name.len() - 1]]);
+                    let host = String::from_utf8_lossy(&name[..name.len() - 2]).to_string();
+                    log.lock().unwrap().push(format!("{host}:{port}"));
+                    let refuse = host.starts_with("refused.");
+                    s.write_all(&[5, if refuse { 2 } else { 0 }, 0, 1, 127, 0, 0, 1, 0, 80])
+                        .await
+                        .unwrap();
+                    let (mut r, mut w) = s.split();
+                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    fn proxied(kind: ProxyKind, port: u16, socks: Option<(&str, &str)>) -> Policy {
+        let mut p = routed_policy(port);
+        let up = Via::Proxy(Upstream {
+            kind,
+            host: "127.0.0.1".into(),
+            port,
+            authorization: None,
+            headers: vec![],
+            socks_credentials: socks.map(|(u, p)| (u.into(), p.into())),
+        });
+        p.hosts.push(crate::policy::HostRule {
+            host: "refused.corp.test".into(),
+            port: None,
+        });
+        p.fallback.http = up.clone();
+        p.fallback.https = up;
+        p
+    }
+
+    async fn send(addr: &str, req: &str) -> String {
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        c.write_all(req.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        while find_head_end(&head).is_none() {
+            if c.read(&mut b).await.unwrap_or(0) == 0 {
+                break;
+            }
+            head.push(b[0]);
+        }
+        if head.starts_with(b"HTTP/1.1 200 Connection") {
+            c.write_all(b"ping").await.unwrap();
+            let mut pong = [0u8; 4];
+            c.read_exact(&mut pong).await.unwrap();
+            head.extend_from_slice(&pong);
+        } else if head.starts_with(b"HTTP/1.1 4") || head.starts_with(b"HTTP/1.1 5") {
+            // The gate's own answer: it closes after the body.
+            let mut rest = String::new();
+            let _ = c.read_to_string(&mut rest).await;
+            head.extend_from_slice(rest.as_bytes());
+        }
+        String::from_utf8_lossy(&head).to_string()
+    }
+
+    #[tokio::test]
+    async fn chains_to_a_socks5_proxy_with_and_without_a_password() {
+        for creds in [None, Some(("alice", "s3cret"))] {
+            let (port, seen) = fake_socks(creds).await;
+            let gate = Gate::start(Arc::new(proxied(ProxyKind::Socks5, port, creds)), false)
+                .await
+                .unwrap();
+            let addr = gate.url.trim_start_matches("http://").to_string();
+            let out = send(&addr, "CONNECT api.corp.test:443 HTTP/1.1\r\n\r\n").await;
+            assert!(
+                out.ends_with("ping"),
+                "bytes flow through the SOCKS tunnel: {out}"
+            );
+            // Plain http goes through the tunnel in origin form.
+            let out = send(
+                &addr,
+                "GET http://api.corp.test:8080/x?y=1 HTTP/1.1\r\nHost: api.corp.test:8080\r\n\r\n",
+            )
+            .await;
+            assert!(out.starts_with("GET /x?y=1 HTTP/1.1"), "{out}");
+            assert_eq!(
+                *seen.lock().unwrap(),
+                vec![
+                    "api.corp.test:443".to_string(),
+                    "api.corp.test:8080".to_string()
+                ]
+            );
+            // The proxy refusing a host is an upstream error, not a policy one.
+            let out = send(&addr, "CONNECT refused.corp.test:443 HTTP/1.1\r\n\r\n").await;
+            assert!(out.starts_with("HTTP/1.1 502"), "{out}");
+            assert!(out.contains("its rules refuse this host"), "{out}");
+            assert_eq!(gate.proxy_errors().len(), 1);
+            // The host check still comes first.
+            let out = send(&addr, "CONNECT evil.test:443 HTTP/1.1\r\n\r\n").await;
+            assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+        }
+        // Wrong password, and no password where one is wanted.
+        let (port, _) = fake_socks(Some(("alice", "s3cret"))).await;
+        for (creds, want) in [
+            (Some(("alice", "nope")), "refused the user name"),
+            (None, "wants credentials"),
+        ] {
+            let gate = Gate::start(Arc::new(proxied(ProxyKind::Socks5, port, creds)), false)
+                .await
+                .unwrap();
+            let addr = gate.url.trim_start_matches("http://").to_string();
+            let out = send(&addr, "CONNECT api.corp.test:443 HTTP/1.1\r\n\r\n").await;
+            assert!(
+                out.starts_with("HTTP/1.1 502") && out.contains(want),
+                "{out}"
+            );
+        }
+    }
+
+    /// An https:// proxy: TLS with a certificate made here, then CONNECT and echo.
+    async fn fake_tls_proxy() -> (u16, String) {
+        // RSA, since SChannel (Windows) imports only RSA keys from PKCS#8.
+        use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+        let rsa = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+        let key_pem = rsa.to_pkcs8_pem(LineEnding::LF).unwrap();
+        let key = rcgen::KeyPair::from_pem(&key_pem).unwrap();
+        let cert =
+            rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+                .unwrap()
+                .self_signed(&key)
+                .unwrap();
+        let identity = tokio_native_tls::native_tls::Identity::from_pkcs8(
+            cert.pem().as_bytes(),
+            key_pem.as_bytes(),
+        )
+        .unwrap();
+        let acceptor = tokio_native_tls::TlsAcceptor::from(
+            tokio_native_tls::native_tls::TlsAcceptor::new(identity).unwrap(),
+        );
+        let l = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = l.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut s) = acceptor.accept(s).await else {
+                        return;
+                    };
+                    let mut buf = Vec::new();
+                    let mut b = [0u8; 1];
+                    while find_head_end(&buf).is_none() {
+                        if s.read(&mut b).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        buf.push(b[0]);
+                    }
+                    let _ = s
+                        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        .await;
+                    let mut x = [0u8; 4];
+                    if s.read_exact(&mut x).await.is_ok() {
+                        let _ = s.write_all(&x).await;
+                    }
+                });
+            }
+        });
+        (port, cert.pem())
+    }
+
+    #[tokio::test]
+    async fn an_https_proxy_needs_a_trusted_certificate() {
+        let (port, pem) = fake_tls_proxy().await;
+        let mut policy = proxied(ProxyKind::Https, port, None);
+        if let Via::Proxy(u) = &mut policy.fallback.https {
+            u.host = "localhost".into();
+        }
+        let gate = Gate::start(Arc::new(policy), false).await.unwrap();
+        let addr = gate.url.trim_start_matches("http://").to_string();
+        // Not in the system's store: refused, and said why.
+        let out = send(&addr, "CONNECT api.corp.test:443 HTTP/1.1\r\n\r\n").await;
+        assert!(
+            out.starts_with("HTTP/1.1 502") && out.contains("TLS"),
+            "{out}"
+        );
+        // Trusted (OpenSSL reads SSL_CERT_FILE, as curl does): the tunnel works.
+        #[cfg(target_os = "linux")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let ca = dir.path().join("ca.pem");
+            std::fs::write(&ca, pem).unwrap();
+            std::env::set_var("SSL_CERT_FILE", &ca);
+            let out = send(&addr, "CONNECT api.corp.test:443 HTTP/1.1\r\n\r\n").await;
+            std::env::remove_var("SSL_CERT_FILE");
+            assert!(out.ends_with("ping"), "{out}");
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = pem;
     }
 
     #[tokio::test]

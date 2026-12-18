@@ -48,6 +48,9 @@ function real(p: string): string {
     }
 }
 
+/** A file name under .hurl/ that never exists: the entry that makes VS Code open the Refactor Preview. */
+const PREVIEW_MARKER = '.sync-preview-never-exists';
+
 export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vscode.TextDocumentContentProvider {
     static readonly kinds = [vscode.CodeActionKind.QuickFix];
     private readonly diagnostics = vscode.languages.createDiagnosticCollection('hurl-sync');
@@ -263,7 +266,7 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         const touched: vscode.Uri[] = [];
         const setText = async (file: string, text: string, label: string) => {
             const uri = vscode.Uri.file(file);
-            const meta: vscode.WorkspaceEditEntryMetadata = { label, needsConfirmation: preview };
+            const meta: vscode.WorkspaceEditEntryMetadata = { label, needsConfirmation: false };
             if (fs.existsSync(file)) {
                 const doc = await vscode.workspace.openTextDocument(uri);
                 edit.replace(uri, new vscode.Range(0, 0, doc.lineCount, 0), text, meta);
@@ -279,13 +282,21 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         for (const c of writes(plan)) {
             const file = path.join(root, ...c.path.split('/'));
             if (c.action === 'delete') {
-                edit.deleteFile(vscode.Uri.file(file), { ignoreIfNotExists: true }, { label: changeLabel(c), needsConfirmation: preview });
+                edit.deleteFile(vscode.Uri.file(file), { ignoreIfNotExists: true }, { label: changeLabel(c), needsConfirmation: false });
             } else {
                 await setText(file, c.content ?? '', changeLabel(c));
             }
         }
         if (!edit.size) {
             return true;
+        }
+        if (preview) {
+            // VS Code opens the Refactor Preview when any entry needs confirmation, and lists
+            // those entries unticked. So the real changes don't ask, and start ticked: Apply
+            // writes them all, and unticking skips one. This one entry asks, so the preview
+            // opens; it deletes a file that never exists, which the preview leaves out and
+            // which changes nothing if applied.
+            edit.deleteFile(vscode.Uri.file(path.join(root, '.hurl', PREVIEW_MARKER)), { ignoreIfNotExists: true }, { label: 'Review', needsConfirmation: true });
         }
         const ok = await vscode.workspace.applyEdit(edit);
         if (ok) {
@@ -302,11 +313,7 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
             return c.action === 'delete' ? !fs.existsSync(file) : lf(readText(file)) === lf(c.content ?? '');
         }).length;
         if (!ok || done === 0) {
-            this.log.appendLine(`${title}: nothing applied (${planned.length} change(s) offered${preview ? ', none ticked in the Refactor Preview' : ''})`);
-            if (preview && planned.length) {
-                // VS Code lists changes that need confirmation unticked, so Apply alone changes nothing.
-                void vscode.window.showInformationMessage(`${title}: nothing was applied. Changes in Refactor Preview start unticked: tick the ones you want, then Apply.`);
-            }
+            this.log.appendLine(`${title}: nothing applied (${planned.length} change(s) offered${preview ? ', discarded or all unticked in the Refactor Preview' : ''})`);
             return false;
         }
         this.log.appendLine(`${title}: ${summary(plan)} (${done} of ${planned.length} file change(s) applied)`);

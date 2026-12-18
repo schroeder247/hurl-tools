@@ -44,7 +44,7 @@ impl HurlConfig {
                     .with_context(|| format!("Failed to read config: {}", path.display()))?;
 
                 if path.extension().is_some_and(|e| e == "json") {
-                    serde_json::from_str(&content)
+                    hurl_runner::jsonc::parse_into(&content)
                         .with_context(|| format!("Failed to parse JSON config: {}", path.display()))
                 } else {
                     let toml_value: toml::Value = toml::from_str(&content).with_context(|| {

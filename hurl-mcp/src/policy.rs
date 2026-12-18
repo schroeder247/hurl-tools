@@ -121,15 +121,31 @@ impl Via {
     }
 }
 
-/// An upstream (corporate) HTTP proxy the gate chains to.
+/// How the gate speaks to an upstream proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProxyKind {
+    /// `http://`: CONNECT for https, absolute-form requests for http.
+    #[default]
+    Http,
+    /// `https://`: the same over TLS to the proxy, checked against the system's CAs.
+    Https,
+    /// `socks5://` and `socks5h://`: the proxy opens every connection (it resolves the
+    /// name either way, as the host check already happened here).
+    Socks5,
+}
+
+/// An upstream (corporate) proxy the gate chains to.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Upstream {
+    pub kind: ProxyKind,
     pub host: String,
     pub port: u16,
     /// The `Proxy-Authorization` value, from `user:password@` in the proxy URL.
     pub authorization: Option<String>,
     /// Extra lines for the proxy only (`http.proxyHeaders`), such as a token header.
     pub headers: Vec<String>,
+    /// `user:password@` of a SOCKS5 proxy (RFC 1929), decoded.
+    pub socks_credentials: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for Upstream {
@@ -142,10 +158,15 @@ impl std::fmt::Debug for Upstream {
 impl Upstream {
     /// `host:port`, never the credentials.
     pub fn display(&self) -> String {
+        let scheme = match self.kind {
+            ProxyKind::Http => "",
+            ProxyKind::Https => "https://",
+            ProxyKind::Socks5 => "socks5://",
+        };
         if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
+            format!("{scheme}[{}]:{}", self.host, self.port)
         } else {
-            format!("{}:{}", self.host, self.port)
+            format!("{scheme}{}:{}", self.host, self.port)
         }
     }
 }
@@ -484,26 +505,42 @@ fn parse_proxy(
     };
     let url = url::Url::parse(&with_scheme)
         .map_err(|_| format!("{} is not a proxy URL", redact_userinfo(value)))?;
-    if url.scheme() != "http" {
-        return Err(format!(
-            "{}:// proxies aren't supported for agent runs; use the proxy's http:// address",
-            url.scheme()
-        ));
-    }
+    let kind = match url.scheme() {
+        "http" => ProxyKind::Http,
+        "https" => ProxyKind::Https,
+        "socks5" | "socks5h" => ProxyKind::Socks5,
+        other => {
+            return Err(format!(
+                "{other}:// proxies aren't supported for agent runs; use the proxy's http://, https:// or socks5:// address"
+            ))
+        }
+    };
     let host = normalize_host(
         url.host_str()
             .ok_or_else(|| format!("{} has no host", redact_userinfo(value)))?,
     );
-    let authorization = (!url.username().is_empty()).then(|| {
-        let user = percent_decode(url.username());
-        let pass = percent_decode(url.password().unwrap_or(""));
-        format!("Basic {}", base64(format!("{user}:{pass}").as_bytes()))
+    let credentials = (!url.username().is_empty()).then(|| {
+        (
+            percent_decode(url.username()),
+            percent_decode(url.password().unwrap_or("")),
+        )
     });
+    // curl's default ports: 1080 for http and socks proxies, 443 for https ones.
+    let default_port = if kind == ProxyKind::Https { 443 } else { 1080 };
+    let (authorization, socks_credentials) = match kind {
+        ProxyKind::Socks5 => (None, credentials),
+        _ => (
+            credentials.map(|(u, p)| format!("Basic {}", base64(format!("{u}:{p}").as_bytes()))),
+            None,
+        ),
+    };
     Ok(Via::Proxy(Upstream {
+        kind,
         host,
-        port: url.port().unwrap_or(1080).max(1),
+        port: url.port().unwrap_or(default_port).max(1),
         authorization,
         headers: headers.to_vec(),
+        socks_credentials,
     }))
 }
 
@@ -859,8 +896,7 @@ mod tests {
     #[test]
     fn bad_proxies_are_reported_not_ignored() {
         for (proxy, want) in [
-            ("https://p:443", "https:// proxies"),
-            ("socks5://p:1080", "socks5:// proxies"),
+            ("socks4://p:1080", "socks4:// proxies"),
             ("http://u:{{nope}}@p", "{{nope}}"),
         ] {
             let (_d, p) = project(&json!({"http": {"proxy": proxy}}).to_string(), "");

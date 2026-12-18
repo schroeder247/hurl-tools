@@ -8,7 +8,9 @@ files and no `goto`: loops and conditions are ordinary JavaScript.
 ## Run another file: `hurl.run`
 
 `hurl.run(file, { vars, key })` runs another `.hurl` file right away, with this run's
-variables, secrets and cookies plus the `vars` you pass, and returns its result.
+variables, secrets and cookies plus the `vars` you pass, and returns its result. The path is
+relative to the calling file, else to the project. Only `.hurl` files inside the workspace
+(the Git repository, else the topmost `.hurl/` level) can run, also through a symlink.
 
 ```hurl
 # users.hurl

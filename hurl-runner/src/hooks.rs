@@ -1325,6 +1325,27 @@ struct NestedCall {
     caller_path: String,
 }
 
+/// `hurl.run()` runs only `.hurl` files inside the workspace (the repository, else the
+/// topmost `.hurl/` level), so a script can't make the runner read files elsewhere.
+fn confine_call(file: &Path, root: &Path, asked: &str) -> Result<()> {
+    if !file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("hurl"))
+    {
+        anyhow::bail!("hurl.run() runs .hurl files only, not {asked}");
+    }
+    let boundary = crate::levels::workspace_boundary(root);
+    // Both sides canonical (symlinks resolved, `..` gone), so the prefix test is exact.
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if !real(file).starts_with(real(&boundary)) {
+        anyhow::bail!(
+            "hurl.run() runs files inside the workspace ({}) only; {asked} is outside it",
+            boundary.display()
+        );
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct NestedRequest {
     file: String,
@@ -1353,6 +1374,7 @@ impl NestedCall {
             .with_context(|| {
                 format!("no file {} next to the caller or in the project", req.file)
             })?;
+        confine_call(&file, &self.root, &req.file)?;
         let content =
             fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
         let entries = entry_hooks(&content, &self.run.scripts).with_context(|| {
