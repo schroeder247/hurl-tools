@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 hurl-embedded = { path = "../hurl-embedded" }
 hurl-lsp = { path = "../hurl-lsp" }
+hurl-mcp = { path = "../hurl-mcp" }
 hurl-dap = { path = "../hurl-dap", default-features = false }
 hurl-runner = { path = "../hurl-runner", default-features = false }
 serde.workspace = true
@@ -21,6 +22,7 @@ toml.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 hurlfmt.workspace = true
+hurl_core.workspace = true
 tracing.workspace = true
 openapiv3.workspace = true
 serde_yaml.workspace = true
@@ -45,6 +47,8 @@ static-openssl = ["static-curl", "curl/static-ssl"]
 tikv-jemallocator.workspace = true
 
 [dev-dependencies]
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+tokio = { workspace = true, features = ["process"] }
 tempfile.workspace = true
 hurl_core.workspace = true
 sha2 = "0.10"

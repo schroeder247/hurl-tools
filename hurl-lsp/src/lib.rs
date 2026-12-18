@@ -14,12 +14,12 @@
 //!
 //! Optimized with jemalloc, lazy statics, and memchr SIMD search.
 
-mod hurl_spec;
+pub mod hurl_spec;
 mod payloads;
-mod query_params;
+pub mod query_params;
 mod script_hooks;
 mod semantic;
-mod spec;
+pub mod spec;
 
 use dashmap::DashMap;
 use globwalk::GlobWalkerBuilder;
@@ -8441,6 +8441,60 @@ enum CompletionContext {
 // ============================================================================
 
 /// Runs the language server over stdio.
+/// The language server's diagnostics for `content`, read as the file `path` in a workspace
+/// whose folder is `root` (variables, schemas, hooks and cached results all apply). For
+/// tools that check text without an editor, such as `hurl-tools mcp`. Each finding is
+/// `{line, column, endLine, endColumn, severity, message, source}`, lines and columns 1-based.
+pub async fn diagnose(root: &Path, path: &Path, content: &str) -> Vec<serde_json::Value> {
+    use futures::StreamExt;
+    let (service, socket) = LspService::new(HurlLanguageServer::new);
+    // Nothing reads what the server would send an editor: drain it.
+    let drain = tokio::spawn(async move {
+        let mut socket = socket;
+        while socket.next().await.is_some() {}
+    });
+    let server = service.inner();
+    let Ok(root_uri) = Url::from_directory_path(root) else {
+        return Vec::new();
+    };
+    let Ok(uri) = Url::from_file_path(path) else {
+        return Vec::new();
+    };
+    #[allow(deprecated)]
+    let params = InitializeParams {
+        root_uri: Some(root_uri.clone()),
+        workspace_folders: Some(vec![WorkspaceFolder {
+            uri: root_uri,
+            name: "project".into(),
+        }]),
+        ..Default::default()
+    };
+    let _ = server.initialize(params).await;
+    let found = server.get_diagnostics(&uri, content).await;
+    drop(service);
+    drain.abort();
+    found
+        .into_iter()
+        .map(|d| {
+            let severity = match d.severity {
+                Some(DiagnosticSeverity::ERROR) => "error",
+                Some(DiagnosticSeverity::WARNING) => "warning",
+                Some(DiagnosticSeverity::INFORMATION) => "info",
+                _ => "hint",
+            };
+            serde_json::json!({
+                "line": d.range.start.line + 1,
+                "column": d.range.start.character + 1,
+                "endLine": d.range.end.line + 1,
+                "endColumn": d.range.end.character + 1,
+                "severity": severity,
+                "message": d.message,
+                "source": d.source,
+            })
+        })
+        .collect()
+}
+
 #[tokio::main]
 pub async fn main() {
     // Set up panic hook to log panics

@@ -106,6 +106,11 @@ export class ResponsePanel {
         return ResponsePanel.preview;
     }
 
+    /** Switches this panel to one of its tabs, as a click on it does. */
+    showTab(tab: string): Thenable<boolean> {
+        return this.panel.webview.postMessage({ type: 'tab', tab });
+    }
+
     /** Refreshes every open panel showing an entry of `file` from `lookup`. */
     static refresh(file: string, lookup: (line: number) => HurlEntryResult | undefined): void {
         for (const p of ResponsePanel.all) {

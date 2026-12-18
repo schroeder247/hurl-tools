@@ -10,6 +10,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod check;
 mod config;
+mod export;
 mod import;
 mod init;
 mod profiles;
@@ -64,6 +65,17 @@ enum Command {
     },
     /// Start the Hurl debug adapter on stdio
     Dap,
+    /// Start a Model Context Protocol server on stdio, for AI agents (Copilot, Claude Code,
+    /// Cursor, …): project info, checks, cached results, and runs limited to the project's
+    /// hosts, with approval for requests that change data ("mcp" in .hurl/settings.json)
+    Mcp {
+        /// Folder to serve; nothing outside it is read or run (default: current folder)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Tools to offer: `run` (read and run, default) or `read` (never sends requests)
+        #[arg(long, default_value = "run", value_parser = ["run", "read"])]
+        tools: String,
+    },
     /// Run .hurl files with .hurl/settings.json, profiles and .env files (see `run --help`)
     #[command(disable_help_flag = true)]
     Run {
@@ -151,6 +163,17 @@ enum Command {
         #[command(subcommand)]
         from: ImportCommand,
     },
+    /// Print a Hurl file in another format, as `hurlfmt --out json|html` does
+    Export {
+        /// json: Hurl's JSON model of the file; html: the file as highlighted HTML
+        #[arg(value_enum)]
+        format: export::Format,
+        /// The .hurl file; `-` or nothing reads stdin
+        file: Option<PathBuf>,
+        /// html only: a whole page with its stylesheet, not just the fragment
+        #[arg(long)]
+        standalone: bool,
+    },
     /// Manage JSON schemas for body validation
     Schemas {
         #[command(subcommand)]
@@ -216,6 +239,18 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Dap => hurl_dap::main(),
+        Command::Mcp { root, tools } => hurl_mcp::serve(hurl_mcp::Options {
+            root: match root {
+                Some(r) => r,
+                None => std::env::current_dir()?,
+            },
+            tools: if tools == "read" {
+                hurl_mcp::Tier::Read
+            } else {
+                hurl_mcp::Tier::Run
+            },
+            exe: std::env::current_exe()?,
+        }),
         Command::Run { args } => {
             hurl_runner::main_with_args(std::iter::once("hurl-tools run".into()).chain(args))
         }
@@ -255,6 +290,11 @@ fn main() -> Result<()> {
         Command::Import {
             from: ImportCommand::Curl { file },
         } => import::run(file.as_deref()),
+        Command::Export {
+            format,
+            file,
+            standalone,
+        } => export::run(format, file.as_deref(), standalone),
         Command::Auth {
             action,
             profile,

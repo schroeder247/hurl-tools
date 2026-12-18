@@ -67,6 +67,7 @@ export default defineConfig({
             { text: 'Loops, retries and skips', link: '/guide/control-flow' },
             { text: 'The pipeline graph', link: '/guide/graph' },
             { text: 'CLI and CI', link: '/guide/cli-ci' },
+            { text: 'AI agents (MCP)', link: '/guide/agents' },
           ],
         },
         {
