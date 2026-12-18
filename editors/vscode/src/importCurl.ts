@@ -9,9 +9,14 @@ export function looksLikeCurl(text: string): boolean {
 
 /** Runs `hurl-tools import curl` (hurlfmt's converter) on `text`. */
 export function curlToHurl(tool: ToolCommand, text: string): Promise<string> {
+    return runTool(tool, ['import', 'curl', '-'], text);
+}
+
+/** Runs `hurl-tools <args>` with `text` on stdin; rejects with the first line of its error. */
+function runTool(tool: ToolCommand, args: string[], text: string): Promise<string> {
     const command = tool.source === 'legacy-setting' ? 'hurl-tools' : tool.command;
     return new Promise((resolve, reject) => {
-        const child = execFile(command, ['import', 'curl', '-'], { maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+        const child = execFile(command, args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
             if (err) {
                 const msg = String(stderr || err.message).replace(/^error:\s*/i, '').trim();
                 reject(new Error(msg.split('\n')[0]));
@@ -64,4 +69,40 @@ export function registerImportCurl(context: vscode.ExtensionContext, tool: () =>
         }
         vscode.window.setStatusBarMessage('Pasted cURL as Hurl', 2000);
     }));
+}
+
+/**
+ * Hurl: Export File as JSON / HTML. Opens hurlfmt's JSON model of the .hurl file (for other
+ * tools to read) or its highlighted HTML page (to publish) in a new editor, ready to save.
+ */
+export function registerExport(context: vscode.ExtensionContext, tool: () => ToolCommand): void {
+    const exportAs = (format: 'json' | 'html') => async (uri?: vscode.Uri) => {
+        const doc = uri instanceof vscode.Uri
+            ? await vscode.workspace.openTextDocument(uri)
+            : vscode.window.activeTextEditor?.document;
+        if (!doc || doc.languageId !== 'hurl') {
+            void vscode.window.showInformationMessage('Open a .hurl file to export it.');
+            return;
+        }
+        let out: string;
+        try {
+            out = await runTool(tool(), ['export', format, ...(format === 'html' ? ['--standalone'] : []), '-'], doc.getText());
+        } catch (e) {
+            void vscode.window.showErrorMessage(`Couldn't export ${doc.uri.path.split('/').pop()}: ${(e as Error).message}`);
+            return;
+        }
+        if (format === 'json') {
+            try {
+                out = JSON.stringify(JSON.parse(out), null, 2) + '\n';
+            } catch {
+                // Keep hurlfmt's text as is.
+            }
+        }
+        const shown = await vscode.workspace.openTextDocument({ language: format, content: out });
+        await vscode.window.showTextDocument(shown, { preview: false });
+    };
+    context.subscriptions.push(
+        vscode.commands.registerCommand('hurl.exportJson', exportAs('json')),
+        vscode.commands.registerCommand('hurl.exportHtml', exportAs('html'))
+    );
 }
