@@ -206,10 +206,10 @@ Environment variables from:
 
 ## Variable Naming
 
-**System environment variables** use `HURL_` prefix (stripped when loaded):
+**System environment variables** use Hurl's `HURL_VARIABLE_` (or `HURL_SECRET_`) prefix, stripped when loaded. Other `HURL_*` names are Hurl options and define no variable:
 ```bash
-export HURL_HOST=https://api.example.com  # Available as {{HOST}}
-export HURL_API_KEY=secret123             # Available as {{API_KEY}}
+export HURL_VARIABLE_HOST=https://api.example.com  # Available as {{HOST}}
+export HURL_SECRET_API_KEY=secret123               # Available as {{API_KEY}}, masked
 ```
 
 **.env files** - variables are used as-is:
