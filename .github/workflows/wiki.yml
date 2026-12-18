@@ -1,0 +1,64 @@
+name: Wiki
+
+# The GitHub wiki is kept in wiki/ and published from main, so it's reviewed in pull
+# requests like everything else. Edits made in the wiki's web editor are overwritten.
+# Pull requests only check it: every link to a wiki page or a guide page must resolve.
+
+on:
+  push:
+    branches: [main]
+    paths: ['wiki/**', 'docs/guide/**', 'docs/reference/**', 'scripts/check-wiki.mjs', '.github/workflows/wiki.yml']
+  pull_request:
+    paths: ['wiki/**', 'docs/guide/**', 'docs/reference/**', 'scripts/check-wiki.mjs', '.github/workflows/wiki.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: wiki-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check wiki links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-wiki.mjs wiki
+
+  publish:
+    name: Publish the wiki
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # pushes to the wiki's repository
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone the wiki
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" wiki-repo; then
+            echo "::error::The wiki has no repository yet. Open https://github.com/${GITHUB_REPOSITORY}/wiki, click 'Create the first page' and save it (any text), then re-run this workflow."
+            exit 1
+          fi
+      - name: Replace its pages with wiki/
+        run: |
+          find wiki-repo -maxdepth 1 -type f -name '*.md' -delete
+          cp wiki/*.md wiki-repo/
+      - name: Push
+        working-directory: wiki-repo
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The wiki is already up to date."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Publish the wiki from ${GITHUB_SHA::7}"
+          git push

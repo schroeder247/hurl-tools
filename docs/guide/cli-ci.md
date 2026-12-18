@@ -126,6 +126,7 @@ Add `--profile ci` and `--format junit --output results.xml` to taste.
 | `hurl-tools profiles` | Lists profiles |
 | `hurl-tools schemas pull --from FILE` / `schemas list` | Writes or lists body schemas |
 | `hurl-tools import curl` | Converts a `curl` command to Hurl |
+| `hurl-tools export json\|html [FILE]` | Prints a `.hurl` file as Hurl's JSON model or highlighted HTML |
 | `hurl-tools hurl ...` | The embedded Hurl CLI, exactly like `hurl` |
 | `hurl-tools lsp`, `hurl-tools dap` | The language server and debug adapter, for other editors |
 | `hurl-tools mcp [--root DIR] [--tools run\|read]` | An MCP server for AI agents. See [AI agents](./agents.md) |

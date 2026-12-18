@@ -158,10 +158,11 @@ provide each `{ "secret": "name" }` as `HURL_SECRET_<name>`.
 
 ## Other ways
 
-Auth settings cover most APIs. For anything else, such as HMAC request signing, use a
+Auth settings cover most APIs. For anything else, such as a custom signature header, use a
 `@before` [script](./scripts.md#change-the-request): it can read the method, URL, headers and
-body, sign them with `secrets`, and set headers. You can also log in with an ordinary
-request and capture the token:
+body, read `secrets`, and set headers. Scripts have no `crypto` API yet, so an HMAC or hash
+needs a plain-JavaScript implementation in a file in `.hurl/scripts/` that the hook imports.
+You can also log in with an ordinary request and capture the token:
 
 ```hurl
 POST {{host}}/login
