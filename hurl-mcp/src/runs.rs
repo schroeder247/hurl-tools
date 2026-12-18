@@ -846,7 +846,7 @@ pub fn preview(doc: &Value, max: usize) -> Option<Value> {
 
 /// The part of `doc` at a JSONPath: one match as itself, several as a list.
 pub fn select(doc: Value, path: &str) -> Result<Value, String> {
-    use jsonpath_rust::JsonPathQuery;
+    use jsonpath_rust::JsonPath;
     let path = path.trim();
     if !path.starts_with('$') {
         return Err(format!(
@@ -854,15 +854,12 @@ pub fn select(doc: Value, path: &str) -> Result<Value, String> {
         ));
     }
     let found = doc
-        .path(path)
+        .query(path)
         .map_err(|e| format!("`select` {path:?} is not a JSONPath Hurl tools can read: {e}"))?;
-    Ok(match found {
-        Value::Array(mut a) if a.len() == 1 => a.remove(0),
-        Value::Null => return Err(format!("`select` {path:?} matched nothing in the body")),
-        Value::Array(a) if a.is_empty() => {
-            return Err(format!("`select` {path:?} matched nothing in the body"))
-        }
-        other => other,
+    Ok(match found.as_slice() {
+        [] => return Err(format!("`select` {path:?} matched nothing in the body")),
+        [one] => (*one).clone(),
+        many => Value::Array(many.iter().map(|v| (*v).clone()).collect()),
     })
 }
 
@@ -930,6 +927,27 @@ mod tests {
         assert_eq!(v["headers"][2]["value"], "text/plain");
         assert_eq!(v["body"], "0123");
         assert_eq!(v["bodyTruncated"], true);
+    }
+
+    #[test]
+    fn select_reads_rfc9535_and_hurl_style_filters() {
+        let doc = serde_json::json!({"items": [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}], "n": null});
+        assert_eq!(
+            select(doc.clone(), "$.items[?(@.id == 2)].name").unwrap(),
+            "b"
+        );
+        assert_eq!(
+            select(doc.clone(), "$.items[?@.id > 0].id").unwrap(),
+            serde_json::json!([1, 2])
+        );
+        assert_eq!(select(doc.clone(), "$['items'][-1].name").unwrap(), "b");
+        assert_eq!(select(doc.clone(), "$.n").unwrap(), serde_json::Value::Null);
+        assert!(select(doc.clone(), "$.missing")
+            .unwrap_err()
+            .contains("matched nothing"));
+        assert!(select(doc, "$.items[")
+            .unwrap_err()
+            .contains("not a JSONPath"));
     }
 
     #[test]

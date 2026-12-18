@@ -486,7 +486,7 @@ describe('Authoring with IntelliSense', function () {
             await sleep(900);
             fs.mkdirSync(dir, { recursive: true });
             try {
-                // eslint-disable-next-line @typescript-eslint/no-var-requires
+                 
                 require('child_process').execFileSync('import', ['-window', 'root', path.join(dir, `${name}.png`)]);
             } catch (err) {
                 console.log(`screenshot ${name} failed: ${err}`);

@@ -24,8 +24,8 @@ jobs:
     name: Check wiki links
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: node scripts/check-wiki.mjs wiki
@@ -38,7 +38,7 @@ jobs:
     permissions:
       contents: write   # pushes to the wiki's repository
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Clone the wiki
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}

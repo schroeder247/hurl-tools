@@ -25,7 +25,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-15]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # rust-cache drops V8's prebuilt library (target/<profile>/build/gn_out). On a partial
@@ -53,7 +53,7 @@ jobs:
     name: Rust lint (clippy, rustfmt)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -85,7 +85,7 @@ jobs:
     name: Secret scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: gitleaks
@@ -99,7 +99,7 @@ jobs:
     name: License headers in vendored code
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Every vendored Hurl source keeps its Apache-2.0 header
         run: |
           missing=$(grep -L "Licensed under the Apache License, Version 2.0" $(find hurl-embedded/src/vendor -name '*.rs') || true)

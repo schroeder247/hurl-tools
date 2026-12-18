@@ -26,7 +26,7 @@ export function collectWorkspaceVariables(root: string): Record<string, unknown>
 function levelVariables(root: string): Record<string, unknown> {
     const dir = path.join(root, '.hurl');
     const vars: Record<string, unknown> = {};
-    let files: string[] = [];
+    let files: string[];
     try {
         files = fs.readdirSync(dir).filter((f) => f.startsWith('.env')).sort();
     } catch {

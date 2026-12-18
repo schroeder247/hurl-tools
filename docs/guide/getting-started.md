@@ -26,7 +26,7 @@ To check a download came from this repository's release build:
 `gh attestation verify <file> -R schroeder247/hurl-tools`.
 :::
 
-It works in VS Code 1.85 or later, and in Remote SSH, WSL, Dev Containers and Codespaces:
+It works in VS Code 1.91 or later, and in Remote SSH, WSL, Dev Containers and Codespaces:
 the extension runs where your files are and uses the binary for that machine.
 
 ## Create a project

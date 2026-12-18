@@ -2640,14 +2640,14 @@ fn xml_tree(xml: &str) -> XmlNode {
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let name = e.local_name().into_inner().to_string();
                 stack.push(XmlNode {
                     name,
                     children: Vec::new(),
                 });
             }
             Ok(Event::Empty(e)) => {
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let name = e.local_name().into_inner().to_string();
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push(XmlNode {
                         name,
