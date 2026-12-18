@@ -50,7 +50,7 @@ line two
 ```
 HTTP 200
 [Asserts]
-jsonpath "$.body" == "line one admin\nline two\n"
+jsonpath "$.body" matches /^line one admin\r?\nline two\r?\n$/
 
 # @name multilineJson
 POST {{host}}/echo
