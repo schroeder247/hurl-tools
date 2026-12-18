@@ -1050,7 +1050,7 @@ describe('Every Hurl command', function () {
                 new Promise<string>((r) => setTimeout(() => r('symbols: no answer in 5s'), 5000))
             ]);
             const all = vscode.languages.getDiagnostics().map(([u, ds]) => `${vscode.workspace.asRelativePath(u)}: ${ds.map((d) => `${d.source}:${d.message.slice(0, 60)}`).join(' | ')}`);
-            throw new Error(`${(e as Error).message}\n${symbols}\n${all.join('\n')}`);
+            throw new Error(`${(e as Error).message}\n${symbols}\n${all.join('\n')}`, { cause: e });
         }
         const actions = await vscode.commands.executeCommand<vscode.CodeAction[]>('vscode.executeCodeActionProvider', doc.uri, diags[0].range);
         return actions.map((a) => a.title);

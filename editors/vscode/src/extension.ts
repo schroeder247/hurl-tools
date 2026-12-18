@@ -17,7 +17,7 @@ import {
 } from 'vscode-languageclient/node';
 
 let client: LanguageClient | undefined;
-let outputChannel: vscode.OutputChannel;
+let outputChannel: vscode.LogOutputChannel;
 let extensionPath = '';
 let workflows: Workflows;
 
@@ -47,7 +47,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     extensionPath = context.extensionPath;
     setWebviewAssetRoot(context.extensionUri);
     // Extension and language server messages; requests and responses go to "Hurl".
-    outputChannel = vscode.window.createOutputChannel('Hurl Language Server');
+    outputChannel = vscode.window.createOutputChannel('Hurl Language Server', { log: true });
     context.subscriptions.push(outputChannel);
 
     // Editor workflows first, so they work even if the language server fails to start.
@@ -150,7 +150,7 @@ function claimHurlEnvFiles(context: vscode.ExtensionContext): void {
 }
 
 /** Starts the language server; false (after telling the user) if it could not start. */
-async function startLanguageServer(context: vscode.ExtensionContext): Promise<boolean> {
+async function startLanguageServer(_context: vscode.ExtensionContext): Promise<boolean> {
     const lsp = tool('lsp');
     outputChannel.appendLine(`Starting language server from ${describeSource(lsp)}`);
 

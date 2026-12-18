@@ -27,7 +27,7 @@ export async function startMockApi(): Promise<{ url: string; tlsUrl: string; hit
     const p = u.pathname;
     const json = (code: number, obj: unknown, hdr: Record<string, string | string[]> = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...hdr }); res.end(JSON.stringify(obj)); };
     if (p === '/users' && req.method === 'GET') return json(200, { data: users, total: users.length });
-    if (p === '/users' && req.method === 'POST') { let b: Record<string, unknown> = {}; try { b = JSON.parse(body.toString()); } catch { return json(400, { error: 'bad json' }); } return json(201, { id: 3, ...b }, { Location: '/users/3' }); }
+    if (p === '/users' && req.method === 'POST') { let b: Record<string, unknown>; try { b = JSON.parse(body.toString()); } catch { return json(400, { error: 'bad json' }); } return json(201, { id: 3, ...b }, { Location: '/users/3' }); }
     let m;
     if ((m = /^\/users\/(\d+)$/.exec(p))) { const x = users.find((y) => y.id === Number(m![1])); return x ? json(200, x) : json(404, { error: 'not found' }); }
     if (p === '/echo' || p.startsWith('/echo/')) return json(200, { method: req.method, query: Object.fromEntries(u.searchParams), queryRaw: u.search, headers: req.headers, contentType: req.headers['content-type'] || null, body: body.toString('utf8'), bodyB64: body.toString('base64'), len: body.length });

@@ -22,7 +22,7 @@ a preview build from GitHub:
 3. Unzip it, then in VS Code run **Extensions: Install from VSIX...** and pick the `.vsix`.
 :::
 
-It works in VS Code 1.85 or later, and in Remote SSH, WSL, Dev Containers and Codespaces:
+It works in VS Code 1.91 or later, and in Remote SSH, WSL, Dev Containers and Codespaces:
 the extension runs where your files are and uses the binary for that machine.
 
 ## Create a project

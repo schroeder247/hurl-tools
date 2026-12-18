@@ -54,7 +54,7 @@ jobs:
             archive: tar.gz
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-action@stable
@@ -124,7 +124,7 @@ jobs:
           Get-FileHash "dist\${ARCHIVE_NAME}.zip" -Algorithm SHA256 | Format-List Hash | Out-File "dist\${ARCHIVE_NAME}.zip.sha256"
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hurl-tools-${{ matrix.target }}
           path: dist/*
@@ -135,10 +135,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download Linux artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: hurl-tools-x86_64-unknown-linux-gnu
           path: dist
@@ -194,7 +194,7 @@ jobs:
           mv ${PKG_DIR}.deb dist/
 
       - name: Upload deb artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hurl-tools-deb
           path: dist/*.deb
@@ -208,10 +208,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

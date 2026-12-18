@@ -24,13 +24,14 @@ jobs:
       run:
         working-directory: editors/vscode
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: editors/vscode/package-lock.json
       - run: npm ci
+      - run: npm run lint
       - run: npm test
       - run: npm run bundle
       - name: The bundle loads only Node built-ins and vscode
@@ -47,7 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: System libraries
         run: sudo apt-get update && sudo apt-get install -y libxml2-dev libcurl4-openssl-dev xvfb
       - uses: dtolnay/rust-toolchain@stable
@@ -68,7 +69,7 @@ jobs:
             fi
           done
       - run: cargo build -p hurl-tools-cli
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -107,12 +108,12 @@ jobs:
           apk add --no-cache bash git nodejs npm musl-dev pkgconf perl make clang-dev
           libxml2-dev libxml2-static icu-dev icu-static zlib-static xz-static
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         if: ${{ !matrix.container }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: ${{ !matrix.container }}
         with:
           node-version: 22
@@ -201,7 +202,7 @@ jobs:
           npm ci
           npm run test:integration
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vsix-${{ matrix.vsce }}
           path: editors/vscode/*.vsix
@@ -227,11 +228,11 @@ jobs:
           dnf install -y --disablerepo='epel*' --setopt=timeout=60 clang-devel zlib-devel perl cmake \
             || dnf install -y --setopt=timeout=60 clang-devel zlib-devel perl cmake
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -290,12 +291,12 @@ jobs:
           "$bin" hurl smoke.hurl && exit 1 || code=$?
           test "$code" -eq 3
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vsix-${{ matrix.vsce }}
           path: editors/vscode/*.vsix
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.vsce }}
           path: editors/vscode/bin/hurl-tools
@@ -313,8 +314,8 @@ jobs:
           - { vsce: linux-x64, os: ubuntu-22.04, itest: true }
           - { vsce: linux-arm64, os: ubuntu-22.04-arm }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: bin-${{ matrix.vsce }}
           path: editors/vscode/bin
@@ -370,7 +371,7 @@ jobs:
           LIST
           exit $failed
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: matrix.itest
         with:
           node-version: 22
@@ -388,12 +389,12 @@ jobs:
     name: Software bill of materials
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-cyclonedx
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: CycloneDX SBOMs for the binary and the extension
@@ -403,7 +404,7 @@ jobs:
           cp hurl-tools-cli/*.cdx.json sbom/hurl-tools.cdx.json
           (cd editors/vscode && npm ci --ignore-scripts && npm sbom --omit dev --sbom-format cyclonedx > ../../sbom/vscode-extension.cdx.json)
           for f in sbom/*.json; do python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['components'], sys.argv[1]" "$f"; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom
           path: sbom/*.cdx.json
@@ -421,11 +422,11 @@ jobs:
       VSCE_PAT: ${{ secrets.VSCE_PAT }}
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: vsix-*
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: sbom
       - name: Checksums
@@ -438,7 +439,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --generate-notes *.vsix *.cdx.json SHA256SUMS
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Visual Studio Marketplace

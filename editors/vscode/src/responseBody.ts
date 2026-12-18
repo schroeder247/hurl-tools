@@ -71,7 +71,7 @@ export function bodyFileName(headers: Header[]): string {
     const disposition = get('content-disposition');
     const star = /filename\*\s*=\s*(?:UTF-8|utf-8)?''([^;]+)/.exec(disposition);
     const plain = /filename\s*=\s*"?([^";]+)"?/.exec(disposition);
-    let name = '';
+    let name: string;
     try {
         name = star ? decodeURIComponent(star[1].trim()) : plain?.[1].trim() ?? '';
     } catch {

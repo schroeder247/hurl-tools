@@ -34,7 +34,7 @@
 
 use anyhow::{Context, Result};
 use hurl_runner::hooks::{self, EntryHooks, EntryRunner, ScriptedRun, ScriptsConfig};
-use jsonpath_rust::JsonPathQuery;
+use jsonpath_rust::JsonPath;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1259,11 +1259,12 @@ impl HurlDebugAdapter {
                 if let Some(path) = self.session.var_ref_paths.get(&ref_id).cloned() {
                     if let Some(ref resp) = self.session.last_response {
                         if let Some(ref root_json) = resp.body_json {
-                            // Clone required: JsonPathQuery::path() takes self by value
-                            if let Ok(results) = root_json.clone().path(&path) {
-                                if let Some(value) = results.as_array().and_then(|a| a.first()) {
-                                    variables = self.json_to_variables(value, &path);
-                                }
+                            if let Some(value) = root_json
+                                .query(&path)
+                                .ok()
+                                .and_then(|found| found.first().map(|v| (*v).clone()))
+                            {
+                                variables = self.json_to_variables(&value, &path);
                             }
                         }
                     }
@@ -1289,7 +1290,7 @@ impl HurlDebugAdapter {
         match value {
             Value::Object(map) => {
                 for (key, val) in map {
-                    let child_path = format!("{}.{}", parent_path, key);
+                    let child_path = json_child_path(parent_path, key);
                     let (display, type_str, var_ref) = self.json_value_info(val, &child_path);
                     variables.push(serde_json::json!({
                         "name": key,
@@ -1402,16 +1403,15 @@ impl HurlDebugAdapter {
             return Response::error(request.seq, "Response body is not JSON".to_string());
         };
 
-        // Clone required: JsonPathQuery::path() takes self by value
-        match body_json.clone().path(expression) {
-            Ok(result) => {
-                let display = match &result {
-                    Value::Array(arr) if arr.len() == 1 => {
-                        // Single result, show directly
-                        format_json_value(&arr[0])
-                    }
-                    Value::Array(arr) if arr.is_empty() => "(no match)".to_string(),
-                    _ => format_json_value(&result),
+        match body_json.query(expression) {
+            Ok(found) => {
+                let display = match found.as_slice() {
+                    // A single match shows as itself, several as a list.
+                    [one] => format_json_value(one),
+                    [] => "(no match)".to_string(),
+                    many => format_json_value(&Value::Array(
+                        many.iter().map(|v| (*v).clone()).collect(),
+                    )),
                 };
 
                 Response::success(
@@ -1704,12 +1704,49 @@ pub fn main() -> Result<()> {
     Ok(())
 }
 
+/// `parent.key` for a plain member name, else `parent['key']` (RFC 9535 quoting), so
+/// keys with dashes, spaces, dots or quotes still expand in the Variables pane.
+fn json_child_path(parent: &str, key: &str) -> String {
+    let mut chars = key.chars();
+    let plain = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if plain {
+        return format!("{parent}.{key}");
+    }
+    let mut quoted = String::with_capacity(key.len() + 2);
+    for c in key.chars() {
+        match c {
+            '\\' => quoted.push_str("\\\\"),
+            '\'' => quoted.push_str("\\'"),
+            c if (c as u32) < 0x20 => quoted.push_str(&format!("\\u{:04x}", c as u32)),
+            c => quoted.push(c),
+        }
+    }
+    format!("{parent}['{quoted}']")
+}
+
 #[cfg(test)]
 mod tests {
+
     //! Regression test suite. Do not modify existing tests — only add new ones for new features.
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn json_child_paths_quote_keys_jsonpath_needs_quoted() {
+        use jsonpath_rust::JsonPath;
+        let doc = serde_json::json!({"a-b": {"x y": {"it's": [1, {"ok.k": true}]}}, "plain_1": 2});
+        assert_eq!(json_child_path("$", "plain_1"), "$.plain_1");
+        let p = json_child_path("$", "a-b");
+        assert_eq!(p, "$['a-b']");
+        let p = json_child_path(&p, "x y");
+        let p = json_child_path(&p, "it's");
+        assert_eq!(p, r"$['a-b']['x y']['it\'s']");
+        let p = json_child_path(&format!("{p}[1]"), "ok.k");
+        let found = doc.query(&p).expect("the generated path parses");
+        assert_eq!(found, vec![&serde_json::json!(true)]);
+    }
 
     // ========================================================================
     // is_http_method_line
