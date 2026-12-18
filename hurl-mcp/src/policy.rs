@@ -12,6 +12,19 @@ pub const SAFE_METHODS: &[&str] = &["GET", "HEAD", "OPTIONS"];
 /// Methods a hook may not turn a request into when a run was not approved.
 pub const MUTATING_METHODS: &str = "POST,PUT,PATCH,DELETE,TRACE,CONNECT,PROPFIND,PROPPATCH,MKCOL,COPY,MOVE,LOCK,UNLOCK,PURGE,LINK,UNLINK";
 
+/// Whether a .hurl line starts a request: an upper-case method, a space, then a URL.
+pub fn starts_with_method(line: &str) -> bool {
+    match line.split_once(' ') {
+        Some((m, rest)) => {
+            m != "HTTP"
+                && m.len() >= 3
+                && m.bytes().all(|b| b.is_ascii_uppercase())
+                && !rest.trim().is_empty()
+        }
+        None => false,
+    }
+}
+
 pub fn is_mutating(method: &str) -> bool {
     !SAFE_METHODS.contains(&method.to_ascii_uppercase().as_str())
 }
