@@ -936,6 +936,27 @@ describe('Every Hurl command', function () {
                 }
             }
         }],
+        ['hurl.add', {
+            how: 'palette Add... then Add Profile',
+            run: async () => {
+                const before = read('.hurl/settings.json');
+                prompts.answer('Add Profile...', 'addpick');
+                await exec('hurl.add');
+                try {
+                    assert.ok(JSON.parse(read('.hurl/settings.json')).profiles?.addpick, 'the Add quick pick ran Add Profile');
+                } finally {
+                    // Put the file back on disk and in any open editor of it.
+                    await exec('workbench.action.files.saveAll');
+                    fs.writeFileSync(f('.hurl/settings.json'), before);
+                    const open = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === f('.hurl/settings.json'));
+                    if (open) {
+                        await vscode.window.showTextDocument(open);
+                        await exec('workbench.action.files.revert');
+                        await exec('workbench.action.closeActiveEditor');
+                    }
+                }
+            }
+        }],
         ['hurl.addCi', {
             how: 'palette: GitHub Actions',
             run: async () => {
