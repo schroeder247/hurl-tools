@@ -22,8 +22,8 @@ use deno_core::error::ModuleLoaderError;
 #[cfg(feature = "v8")]
 use deno_core::{
     resolve_import, FsModuleLoader, JsRuntime, ModuleLoadOptions, ModuleLoadReferrer,
-    ModuleLoadResponse, ModuleLoader, ModuleResolveResponse, ModuleSpecifier, OpState,
-    PollEventLoopOptions, ResolutionKind, RuntimeOptions,
+    ModuleLoadResponse, ModuleLoader, ModuleResolveResponse, ModuleSource, ModuleSourceCode,
+    ModuleSpecifier, ModuleType, OpState, PollEventLoopOptions, ResolutionKind, RuntimeOptions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,6 +32,7 @@ use serde_json::Value;
 mod glibc_compat;
 #[cfg(feature = "v8")]
 mod inspector;
+pub mod plain;
 
 #[cfg(feature = "v8")]
 const PRELUDE: &str = include_str!("js/prelude.js");
@@ -486,7 +487,8 @@ impl ScriptHost {
         )
     }
 
-    /// Runs the `phase` function exported by `script` with `input`.
+    /// Runs `script` for `input.phase`: a plain script top to bottom, or the `phase`
+    /// function a module script exports.
     pub fn run(&self, script: &Path, input: &HookInput) -> Result<HookOutput> {
         self.run_with(script, input, None)
     }
@@ -514,7 +516,19 @@ impl ScriptHost {
                 ok = result.is_ok(),
                 "hook ran"
             );
-            let mut output = result?;
+            let mut output = result.map_err(|e| {
+                let text = format!("{e:#}");
+                let file = script
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let source = std::fs::read_to_string(&script).unwrap_or_default();
+                let text = plain::clean_error(&text);
+                match plain::explain(&source, input.phase.as_str(), &text, &file) {
+                    Some(hint) => anyhow!("{hint}: {text}"),
+                    None => anyhow!("{text}"),
+                }
+            })?;
             redact(&mut output, &input.secrets);
             Ok(output)
         }
@@ -536,9 +550,20 @@ impl ScriptHost {
         input: &HookInput,
         runner: Option<RunFn>,
     ) -> Result<HookOutput> {
+        // A plain script (no exports) is served wrapped; see `plain`.
+        let plain = std::fs::read_to_string(script)
+            .ok()
+            .filter(|src| plain::is_plain(src))
+            .and_then(|src| {
+                ModuleSpecifier::from_file_path(script).ok().map(|url| {
+                    let code = plain::wrap_with_map(&src, url.as_str());
+                    (url, code)
+                })
+            });
         let mut runtime = JsRuntime::new(RuntimeOptions {
             module_loader: Some(Rc::new(SandboxLoader {
                 root: root.to_path_buf(),
+                plain,
             })),
             inspector: self.debugging.is_some(),
             is_main: true,
@@ -724,6 +749,8 @@ fn redact(output: &mut HookOutput, secrets: &BTreeMap<String, String>) {
 #[cfg(feature = "v8")]
 struct SandboxLoader {
     root: PathBuf,
+    /// The hook file, when it is a plain script, and its wrapped code.
+    plain: Option<(ModuleSpecifier, String)>,
 }
 
 #[cfg(feature = "v8")]
@@ -757,6 +784,16 @@ impl ModuleLoader for SandboxLoader {
         referrer: Option<&ModuleLoadReferrer>,
         options: ModuleLoadOptions,
     ) -> ModuleLoadResponse {
+        if let Some((url, code)) = &self.plain {
+            if url == specifier {
+                return ModuleLoadResponse::Sync(Ok(ModuleSource::new(
+                    ModuleType::JavaScript,
+                    ModuleSourceCode::String(code.clone().into()),
+                    specifier,
+                    None,
+                )));
+            }
+        }
         FsModuleLoader.load(specifier, referrer, options)
     }
 }

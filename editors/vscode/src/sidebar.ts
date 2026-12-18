@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { findHurlFiles } from './discovery';
 import { parseEntries } from './model';
-import { hookTemplate, isValidSecretName, parseDotenv, inheritedLevels, readSettings } from './project';
+import { hookTemplate, scriptPhase, isValidSecretName, parseDotenv, inheritedLevels, readSettings } from './project';
 import {
     addProfile, attachHook, removeDotenv, removeProfile, removeSettingsVariable, renameDotenv, renameProfile,
     renameSettingsVariable, requireSecret, setDotenv, unrequireSecret, setSettingsVariable, settingsVariables, typedValue
@@ -652,7 +652,20 @@ export class ScriptsView implements vscode.TreeDataProvider<ScriptNode>, vscode.
         if (!target) {
             return;
         }
-        const phase = /^export\s+(async\s+)?function\s+after\b/m.test(readText(node.file)) && !/^export\s+(async\s+)?function\s+before\b/m.test(readText(node.file)) ? 'after' : 'before';
+        let phase = scriptPhase(readText(node.file), name);
+        if (!phase) {
+            phase = (await vscode.window.showQuickPick(
+                [
+                    { label: 'After the response', value: 'after' as const },
+                    { label: 'Before the request', value: 'before' as const },
+                    { label: 'When the request fails', value: 'onError' as const }
+                ],
+                { title: `When should ${name} run?` }
+            ))?.value;
+            if (!phase) {
+                return;
+            }
+        }
         await writeText(target.file, attachHook(readText(target.file), target.line, phase, name));
         const pos = new vscode.Position(target.line, 0);
         await vscode.window.showTextDocument(vscode.Uri.file(target.file), { selection: new vscode.Range(pos, pos) });
