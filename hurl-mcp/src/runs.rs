@@ -304,6 +304,22 @@ pub async fn run(spec: RunSpec<'_>, root: &Path) -> anyhow::Result<Value> {
         attach_errors(obj, &plain, spec.file);
     }
     let log = tail(&plain, 6000);
+    let retried: Vec<String> = obj["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e.get("retries").is_some())
+        .map(|e| format!("request at line {} ({} retries)", e["line"], e["retries"]))
+        .collect();
+    if !retried.is_empty() && log.contains("error:") {
+        obj.insert(
+            "logNote".into(),
+            json!(format!(
+                "Errors in the log can be from attempts that an @onError hook retried: {}. Each entry's success is the final outcome.",
+                retried.join(", ")
+            )),
+        );
+    }
     if !log.trim().is_empty() {
         let mut log = json!(log);
         project::redact(&mut log, &spec.project.sensitive_values());
@@ -393,8 +409,14 @@ fn shape(doc: &Value, spec: &RunSpec<'_>, root: &Path) -> Value {
             if !hooks.is_empty() {
                 item["hooks"] = Value::Array(hooks);
             }
-            if e["skipped"].as_bool() == Some(true) || e.get("skip").is_some() {
-                item["skipped"] = json!(true);
+            match &e["skipped"] {
+                Value::String(reason) => item["skipped"] = json!(reason),
+                Value::Bool(true) => item["skipped"] = json!(true),
+                _ if e.get("skip").is_some() => item["skipped"] = json!(true),
+                _ => {}
+            }
+            if let Some(n) = e["retries"].as_u64().filter(|n| *n > 0) {
+                item["retries"] = json!(n);
             }
             entries.push(item);
         }

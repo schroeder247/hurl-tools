@@ -34,14 +34,14 @@ pub struct HurlMcp {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectArgs {
     /// A project folder (relative to the served folder). Omit for every project.
     pub project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HistoryArgs {
     /// The .hurl file, relative to the served folder.
     pub file: String,
@@ -58,7 +58,7 @@ pub struct HistoryArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GraphArgs {
     /// A .hurl file: its requests, the values passed between them, hooks, cookies and
     /// inputs. Omit for the project-wide variable table.
@@ -72,7 +72,7 @@ pub struct GraphArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SchemaArgs {
     /// The .hurl file of the request.
     pub file: Option<String>,
@@ -89,7 +89,7 @@ pub struct SchemaArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncArgs {
     /// The project folder (default: the first one).
     pub project: Option<String>,
@@ -98,7 +98,7 @@ pub struct SyncArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileArgs {
     /// The .hurl file, relative to the served folder.
     pub file: String,
@@ -109,7 +109,7 @@ pub struct FileArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CheckArgs {
     /// The .hurl file to check, relative to the served folder. With `text`, the path the
     /// text is checked as (it need not exist yet; default `draft.hurl`).
@@ -119,7 +119,7 @@ pub struct CheckArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunArgs {
     /// The .hurl file to run, relative to the served folder.
     pub file: String,
@@ -135,11 +135,12 @@ pub struct RunArgs {
     /// Extra variables for this run, by name.
     pub variables: Option<BTreeMap<String, String>>,
     /// Show what would be sent, and whether it needs approval, without sending anything.
+    #[serde(alias = "dry_run")]
     pub dry_run: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SendArgs {
     /// Hurl text: one or more requests with their asserts and captures.
     pub text: String,
@@ -151,6 +152,7 @@ pub struct SendArgs {
     /// Extra variables for this run, by name.
     pub variables: Option<BTreeMap<String, String>>,
     /// Show what would be sent without sending anything.
+    #[serde(alias = "dry_run")]
     pub dry_run: Option<bool>,
 }
 
