@@ -1439,6 +1439,7 @@ dependencies = [
  "hurl-mcp",
  "hurl-runner",
  "hurl_core",
+ "hurlfmt",
  "jsonschema",
  "openapiv3",
  "rmcp",

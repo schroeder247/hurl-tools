@@ -14,9 +14,11 @@
 //!
 //! Optimized with jemalloc, lazy statics, and memchr SIMD search.
 
+mod hurl_spec;
 mod payloads;
 pub mod query_params;
 mod script_hooks;
+mod spec;
 
 use dashmap::DashMap;
 use globwalk::GlobWalkerBuilder;
@@ -70,7 +72,8 @@ const MAX_SEARCH_DEPTH: usize = 4;
 
 /// Pre-compiled regex for variable references - compiled once at first use.
 static VAR_REGEX: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}").unwrap());
+    // Hurl: `{{ name }}`, spaces allowed, names of letters, digits, `_` and `-`.
+    Lazy::new(|| Regex::new(r"\{\{\s*([\w-]+)\s*\}\}").unwrap());
 
 /// Environment file patterns to search for variables.
 const ENV_FILE_PATTERNS: &[&str] = &[".hurl/.env", ".hurl/.env.local", ".hurl/.env.*"];
@@ -99,400 +102,6 @@ const RESPONSE_SECTIONS: &[(&str, &str)] = &[
     ("[Asserts]", "Assert conditions on response"),
 ];
 
-// Complete list of predicates from Hurl grammar
-const PREDICATES: &[(&str, &str)] = &[
-    // Comparison operators
-    ("==", "Equals (shorthand)"),
-    ("!=", "Not equals (shorthand)"),
-    (">", "Greater than"),
-    (">=", "Greater than or equals"),
-    ("<", "Less than"),
-    ("<=", "Less than or equals"),
-    ("equals", "Equals value"),
-    ("notEquals", "Not equals value"),
-    ("greaterThan", "Greater than value"),
-    ("greaterThanOrEquals", "Greater than or equals"),
-    ("lessThan", "Less than value"),
-    ("lessThanOrEquals", "Less than or equals"),
-    // String/binary predicates
-    ("startsWith", "String starts with prefix"),
-    ("endsWith", "String ends with suffix"),
-    ("contains", "String contains substring"),
-    ("includes", "Collection includes value"),
-    ("matches", "Matches regex pattern"),
-    // Existence
-    ("exists", "Value exists (not null)"),
-    ("not exists", "Value does not exist"),
-    // Type predicates
-    ("isBoolean", "Value is boolean (true/false)"),
-    ("isCollection", "Value is array or object"),
-    ("isList", "Value is array"),
-    ("isObject", "Value is object/map"),
-    ("isDate", "Value is date"),
-    ("isIsoDate", "Value is ISO 8601 date"),
-    ("isEmpty", "Value is empty ([], {}, \"\")"),
-    ("isFloat", "Value is floating point number"),
-    ("isInteger", "Value is integer"),
-    ("isNumber", "Value is number (int or float)"),
-    ("isString", "Value is string"),
-    // Format predicates
-    ("isIpv4", "Value is IPv4 address"),
-    ("isIpv6", "Value is IPv6 address"),
-    ("isUuid", "Value is UUID"),
-];
-
-// Complete list of query types
-const QUERIES: &[(&str, &str, &str)] = &[
-    ("status", "HTTP status code (integer)", "status == 200"),
-    ("version", "HTTP version string", "version == \"HTTP/1.1\""),
-    (
-        "url",
-        "Final URL after redirects",
-        "url == \"https://example.com\"",
-    ),
-    (
-        "header",
-        "Response header value",
-        "header \"Content-Type\" contains \"json\"",
-    ),
-    (
-        "cookie",
-        "Cookie value or attribute",
-        "cookie \"session\" exists",
-    ),
-    ("body", "Response body as text", "body contains \"success\""),
-    ("bytes", "Response body as bytes", "bytes count == 1024"),
-    (
-        "rawbytes",
-        "Response body as received, before decompression",
-        "rawbytes count > 0",
-    ),
-    (
-        "xpath",
-        "XPath query on HTML/XML",
-        "xpath \"//title\" == \"Home\"",
-    ),
-    (
-        "jsonpath",
-        "JSONPath query on JSON",
-        "jsonpath \"$.id\" == 123",
-    ),
-    (
-        "regex",
-        "Regex capture group",
-        "regex \"id=(\\d+)\" == \"42\"",
-    ),
-    ("variable", "Variable value", "variable \"token\" exists"),
-    ("duration", "Request duration in ms", "duration < 1000"),
-    ("sha256", "SHA-256 hash of body", "sha256 == hex,abc123...;"),
-    ("md5", "MD5 hash of body", "md5 == hex,abc123...;"),
-    (
-        "certificate",
-        "SSL certificate info",
-        "certificate \"Subject\" contains \"example.com\"",
-    ),
-    ("ip", "Server IP address", "ip isIpv4"),
-    ("redirects", "Redirect chain", "redirects count == 2"),
-];
-
-// Complete list of filters
-const FILTERS: &[(&str, &str, &str)] = &[
-    // Collection filters
-    (
-        "count",
-        "Number of elements in collection",
-        "jsonpath \"$.items\" count == 5",
-    ),
-    (
-        "first",
-        "First element of collection",
-        "jsonpath \"$.items\" first == \"a\"",
-    ),
-    (
-        "last",
-        "Last element of collection",
-        "jsonpath \"$.items\" last == \"z\"",
-    ),
-    (
-        "nth",
-        "Element at index (0-based, negative supported)",
-        "jsonpath \"$.items\" nth 2 == \"c\"",
-    ),
-    // String filters
-    (
-        "split",
-        "Split string by delimiter",
-        "body split \",\" count == 3",
-    ),
-    (
-        "replace",
-        "Replace literal string",
-        "body replace \"old\" \"new\"",
-    ),
-    (
-        "replaceRegex",
-        "Replace with regex pattern",
-        "body replaceRegex \"\\d+\" \"X\"",
-    ),
-    (
-        "regex",
-        "Extract regex capture group",
-        "body regex \"id=(\\d+)\"",
-    ),
-    // Encoding filters
-    (
-        "urlEncode",
-        "URL percent-encode string",
-        "variable \"q\" urlEncode",
-    ),
-    (
-        "urlDecode",
-        "URL percent-decode string",
-        "header \"Location\" urlDecode",
-    ),
-    ("htmlEscape", "Escape HTML entities", "body htmlEscape"),
-    (
-        "htmlUnescape",
-        "Unescape HTML entities",
-        "body htmlUnescape",
-    ),
-    ("base64Encode", "Base64 encode", "body base64Encode"),
-    ("base64Decode", "Base64 decode", "body base64Decode"),
-    (
-        "base64UrlSafeEncode",
-        "URL-safe Base64 encode",
-        "body base64UrlSafeEncode",
-    ),
-    (
-        "base64UrlSafeDecode",
-        "URL-safe Base64 decode",
-        "body base64UrlSafeDecode",
-    ),
-    (
-        "utf8Encode",
-        "Encode string to UTF-8 bytes",
-        "body utf8Encode",
-    ),
-    (
-        "utf8Decode",
-        "Decode UTF-8 bytes to string",
-        "bytes utf8Decode",
-    ),
-    ("toHex", "Convert bytes to hex string", "bytes toHex"),
-    // Type conversion
-    (
-        "toInt",
-        "Convert to integer",
-        "jsonpath \"$.count\" toInt == 42",
-    ),
-    (
-        "toFloat",
-        "Convert to float",
-        "jsonpath \"$.price\" toFloat > 9.99",
-    ),
-    (
-        "toString",
-        "Convert to string",
-        "status toString startsWith \"2\"",
-    ),
-    // Date filters
-    (
-        "toDate",
-        "Parse date string with format",
-        "header \"Date\" toDate \"%a, %d %b %Y\"",
-    ),
-    (
-        "dateFormat",
-        "Format date with strftime",
-        "variable \"date\" dateFormat \"%Y-%m-%d\"",
-    ),
-    (
-        "daysAfterNow",
-        "Days between date and now (positive=future)",
-        "variable \"expires\" daysAfterNow > 30",
-    ),
-    (
-        "daysBeforeNow",
-        "Days between now and date (positive=past)",
-        "variable \"created\" daysBeforeNow < 7",
-    ),
-    // Query filters (for chaining)
-    (
-        "jsonpath",
-        "Apply JSONPath to value",
-        "body jsonpath \"$.data\"",
-    ),
-    ("xpath", "Apply XPath to value", "body xpath \"//item\""),
-    (
-        "urlQueryParam",
-        "Extract URL query parameter",
-        "url urlQueryParam \"page\"",
-    ),
-    // Other
-    (
-        "decode",
-        "Decode with specific charset",
-        "body decode \"iso-8859-1\"",
-    ),
-    (
-        "charsetDecode",
-        "Decode bytes with a charset",
-        "bytes charsetDecode \"iso-8859-1\"",
-    ),
-    (
-        "location",
-        "Extract Location from redirect",
-        "redirects nth 0 location",
-    ),
-];
-
-// All entry options for [Options] section
-const OPTIONS: &[(&str, &str, &str)] = &[
-    // Boolean options
-    (
-        "aws-sigv4",
-        "AWS Signature V4 authentication",
-        "aws-sigv4: aws:amz:us-east-1:s3",
-    ),
-    (
-        "compressed",
-        "Request compressed response (br, gzip, deflate)",
-        "compressed: true",
-    ),
-    (
-        "insecure",
-        "Skip SSL certificate verification",
-        "insecure: true",
-    ),
-    ("location", "Follow HTTP redirects", "location: true"),
-    (
-        "location-trusted",
-        "Follow redirects and send auth to other hosts",
-        "location-trusted: true",
-    ),
-    (
-        "path-as-is",
-        "Don't normalize URL path (keep ../ etc.)",
-        "path-as-is: true",
-    ),
-    (
-        "skip",
-        "Skip this request (conditional execution)",
-        "skip: true",
-    ),
-    (
-        "verbose",
-        "Enable verbose output for this request",
-        "verbose: true",
-    ),
-    (
-        "very-verbose",
-        "Enable very verbose output with body",
-        "very-verbose: true",
-    ),
-    ("http1.0", "Use HTTP/1.0", "http1.0: true"),
-    ("http1.1", "Use HTTP/1.1", "http1.1: true"),
-    ("http2", "Use HTTP/2", "http2: true"),
-    ("http3", "Use HTTP/3 (QUIC)", "http3: true"),
-    ("ipv4", "Use IPv4 addresses only", "ipv4: true"),
-    ("ipv6", "Use IPv6 addresses only", "ipv6: true"),
-    ("netrc", "Use .netrc file for authentication", "netrc: true"),
-    (
-        "netrc-optional",
-        "Use .netrc if available",
-        "netrc-optional: true",
-    ),
-    // Value options
-    (
-        "cacert",
-        "CA certificate file for peer verification",
-        "cacert: /path/to/ca.crt",
-    ),
-    (
-        "cert",
-        "Client certificate file",
-        "cert: /path/to/client.crt",
-    ),
-    (
-        "key",
-        "Private key file for client cert",
-        "key: /path/to/client.key",
-    ),
-    (
-        "connect-timeout",
-        "Connection timeout in seconds",
-        "connect-timeout: 10",
-    ),
-    (
-        "connect-to",
-        "Connect to specific host:port",
-        "connect-to: example.com:443:localhost:8443",
-    ),
-    (
-        "delay",
-        "Delay before request (ms or duration)",
-        "delay: 1000",
-    ),
-    (
-        "limit-rate",
-        "Transfer rate limit in bytes/sec",
-        "limit-rate: 1000000",
-    ),
-    (
-        "max-redirs",
-        "Maximum number of redirects to follow",
-        "max-redirs: 10",
-    ),
-    (
-        "max-time",
-        "Maximum time for request in seconds",
-        "max-time: 30",
-    ),
-    (
-        "netrc-file",
-        "Custom netrc file path",
-        "netrc-file: /path/to/.netrc",
-    ),
-    (
-        "output",
-        "Write response body to file",
-        "output: response.json",
-    ),
-    (
-        "pinnedpubkey",
-        "Public key to pin for SSL",
-        "pinnedpubkey: sha256//abc123...",
-    ),
-    ("proxy", "Use proxy server", "proxy: http://proxy:8080"),
-    ("repeat", "Repeat this request N times", "repeat: 3"),
-    (
-        "resolve",
-        "Custom DNS resolution",
-        "resolve: example.com:443:127.0.0.1",
-    ),
-    (
-        "retry",
-        "Retry count on failure (-1 for infinite)",
-        "retry: 3",
-    ),
-    (
-        "retry-interval",
-        "Delay between retries (ms)",
-        "retry-interval: 1000",
-    ),
-    (
-        "unix-socket",
-        "Connect via Unix socket",
-        "unix-socket: /var/run/docker.sock",
-    ),
-    (
-        "user",
-        "User credentials for auth",
-        "user: username:password",
-    ),
-    ("variable", "Define a variable", "variable: host=localhost"),
-];
-
 // Cookie attributes for cookie queries
 const COOKIE_ATTRIBUTES: &[(&str, &str)] = &[
     ("[Value]", "Cookie value (default)"),
@@ -514,17 +123,6 @@ const CERTIFICATE_ATTRIBUTES: &[(&str, &str)] = &[
     ("Serial-Number", "Certificate serial number"),
     ("Subject-Alt-Name", "Certificate subject alternative names"),
     ("Value", "Certificate in PEM format"),
-];
-
-// Template functions
-const TEMPLATE_FUNCTIONS: &[(&str, &str, &str)] = &[
-    ("newUuid", "Generate random UUID v4", "{{newUuid}}"),
-    ("newDate", "Current UTC timestamp (RFC 3339)", "{{newDate}}"),
-    (
-        "getEnv",
-        "Get environment variable",
-        "{{getEnv \"API_KEY\"}}",
-    ),
 ];
 
 // Comprehensive HTTP status codes
@@ -4958,6 +4556,36 @@ impl HurlLanguageServer {
                     &hook_variables,
                 ));
 
+                // Older keywords Hurl still accepts: shown struck through, with the new name.
+                for (line, start, end, old, new) in spec::deprecated_filters(&hurl_file) {
+                    let text = lines.get(line - 1).copied().unwrap_or("");
+                    let at = |c: usize| {
+                        let byte = text
+                            .char_indices()
+                            .nth(c - 1)
+                            .map_or(text.len(), |(i, _)| i);
+                        utf16_col(text, byte)
+                    };
+                    diagnostics.push(Diagnostic {
+                        range: Range {
+                            start: Position {
+                                line: line as u32 - 1,
+                                character: at(start),
+                            },
+                            end: Position {
+                                line: line as u32 - 1,
+                                character: at(end),
+                            },
+                        },
+                        severity: Some(DiagnosticSeverity::HINT),
+                        tags: Some(vec![DiagnosticTag::DEPRECATED]),
+                        source: Some("hurl-lsp".to_string()),
+                        message: format!("`{old}` is an older name of the `{new}` filter."),
+                        data: Some(serde_json::json!({ "replace": new })),
+                        ..Default::default()
+                    });
+                }
+
                 // Validate JSON bodies against schemas
                 if let Some(workspace_root) = self.get_workspace_root(uri) {
                     diagnostics.extend(self.validate_bodies(&hurl_file, &workspace_root, &lines));
@@ -5389,9 +5017,13 @@ impl HurlLanguageServer {
         let mut used_variables: std::collections::HashSet<String> =
             std::collections::HashSet::new();
 
-        // 1. Collect HURL_ prefixed system environment variables (strip prefix)
+        // 1. Variables Hurl reads from the environment: HURL_VARIABLE_<name> and
+        //    HURL_SECRET_<name>. (Other HURL_* names are options, like HURL_INSECURE.)
         for (key, _) in std::env::vars() {
-            if let Some(var_name) = key.strip_prefix("HURL_") {
+            if let Some(var_name) = key
+                .strip_prefix("HURL_VARIABLE_")
+                .or_else(|| key.strip_prefix("HURL_SECRET_"))
+            {
                 defined_variables.insert(var_name.to_string());
             }
         }
@@ -5429,6 +5061,13 @@ impl HurlLanguageServer {
                     message: "Request is missing a URL.".to_string(),
                     ..Default::default()
                 });
+            }
+
+            // `[Options] variable: name=value` defines `name` for this and later requests.
+            for option in request.options() {
+                if let hurl_core::ast::OptionKind::Variable(def) = &option.kind {
+                    defined_variables.insert(def.name.clone());
+                }
             }
 
             // Collect captured variables
@@ -5828,39 +5467,6 @@ impl HurlLanguageServer {
         None
     }
 
-    fn get_query_hover(&self, word: &str) -> Option<String> {
-        for (query, desc, example) in QUERIES {
-            if *query == word {
-                return Some(format!(
-                    "**{}** - Query\n\n{}\n\n```hurl\n{}\n```",
-                    query, desc, example
-                ));
-            }
-        }
-        None
-    }
-
-    fn get_predicate_hover(&self, word: &str) -> Option<String> {
-        for (pred, desc) in PREDICATES {
-            if *pred == word {
-                return Some(format!("**{}** - Predicate\n\n{}", pred, desc));
-            }
-        }
-        None
-    }
-
-    fn get_filter_hover(&self, word: &str) -> Option<String> {
-        for (filter, desc, example) in FILTERS {
-            if *filter == word {
-                return Some(format!(
-                    "**{}** - Filter\n\n{}\n\n```hurl\n{}\n```",
-                    filter, desc, example
-                ));
-            }
-        }
-        None
-    }
-
     /// Hover for `[Asserts]` section header: summary of all assertions for the entry.
     fn get_assert_section_hover(
         &self,
@@ -6203,36 +5809,20 @@ impl LanguageServer for HurlLanguageServer {
             }));
         }
 
-        // Get word at position for query/predicate/filter hover
+        // Hurl keywords (queries, filters, predicates, options, sections, functions), by role.
         let col = position.character as usize;
-        let word = Self::get_word_at_position(line, col);
-
-        if let Some(w) = &word {
-            if let Some(hover_text) = self.get_query_hover(w) {
+        {
+            let section = match get_document_context(&lines, position.line as usize) {
+                DocumentContext::InSection(s) => Some(s),
+                _ => None,
+            };
+            if let Some(text) =
+                spec::hover(line, byte_col(line, position.character), section.as_deref())
+            {
                 return Ok(Some(Hover {
                     contents: HoverContents::Markup(MarkupContent {
                         kind: MarkupKind::Markdown,
-                        value: hover_text,
-                    }),
-                    range: None,
-                }));
-            }
-
-            if let Some(hover_text) = self.get_predicate_hover(w) {
-                return Ok(Some(Hover {
-                    contents: HoverContents::Markup(MarkupContent {
-                        kind: MarkupKind::Markdown,
-                        value: hover_text,
-                    }),
-                    range: None,
-                }));
-            }
-
-            if let Some(hover_text) = self.get_filter_hover(w) {
-                return Ok(Some(Hover {
-                    contents: HoverContents::Markup(MarkupContent {
-                        kind: MarkupKind::Markdown,
-                        value: hover_text,
+                        value: text,
                     }),
                     range: None,
                 }));
@@ -6970,7 +6560,7 @@ impl HurlLanguageServer {
             CompletionContext::MethodUrl => {
                 // Smart URL completion: learn from other entries in the document
                 let vars = self.get_variables(uri).await;
-                let var_re = regex::Regex::new(r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}").unwrap();
+                let var_re = &*VAR_REGEX;
 
                 // Get current line context
                 let lines: Vec<&str> = content.lines().collect();
@@ -7420,99 +7010,18 @@ impl HurlLanguageServer {
                 }
             }
 
-            CompletionContext::InAsserts => {
-                // An assert line starts with a query; predicates and filters follow it.
-                let typed = content
-                    .lines()
-                    .nth(position.line as usize)
-                    .map(|l| {
-                        let cut = l
-                            .char_indices()
-                            .nth(position.character as usize)
-                            .map_or(l.len(), |(i, _)| i);
-                        l[..cut].trim_start().to_string()
-                    })
-                    .unwrap_or_default();
-                let at_start = !typed.contains(char::is_whitespace);
-                // Queries
-                for (query, desc, example) in QUERIES {
-                    items.push(CompletionItem {
-                        label: query.to_string(),
-                        kind: Some(CompletionItemKind::FUNCTION),
-                        detail: Some(desc.to_string()),
-                        documentation: Some(Documentation::String(format!("Example: {}", example))),
-                        sort_text: Some(format!("0{}", query)),
-                        ..Default::default()
-                    });
-                }
-                if !at_start {
-                    // Predicates
-                    for (pred, desc) in PREDICATES {
-                        items.push(CompletionItem {
-                            label: pred.to_string(),
-                            kind: Some(CompletionItemKind::OPERATOR),
-                            detail: Some(desc.to_string()),
-                            sort_text: Some(format!("1{}", pred)),
-                            ..Default::default()
-                        });
-                    }
-                    // Filters
-                    for (filter, desc, example) in FILTERS {
-                        items.push(CompletionItem {
-                            label: filter.to_string(),
-                            kind: Some(CompletionItemKind::METHOD),
-                            detail: Some(format!("Filter: {}", desc)),
-                            documentation: Some(Documentation::String(format!(
-                                "Example: {}",
-                                example
-                            ))),
-                            sort_text: Some(format!("2{}", filter)),
-                            ..Default::default()
-                        });
-                    }
-                }
-            }
-
-            CompletionContext::InCaptures => {
-                // Queries
-                for (query, desc, example) in QUERIES {
-                    items.push(CompletionItem {
-                        label: query.to_string(),
-                        kind: Some(CompletionItemKind::FUNCTION),
-                        detail: Some(desc.to_string()),
-                        documentation: Some(Documentation::String(format!("Example: {}", example))),
-                        ..Default::default()
-                    });
-                }
-                // Filters
-                for (filter, desc, _) in FILTERS {
-                    items.push(CompletionItem {
-                        label: filter.to_string(),
-                        kind: Some(CompletionItemKind::METHOD),
-                        detail: Some(format!("Filter: {}", desc)),
-                        ..Default::default()
-                    });
-                }
-                // redact keyword
-                items.push(CompletionItem {
-                    label: "redact".to_string(),
-                    kind: Some(CompletionItemKind::KEYWORD),
-                    detail: Some("Mark captured value as secret (redacted in logs)".to_string()),
-                    ..Default::default()
+            CompletionContext::InAsserts
+            | CompletionContext::AfterQuery
+            | CompletionContext::InCaptures
+            | CompletionContext::InOptions => {
+                // Read the line token by token: what comes next depends on what is there.
+                let line = content.lines().nth(position.line as usize).unwrap_or("");
+                let col = byte_col(line, position.character);
+                items.extend(match context {
+                    CompletionContext::InOptions => spec::option_line_items(line, col),
+                    CompletionContext::InCaptures => spec::line_items(line, col, true),
+                    _ => spec::line_items(line, col, false),
                 });
-            }
-
-            CompletionContext::InOptions => {
-                for (opt, desc, example) in OPTIONS {
-                    items.push(CompletionItem {
-                        label: opt.to_string(),
-                        kind: Some(CompletionItemKind::PROPERTY),
-                        detail: Some(desc.to_string()),
-                        documentation: Some(Documentation::String(format!("Example: {}", example))),
-                        insert_text: Some(format!("{}: ", opt)),
-                        ..Default::default()
-                    });
-                }
             }
 
             CompletionContext::InHeaders => {
@@ -7691,38 +7200,21 @@ impl HurlLanguageServer {
                 }
             }
 
-            CompletionContext::AfterQuery => {
-                // Predicates
-                for (pred, desc) in PREDICATES {
-                    items.push(CompletionItem {
-                        label: pred.to_string(),
-                        kind: Some(CompletionItemKind::OPERATOR),
-                        detail: Some(desc.to_string()),
-                        ..Default::default()
-                    });
-                }
-                // Filters
-                for (filter, desc, _) in FILTERS {
-                    items.push(CompletionItem {
-                        label: filter.to_string(),
-                        kind: Some(CompletionItemKind::METHOD),
-                        detail: Some(format!("Filter: {}", desc)),
-                        ..Default::default()
-                    });
-                }
-            }
-
             CompletionContext::VariableAfterSingleBrace => {
                 let start_col = position.character.saturating_sub(1);
                 let vars = self.get_variables(uri).await;
 
                 // Template functions
-                for (func, desc, example) in TEMPLATE_FUNCTIONS {
+                for f in spec::FUNCTIONS {
+                    let func = f.name;
                     items.push(CompletionItem {
                         label: func.to_string(),
                         kind: Some(CompletionItemKind::FUNCTION),
-                        detail: Some(desc.to_string()),
-                        documentation: Some(Documentation::String(example.to_string())),
+                        detail: Some(f.summary.to_string()),
+                        documentation: Some(Documentation::MarkupContent(MarkupContent {
+                            kind: MarkupKind::Markdown,
+                            value: spec::function_markdown(f),
+                        })),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                             range: Range {
                                 start: Position {
@@ -7762,12 +7254,16 @@ impl HurlLanguageServer {
                 let vars = self.get_variables(uri).await;
 
                 // Template functions
-                for (func, desc, example) in TEMPLATE_FUNCTIONS {
+                for f in spec::FUNCTIONS {
+                    let func = f.name;
                     items.push(CompletionItem {
                         label: func.to_string(),
                         kind: Some(CompletionItemKind::FUNCTION),
-                        detail: Some(desc.to_string()),
-                        documentation: Some(Documentation::String(example.to_string())),
+                        detail: Some(f.summary.to_string()),
+                        documentation: Some(Documentation::MarkupContent(MarkupContent {
+                            kind: MarkupKind::Markdown,
+                            value: spec::function_markdown(f),
+                        })),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                             range: Range {
                                 start: Position {
@@ -8804,29 +8300,6 @@ impl HurlLanguageServer {
 }
 
 impl HurlLanguageServer {
-    fn get_word_at_position(line: &str, col: usize) -> Option<String> {
-        let chars: Vec<char> = line.chars().collect();
-        if col >= chars.len() {
-            return None;
-        }
-
-        let mut start = col;
-        while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
-            start -= 1;
-        }
-
-        let mut end = col;
-        while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_') {
-            end += 1;
-        }
-
-        if start == end {
-            return None;
-        }
-
-        Some(chars[start..end].iter().collect())
-    }
-
     /// Formats hover text for a variable showing precedence information.
     fn format_variable_hover(&self, var_name: &str, var_info: &VariableInfo) -> String {
         let effective = match var_info.effective() {
@@ -9638,6 +9111,36 @@ mod tests {
                 .any(|d| d.message.contains("space after the colon")),
             "a request line is not a header: {diags:?}"
         );
+    }
+
+    /// Variables as Hurl reads them: `{{ name }}` with spaces, `-` in names, and names that
+    /// `[Options] variable:` defines for the next requests.
+    #[tokio::test]
+    async fn variables_read_like_hurl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".hurl")).unwrap();
+        let uri = Url::from_file_path(root.join("a.hurl")).unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        let src = "GET http://x/{{ missing-one }}\n[Options]\nvariable: api-key=1\nHTTP 200\n\nGET http://x/{{api-key}}?d={{ newDate }}\nHTTP 200\n[Asserts]\nbytes decode \"utf-8\" == \"x\"\n";
+        let diags = server.get_diagnostics(&uri, src).await;
+        let undefined: Vec<_> = diags
+            .iter()
+            .filter(|d| d.message.contains("is used but not defined"))
+            .map(|d| d.message.lines().next().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            undefined,
+            vec!["Variable `missing-one` is used but not defined.".to_string()],
+            "{diags:?}"
+        );
+        let old = diags
+            .iter()
+            .find(|d| d.message.contains("older name"))
+            .expect("decode flagged");
+        assert_eq!(old.tags, Some(vec![DiagnosticTag::DEPRECATED]));
+        assert_eq!((old.range.start.line, old.range.start.character), (8, 6));
     }
 
     #[test]
