@@ -186,7 +186,7 @@ JavaScript hooks in .hurl/scripts that run for every request. Bind a hook to one
 ### `profiles`
 
 Named profiles for different environments. Each profile can set `variables` (an object),
-`auth` (overrides the project's auth), `insecure` (boolean) and `retry` (integer), and is picked from the status bar or with
+`auth` (overrides the project's auth), `insecure` (boolean), `retry` (integer) and `mcp` (the agent policy), and is picked from the status bar or with
 `--profile`. See [Profiles](../guide/workspaces.md#profiles).
 
 Type: object.
@@ -200,6 +200,19 @@ Run history in .hurl/history/: the last runs of each file, to compare responses.
 | `enabled` | boolean | `true` | Record each run. |
 | `maxRuns` | integer | `10` | Runs kept per .hurl file (pinned runs come on top). |
 | `maxSizeMb` | number | `50` | Size cap for the whole history, in MB; the oldest unpinned runs go first. |
+
+### `mcp`
+
+What AI agents may do through `hurl-tools mcp`; see [AI agents](../guide/agents.md#what-agents-may-do).
+A profile can override it under `profiles.<name>.mcp`.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `hosts` | array |  | Hosts agent runs may reach, replacing the default (localhost and the hosts of URL-valued variables): `api.example.com`, `api.example.com:8443`, `host:*`, `*.example.com`, `{{host}}`, or `*` for any host. Cloud metadata addresses are never reachable. |
+| `mutating` | string | `"confirm"` | Requests that change data: `confirm` asks the person first, `allow` sends them, `deny` never sends them. |
+| `scripts` | boolean | `true` | Run JavaScript hooks in agent runs. When false, agent runs of files with hooks are refused. |
+| `maxBodyBytes` | integer | `65536` | The most of each response body an agent sees; longer bodies are cut. |
+| `timeoutSeconds` | integer | `120` | Longest an agent run may take before it is stopped. |
 
 ### `sync`
 

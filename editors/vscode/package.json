@@ -263,6 +263,11 @@
           "default": "warn",
           "markdownDescription": "How much `hurl-tools` logs to the Hurl output and the language server log: `warn` shows problems only, `debug` every step, hook, variable and cookie change, `trace` everything. Applies to runs right away and to the language server and debugger after a restart.",
           "scope": "window"
+        },
+        "hurl.mcp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Offer this workspace's Hurl projects to AI agents in VS Code (such as Copilot agent mode) as an MCP server, `hurl-tools mcp`. Agents can read the project, check requests and run them, limited to the project's hosts, with your approval for requests that change data. Set the rules in `.hurl/settings.json` under `\"mcp\"`. Not offered in Restricted Mode."
         }
       }
     },
@@ -1913,7 +1918,13 @@
           "when": "hurl.workspaceHasHurl"
         }
       ]
-    }
+    },
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "hurl.mcpServers",
+        "label": "Hurl"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run bundle",

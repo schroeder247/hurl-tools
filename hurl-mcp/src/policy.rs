@@ -204,6 +204,11 @@ fn parse_rule(item: &str) -> Option<HostRule> {
         });
     }
     match item.rsplit_once(':') {
+        // `host:*`: any port.
+        Some((h, "*")) if !h.contains(':') => Some(HostRule {
+            host: normalize_host(h),
+            port: None,
+        }),
         Some((h, p)) if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => {
             Some(HostRule {
                 host: normalize_host(h),
@@ -283,7 +288,7 @@ mod tests {
     #[test]
     fn explicit_hosts_and_profile_overrides() {
         let (_d, p) = project(
-            r#"{"mcp":{"hosts":["{{host}}","*.svc.local","db:5432"],"mutating":"allow"},
+            r#"{"mcp":{"hosts":["{{host}}","*.svc.local","db:5432","localhost:*"],"mutating":"allow"},
                 "profiles":{"prod":{"mcp":{"mutating":"deny"},"variables":{"host":"https://prod.example.com"}}}}"#,
             "host=http://dev.example.com\n",
         );
@@ -294,8 +299,9 @@ mod tests {
         assert!(!pol.allows_host("svc.local", 1));
         assert!(pol.allows_host("db", 5432));
         assert!(!pol.allows_host("db", 5433));
+        assert!(pol.allows_host("localhost", 8080));
         assert!(
-            !pol.allows_host("localhost", 80),
+            !pol.allows_host("127.0.0.1", 80),
             "an explicit list replaces the default"
         );
         assert_eq!(pol.mutating, Mutating::Allow);
