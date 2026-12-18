@@ -202,13 +202,13 @@ jobs:
           npm ci
           npm run test:integration
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vsix-${{ matrix.vsce }}
           path: editors/vscode/*.vsix
 
       # The same binary goes into the release's CLI archives (release.yml).
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.vsce }}
           path: editors/vscode/bin/hurl-tools*
@@ -297,12 +297,12 @@ jobs:
           "$bin" hurl smoke.hurl && exit 1 || code=$?
           test "$code" -eq 3
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vsix-${{ matrix.vsce }}
           path: editors/vscode/*.vsix
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.vsce }}
           path: editors/vscode/bin/hurl-tools
@@ -410,7 +410,7 @@ jobs:
           cp hurl-tools-cli/*.cdx.json sbom/hurl-tools.cdx.json
           (cd editors/vscode && npm ci --ignore-scripts && npm sbom --omit dev --sbom-format cyclonedx > ../../sbom/vscode-extension.cdx.json)
           for f in sbom/*.json; do python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['components'], sys.argv[1]" "$f"; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom
           path: sbom/*.cdx.json
