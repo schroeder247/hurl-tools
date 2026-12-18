@@ -436,3 +436,28 @@ fn skip_works_only_before_and_hurl_run_needs_a_runner() {
         .unwrap_err();
     assert!(format!("{err:#}").contains("hurl.run() is not available here"));
 }
+
+#[test]
+fn a_project_runs_hooks_it_inherits_from_the_workspace() {
+    // The workspace's scripts, with a helper module next to the hook.
+    let ws = project(&[
+        ("util.js", "export const who = () => 'ws';"),
+        (
+            "stamp.js",
+            r#"import { who } from "./util.js";
+            export function before({ vars }) { vars.set("by", who()); }"#,
+        ),
+    ]);
+    let own = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(own.path().join(".hurl/scripts")).unwrap();
+    let host = ScriptHost::new(own.path().join(".hurl/scripts"))
+        .with_inherited_dirs(vec![ws.path().join(".hurl/scripts")]);
+    let out = host
+        .run(Path::new("stamp.js"), &input(Phase::Before))
+        .unwrap();
+    assert_eq!(out.vars["by"], json!("ws"));
+    let err = host
+        .run(Path::new("missing.js"), &input(Phase::Before))
+        .unwrap_err();
+    assert!(err.to_string().contains("workspace levels above"), "{err}");
+}

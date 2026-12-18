@@ -146,6 +146,50 @@ pub fn env_files(levels: &[Level], hurl_env: Option<&str>) -> Vec<PathBuf> {
     levels.iter().flat_map(|l| l.env_files(hurl_env)).collect()
 }
 
+/// Inline settings variables (by name, with the settings file each came from) that a
+/// nearer level's env file also defines, so the env file must win.
+///
+/// Hurl lets `--variable` (settings) win over `--variables-file` (.env), which is right
+/// within one level but wrong across levels: a project's own `.env` must win over the
+/// workspace's settings, as every other value does ("nearest wins").
+pub fn shadowed_inline(
+    origins: &std::collections::HashMap<String, PathBuf>,
+    env_files: &[PathBuf],
+) -> Vec<String> {
+    // The folder holding `.hurl/` for a file inside it.
+    let level_of = |file: &Path| file.parent().and_then(Path::parent).map(Path::to_path_buf);
+    let mut shadowed = Vec::new();
+    for (name, origin) in origins {
+        let Some(origin_level) = level_of(origin) else {
+            continue;
+        };
+        let defines = env_files
+            .iter()
+            .filter(|f| {
+                level_of(f).is_some_and(|l| l != origin_level && l.starts_with(&origin_level))
+            })
+            .flat_map(|f| crate::hooks::read_dotenv_files(std::slice::from_ref(f)).into_keys())
+            .any(|k| &k == name);
+        if defines {
+            shadowed.push(name.clone());
+        }
+    }
+    shadowed.sort();
+    shadowed
+}
+
+/// The scripts folders (`.hurl/scripts`) of the levels above `root`, nearest first: hooks
+/// a project does not have itself come from its workspace.
+pub fn inherited_script_dirs(root: &Path) -> Vec<PathBuf> {
+    let lv = levels(root);
+    lv.iter()
+        .rev()
+        .filter(|l| l.dir != root)
+        .map(|l| l.hurl_dir().join("scripts"))
+        .filter(|d| d.is_dir())
+        .collect()
+}
+
 /// `path` as seen from `from`: relative, with `../` for upper levels, `/` separators.
 pub fn shown_from(path: &Path, from: &Path) -> String {
     let rel = match path.strip_prefix(from) {

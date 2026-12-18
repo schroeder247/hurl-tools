@@ -8,6 +8,20 @@ across minor versions. Release tags are `vscode-v<version>`.
 
 ## [Unreleased]
 
+### Fixed
+- **Nearest level wins, for every kind of value.** A project's own `.env` now beats a value in the workspace's `settings.json`, in runs, hooks (`project.variables`) and hovers alike. Before, settings from any level beat `.env` files from every level, so a nested project sent the workspace's value. Hovers name the level of each source (`orders/.hurl/.env`), and an env file that `HURL_ENV` doesn't select (`.env.staging`) ranks last instead of winning.
+- **The debugger follows workspace levels.** Debugging a file in a nested project read only that project's `.hurl/`, so values from the workspace (`{{host}}`, shared settings, hooks) were missing. It now loads the levels, env files and settings exactly like a run.
+- **Workspace hooks reach projects.** A hook named in a project's file or settings is found in the project's `.hurl/scripts/`, else in the nearest workspace level above. The runner, debugger, language server (completion, go to definition, missing-script errors) and `hurl-tools check` all follow it.
+- **Helper files stay out of test runs.** A file that a hook runs with `hurl.run("item.hurl", { vars: { id } })` and that reads one of those variables is a helper: Test Explorer, Run Workspace, Run Folder and `files.patterns` runs leave it out, so a healthy workspace no longer shows it failing. The Requests view marks it "helper · run by loop.js". `_x.hurl` and `# @library` still work.
+- **`files.patterns` runs only request files.** `*.hurl` also matched the `.hurl/` folder and run-history folders, so a run tried to run them and failed.
+- **No "add a space after the colon" hint on request lines** with a port (`GET http://localhost:8080`).
+- **Response viewer buttons and tabs.** Since #28, a syntax error in the viewer's script left every tab (Headers, Asserts, Timings, cURL), Pin, Open in Editor and Save Body dead, and the XML and HTML trees blank. A unit test now parses every webview script.
+- **Send Request from a `# @name` or hook comment** sends the request below it, as its CodeLens shows, instead of the one above (or nothing, above the first request). The CLI's `--at-line` no longer runs the whole file for a line before the first request, and ignores `GET …` lines inside ``` bodies.
+- **Retried requests in Problems.** A request that an `@onError` handler retried until it passed, or skipped, no longer leaves its failed attempts in the Problems panel.
+- **Test Explorer after an exclude is removed.** Removing a `hurl.testing.exclude` glob brings its files back: an older file search could finish last and win.
+- **Skipped requests** show a grey "skipped" badge and "Not sent." in the response viewer, not a red "no response".
+- **Refactor Preview for API sync** says so when nothing was applied: VS Code lists the changes unticked, so Apply alone writes nothing.
+
 ### Added
 - **Query parameters.** A query value in the URL that needs encoding (a space or quote in `{{user}}`) gets a warning and a "Move query parameters to [Query]" quick fix, which is also offered on any request line with a query. The run error explains the fix. `[Query]` suggests and checks parameters from a synced API description (type, enum, range, required). The response viewer has a Query tab. Typing `[Qu` suggests `[Query]`.
 - **More hook expectations.** `expect(x).toBeUndefined()`, `toBeGreaterThanOrEqual()` and `toBeLessThanOrEqual()`.
@@ -179,12 +193,6 @@ across minor versions. Release tags are `vscode-v<version>`.
   and `Value` certificate attributes.
 
 ### Fixed
-- **Response viewer buttons and tabs.** Since #28, a syntax error in the viewer's script left every tab (Headers, Asserts, Timings, cURL), Pin, Open in Editor and Save Body dead, and the XML and HTML trees blank. A unit test now parses every webview script.
-- **Send Request from a `# @name` or hook comment** sends the request below it, as its CodeLens shows, instead of the one above (or nothing, above the first request). The CLI's `--at-line` no longer runs the whole file for a line before the first request, and ignores `GET …` lines inside ``` bodies.
-- **Retried requests in Problems.** A request that an `@onError` handler retried until it passed, or skipped, no longer leaves its failed attempts in the Problems panel.
-- **Test Explorer after an exclude is removed.** Removing a `hurl.testing.exclude` glob brings its files back: an older file search could finish last and win.
-- **Skipped requests** show a grey "skipped" badge and "Not sent." in the response viewer, not a red "no response".
-- **Refactor Preview for API sync** says so when nothing was applied: VS Code lists the changes unticked, so Apply alone writes nothing.
 - Hover now shows the value the run uses when a variable is set at several levels: the nearest level's.
 - A request skipped by a hook shows as **skipped** in the editor (decoration, log, response
   banner) instead of "error · 0 ms", and doesn't count as a failure.
