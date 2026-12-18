@@ -21,6 +21,7 @@
 //! - Minimal string allocations using static strings where possible
 
 pub mod cookie_jar;
+pub mod dotenv;
 pub mod history;
 pub mod hooks;
 pub mod levels;
@@ -99,12 +100,13 @@ struct RunArgs {
     #[arg(short, long)]
     profile: Option<String>,
 
-    /// Output file for results
+    /// Where to write the results: the last response body (text), the results document
+    /// (json), or a report (html: a folder; junit, tap: a file)
     #[arg(short, long)]
     output: Option<PathBuf>,
 
-    /// Output format: text, json, html
-    #[arg(short, long, default_value = "text")]
+    /// Format of --output: text, json, html, junit, tap
+    #[arg(short, long, default_value = "text", value_parser = ["text", "json", "html", "junit", "tap"], requires_if("json", "output"), requires_if("html", "output"), requires_if("junit", "output"), requires_if("tap", "output"))]
     format: String,
 
     /// Verbose output
@@ -164,7 +166,7 @@ enum Command {
 // ============================================================================
 
 /// Main configuration structure matching hurl.config.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 struct HurlConfig {
     #[serde(default)]
     http: HttpConfig,
@@ -196,7 +198,7 @@ struct HurlConfig {
 }
 
 /// HTTP-related configuration options.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HttpConfig {
     #[serde(alias = "aws_sigv4")]
@@ -253,7 +255,7 @@ struct HttpConfig {
 }
 
 /// Output-related configuration options.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OutputConfig {
     #[serde(default = "default_true")]
@@ -302,7 +304,7 @@ impl Default for OutputConfig {
 }
 
 /// Run-related configuration options.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RunConfig {
     #[serde(default, alias = "continue_on_error")]
@@ -330,7 +332,7 @@ struct RunConfig {
 }
 
 /// Variables configuration.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VariablesConfig {
     #[serde(default, alias = "inline")]
@@ -360,7 +362,7 @@ fn missing_required_secrets(
 }
 
 /// Report output configuration.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 struct ReportsConfig {
     html: Option<PathBuf>,
     json: Option<PathBuf>,
@@ -369,7 +371,7 @@ struct ReportsConfig {
 }
 
 /// Cookie configuration.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 struct CookiesConfig {
     input: Option<PathBuf>,
     output: Option<PathBuf>,
@@ -384,7 +386,7 @@ struct CookiesConfig {
 pub const COOKIE_JAR: &str = ".hurl/cache/cookies.txt";
 
 /// File handling configuration.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 struct FilesConfig {
     root: Option<PathBuf>,
     #[serde(default)]
@@ -392,7 +394,7 @@ struct FilesConfig {
 }
 
 /// Netrc configuration.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NetrcConfig {
     #[serde(default)]
@@ -403,7 +405,7 @@ struct NetrcConfig {
 }
 
 /// Profile-specific configuration overrides.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 struct ProfileConfig {
     #[serde(default)]
     variables: HashMap<String, serde_json::Value>,
@@ -1027,6 +1029,11 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         let cwd = std::env::current_dir().unwrap_or_default();
         let groups = project_groups(&args.files, &cwd);
         if groups.len() > 1 {
+            if args.output.is_some() {
+                anyhow::bail!(
+                    "--output can't combine files from several projects yet: run each project's files separately"
+                );
+            }
             return run_per_project(&args, groups);
         }
         if let Some((root, _)) = groups.into_iter().next().filter(|(r, _)| *r != cwd) {
@@ -1092,6 +1099,18 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
             .apply_profile(profile)
             .with_context(|| format!("applying profile {profile:?}"))?;
         tracing::debug!(profile, "profile applied");
+    }
+
+    // --output in the --format asked for.
+    if let Some(out) = args.output.clone() {
+        match args.format.as_str() {
+            "html" => config.reports.html = Some(out),
+            "junit" => config.reports.junit = Some(out),
+            "tap" => config.reports.tap = Some(out),
+            // The results document, written at the end of the run.
+            "json" => {}
+            _ => config.output.output_file = Some(out),
+        }
     }
 
     // Override verbose from CLI
@@ -1313,11 +1332,13 @@ fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Resu
 
 /// Runs hurl with --report-json to capture assertion results and optionally variables.
 fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path) -> Result<()> {
-    // Create temp directory for report
-    let report_dir = std::env::temp_dir().join(format!("hurl-runner-{}", std::process::id()));
-    if let Err(e) = fs::create_dir_all(&report_dir) {
-        tracing::warn!(dir = %report_dir.display(), error = %e, "could not create the report folder");
-    }
+    // A fresh private folder for Hurl's report (response bodies can hold tokens). It is
+    // removed when the run ends, also on an error.
+    let report = tempfile::Builder::new()
+        .prefix("hurl-runner-")
+        .tempdir()
+        .context("creating the run's report folder")?;
+    let report_dir = report.path().to_path_buf();
     let started = std::time::Instant::now();
     trace::event(
         "run.start",
@@ -1337,8 +1358,17 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
         let _ = fs::create_dir_all(Path::new(COOKIE_JAR).parent().unwrap_or(Path::new(".")));
         let _ = fs::write(COOKIE_JAR, "# Netscape HTTP Cookie File\n");
     }
+    // Hurl reads `.env` files strictly: give it copies that read the way the editor and
+    // hooks read them, and stop on a bad line naming its file.
+    let hurl_config = HurlConfig {
+        variables: VariablesConfig {
+            files: dotenv::hurl_copies(&config.variables.files, &report_dir)?,
+            ..config.variables.clone()
+        },
+        ..config.clone()
+    };
     // Build args with --report-json
-    let mut hurl_args = build_hurl_args(&config, &args.files);
+    let mut hurl_args = build_hurl_args(&hurl_config, &args.files);
     hurl_args.push("--report-json".to_string());
     hurl_args.push(report_dir.display().to_string());
     if args.json {
@@ -1371,6 +1401,7 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
         run_with_hooks(
             &args,
             &config,
+            &hurl_config,
             &report_dir,
             &scripted,
             masked_output.as_deref(),
@@ -1459,7 +1490,7 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
             // Collect captures
             for entry in &file_results.entries {
                 for capture in &entry.captures {
-                    all_captures.push((capture.name.clone(), capture.value.clone()));
+                    all_captures.push(capture.clone());
                 }
             }
         }
@@ -1504,9 +1535,14 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
         let doc = json_results(&report_dir, code)?;
         println!("{}", serde_json::to_string(&doc)?);
     }
+    if let (Some(out), "json") = (&args.output, args.format.as_str()) {
+        let doc = json_results(&report_dir, code)?;
+        fs::write(out, serde_json::to_string_pretty(&doc)? + "\n")
+            .with_context(|| format!("writing the results to {}", out.display()))?;
+    }
 
-    // Cleanup temp directory
-    let _ = fs::remove_dir_all(&report_dir);
+    // `exit` skips destructors: remove the report folder first.
+    drop(report);
 
     std::process::exit(code);
 }
@@ -1655,6 +1691,7 @@ fn walkdir_files(dir: &Path) -> Vec<PathBuf> {
 fn run_with_hooks(
     args: &RunArgs,
     config: &HurlConfig,
+    hurl_config: &HurlConfig,
     report_dir: &Path,
     scripted: &[(PathBuf, Vec<hooks::EntryHooks>)],
     masked_output: Option<&Path>,
@@ -1681,7 +1718,7 @@ fn run_with_hooks(
 
     let mut code = 0;
     for file in &args.files {
-        let mut file_args = build_hurl_args(config, &[]);
+        let mut file_args = build_hurl_args(hurl_config, &[]);
         if let Some(path) = masked_output {
             file_args.extend(["--output".to_string(), path.display().to_string()]);
         }
@@ -2108,6 +2145,9 @@ struct AssertResult {
 struct CaptureResult {
     name: String,
     value: String,
+    /// A number, boolean or null (not text): cached unquoted so it keeps its type.
+    #[serde(skip)]
+    literal: bool,
 }
 
 /// Parses hurl report for a specific file.
@@ -2299,6 +2339,7 @@ fn parse_file_result(
                         captures.push(CaptureResult {
                             name: name.to_string(),
                             value: value_str,
+                            literal: matches!(value, Value::Number(_) | Value::Bool(_)),
                         });
                     }
                 }
@@ -2415,50 +2456,78 @@ fn merge_previous_entries(current: &mut HurlFileCache, previous: HurlFileCache) 
 }
 
 /// Updates .env.cache file with new captures, merging with existing values.
-fn update_env_cache(cache_file: &Path, new_captures: &[(String, String)]) -> Result<()> {
-    // Load existing cache if it exists
-    let mut cache: HashMap<String, String> = if cache_file.exists() {
-        let content = fs::read_to_string(cache_file)?;
-        parse_env_file(&content)
-    } else {
-        HashMap::new()
-    };
+///
+/// Values are written so that Hurl reads back exactly what was captured (see
+/// [`dotenv::cache_line`]); a value over several lines can't be, and is left out with a
+/// note. Runs at the same time take turns through a lock on the file, so none loses the
+/// captures of another.
+fn update_env_cache(cache_file: &Path, new_captures: &[CaptureResult]) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
 
-    // Update with new captures (newer values overwrite older)
-    for (name, value) in new_captures {
-        cache.insert(name.clone(), value.clone());
-    }
-
-    // Ensure parent directory exists (.hurl/ directory)
     if let Some(parent) = cache_file.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(cache_file)
+        .with_context(|| format!("Failed to open cache file: {}", cache_file.display()))?;
+    file.lock()
+        .with_context(|| format!("Failed to lock cache file: {}", cache_file.display()))?;
+    let mut content = String::new();
+    file.read_to_string(&mut content)?;
 
-    // Write updated cache
-    let mut file = fs::File::create(cache_file)
-        .with_context(|| format!("Failed to create cache file: {}", cache_file.display()))?;
-
-    writeln!(file, "# Hurl Capture Cache")?;
-    writeln!(file, "# Auto-generated by hurl-runner --cache-captures")?;
-    writeln!(file, "# Last updated: {}", chrono_lite_now())?;
-    writeln!(file)?;
-
-    // Sort keys for consistent output
-    let mut keys: Vec<_> = cache.keys().collect();
-    keys.sort();
-
-    for key in keys {
-        if let Some(value) = cache.get(key) {
-            // Escape special characters in value
-            let escaped = escape_env_value(value);
-            writeln!(file, "{}={}", key, escaped)?;
+    // name -> the text after `=`, as written. Lines Hurl can't read (an earlier version
+    // wrote values over several lines) are dropped.
+    let mut cache: BTreeMap<String, String> = BTreeMap::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((name, raw)) = line.split_once('=') {
+            if raw.starts_with('"') && (raw.len() < 2 || !raw.ends_with('"')) {
+                continue;
+            }
+            cache.insert(name.trim().to_string(), raw.to_string());
         }
     }
 
+    for c in new_captures {
+        match dotenv::cache_line(&c.name, &c.value, c.literal) {
+            Some(line) => {
+                let raw = line[c.name.len() + 1..].to_string();
+                cache.insert(c.name.clone(), raw);
+            }
+            None => {
+                cache.remove(&c.name);
+                eprintln!(
+                    "note: capture {} is not cached in {}: its value spans several lines",
+                    c.name,
+                    cache_file.display()
+                );
+            }
+        }
+    }
+
+    let mut out = String::new();
+    out.push_str("# Hurl Capture Cache\n");
+    out.push_str("# Auto-generated by hurl-runner --cache-captures\n");
+    out.push_str(&format!("# Last updated: {}\n\n", chrono_lite_now()));
+    for (name, raw) in &cache {
+        out.push_str(&format!("{name}={raw}\n"));
+    }
+    file.seek(SeekFrom::Start(0))?;
+    file.set_len(0)?;
+    file.write_all(out.as_bytes())
+        .with_context(|| format!("Failed to write cache file: {}", cache_file.display()))?;
     Ok(())
 }
 
 /// Parses a .env file into a HashMap.
+#[cfg(test)]
 fn parse_env_file(content: &str) -> HashMap<String, String> {
     let mut vars = HashMap::new();
 
@@ -2491,7 +2560,9 @@ fn parse_env_file(content: &str) -> HashMap<String, String> {
     vars
 }
 
-/// Escapes special characters in env values.
+/// Escapes special characters in env values. (No longer used for the cache: Hurl does
+/// not unescape. Kept for its regression tests.)
+#[cfg(test)]
 fn escape_env_value(value: &str) -> String {
     // If value contains spaces, newlines, or special chars, quote it
     if value.contains(' ')
@@ -2826,6 +2897,10 @@ fn json_results(report_dir: &Path, exit_code: i32) -> Result<Value> {
     }))
 }
 
+/// The most of one response body that `--json` carries (`bodyTruncated` then holds the
+/// full size in bytes).
+const INLINE_BODY_LIMIT: usize = 32 * 1024 * 1024;
+
 /// Replaces `response.body` paths with the body content in every call of `file`.
 fn inline_bodies(file: &mut Value, report_dir: &Path) {
     let Some(entries) = file.get_mut("entries").and_then(Value::as_array_mut) else {
@@ -2842,9 +2917,20 @@ fn inline_bodies(file: &mut Value, report_dir: &Path) {
         let Some(Value::String(rel)) = response.remove("body") else {
             continue;
         };
-        let Ok(bytes) = fs::read(report_dir.join(&rel)) else {
+        let Ok(mut bytes) = fs::read(report_dir.join(&rel)) else {
             continue;
         };
+        // An editor can't show hundreds of MB in one document: keep the start.
+        if bytes.len() > INLINE_BODY_LIMIT {
+            response.insert("bodyTruncated".into(), Value::from(bytes.len()));
+            bytes.truncate(INLINE_BODY_LIMIT);
+            // Don't cut a UTF-8 character in two (that would turn the text into bytes).
+            if let Err(e) = std::str::from_utf8(&bytes) {
+                if e.error_len().is_none() {
+                    bytes.truncate(e.valid_up_to());
+                }
+            }
+        }
         match String::from_utf8(bytes) {
             Ok(text) => {
                 response.insert("bodyText".into(), Value::String(text));
@@ -3079,6 +3165,66 @@ mod redact_tests {
         assert_eq!(
             fs::read_to_string(dir.path().join("store/1.txt")).unwrap(),
             "{\"key\":\"***\"}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod env_cache_tests {
+    use super::*;
+
+    fn capture(name: &str, value: &str, literal: bool) -> CaptureResult {
+        CaptureResult {
+            name: name.into(),
+            value: value.into(),
+            literal,
+        }
+    }
+
+    #[test]
+    fn cached_values_read_back_as_captured_and_multiline_ones_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join(".hurl/.env.cache");
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        // An earlier version wrote a value over two lines, which stopped every run.
+        fs::write(&cache, "old=1\nbroken=\"line1\nline2\"\n").unwrap();
+        update_env_cache(
+            &cache,
+            &[
+                capture("q", r#"say "hi" \ back"#, false),
+                capture("zero", "007", false),
+                capture("n", "42", true),
+                capture("v", "a\nb", false),
+            ],
+        )
+        .unwrap();
+        let text = fs::read_to_string(&cache).unwrap();
+        assert!(!text.contains("broken") && !text.contains("v="), "{text}");
+        let hurl = dotenv::to_hurl(&cache, &text).unwrap();
+        assert!(hurl.contains("old=1\n"), "{hurl}");
+        assert!(hurl.contains("q=\"say \"hi\" \\ back\"\n"), "{hurl}");
+        assert!(hurl.contains("zero=\"007\"\n"), "{hurl}");
+        assert!(hurl.contains("n=42\n"), "{hurl}");
+    }
+
+    #[test]
+    fn runs_at_the_same_time_keep_each_others_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join(".env.cache");
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let cache = cache.clone();
+                std::thread::spawn(move || {
+                    update_env_cache(&cache, &[capture(&format!("v{i}"), "x", false)]).unwrap()
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        let text = fs::read_to_string(&cache).unwrap();
+        assert_eq!(
+            text.lines().filter(|l| l.starts_with('v')).count(),
+            16,
+            "{text}"
         );
     }
 }

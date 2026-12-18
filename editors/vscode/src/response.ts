@@ -6,6 +6,7 @@ import { HurlEntryResult } from './run';
 import { bodyFileName, bodyKind, formatBytes, hexDump, responseBytes } from './responseBody';
 import { openResponseInEditor, responseDocs } from './responseDocs';
 import { queryRows } from './responseText';
+import { valueAtPath } from './responseQuery';
 
 /**
  * The editor group for Hurl's panels (responses, pipeline, response diffs): the group that
@@ -115,6 +116,16 @@ export class ResponsePanel {
         }
     }
 
+    /** The value at `jsonPath` (as the tree writes paths) in this panel's JSON body. */
+    jsonValueAt(jsonPath: string): unknown {
+        const text = this.source.result.calls.at(-1)?.response.bodyText;
+        try {
+            return text === undefined ? undefined : valueAtPath(JSON.parse(text), jsonPath);
+        } catch {
+            return undefined;
+        }
+    }
+
     /** Asks where to save the response body, then writes its bytes there. */
     async saveBody(): Promise<void> {
         const body = responseBytes(this.source.result);
@@ -200,7 +211,16 @@ function header(headers: { name: string; value: string }[], name: string): strin
 
 /** Context attached to each JSON value, read by the webview/context menu commands. */
 function ctx(jsonPath: string, value: unknown): string {
-    return esc(JSON.stringify({ webviewSection: 'jsonValue', jsonPath, value: JSON.stringify(value), preventDefaultContextMenuItems: true }));
+    // An object or array carries its size, not its JSON: copying every subtree into its
+    // node made the page grow with size × depth (a 1 MB body gave 40 MB of HTML).
+    // Commands that need the value read it from the body by its path.
+    const shape =
+        value !== null && typeof value === 'object'
+            ? Array.isArray(value)
+                ? { kind: 'array', count: value.length }
+                : { kind: 'object', count: Object.keys(value).length }
+            : { value: JSON.stringify(value) };
+    return esc(JSON.stringify({ webviewSection: 'jsonValue', jsonPath, ...shape, preventDefaultContextMenuItems: true }));
 }
 
 function pathOf(parent: string, key: string | number): string {
@@ -227,6 +247,8 @@ function jsonTree(value: unknown, p: string, key?: string): string {
 
 /** Above this size the XML tree is not built (the raw text still shows). */
 const XML_TREE_LIMIT = 2 * 1024 * 1024;
+/** Above this size the JSON tree is not built either: one node per value gets slow. */
+const JSON_TREE_LIMIT = 2 * 1024 * 1024;
 
 /** Binary bodies have no text to open, only bytes to save. */
 const SAVE_ONLY = '<button class="save" data-save title="Save the body to a file">Save Body…</button>';
@@ -252,11 +274,20 @@ function bodyHtml(s: ResponseSource): string {
     if (text === '') {
         return '<p class="muted">Empty body.</p>';
     }
+    if (res.bodyTruncated !== undefined) {
+        return `<div class="sub">${SAVE_BUTTON}<span class="muted">${formatBytes(res.bodyTruncated)} body: the first ${formatBytes(text.length)} shown.</span></div><pre>${esc(text)}</pre>`;
+    }
     if (kind === 'json') {
         try {
             const value = JSON.parse(text);
+            const raw = esc(JSON.stringify(value, null, 2));
+            if (text.length > JSON_TREE_LIMIT) {
+                return `<div class="sub">${SAVE_BUTTON}<span class="muted">${formatBytes(text.length)}: too large for the tree view.</span></div><pre>${raw}</pre>`;
+            }
+            // Very deep JSON can overflow the stack while the tree is built.
+            const tree = jsonTree(value, '$');
             return `<div class="sub"><button data-view="tree" class="on">Tree</button><button data-view="raw">Raw</button>${SAVE_BUTTON}</div>
-<div class="view tree">${jsonTree(value, '$')}</div><pre class="view raw hidden">${esc(JSON.stringify(value, null, 2))}</pre>`;
+<div class="view tree">${tree}</div><pre class="view raw hidden">${raw}</pre>`;
         } catch {
             // Fall through to raw text.
         }
