@@ -162,7 +162,12 @@ export function parseProblems(stderr: string): RunProblem[] {
 
 /** Problems from a run: Hurl's report, else the failed asserts in its JSON result. */
 export function runProblems(run: LogRun): RunProblem[] {
-    const reported = parseProblems(run.stderr);
+    // Hurl reports every failed attempt, also those an onError handler retried until the
+    // request passed, or skipped: those requests have no problem.
+    const entries = run.files.flatMap((f) => f.entries).sort((a, b) => a.line - b.line);
+    const owner = (line0: number) => entries.filter((e) => e.line - 1 <= line0).at(-1);
+    const settled = (e: LogEntry | undefined) => !!e && (!!e.skipped || ((e.retries ?? 0) > 0 && e.calls.length > 0 && e.asserts.every((a) => a.success)));
+    const reported = parseProblems(run.stderr).filter((p) => !settled(owner(p.line)));
     if (reported.length) {
         return reported;
     }

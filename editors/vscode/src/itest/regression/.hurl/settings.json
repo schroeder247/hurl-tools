@@ -1,0 +1,7 @@
+{
+  "variables": { "inline": { "host": "http://127.0.0.1:8787" } },
+  "profiles": {
+    "dev": { "variables": { "who": "dev-user" } },
+    "ci": { "variables": { "who": "ci-bot" } }
+  }
+}

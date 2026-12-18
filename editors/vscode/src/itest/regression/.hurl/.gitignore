@@ -1,0 +1,6 @@
+.env.local
+.env.cache
+cache/
+history/
+types/
+jsconfig.json
