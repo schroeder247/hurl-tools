@@ -139,6 +139,10 @@ struct RunArgs {
     #[arg(long, value_name = "NAME=VALUE")]
     secret: Vec<String>,
 
+    /// Set a variable for this run; wins over settings, profiles and .env files
+    #[arg(long, value_name = "NAME=VALUE")]
+    variable: Vec<String>,
+
     /// File containing secret variables
     #[arg(long, value_name = "FILE")]
     secrets_file: Option<PathBuf>,
@@ -661,6 +665,20 @@ impl ArgBuilder {
 ///
 /// Pre-allocates argument vector with estimated capacity to minimize
 /// reallocations during argument building.
+/// The proxy that `hurl-tools mcp` routes a run through (`HURL_TOOLS_GATE_PROXY`), if any.
+pub fn gate_proxy() -> Option<String> {
+    std::env::var(GATE_PROXY_ENV).ok().filter(|v| !v.is_empty())
+}
+
+/// Set by `hurl-tools mcp` for the runs it starts: the URL of its gate proxy.
+pub const GATE_PROXY_ENV: &str = "HURL_TOOLS_GATE_PROXY";
+/// Set by `hurl-tools mcp`: comma-separated methods a hook may not turn a request into.
+pub const DENY_METHODS_ENV: &str = "HURL_TOOLS_DENY_METHODS";
+/// Set by `hurl-tools mcp` when the project turns scripts off for agent runs.
+pub const NO_SCRIPTS_ENV: &str = "HURL_TOOLS_NO_SCRIPTS";
+/// Who started the run (`mcp:<client>`), kept in run history.
+pub const RUN_ORIGIN_ENV: &str = "HURL_TOOLS_RUN_ORIGIN";
+
 fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     let mut builder = ArgBuilder::with_capacity(ESTIMATED_ARG_COUNT);
 
@@ -728,7 +746,10 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     if config.http.negotiate {
         builder.flag("--negotiate");
     }
-    if let Some(ref v) = config.http.noproxy {
+    // Runs started by `hurl-tools mcp` go through its gate proxy, which checks every host:
+    // the project's own proxy settings are left out so nothing can go around it.
+    let gate = gate_proxy();
+    if let (Some(ref v), None) = (&config.http.noproxy, &gate) {
         builder.option_str("--noproxy", v);
     }
     if config.http.ntlm {
@@ -740,8 +761,10 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     if let Some(ref v) = config.http.pinnedpubkey {
         builder.option_str("--pinnedpubkey", v);
     }
-    if let Some(ref v) = config.http.proxy {
-        builder.option_str("--proxy", v);
+    match (&gate, &config.http.proxy) {
+        (Some(g), _) => builder.option_str("--proxy", g),
+        (None, Some(v)) => builder.option_str("--proxy", v),
+        (None, None) => {}
     }
     if let Some(ref v) = config.http.resolve {
         builder.option_str("--resolve", v);
@@ -1038,6 +1061,7 @@ where
         cache_file: None,
         no_color: false,
         secret: Vec::new(),
+        variable: Vec::new(),
         secrets_file: None,
         json: false,
         log_level: None,
@@ -1126,6 +1150,15 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
             .apply_profile(profile)
             .with_context(|| format!("applying profile {profile:?}"))?;
         tracing::debug!(profile, "profile applied");
+    }
+    for v in &args.variable {
+        let (name, value) = v
+            .split_once('=')
+            .with_context(|| format!("--variable {v:?}: expected NAME=VALUE"))?;
+        config
+            .variables
+            .inline
+            .insert(name.trim().to_string(), Value::String(value.to_string()));
     }
 
     // --output in the --format asked for.
@@ -1732,6 +1765,18 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
 
     // Files with JavaScript hooks run request by request; the rest run in one Hurl call.
     let scripted = scripted_files(&args.files, &config.scripts, config.auth_applied.as_ref());
+    if std::env::var_os(NO_SCRIPTS_ENV).is_some()
+        && scripted.iter().any(|(_, e)| hooks::has_hooks(e))
+    {
+        anyhow::bail!(
+            "this project turns scripts off for agent runs (\"mcp\": {{\"scripts\": false}} in .hurl/settings.json), and these requests have hooks"
+        );
+    }
+    if gate_proxy().is_some() && config.http.unix_socket.is_some() {
+        anyhow::bail!(
+            "runs from an agent can't use http.unixSocket: they must go through the host check"
+        );
+    }
     let exit_code = if scripted.is_empty() {
         // Execute hurl - output goes to stdout, report goes to temp dir
         // Run the embedded Hurl CLI in-process: no separate `hurl` install is needed.
