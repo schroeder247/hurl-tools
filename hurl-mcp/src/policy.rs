@@ -95,10 +95,8 @@ pub struct Policy {
     pub scripts: bool,
     pub max_body_bytes: usize,
     pub timeout_secs: u64,
-    /// `mcp.routes`: how connections to some hosts leave the gate, first match wins.
-    pub routes: Vec<Route>,
-    /// Where every other connection goes: the project's `http.proxy`, else the proxy
-    /// environment variables of the server, else direct.
+    /// Where connections go: the project's `http.proxy`, else the proxy environment
+    /// variables of the server (VS Code passes its own `http.proxy` there), else direct.
     pub fallback: Fallback,
     /// Endpoints the project's own auth posts to (token, device code). A run that was
     /// not approved to change data may still POST there, so sign-in keeps working.
@@ -152,14 +150,7 @@ impl Upstream {
     }
 }
 
-/// One entry of `mcp.routes`.
-#[derive(Debug, Clone)]
-pub struct Route {
-    pub hosts: Vec<HostRule>,
-    pub via: Via,
-}
-
-/// Where connections no route names go.
+/// Where the gate sends connections.
 #[derive(Debug, Clone)]
 pub struct Fallback {
     /// For `http://` requests.
@@ -252,33 +243,7 @@ impl Policy {
         hosts.sort_by_key(HostRule::display);
         hosts.dedup();
         let vars = template_values(project, profile);
-        let http = project_http(project, profile);
-        let mut routes = Vec::new();
-        for (i, r) in mcp["routes"].as_array().into_iter().flatten().enumerate() {
-            let rules: Vec<HostRule> = match &r["hosts"] {
-                Value::String(h) => parse_rule(h.trim()).into_iter().collect(),
-                Value::Array(a) => a
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter_map(|h| parse_rule(h.trim()))
-                    .collect(),
-                _ => Vec::new(),
-            };
-            if rules.is_empty() {
-                errors.push(format!("mcp.routes[{i}] has no `hosts`"));
-                continue;
-            }
-            let Some(proxy) = r["proxy"].as_str() else {
-                errors.push(format!(
-                    "mcp.routes[{i}] needs `proxy`: an http:// proxy URL or \"direct\""
-                ));
-                continue;
-            };
-            match parse_proxy(proxy, &vars, &http.headers) {
-                Ok(via) => routes.push(Route { hosts: rules, via }),
-                Err(e) => errors.push(format!("mcp.routes[{i}]: {e}")),
-            }
-        }
+        let http = project_http(project);
         let fallback = match &http.proxy {
             Some(p) => match parse_proxy(p, &vars, &http.headers) {
                 Ok(via) => Fallback {
@@ -297,7 +262,6 @@ impl Policy {
         Self {
             hosts,
             any_host,
-            routes,
             fallback,
             auth_endpoints,
             errors,
@@ -320,18 +284,11 @@ impl Policy {
         self.any_host || self.hosts.iter().any(|r| r.matches(&host, port))
     }
 
-    /// How a connection to `host:port` leaves the gate. Loopback always goes direct
-    /// unless a route names it: no proxy can reach this machine's own ports.
-    pub fn route_for(&self, host: &str, port: u16, tls: bool) -> &Via {
+    /// How a connection to `host` leaves the gate, as curl would send it outside the
+    /// gate. Loopback always goes direct: no proxy can reach this machine's own ports.
+    pub fn route_for(&self, host: &str, tls: bool) -> &Via {
         static DIRECT: Via = Via::Direct;
         let host = normalize_host(host);
-        if let Some(r) = self
-            .routes
-            .iter()
-            .find(|r| r.hosts.iter().any(|h| h.matches(&host, port)))
-        {
-            return &r.via;
-        }
         if is_loopback(&host) || no_proxy_matches(&self.fallback.no_proxy, &host) {
             return &DIRECT;
         }
@@ -359,18 +316,6 @@ impl Policy {
             "scripts": self.scripts,
             "maxBodyBytes": self.max_body_bytes,
         });
-        if !self.routes.is_empty() {
-            out["routes"] = self
-                .routes
-                .iter()
-                .map(|r| {
-                    json!({
-                        "hosts": r.hosts.iter().map(HostRule::display).collect::<Vec<_>>(),
-                        "via": r.via.display(),
-                    })
-                })
-                .collect();
-        }
         if self.fallback.http != Via::Direct || self.fallback.https != Via::Direct {
             let mut f = json!({"from": self.fallback.source});
             if self.fallback.http == self.fallback.https {
@@ -456,22 +401,16 @@ fn parse_rule(item: &str) -> Option<HostRule> {
     }
 }
 
-/// The project's `http` settings that matter for routing, with the profile's over them.
+/// The project's `http` settings that matter for routing (profiles don't set `http`; the
+/// runner reads it from the settings only).
 struct ProjectHttp {
     proxy: Option<String>,
     noproxy: Option<String>,
     headers: Vec<String>,
 }
 
-fn project_http(project: &Project, profile: Option<&str>) -> ProjectHttp {
-    let mut http = project.settings["http"].clone();
-    if let Some(over) = profile.map(|p| &project.settings["profiles"][p]["http"]) {
-        if over.is_object() && http.is_object() {
-            hurl_runner::levels::merge(&mut http, over.clone());
-        } else if over.is_object() {
-            http = over.clone();
-        }
-    }
+fn project_http(project: &Project) -> ProjectHttp {
+    let http = &project.settings["http"];
     let headers = http
         .get("proxyHeaders")
         .or_else(|| http.get("proxy_headers"))
@@ -883,30 +822,25 @@ mod tests {
     }
 
     #[test]
-    fn routes_pick_a_proxy_per_host_and_loopback_stays_direct() {
+    fn the_projects_proxy_is_followed_and_loopback_stays_direct() {
         let (_d, p) = project(
-            r#"{"mcp":{"hosts":["*"],"routes":[
-                  {"hosts":["*.partner.com"],"proxy":"http://egress:8080"},
-                  {"hosts":"internal.corp","proxy":"direct"},
-                  {"hosts":["127.0.0.1"],"proxy":"http://alice:{{proxy_pw}}@10.0.0.9:3128"}]},
-                "http":{"proxy":"proxy.corp:3128","noproxy":".svc.local,db","proxyHeaders":["X-Proxy-Token: t"]}}"#,
+            r#"{"mcp":{"hosts":["*"]},
+                "http":{"proxy":"http://alice:{{proxy_pw}}@proxy.corp:3128","noproxy":".svc.local,db,10.0.0.0/8","proxyHeaders":["X-Proxy-Token: t"]}}"#,
             "proxy_pw=p@ss:w\n",
         );
         let pol = Policy::load(&p, None);
         assert!(pol.errors.is_empty(), "{:?}", pol.errors);
-        let via = |h: &str| pol.route_for(h, 443, true).display();
-        assert_eq!(via("api.partner.com"), "proxy egress:8080");
-        assert_eq!(via("internal.corp"), "direct");
+        let via = |h: &str| pol.route_for(h, true).display();
         assert_eq!(via("example.org"), "proxy proxy.corp:3128");
         assert_eq!(via("a.svc.local"), "direct");
         assert_eq!(via("db"), "direct");
+        assert_eq!(via("10.2.3.4"), "direct");
         assert_eq!(via("localhost"), "direct");
+        assert_eq!(via("127.0.0.1"), "direct");
         assert_eq!(via("[::1]"), "direct");
-        // A route can still send loopback through a proxy (tests, sidecars).
-        let Via::Proxy(up) = pol.route_for("127.0.0.1", 80, false) else {
-            panic!("127.0.0.1 is routed");
+        let Via::Proxy(up) = pol.route_for("example.org", false) else {
+            panic!("http goes through the proxy too");
         };
-        assert_eq!(up.display(), "10.0.0.9:3128");
         assert_eq!(
             up.authorization.as_deref(),
             Some(format!("Basic {}", base64(b"alice:p@ss:w")).as_str())
@@ -924,29 +858,28 @@ mod tests {
 
     #[test]
     fn bad_proxies_are_reported_not_ignored() {
-        let (_d, p) = project(
-            r#"{"mcp":{"routes":[{"hosts":["a.com"],"proxy":"https://p:443"},{"hosts":["b.com"],"proxy":"http://u:{{nope}}@p"},{"proxy":"direct"},{"hosts":["c.com"]}]}}"#,
-            "",
-        );
-        let pol = Policy::load(&p, None);
-        assert_eq!(pol.errors.len(), 4, "{:?}", pol.errors);
-        assert!(pol.errors[0].contains("https:// proxies"));
-        assert!(pol.errors[1].contains("{{nope}}"));
-        assert!(pol.errors[2].contains("no `hosts`"));
-        assert!(pol.errors[3].contains("needs `proxy`"));
-        assert!(pol.summary()["errors"].is_array());
+        for (proxy, want) in [
+            ("https://p:443", "https:// proxies"),
+            ("socks5://p:1080", "socks5:// proxies"),
+            ("http://u:{{nope}}@p", "{{nope}}"),
+        ] {
+            let (_d, p) = project(&json!({"http": {"proxy": proxy}}).to_string(), "");
+            let pol = Policy::load(&p, None);
+            assert_eq!(pol.errors.len(), 1, "{:?}", pol.errors);
+            assert!(pol.errors[0].contains(want), "{:?}", pol.errors);
+            assert!(pol.summary()["errors"].is_array());
+        }
     }
 
     #[test]
     fn a_variable_cant_move_the_proxy() {
         let (_d, p) = project(
-            r#"{"mcp":{"routes":[{"hosts":"*","proxy":"http://u:{{pw}}@proxy.corp:3128"}]},
-                "http":{"proxyHeaders":["X-A: 1\r\nHost: evil"]}}"#,
+            r#"{"http":{"proxy":"http://u:{{pw}}@proxy.corp:3128","proxyHeaders":["X-A: 1\r\nHost: evil"]}}"#,
             "pw=x@evil.example:80/#\n",
         );
         let pol = Policy::load(&p, None);
-        let Via::Proxy(up) = pol.route_for("a.com", 443, true) else {
-            panic!("routed")
+        let Via::Proxy(up) = pol.route_for("a.com", true) else {
+            panic!("proxied")
         };
         assert_eq!(up.host, "proxy.corp");
         assert_eq!(
