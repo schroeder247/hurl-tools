@@ -21,6 +21,7 @@ the guide.
 - [Never run a request against production](#never-run-a-request-against-production)
 - [Keep a value between runs](#keep-a-value-between-runs)
 - [See what changed between two runs or two environments](#see-what-changed-between-two-runs-or-two-environments)
+- [Test your own app in CI](Run-your-tests-in-CI#testing-your-own-app): start it, wait for its port, run, keep its log
 
 ---
 
