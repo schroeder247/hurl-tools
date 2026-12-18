@@ -1,0 +1,58 @@
+name: Docs
+
+# Builds the user guide (VitePress, docs/) on every change to it, and publishes it to
+# GitHub Pages from main. Publishing needs Pages turned on once, with "GitHub Actions" as
+# the source (Settings > Pages); until then the deploy job is skipped over without failing.
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', 'editors/vscode/syntaxes/**', '.github/workflows/docs.yml']
+  pull_request:
+    paths: ['docs/**', 'editors/vscode/syntaxes/**', '.github/workflows/docs.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the docs site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - name: Install
+        working-directory: docs
+        run: npm ci
+      - name: Build (fails on dead links)
+        working-directory: docs
+        run: npm run build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/.vitepress/dist
+
+  deploy:
+    name: Publish to GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    # Pages may not be turned on yet: don't fail main's checks over it.
+    continue-on-error: true
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

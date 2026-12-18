@@ -1,0 +1,207 @@
+# .hurl/settings.json
+
+Each `.hurl/` level has an optional `settings.json`. It's committed with the project, so the
+whole team runs with the same options. VS Code validates it against a published schema, with
+completion, hovers and "did you mean" fixes, and `hurl-tools check` validates it in CI.
+
+Settings merge from the workspace level down to the project, key by key; see
+[Workspaces](../guide/workspaces.md#how-inheritance-works).
+
+## Example
+
+```json
+{
+  "$schema": "./schemas/settings.schema.json",
+  "variables": {
+    "inline": { "host": "https://api.example.com" },
+    "requiredSecrets": ["API_KEY"]
+  },
+  "http": { "maxTime": 30 },
+  "files": { "patterns": ["**/*.hurl"] },
+  "scripts": { "before": ["auth.js"], "onError": ["retry-503.js"] },
+  "reports": { "junit": "results.xml" },
+  "profiles": {
+    "dev": { "variables": { "host": "http://localhost:3000" }, "insecure": true },
+    "ci": { "retry": 3 }
+  },
+  "sync": { "sources": [{ "name": "api", "from": "openapi.yaml" }] }
+}
+```
+
+Paths are relative to the folder that holds `.hurl/`. Values are passed to Hurl as they are:
+`{{variables}}` aren't expanded here, except in `sync.sources[].headers`.
+
+## Keys
+
+### `inherit`
+
+Whether this project inherits settings, profiles and .env files from the .hurl/ folders above it (up to the repository root). Set false for a standalone project.
+
+Type: boolean, default `true`.
+
+### `http`
+
+HTTP request options
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `awsSigv4` | string |  | AWS Signature V4 authentication. Format: PROVIDER1[:PROVIDER2[:REGION[:SERVICE]]] |
+| `cacert` | string |  | CA certificate file path to verify peer against (PEM format) |
+| `cert` | string |  | Client certificate file and optional password. Format: CERTIFICATE[:PASSWORD] |
+| `compressed` | boolean | `false` | Request compressed response (deflate or gzip) |
+| `connectTimeout` | integer | `300` | Maximum time allowed for connection in seconds |
+| `connectTo` | string |  | Connect to alternative host:port. Format: HOST1:PORT1:HOST2:PORT2 |
+| `headers` | array |  | Custom headers to pass to server |
+| `httpVersion` | string |  | HTTP version to use. One of `1.0`, `1.1`, `2`, `3`. |
+| `insecure` | boolean | `false` | Allow insecure SSL connections (skip certificate verification) |
+| `ipv4` | boolean | `false` | Use IPv4 addresses only |
+| `ipv6` | boolean | `false` | Use IPv6 addresses only |
+| `key` | string |  | Private key file path for client certificate |
+| `limitRate` | integer |  | Maximum transfer rate in bytes/second (0 = unlimited) |
+| `location` | boolean | `true` | Follow HTTP redirects |
+| `locationTrusted` | boolean | `false` | Follow redirects and send credentials to all hosts |
+| `maxFilesize` | integer |  | Maximum file size to download in bytes (0 = unlimited) |
+| `maxRedirs` | integer | `50` | Maximum number of redirects (-1 = unlimited) |
+| `maxTime` | integer | `300` | Maximum time for entire transfer in seconds |
+| `negotiate` | boolean | `false` | Use Negotiate (SPNEGO) authentication |
+| `noproxy` | string |  | Hosts that should bypass proxy (comma-separated) |
+| `ntlm` | boolean | `false` | Use NTLM authentication |
+| `pathAsIs` | boolean | `false` | Don't normalize /../ or /./ in URLs |
+| `pinnedpubkey` | string |  | Pin public key for SSL verification (hash) |
+| `proxy` | string |  | Proxy server URL. Format: [PROTOCOL://]HOST[:PORT] |
+| `resolve` | string |  | Custom DNS resolution. Format: HOST:PORT:ADDR |
+| `sslNoRevoke` | boolean | `false` | (Windows) Disable certificate revocation checks |
+| `unixSocket` | string |  | Connect through Unix domain socket path |
+| `user` | string |  | Basic authentication credentials. Format: USER:PASSWORD |
+| `userAgent` | string |  | User-Agent string |
+
+### `output`
+
+Output formatting options
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `color` | boolean | `true` | Colorize terminal output |
+| `curlExport` | string |  | Export requests to curl commands file path |
+| `errorFormat` | string | `"short"` | Error message format. One of `short`, `long`. |
+| `includeHeaders` | boolean | `false` | Include HTTP headers in output |
+| `json` | boolean | `false` | Output results as JSON |
+| `noOutput` | boolean | `false` | Suppress response body output |
+| `noPretty` | boolean | `false` | Don't prettify JSON responses |
+| `outputFile` | string |  | Output file path (instead of stdout) |
+| `pretty` | boolean | `true` | Prettify JSON response output |
+| `progressBar` | boolean | `true` | Show progress bar in test mode |
+| `verbose` | boolean | `false` | Verbose output (show request/response headers) |
+| `veryVerbose` | boolean | `false` | Very verbose output (includes libcurl debug info) |
+
+### `run`
+
+Execution options
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `continueOnError` | boolean | `false` | Continue executing even if a request fails |
+| `delay` | integer | `0` | Delay before each request in milliseconds |
+| `fromEntry` | integer |  | Start execution from entry number (1-based) |
+| `ignoreAsserts` | boolean | `false` | Ignore all asserts in the file |
+| `jobs` | integer | `1` | Maximum parallel jobs (0 = sequential) |
+| `parallel` | boolean | `false` | Run files in parallel |
+| `repeat` | integer | `1` | Repeat execution N times (-1 = infinite) |
+| `retry` | integer | `0` | Maximum retry attempts (0 = no retry, -1 = unlimited) |
+| `retryInterval` | integer | `1000` | Interval between retries in milliseconds |
+| `test` | boolean | `true` | Run in test mode (parallel execution, exit codes) |
+| `toEntry` | integer |  | Stop execution at entry number (1-based) |
+
+### `variables`
+
+Variable definitions
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `files` | array |  | Additional variable files to load (beyond auto-discovered .env files) |
+| `inline` | object |  | Inline variable definitions |
+| `secrets` | object |  | Secret variables (values hidden in verbose output) |
+| `secretsFile` | string |  | Path to secrets file |
+| `requiredSecrets` | array |  | Names of secrets this project needs. Values never go in the repo: each user sets them with 'Hurl: Set Secret' (kept in the OS keychain) or as `HURL_SECRET_<name>` environment variables. Hurl redacts them in all output. |
+
+### `reports`
+
+Report generation options
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `html` | string |  | Generate HTML report in this directory |
+| `json` | string |  | Generate JSON report in this directory |
+| `junit` | string |  | Generate JUnit XML report file path |
+| `tap` | string |  | Generate TAP (Test Anything Protocol) report file path |
+
+### `cookies`
+
+Cookie handling options
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `input` | string |  | Read cookies from this file before requests |
+| `output` | string |  | Write cookies to this file after requests |
+| `persist` | boolean | `true` | Keep cookies in the project's jar (.hurl/cache/cookies.txt) between requests, files and runs, so a login in one file serves the others. Ignored when input or output names a file. |
+
+### `files`
+
+File handling options
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `root` | string |  | Root directory for file imports in .hurl files |
+| `patterns` | array |  | Glob patterns for input files |
+
+### `netrc`
+
+Netrc authentication options
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | boolean | `false` | Use .netrc for authentication |
+| `file` | string |  | Custom .netrc file path |
+| `optional` | boolean | `false` | Make .netrc optional (don't fail if missing) |
+
+### `scripts`
+
+JavaScript hooks in .hurl/scripts that run for every request. Bind a hook to one request with a `# @before name.js`, `# @after name.js` or `# @onError name.js` comment above it.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `before` | array |  | Scripts whose exported before() runs before every request, in order. |
+| `after` | array |  | Scripts whose exported after() runs after every request, in order. |
+| `timeoutMs` | integer | `5000` | Time limit for one hook call, in milliseconds. |
+| `onError` | array |  | Scripts whose exported onError() runs when any request fails. It returns "retry", "skip", "continue" or "abort". Bind one to a request with `# @onError name.js`. |
+| `maxRetries` | integer | `2` | How many times onError handlers may run one request again. |
+| `maxDepth` | integer | `16` | How deep hurl.run() calls may nest, so a file that runs itself stops. |
+
+### `profiles`
+
+Named profiles for different environments. Each profile can set `variables` (an object),
+`insecure` (boolean) and `retry` (integer), and is picked from the status bar or with
+`--profile`. See [Profiles](../guide/workspaces.md#profiles).
+
+Type: object.
+
+### `history`
+
+Run history in .hurl/history/: the last runs of each file, to compare responses. Never commit it.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | boolean | `true` | Record each run. |
+| `maxRuns` | integer | `10` | Runs kept per .hurl file (pinned runs come on top). |
+| `maxSizeMb` | number | `50` | Size cap for the whole history, in MB; the oldest unpinned runs go first. |
+
+### `sync`
+
+See [API sync](../guide/api-sync.md#sources). Each entry of `sources` has a `name` and either
+`from` (a file or URL) or `command`, plus optional `headers`.
+
+API descriptions (OpenAPI 3 or Swagger 2) that `hurl-tools sync` turns into requests and schemas. Run Hurl: Sync API Schemas or `hurl-tools sync` to refresh them; hand edits to generated requests are kept.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `sources` | array |  | One entry per API description. |
