@@ -530,6 +530,47 @@
           },
           "auth": {
             "$ref": "#/$defs/authOverride"
+          },
+          "mcp": {
+            "type": "object",
+            "description": "Agent policy for this profile, over the project's `mcp` settings.",
+            "additionalProperties": false,
+            "properties": {
+              "mutating": {
+                "type": "string",
+                "enum": [
+                  "confirm",
+                  "allow",
+                  "deny"
+                ],
+                "default": "confirm",
+                "description": "Requests that change data (any method but GET, HEAD and OPTIONS) from an agent: `confirm` asks the person through the agent's client first, `allow` sends them, `deny` never sends them."
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Hosts agent runs may reach, replacing the default: `api.example.com`, `api.example.com:8443`, `*.example.com`, `{{host}}` (every host that variable has in any profile or .env file), or `*` for any host. Cloud metadata addresses are never reachable."
+              },
+              "maxBodyBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 65536,
+                "description": "The most of each response body an agent sees; longer bodies are cut."
+              },
+              "timeoutSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 120,
+                "description": "Longest an agent run may take before it is stopped."
+              },
+              "scripts": {
+                "type": "boolean",
+                "default": true,
+                "description": "Run JavaScript hooks in agent runs. When false, agent runs of files with hooks are refused."
+              }
+            }
           }
         },
         "additionalProperties": false
@@ -556,6 +597,47 @@
           "minimum": 0,
           "default": 50,
           "description": "Size cap for the whole history, in MB; the oldest unpinned runs go first."
+        }
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "description": "What AI agents may do through `hurl-tools mcp`. Without this, agents reach only localhost and the hosts of URL-valued variables, and need the person's approval for requests that change data.",
+      "additionalProperties": false,
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Hosts agent runs may reach, replacing the default: `api.example.com`, `api.example.com:8443`, `*.example.com`, `{{host}}` (every host that variable has in any profile or .env file), or `*` for any host. Cloud metadata addresses are never reachable."
+        },
+        "mutating": {
+          "type": "string",
+          "enum": [
+            "confirm",
+            "allow",
+            "deny"
+          ],
+          "default": "confirm",
+          "description": "Requests that change data (any method but GET, HEAD and OPTIONS) from an agent: `confirm` asks the person through the agent's client first, `allow` sends them, `deny` never sends them."
+        },
+        "scripts": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run JavaScript hooks in agent runs. When false, agent runs of files with hooks are refused."
+        },
+        "maxBodyBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 65536,
+          "description": "The most of each response body an agent sees; longer bodies are cut."
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 120,
+          "description": "Longest an agent run may take before it is stopped."
         }
       }
     },

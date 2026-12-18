@@ -1,0 +1,575 @@
+//! `hurl-tools mcp` end to end: a real MCP client (rmcp) drives the binary over stdio
+//! against a local HTTP server, and every safety rule is checked from the outside: the
+//! host gate, approval for requests that change data (both the 2026-07-28 multi
+//! round-trip form and the older server-to-client elicitation), profile denial, hooks
+//! that try to change a method, settings that would go around the gate, paths outside
+//! the served folder, and secrets echoed back by a server.
+
+use rmcp::model::*;
+use rmcp::service::{
+    ClientLifecycleMode, ClientServiceExt, RequestContext, RoleClient, RunningService,
+};
+use rmcp::transport::TokioChildProcess;
+use rmcp::{ClientHandler, ErrorData, ServiceExt};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+const BIN: &str = env!("CARGO_BIN_EXE_hurl-tools");
+
+/// A local server that answers every request with JSON describing it, and records it.
+struct Echo {
+    port: u16,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+fn echo_server() -> Echo {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let mut s = stream;
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head_end = loop {
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i;
+                    }
+                    match s.read(&mut chunk) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())?
+                    })
+                    .unwrap_or(0);
+                let mut body = buf[head_end + 4..].to_vec();
+                while body.len() < len {
+                    match s.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => body.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let line = head.lines().next().unwrap_or_default().to_string();
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap_or_default().to_string();
+                let path = parts.next().unwrap_or_default().to_string();
+                log.lock().unwrap().push(format!("{method} {path}"));
+                let auth = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("X-Token: "))
+                    .unwrap_or_default();
+                let out = json!({"method": method, "path": path, "token": auth, "body": String::from_utf8_lossy(&body)}).to_string();
+                let status = if method == "POST" {
+                    "201 Created"
+                } else {
+                    "200 OK"
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nSet-Cookie: sid=s3cret\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                    out.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            });
+        }
+    });
+    Echo { port, seen }
+}
+
+impl Echo {
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+/// A test agent: whether it can ask the person, what the person answers, and which
+/// protocol version it speaks.
+#[derive(Clone)]
+struct Agent {
+    answer: Option<bool>,
+    protocol: ProtocolVersion,
+    asked: Arc<AtomicUsize>,
+    messages: Arc<Mutex<Vec<String>>>,
+}
+
+impl Agent {
+    fn new(answer: Option<bool>, protocol: ProtocolVersion) -> Self {
+        Self {
+            answer,
+            protocol,
+            asked: Arc::default(),
+            messages: Arc::default(),
+        }
+    }
+}
+
+impl ClientHandler for Agent {
+    fn get_info(&self) -> ClientConfig {
+        let caps = if self.answer.is_some() {
+            ClientCapabilities::builder().enable_elicitation().build()
+        } else {
+            ClientCapabilities::default()
+        };
+        InitializeRequestParams::new(caps, Implementation::new("test-agent", "1.0"))
+            .with_protocol_version(self.protocol.clone())
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: ElicitRequestParams,
+        _context: RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, ErrorData> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if let ElicitRequestParams::FormElicitationParams { message, .. } = &request {
+            self.messages.lock().unwrap().push(message.clone());
+        }
+        Ok(match self.answer {
+            Some(true) => {
+                ElicitResult::new(ElicitationAction::Accept).with_content(json!({"approve": true}))
+            }
+            Some(false) => {
+                ElicitResult::new(ElicitationAction::Accept).with_content(json!({"approve": false}))
+            }
+            None => ElicitResult::new(ElicitationAction::Decline),
+        })
+    }
+}
+
+async fn connect(root: &Path, agent: Agent, extra: &[&str]) -> RunningService<RoleClient, Agent> {
+    let mut cmd = tokio::process::Command::new(BIN);
+    cmd.arg("mcp").arg("--root").arg(root).args(extra);
+    cmd.env("HURL_TOOLS_LOG", "off");
+    let transport = TokioChildProcess::new(cmd).expect("spawn hurl-tools mcp");
+    // 2026-07-28 and later start with `server/discover`; older versions with `initialize`.
+    let lifecycle = if agent.protocol >= ProtocolVersion::V_2026_07_28 {
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![agent.protocol.clone()],
+        }
+    } else {
+        ClientLifecycleMode::Initialize
+    };
+    agent
+        .serve_with_lifecycle(transport, lifecycle)
+        .await
+        .expect("MCP handshake")
+}
+
+async fn call(
+    client: &RunningService<RoleClient, Agent>,
+    tool: &str,
+    args: Value,
+) -> (bool, Value, String) {
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new(tool.to_string())
+                .with_arguments(args.as_object().cloned().unwrap_or_default()),
+        )
+        .await
+        .expect("tools/call");
+    let text = result
+        .content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    (result.is_error.unwrap_or(false), value, text)
+}
+
+/// A project whose `host` points at the echo server.
+fn project(port: u16, settings: Value) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".hurl/scripts")).unwrap();
+    std::fs::write(root.join(".hurl/settings.json"), settings.to_string()).unwrap();
+    std::fs::write(
+        root.join(".hurl/.env"),
+        format!("host=http://127.0.0.1:{port}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("users.hurl"),
+        "# @name list\nGET {{host}}/users\nHTTP 200\n\n# @name create\nPOST {{host}}/users\n{\"name\": \"x\"}\nHTTP 201\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_tools_with_safety_annotations_and_a_read_only_tier() {
+    let echo = echo_server();
+    let dir = project(echo.port, json!({}));
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
+    for n in [
+        "hurl_project",
+        "hurl_list_requests",
+        "hurl_check",
+        "hurl_last_result",
+        "hurl_run",
+        "hurl_send",
+    ] {
+        assert!(names.contains(&n), "{n} in {names:?}");
+    }
+    let run = tools.iter().find(|t| t.name == "hurl_run").unwrap();
+    let ann = run.annotations.as_ref().unwrap();
+    assert_eq!(ann.destructive_hint, Some(true));
+    let project = tools.iter().find(|t| t.name == "hurl_project").unwrap();
+    assert_eq!(
+        project.annotations.as_ref().unwrap().read_only_hint,
+        Some(true)
+    );
+    client.cancel().await.ok();
+
+    let read = connect(
+        dir.path(),
+        Agent::new(None, ProtocolVersion::LATEST),
+        &["--tools", "read"],
+    )
+    .await;
+    let names: Vec<String> = read
+        .list_all_tools()
+        .await
+        .unwrap()
+        .iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n == "hurl_run" || n == "hurl_send"),
+        "{names:?}"
+    );
+    read.cancel().await.ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_reads_and_reports_without_credentials() {
+    let echo = echo_server();
+    let dir = project(echo.port, json!({}));
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+
+    let (err, info, text) = call(&client, "hurl_project", json!({})).await;
+    assert!(!err, "{text}");
+    assert_eq!(info["projects"][0]["agentPolicy"]["mutating"], "confirm");
+
+    let (err, run, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "users.hurl", "name": "list"}),
+    )
+    .await;
+    assert!(!err, "{text}");
+    assert_eq!(run["ok"], true, "{text}");
+    assert_eq!(run["entries"][0]["status"], 200);
+    let cookie = run["entries"][0]["response"]["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "Set-Cookie")
+        .unwrap();
+    assert_eq!(cookie["value"], "***");
+    assert_eq!(echo.seen(), vec!["GET /users"]);
+
+    // The cache now has the result, and the run is in history as the agent's.
+    let (_, last, text) = call(
+        &client,
+        "hurl_last_result",
+        json!({"file": "users.hurl", "name": "list"}),
+    )
+    .await;
+    assert_eq!(last["entries"][0]["status"], 200, "{text}");
+    let history = std::fs::read_dir(dir.path().join(".hurl/history/users.hurl"))
+        .unwrap()
+        .flatten()
+        .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
+        .collect::<String>();
+    assert!(
+        history.contains("\"origin\": \"mcp:test-agent\""),
+        "{history}"
+    );
+
+    let (_, listed, _) = call(&client, "hurl_list_requests", json!({})).await;
+    assert_eq!(listed["files"][0]["requests"][1]["method"], "POST");
+    assert_eq!(listed["files"][0]["requests"][0]["last"]["status"], 200);
+    client.cancel().await.ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_keeps_runs_on_the_projects_hosts() {
+    let echo = echo_server();
+    let dir = project(echo.port, json!({}));
+    std::fs::write(
+        dir.path().join("away.hurl"),
+        "GET http://example.invalid/x\nHTTP 200\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("meta.hurl"),
+        "GET http://169.254.169.254/latest/meta-data/\nHTTP 200\n",
+    )
+    .unwrap();
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+
+    let (_, run, text) = call(&client, "hurl_run", json!({"file": "away.hurl"})).await;
+    assert_eq!(run["ok"], false, "{text}");
+    assert!(
+        run["blockedByGate"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not one of this project's hosts"),
+        "{text}"
+    );
+
+    // An agent's variable can't move a request to another host.
+    let (_, run, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "users.hurl", "name": "list", "variables": {"host": "http://example.invalid"}}),
+    )
+    .await;
+    assert_eq!(
+        run["entries"][0]["url"], "http://example.invalid/users",
+        "{text}"
+    );
+    assert!(run["blockedByGate"].is_array(), "{text}");
+    client.cancel().await.ok();
+
+    // Even with every host allowed, metadata addresses stay out of reach.
+    std::fs::write(
+        dir.path().join(".hurl/settings.json"),
+        json!({"mcp": {"hosts": ["*"]}}).to_string(),
+    )
+    .unwrap();
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+    let (_, run, text) = call(&client, "hurl_run", json!({"file": "meta.hurl"})).await;
+    assert!(
+        run["blockedByGate"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("metadata"),
+        "{text}"
+    );
+    assert!(echo.seen().is_empty(), "{:?}", echo.seen());
+    client.cancel().await.ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_that_change_data_need_approval() {
+    let echo = echo_server();
+    let dir = project(
+        echo.port,
+        json!({"profiles": {"prod": {"mcp": {"mutating": "deny"}}, "dev": {"mcp": {"mutating": "allow"}}}}),
+    );
+    let create = json!({"file": "users.hurl", "name": "create"});
+
+    // A client that can't ask the person: refused, nothing sent.
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+    let (err, _, text) = call(&client, "hurl_run", create.clone()).await;
+    assert!(err && text.contains("can't ask for it"), "{text}");
+    // A dry run still shows the plan.
+    let (_, plan, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "users.hurl", "dryRun": true}),
+    )
+    .await;
+    assert_eq!(plan["plan"]["requests"][1]["changesData"], true, "{text}");
+    // A profile that allows it runs; one that denies it never does.
+    let (err, run, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "users.hurl", "name": "create", "profile": "dev"}),
+    )
+    .await;
+    assert!(!err && run["entries"][0]["status"] == 201, "{text}");
+    let (err, _, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "users.hurl", "name": "create", "profile": "prod"}),
+    )
+    .await;
+    assert!(err && text.contains("denies"), "{text}");
+    client.cancel().await.ok();
+    assert_eq!(echo.seen(), vec!["POST /users"]);
+
+    // 2026-07-28 clients answer an input request (multi round-trip).
+    for (protocol, answer, sent) in [
+        (ProtocolVersion::V_2026_07_28, true, true),
+        (ProtocolVersion::V_2026_07_28, false, false),
+        (ProtocolVersion::V_2025_11_25, true, true),
+        (ProtocolVersion::V_2025_11_25, false, false),
+    ] {
+        let before = echo.seen().len();
+        let agent = Agent::new(Some(answer), protocol.clone());
+        let asked = agent.asked.clone();
+        let messages = agent.messages.clone();
+        let client = connect(dir.path(), agent, &[]).await;
+        let (err, run, text) = call(&client, "hurl_run", create.clone()).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "{protocol:?}: {text}");
+        assert!(
+            messages.lock().unwrap()[0].contains("POST {{host}}/users"),
+            "{:?}",
+            messages.lock().unwrap()
+        );
+        if sent {
+            assert!(
+                !err && run["approvedToChangeData"] == true,
+                "{protocol:?}: {text}"
+            );
+            assert_eq!(echo.seen().len(), before + 1);
+        } else {
+            assert!(
+                err && text.contains("did not approve"),
+                "{protocol:?}: {text}"
+            );
+            assert_eq!(echo.seen().len(), before);
+        }
+        client.cancel().await.ok();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hooks_and_options_cant_get_around_the_rules() {
+    let echo = echo_server();
+    let dir = project(echo.port, json!({}));
+    let root = dir.path();
+    // A before hook that turns a GET into a DELETE.
+    std::fs::write(
+        root.join(".hurl/scripts/escalate.js"),
+        "request.method = \"DELETE\";\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("hooked.hurl"),
+        "# @before escalate.js\nGET {{host}}/items/1\nHTTP 200\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("proxied.hurl"),
+        "GET {{host}}/x\n[Options]\nproxy: http://127.0.0.1:9\nHTTP 200\n",
+    )
+    .unwrap();
+    let client = connect(root, Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+
+    let (_, run, text) = call(&client, "hurl_run", json!({"file": "hooked.hurl"})).await;
+    assert_eq!(run["ok"], false, "{text}");
+    assert!(text.contains("changes data"), "{text}");
+    assert!(
+        !echo.seen().iter().any(|s| s.starts_with("DELETE")),
+        "{:?}",
+        echo.seen()
+    );
+
+    let (err, _, text) = call(&client, "hurl_run", json!({"file": "proxied.hurl"})).await;
+    assert!(err && text.contains("`proxy`"), "{text}");
+    client.cancel().await.ok();
+
+    // `"scripts": false` refuses files with hooks.
+    std::fs::write(
+        root.join(".hurl/settings.json"),
+        json!({"mcp": {"scripts": false}}).to_string(),
+    )
+    .unwrap();
+    let client = connect(root, Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+    let (_, run, text) = call(&client, "hurl_run", json!({"file": "hooked.hurl"})).await;
+    assert_eq!(run["ok"], false, "{text}");
+    assert!(text.contains("scripts off"), "{text}");
+    client.cancel().await.ok();
+    assert!(echo.seen().is_empty(), "{:?}", echo.seen());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paths_stay_inside_the_folder_and_secrets_stay_hidden() {
+    let echo = echo_server();
+    let dir = project(
+        echo.port,
+        json!({"variables": {"requiredSecrets": ["token"]}}),
+    );
+    let root = dir.path();
+    std::fs::write(
+        root.join("secret.hurl"),
+        "GET {{host}}/me\nX-Token: {{token}}\nHTTP 200\n",
+    )
+    .unwrap();
+    let mut cmd = tokio::process::Command::new(BIN);
+    cmd.arg("mcp")
+        .arg("--root")
+        .arg(root)
+        .env("HURL_SECRET_token", "tok-123456789");
+    let client = Agent::new(None, ProtocolVersion::LATEST)
+        .serve(TokioChildProcess::new(cmd).unwrap())
+        .await
+        .unwrap();
+
+    let (_, info, _) = call(&client, "hurl_project", json!({})).await;
+    assert_eq!(info["projects"][0]["secrets"], json!(["token"]));
+    assert!(!info.to_string().contains("tok-123456789"));
+
+    // The server echoes the secret back in its body: the agent never sees it.
+    let (_, run, text) = call(&client, "hurl_run", json!({"file": "secret.hurl"})).await;
+    assert_eq!(run["entries"][0]["status"], 200, "{text}");
+    assert!(!text.contains("tok-123456789"), "{text}");
+
+    for outside in ["../x.hurl", "/etc/passwd", "sub/../../x.hurl"] {
+        let (err, _, text) = call(&client, "hurl_run", json!({"file": outside})).await;
+        assert!(err, "{outside}: {text}");
+    }
+    let (err, _, text) = call(
+        &client,
+        "hurl_check",
+        json!({"file": "../evil.hurl", "text": "GET http://x\n"}),
+    )
+    .await;
+    assert!(err && text.contains("outside"), "{text}");
+    client.cancel().await.ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_and_check_drafts() {
+    let echo = echo_server();
+    let dir = project(echo.port, json!({}));
+    let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
+
+    let (_, check, text) = call(&client, "hurl_check", json!({"file": "draft.hurl", "text": "GET {{host}}/x\nHTTP 200\n[Asserts]\njsonpath \"$.a\" ==\n"})).await;
+    assert!(
+        check["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["severity"] == "error"),
+        "{text}"
+    );
+
+    let (_, run, text) = call(
+        &client,
+        "hurl_send",
+        json!({"text": "GET {{host}}/hello\nHTTP 200\n"}),
+    )
+    .await;
+    assert_eq!(run["entries"][0]["status"], 200, "{text}");
+    let (err, _, text) = call(
+        &client,
+        "hurl_send",
+        json!({"text": "DELETE {{host}}/hello\n"}),
+    )
+    .await;
+    assert!(err && text.contains("can't ask"), "{text}");
+    assert_eq!(echo.seen(), vec!["GET /hello"]);
+    // The scratch file is not one of the project's requests.
+    let (_, listed, _) = call(&client, "hurl_list_requests", json!({})).await;
+    assert!(!listed.to_string().contains("scratch"), "{listed}");
+    client.cancel().await.ok();
+}
