@@ -42,12 +42,15 @@ function ctx(jsonPath: string, value: unknown): string {
     // An object or array carries its size, not its JSON: copying every subtree into its
     // node made the page grow with size × depth (a 1 MB body gave 40 MB of HTML).
     // Commands that need the value read it from the body by its path.
+    // VS Code merges a node's context with its ancestors', so every node sets every key:
+    // a leaf inside an object must not inherit the object's `kind`, or "Add Assert" on
+    // "Ada" would write `exists` (or `count == 3` inside a list).
     const shape =
         value !== null && typeof value === 'object'
             ? Array.isArray(value)
-                ? { kind: 'array', count: value.length }
-                : { kind: 'object', count: Object.keys(value).length }
-            : { value: JSON.stringify(value) };
+                ? { kind: 'array', count: value.length, value: null }
+                : { kind: 'object', count: Object.keys(value).length, value: null }
+            : { kind: null, count: null, value: JSON.stringify(value) };
     return esc(JSON.stringify({ webviewSection: 'jsonValue', jsonPath, ...shape, preventDefaultContextMenuItems: true }));
 }
 

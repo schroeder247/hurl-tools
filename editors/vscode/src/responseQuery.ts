@@ -9,11 +9,11 @@ export interface ResponseValueContext {
     jsonPath?: string;
     xpath?: string;
     /** The XPath expression whose result is `value`, e.g. `normalize-space(/a/b)`; defaults to `string(xpath)`. */
-    expr?: string;
-    value?: string;
-    /** A JSON object or array: its kind and size (it carries no `value`). */
-    kind?: 'array' | 'object';
-    count?: number;
+    expr?: string | null;
+    value?: string | null;
+    /** A JSON object or array: its kind and size (it carries no `value`). Null on a leaf. */
+    kind?: 'array' | 'object' | null;
+    count?: number | null;
 }
 
 /**
@@ -38,7 +38,7 @@ export function valueAtPath(root: unknown, p: string): unknown {
 /** The value a context carries, decoded. */
 export function contextValue(c?: ResponseValueContext): unknown {
     try {
-        return c?.value !== undefined ? JSON.parse(c.value) : undefined;
+        return c?.value != null ? JSON.parse(c.value) : undefined;
     } catch {
         return c?.value;
     }
@@ -52,7 +52,7 @@ export function contextValue(c?: ResponseValueContext): unknown {
 export function responseQuery(c?: ResponseValueContext): string {
     const quote = (s: string) => JSON.stringify(s);
     if (c?.xpath) {
-        return c.value !== undefined ? `xpath ${quote(c.expr ?? `string(${c.xpath})`)}` : `xpath ${quote(c.xpath)}`;
+        return c.value != null ? `xpath ${quote(c.expr ?? `string(${c.xpath})`)}` : `xpath ${quote(c.xpath)}`;
     }
     return `jsonpath ${quote(c?.jsonPath ?? '$')}`;
 }

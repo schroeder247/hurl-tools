@@ -1,5 +1,6 @@
 import * as assert from 'assert';
-import { certDate, certValidity, renderResponseHtml } from '../responseView';
+import { certDate, certValidity, jsonTree, renderResponseHtml } from '../responseView';
+import { responseAssert } from '../responseQuery';
 import type { HurlCall, HurlEntryResult } from '../run';
 
 const assets = { cspSource: 'csp', codiconsUri: 'codicons.css' };
@@ -70,5 +71,37 @@ describe('response viewer: redirects and TLS', () => {
         assert.match(html, /BEGIN CERTIFICATE/);
         assert.ok(html.includes('04:aa:&lt;b&gt;'));
         assert.ok(!html.includes('04:aa:<b>'));
+    });
+});
+
+describe('JSON tree context menu', () => {
+    // VS Code merges an element's data-vscode-context with its ancestors' (the element's
+    // own keys win), so a leaf's context is every context on the way down, merged.
+    const contexts = (html: string): Record<string, unknown>[] => {
+        const out: Record<string, unknown>[] = [];
+        const stack: Record<string, unknown>[] = [];
+        const unesc = (s: string) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+        for (const m of html.matchAll(/<(\/?)(details|span)([^>]*)>/g)) {
+            if (m[1]) {
+                stack.pop();
+                continue;
+            }
+            const own = /data-vscode-context="([^"]*)"/.exec(m[3]);
+            const merged = { ...(stack[stack.length - 1] ?? {}), ...(own ? JSON.parse(unesc(own[1])) : {}) };
+            stack.push(merged);
+            if (own) {
+                out.push(merged);
+            }
+        }
+        return out;
+    };
+
+    it('asserts the value of a leaf inside an object or a list, not its parent', () => {
+        const all = contexts(jsonTree({ value: [{ UserName: 'russellwhyte', tags: ['a', 'b'] }] }, '$'));
+        const at = (p: string) => all.find((c) => c.jsonPath === p) as Parameters<typeof responseAssert>[0];
+        assert.strictEqual(responseAssert(at('$.value[0].UserName')), 'jsonpath "$.value[0].UserName" == "russellwhyte"');
+        assert.strictEqual(responseAssert(at('$.value[0].tags[1]')), 'jsonpath "$.value[0].tags[1]" == "b"');
+        assert.strictEqual(responseAssert(at('$.value[0].tags')), 'jsonpath "$.value[0].tags" count == 2');
+        assert.strictEqual(responseAssert(at('$.value[0]')), 'jsonpath "$.value[0]" exists');
     });
 });

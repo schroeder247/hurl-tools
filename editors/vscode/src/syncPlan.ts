@@ -4,6 +4,7 @@
  * a source. Pure, so it is unit tested without VS Code.
  */
 import { applyEdits, findNodeAtLocation, modify, parseTree } from 'jsonc-parser';
+import { jsonEditOptions } from './projectEdit';
 
 export type SyncAction = 'create' | 'update' | 'unchanged' | 'edited' | 'conflict' | 'removed' | 'deleted' | 'write' | 'delete';
 
@@ -184,17 +185,12 @@ export function withSource(settingsText: string, source: SyncSource): string {
     const existing = readSources(text);
     const i = existing.findIndex((s) => s.name === source.name);
     const value = Object.fromEntries(Object.entries(source).filter(([, v]) => v !== undefined));
-    const opts = { formattingOptions: { insertSpaces: true, tabSize: detectIndent(text), eol: text.includes('\r\n') ? '\r\n' : '\n' } };
+    const opts = jsonEditOptions(text);
     const where = i >= 0 ? ['sync', 'sources', i] : ['sync', 'sources', existing.length];
     const edits = existing.length || i >= 0
         ? modify(text, where, value, { ...opts, isArrayInsertion: i < 0 })
         : modify(text, ['sync', 'sources'], [value], opts);
     return applyEdits(text, edits);
-}
-
-function detectIndent(text: string): number {
-    const m = /\n( +)"/.exec(text);
-    return m ? m[1].length : 4;
 }
 
 const GENERIC = new Set(['openapi-spec', 'api-docs', 'apidocs', 'api', 'apis', 'doc', 'docs', 'latest', 'master', 'main', 'raw', 'www',

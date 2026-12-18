@@ -18,6 +18,7 @@ import { entryFailed, projectRoot, ResultStore, RunOptions, runHurl, setAuthProm
 import { ProjectSecrets } from './secrets';
 import { ScriptTypes } from './scripts';
 import { newProject } from './newProject';
+import { newRequestTemplate } from './project';
 import { ToolCommand } from './server';
 import { HurlTestController } from './testing';
 import { RequestLog } from './log';
@@ -482,7 +483,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             return;
         }
         const file = vscode.Uri.file(target(name));
-        await vscode.workspace.fs.writeFile(file, Buffer.from('GET https://example.org\nHTTP 200\n'));
+        await vscode.workspace.fs.writeFile(file, Buffer.from(newRequestTemplate(projectRoot(file.fsPath))));
         await vscode.window.showTextDocument(file);
     });
 
