@@ -8,6 +8,8 @@ import {
     addProfile, attachHook, removeDotenv, removeProfile, removeSettingsVariable, renameDotenv, renameProfile,
     renameSettingsVariable, requireSecret, setDotenv, unrequireSecret, setSettingsVariable, settingsVariables, typedValue
 } from './projectEdit';
+import { AuthManager } from './auth';
+import { describeAuth } from './authModel';
 import { ProfilePicker } from './profiles';
 import { hurlColumn, ResponsePanel } from './response';
 import { openResponseInEditor, ResponseDocs, responseDocs } from './responseDocs';
@@ -81,6 +83,7 @@ type Layer =
 type VarNode =
     | { type: 'project'; root: string }
     | { type: 'profiles'; root: string }
+    | { type: 'auth'; root: string }
     | { type: 'profile'; root: string; name: string }
     | { type: 'layer'; layer: Layer; under?: string }
     | { type: 'inherited'; root: string; from: string }
@@ -104,12 +107,13 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
     readonly onDidChangeTreeData = this.changed.event;
     private readonly subs: vscode.Disposable[];
 
-    constructor(private readonly secrets: ProjectSecrets, private readonly profiles: ProfilePicker, store: ResultStore) {
+    constructor(private readonly secrets: ProjectSecrets, private readonly profiles: ProfilePicker, store: ResultStore, private readonly auth?: AuthManager) {
         const watcher = vscode.workspace.createFileSystemWatcher('**/.hurl/{settings.json,.env*}');
         const refresh = () => this.changed.fire();
         this.subs = [
             watcher, watcher.onDidChange(refresh), watcher.onDidCreate(refresh), watcher.onDidDelete(refresh),
-            secrets.onDidChange(refresh), profiles.onDidChange(refresh), store.onDidRecord(refresh)
+            secrets.onDidChange(refresh), profiles.onDidChange(refresh), store.onDidRecord(refresh),
+            ...(auth ? [auth.onDidChange(refresh)] : [])
         ];
     }
 
@@ -183,6 +187,7 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
     private projectChildren(root: string): VarNode[] {
         const layers: VarNode[] = [
             { type: 'profiles', root },
+            { type: 'auth', root },
             { type: 'layer', layer: { kind: 'settings', root } },
             ...readSettings(root).profiles.map((p): VarNode => ({ type: 'layer', layer: { kind: 'settings', root, profile: p } })),
             ...(envFiles(root).length ? envFiles(root) : ['.env']).map((f): VarNode => ({ type: 'layer', layer: { kind: 'env', root, file: f } })),
@@ -248,7 +253,30 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         }
     }
 
-    getTreeItem(node: VarNode): vscode.TreeItem {
+    /** The project's auth: method and token state, or a way to set it up. */
+    private async authItem(root: string): Promise<vscode.TreeItem> {
+        const item = new vscode.TreeItem('Auth');
+        item.iconPath = new vscode.ThemeIcon('shield');
+        if (!this.auth?.hasAuth(root)) {
+            item.description = 'none';
+            item.tooltip = 'No auth in .hurl/settings.json. Click to set it up: OAuth 2, API key, Basic, JWT, AWS SigV4 and more.';
+            item.contextValue = 'hurlAuth.none';
+            item.command = { command: 'hurl.auth.configure', title: 'Configure Auth', arguments: [root] };
+            return item;
+        }
+        const s = await this.auth.status(root);
+        const d = describeAuth(s);
+        item.description = d.text.replace(/^\$\(key\) /, '');
+        item.tooltip = d.tooltip;
+        item.iconPath = new vscode.ThemeIcon(d.warning ? 'warning' : 'shield');
+        item.contextValue = s.method === 'oauth2' ? 'hurlAuth.oauth2' : 'hurlAuth';
+        item.command = s.method === 'oauth2'
+            ? { command: 'hurl.auth.signIn', title: 'Sign In', arguments: [root] }
+            : { command: 'hurl.auth.configure', title: 'Configure Auth', arguments: [root] };
+        return item;
+    }
+
+    getTreeItem(node: VarNode): vscode.TreeItem | Thenable<vscode.TreeItem> {
         switch (node.type) {
             case 'project':
                 return projectItem(node.root);
@@ -262,6 +290,8 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
                 item.command = { command: 'hurl.selectProfile', title: 'Select Profile', arguments: [node.root] };
                 return item;
             }
+            case 'auth':
+                return this.authItem(node.root);
             case 'profile': {
                 const active = this.profiles.forRoot(node.root) === node.name;
                 const item = new vscode.TreeItem(node.name);

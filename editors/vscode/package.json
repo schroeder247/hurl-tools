@@ -368,6 +368,36 @@
         "icon": "$(new-folder)"
       },
       {
+        "command": "hurl.auth.signIn",
+        "title": "Sign In",
+        "category": "Hurl",
+        "icon": "$(sign-in)"
+      },
+      {
+        "command": "hurl.auth.refresh",
+        "title": "Refresh Token",
+        "category": "Hurl",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "hurl.auth.signOut",
+        "title": "Sign Out (Clear Token)",
+        "category": "Hurl",
+        "icon": "$(sign-out)"
+      },
+      {
+        "command": "hurl.auth.showClaims",
+        "title": "Show Token Claims",
+        "category": "Hurl",
+        "icon": "$(json)"
+      },
+      {
+        "command": "hurl.auth.configure",
+        "title": "Configure Auth...",
+        "category": "Hurl",
+        "icon": "$(shield)"
+      },
+      {
         "command": "hurl.selectProfile",
         "title": "Select Profile...",
         "category": "Hurl",
@@ -669,6 +699,26 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "hurl.auth.signIn",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.auth.refresh",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.auth.signOut",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.auth.showClaims",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.auth.configure",
+          "when": "hurl.workspaceHasHurl"
+        },
         {
           "command": "hurl.response.addAssert",
           "when": "false"
@@ -1205,6 +1255,36 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "hurl.auth.configure",
+          "when": "view == hurl.variables && viewItem =~ /^hurlAuth/",
+          "group": "inline@2"
+        },
+        {
+          "command": "hurl.auth.signIn",
+          "when": "view == hurl.variables && viewItem == hurlAuth.oauth2",
+          "group": "1_auth@1"
+        },
+        {
+          "command": "hurl.auth.refresh",
+          "when": "view == hurl.variables && viewItem == hurlAuth.oauth2",
+          "group": "1_auth@2"
+        },
+        {
+          "command": "hurl.auth.showClaims",
+          "when": "view == hurl.variables && viewItem =~ /^hurlAuth/ && viewItem != hurlAuth.none",
+          "group": "1_auth@3"
+        },
+        {
+          "command": "hurl.auth.signOut",
+          "when": "view == hurl.variables && viewItem == hurlAuth.oauth2",
+          "group": "1_auth@4"
+        },
+        {
+          "command": "hurl.auth.configure",
+          "when": "view == hurl.variables && viewItem =~ /^hurlAuth/",
+          "group": "2_edit@1"
+        },
         {
           "command": "hurl.sendRequest",
           "when": "view == hurl.requests && viewItem =~ /^hurlRequest/",

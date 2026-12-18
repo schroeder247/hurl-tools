@@ -52,6 +52,21 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libxml2-dev libcurl4-openssl-dev xvfb
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+
+      # rust-cache keeps target/*/{deps,build,.fingerprint} but drops V8's prebuilt library
+      # (target/<profile>/build/gn_out, or gn_out in older Cargo layouts). When V8 must
+      # recompile (a partial cache match), its cached build script would not fetch the
+      # library again, so clear V8's build state and let it run.
+      - name: Fetch V8's library again if the cache dropped it
+        shell: bash
+        run: |
+          for p in target/*/ target/*/*/; do
+            [ -d "${p}build" ] || continue
+            if ! ls "${p}"build/gn_out/obj/*rusty_v8* "${p}"gn_out/obj/*rusty_v8* >/dev/null 2>&1; then
+              echo "No V8 library under $p: V8 rebuilds and fetches it"
+              rm -rf "${p}"build/v8 "${p}"build/v8-* "${p}".fingerprint/v8-*
+            fi
+          done
       - run: cargo build -p hurl-tools-cli
       - uses: actions/setup-node@v4
         with:
@@ -105,6 +120,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.vsce }}
+
+      # rust-cache keeps target/*/{deps,build,.fingerprint} but drops V8's prebuilt library
+      # (target/<profile>/build/gn_out, or gn_out in older Cargo layouts). When V8 must
+      # recompile (a partial cache match), its cached build script would not fetch the
+      # library again, so clear V8's build state and let it run.
+      - name: Fetch V8's library again if the cache dropped it
+        shell: bash
+        run: |
+          for p in target/*/ target/*/*/; do
+            [ -d "${p}build" ] || continue
+            if ! ls "${p}"build/gn_out/obj/*rusty_v8* "${p}"gn_out/obj/*rusty_v8* >/dev/null 2>&1; then
+              echo "No V8 library under $p: V8 rebuilds and fetches it"
+              rm -rf "${p}"build/v8 "${p}"build/v8-* "${p}".fingerprint/v8-*
+            fi
+          done
 
       - name: Link libxml2 statically (Alpine)
         if: runner.os == 'Linux'
@@ -191,7 +221,11 @@ jobs:
           - { vsce: linux-arm64, os: ubuntu-22.04-arm, arch: aarch64 }
     steps:
       - name: Build dependencies
-        run: dnf install -y clang-devel zlib-devel perl cmake
+        # These all come from the base repos; EPEL's mirrors sometimes hang for minutes,
+        # so skip EPEL first and fall back to every repo only if that fails.
+        run: |
+          dnf install -y --disablerepo='epel*' --setopt=timeout=60 clang-devel zlib-devel perl cmake \
+            || dnf install -y --setopt=timeout=60 clang-devel zlib-devel perl cmake
 
       - uses: actions/checkout@v4
 
@@ -204,6 +238,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.vsce }}-manylinux
+
+      # rust-cache keeps target/*/{deps,build,.fingerprint} but drops V8's prebuilt library
+      # (target/<profile>/build/gn_out, or gn_out in older Cargo layouts). When V8 must
+      # recompile (a partial cache match), its cached build script would not fetch the
+      # library again, so clear V8's build state and let it run.
+      - name: Fetch V8's library again if the cache dropped it
+        shell: bash
+        run: |
+          for p in target/*/ target/*/*/; do
+            [ -d "${p}build" ] || continue
+            if ! ls "${p}"build/gn_out/obj/*rusty_v8* "${p}"gn_out/obj/*rusty_v8* >/dev/null 2>&1; then
+              echo "No V8 library under $p: V8 rebuilds and fetches it"
+              rm -rf "${p}"build/v8 "${p}"build/v8-* "${p}".fingerprint/v8-*
+            fi
+          done
 
       - name: Build libxml2 statically
         shell: bash
