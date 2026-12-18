@@ -19,6 +19,31 @@ history/\n\
 # Generated script types\n\
 types/\n";
 
+/// A new project's settings. `host` lives in .env only: an inline value would override
+/// the .env one people edit.
+const SETTINGS_JSON: &str = r#"{
+  "$schema": "./schemas/settings.schema.json",
+  "files": {
+    "patterns": ["**/*.hurl"]
+  },
+  "http": {
+    "location": true
+  },
+  "profiles": {
+    "dev": {
+      "variables": {
+        "host": "http://localhost:3000"
+      }
+    },
+    "staging": {
+      "variables": {
+        "host": "https://staging.example.com"
+      }
+    }
+  }
+}
+"#;
+
 /// Initialize a new Hurl project with config files and optional examples.
 pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     if !path.exists() {
@@ -49,34 +74,7 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     // Create .hurl/settings.json
     let settings_path = hurl_dir.join("settings.json");
     if !settings_path.exists() {
-        let settings_content = format!(
-            r#"{{
-  "$schema": "./schemas/settings.schema.json",
-  "variables": {{
-    "inline": {{
-      "host": "{}"
-    }}
-  }},
-  "http": {{
-    "location": true
-  }},
-  "profiles": {{
-    "dev": {{
-      "variables": {{
-        "host": "http://localhost:3000"
-      }}
-    }},
-    "staging": {{
-      "variables": {{
-        "host": "https://staging.example.com"
-      }}
-    }}
-  }}
-}}
-"#,
-            base_url
-        );
-        fs::write(&settings_path, settings_content)?;
+        fs::write(&settings_path, SETTINGS_JSON)?;
         println!("Created: {}", settings_path.display());
     } else {
         println!("Skipped (exists): {}", settings_path.display());
@@ -126,7 +124,44 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     if examples {
         let example_path = path.join("example.hurl");
         if !example_path.exists() {
-            let example_content = r#"# JSONPlaceholder API Tests
+            let example_content = if is_jsonplaceholder(base_url) {
+                JSONPLACEHOLDER_EXAMPLE
+            } else {
+                GENERIC_EXAMPLE
+            };
+            fs::write(&example_path, example_content)?;
+            println!("Created: {}", example_path.display());
+        }
+    }
+
+    println!("\nHurl project initialized!");
+    println!("\nNext steps:");
+    println!("  1. Edit .hurl/.env to set your API base URL ({{{{host}}}})");
+    println!("  2. Create .hurl test files");
+    println!("  3. Run tests with: hurl-tools run");
+    if !examples {
+        println!("\nTip: Use --examples to create a sample test file");
+    }
+
+    Ok(())
+}
+
+/// The full sample suite only works against JSONPlaceholder's paths and data.
+fn is_jsonplaceholder(base_url: &str) -> bool {
+    base_url.contains("jsonplaceholder.typicode.com")
+}
+
+/// A first request for any other API: it passes whatever the base URL answers.
+const GENERIC_EXAMPLE: &str = r#"# A first request against {{host}}, the base URL in .hurl/.env.
+# Run it with: hurl-tools run example.hurl
+# Then change the path, set the status you expect (HTTP 200) and add asserts:
+# https://hurl.dev/docs/asserting-response.html
+
+GET {{host}}
+HTTP *
+"#;
+
+const JSONPLACEHOLDER_EXAMPLE: &str = r#"# JSONPlaceholder API Tests
 # https://jsonplaceholder.typicode.com
 # Run with: hurl-tools run example.hurl
 
@@ -214,22 +249,6 @@ jsonpath "$.name" == "Leanne Graham"
 jsonpath "$.username" == "Bret"
 jsonpath "$.address.city" isString
 "#;
-            fs::write(&example_path, example_content)?;
-            println!("Created: {}", example_path.display());
-        }
-    }
-
-    println!("\nHurl project initialized!");
-    println!("\nNext steps:");
-    println!("  1. Edit .hurl/.env to set your API base URL");
-    println!("  2. Create .hurl test files");
-    println!("  3. Run tests with: hurl-tools run *.hurl");
-    if !examples {
-        println!("\nTip: Use --examples to create a sample test file");
-    }
-
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {
@@ -347,5 +366,33 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         init_project(tmp.path(), "http://localhost:8080", true).unwrap();
         assert!(tmp.path().join("example.hurl").exists());
+    }
+
+    #[test]
+    fn init_keeps_host_in_env_only_and_runs_every_file() {
+        let tmp = TempDir::new().unwrap();
+        init_project(tmp.path(), "http://localhost:8080", false).unwrap();
+        let settings: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(tmp.path().join(".hurl/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(settings["variables"]["inline"]["host"].is_null());
+        assert_eq!(
+            settings["files"]["patterns"],
+            serde_json::json!(["**/*.hurl"])
+        );
+    }
+
+    #[test]
+    fn init_example_fits_the_base_url() {
+        let own = TempDir::new().unwrap();
+        init_project(own.path(), "http://localhost:8080", true).unwrap();
+        let text = std::fs::read_to_string(own.path().join("example.hurl")).unwrap();
+        assert!(text.contains("GET {{host}}\nHTTP *"));
+        assert!(!text.contains("/posts"));
+        let demo = TempDir::new().unwrap();
+        init_project(demo.path(), "https://jsonplaceholder.typicode.com", true).unwrap();
+        let text = std::fs::read_to_string(demo.path().join("example.hurl")).unwrap();
+        assert!(text.contains("GET {{host}}/posts"));
     }
 }

@@ -96,7 +96,7 @@ struct RunArgs {
     /// Input .hurl files (if omitted, uses files.patterns from config)
     files: Vec<PathBuf>,
 
-    /// Config file path (default: hurl.settings.json or hurl.config in current or parent directories)
+    /// Settings file to use instead of the project's `.hurl/settings.json` (found in the current or a parent directory)
     #[arg(short, long)]
     config: Option<PathBuf>,
 
