@@ -36,6 +36,7 @@ export default defineConfig({
     nav: [
       { text: 'Guide', link: '/guide/getting-started', activeMatch: '/guide/' },
       { text: 'Reference', link: '/reference/extension', activeMatch: '/reference/' },
+      { text: 'Tutorials and recipes', link: 'https://github.com/schroeder247/hurl-tools/wiki' },
       { text: 'Roadmap', link: 'https://github.com/schroeder247/hurl-tools/blob/main/ROADMAP.md' },
     ],
     sidebar: {

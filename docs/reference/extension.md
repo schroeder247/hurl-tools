@@ -34,6 +34,7 @@ Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
 | Rerun Last Request | Runs whatever you ran last again |
 | Copy Request as cURL | Copies the request as a `curl` command |
 | Paste cURL as Hurl | Turns the `curl` command on the clipboard into a request |
+| Export File as JSON / Export File as HTML | Opens the file as Hurl's JSON model, or as highlighted HTML to share, in a new editor |
 | Edit Request as Form | Opens the [request form](../guide/request-form.md) for the request under the cursor |
 
 ### Responses and history
@@ -98,8 +99,10 @@ instead.
 |---|---|---|
 | `hurl.server.path` | `""` | Path to a `hurl-tools` binary to use instead of the one bundled with the extension. Leave empty to use the bundled binary. |
 | `hurl.terminal.addToPath` | `true` | Put the `hurl-tools` the extension uses on `PATH` in the integrated terminal (new terminals). A `hurl.server.path` from a folder's own settings is not put there. |
+| `hurl.lsp.path`, `hurl.dap.path`, `hurl.runner.path` | `""` | Deprecated: standalone `hurl-lsp`, `hurl-dap` and `hurl-runner` binaries. Use `hurl.server.path`. |
 | `hurl.trace.server` | `"off"` | Trace communication between VS Code and the Hurl language server. One of `off`, `messages`, `verbose`. |
 | `hurl.codeLens.enabled` | `true` | Show Send, Run to Here, Debug and Copy as cURL above each request. |
+| `hurl.editor.anatomy` | `true` | Draw a faint line between requests in `.hurl` files. |
 | `hurl.form.codeLens` | `true` | Show **Edit as Form** above `[Query]`, `[Form]` and `[Multipart]` sections. |
 | `hurl.log.level` | `"full"` | How much of each run the **Hurl** output channel logs. Secrets are redacted. One of `off`, `summary`, `headers`, `full`. |
 | `hurl.log.showOnRun` | `"onFailure"` | When to bring the **Hurl** output channel to the front after a run. One of `never`, `onFailure`, `always`. |

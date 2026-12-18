@@ -70,5 +70,6 @@ to use the bundled one.
 
 ## Still stuck?
 
-[Open an issue](https://github.com/schroeder247/hurl-tools/issues/new) with the Hurl output,
+The [FAQ](https://github.com/schroeder247/hurl-tools/wiki/FAQ) answers the most common
+questions. Otherwise, [open an issue](https://github.com/schroeder247/hurl-tools/issues/new) with the Hurl output,
 your VS Code version and OS. Remove secrets and hostnames you don't want public.
