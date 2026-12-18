@@ -122,6 +122,43 @@ Two more commands are worth a step each:
 | Configuration | `hurl-tools check` | `.hurl/` files have errors, such as an unknown setting |
 | API drift | `hurl-tools sync --check` | The OpenAPI description changed since the last sync |
 
+## Testing your own app
+
+When the API is the app in this repository, the job starts it first, waits until it answers,
+and runs the requests against it. For a Node app whose project was created with
+`hurl-tools init` (its `dev` profile points `host` at `http://localhost:3000`):
+
+```yaml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Start the app
+        run: npm start > app.log 2>&1 &
+      - name: Wait until it answers
+        run: curl -s -o /dev/null --retry 30 --retry-delay 1 --retry-connrefused http://localhost:3000/
+      - name: Install hurl-tools
+        run: curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Run the requests as tests
+        working-directory: api-tests
+        run: hurl-tools run --profile dev
+      - name: Show the app's log
+        if: failure()
+        run: cat app.log
+```
+
+- **Wait for the port**, not a fixed `sleep`: `--retry-connrefused` retries until the
+  server listens, and fails the step after 30 tries if it never does.
+- **Point the requests at the app** with a profile (`--profile dev`), or put
+  `host=http://localhost:3000` in `.hurl/.env` if that is the only place it runs.
+- **Keep the app's log** and print it when the job fails: a 500 in the Hurl output usually
+  needs the server's side of the story.
+- The job ends and the runner stops the app with it, so there's nothing to clean up. With
+  Docker Compose, start with `docker compose up -d --wait` instead, which waits for the
+  services' health checks.
+
 ## GitLab CI and npm
 
 The same command offers **GitLab CI job** (appended to `.gitlab-ci.yml`, with the secrets to

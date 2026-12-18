@@ -51,6 +51,10 @@ api-tests/
 └── example.hurl
 ```
 
+The base URL you entered is saved as `host` in `.hurl/.env`, and `example.hurl` sends one
+`GET {{host}}` to it. With the JSONPlaceholder URL the prompt suggests, it's a small suite of
+requests and asserts to try instead.
+
 Everything in `.hurl/` except per-user files is meant to be committed, so anyone who clones
 the repo and installs the extension can run the same requests. See
 [The .hurl/ folder](../reference/project-files.md) for every file.
