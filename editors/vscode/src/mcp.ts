@@ -13,13 +13,16 @@ import { MCP_PROVIDER_ID, mcpCommand, mcpServerSpecs } from './mcpModel';
 
 /** VS Code's MCP API, when this VS Code has it. */
 interface McpApi {
-    registerMcpServerDefinitionProvider(
-        id: string,
-        provider: {
-            onDidChangeMcpServerDefinitions?: vscode.Event<void>;
-            provideMcpServerDefinitions(): unknown[] | Thenable<unknown[]>;
-        }
-    ): vscode.Disposable;
+    registerMcpServerDefinitionProvider(id: string, provider: McpProvider): vscode.Disposable;
+}
+interface McpProvider {
+    onDidChangeMcpServerDefinitions?: vscode.Event<void>;
+    provideMcpServerDefinitions(): Promise<StdioDefinition[]>;
+    resolveMcpServerDefinition(server: StdioDefinition): Promise<StdioDefinition>;
+}
+interface StdioDefinition {
+    cwd?: vscode.Uri;
+    env: Record<string, string | number | null>;
 }
 type StdioDefinitionCtor = new (
     label: string,
@@ -27,15 +30,52 @@ type StdioDefinitionCtor = new (
     args?: string[],
     env?: Record<string, string | number | null>,
     version?: string
-) => { cwd?: vscode.Uri };
+) => StdioDefinition;
 
-export function registerMcpServers(
-    context: vscode.ExtensionContext,
-    secretEnv: (root: string) => Promise<Record<string, string>>
-): void {
-    const lm = (vscode as unknown as { lm?: Partial<McpApi> }).lm;
+type SecretEnv = (root: string) => Promise<Record<string, string>>;
+
+/** The servers offered to VS Code, or undefined when this VS Code has no MCP API. */
+export function mcpProvider(
+    context: Pick<vscode.ExtensionContext, 'extensionPath' | 'extension'>,
+    secretEnv: SecretEnv
+): McpProvider | undefined {
     const Definition = (vscode as unknown as { McpStdioServerDefinition?: StdioDefinitionCtor }).McpStdioServerDefinition;
-    if (!lm?.registerMcpServerDefinitionProvider || !Definition) {
+    if (!Definition) {
+        return undefined;
+    }
+    return {
+        // VS Code saves what this returns in plain text in its workspace storage, so no
+        // secrets here: they are added in resolveMcpServerDefinition.
+        provideMcpServerDefinitions: async () => {
+            const config = vscode.workspace.getConfiguration('hurl');
+            // Restricted Mode: a .hurl file can send local files to any host, so agents
+            // get no server until the folder is trusted.
+            if (!config.get<boolean>('mcp.enabled', true) || !vscode.workspace.isTrusted) {
+                return [];
+            }
+            const command = mcpCommand(context.extensionPath, config);
+            const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => ({ name: f.name, fsPath: f.uri.fsPath }));
+            const version = String((context.extension.packageJSON as { version?: string }).version ?? '');
+            return mcpServerSpecs(folders, command).map((spec) => {
+                const def = new Definition(spec.label, spec.command, spec.args, { ...logEnv() }, version);
+                def.cwd = vscode.Uri.file(path.resolve(spec.cwd));
+                return def;
+            });
+        },
+        // Called each time a server starts; the result goes to the process and is not saved.
+        resolveMcpServerDefinition: async (server) => {
+            if (server.cwd) {
+                server.env = { ...server.env, ...(await secretEnv(server.cwd.fsPath)) };
+            }
+            return server;
+        }
+    };
+}
+
+export function registerMcpServers(context: vscode.ExtensionContext, secretEnv: SecretEnv): void {
+    const lm = (vscode as unknown as { lm?: Partial<McpApi> }).lm;
+    const provider = mcpProvider(context, secretEnv);
+    if (!lm?.registerMcpServerDefinitionProvider || !provider) {
         return;
     }
     const changed = new vscode.EventEmitter<void>();
@@ -48,27 +88,6 @@ export function registerMcpServers(
                 changed.fire();
             }
         }),
-        lm.registerMcpServerDefinitionProvider(MCP_PROVIDER_ID, {
-            onDidChangeMcpServerDefinitions: changed.event,
-            provideMcpServerDefinitions: async () => {
-                const config = vscode.workspace.getConfiguration('hurl');
-                // Restricted Mode: a .hurl file can send local files to any host, so agents
-                // get no server until the folder is trusted.
-                if (!config.get<boolean>('mcp.enabled', true) || !vscode.workspace.isTrusted) {
-                    return [];
-                }
-                const command = mcpCommand(context.extensionPath, config);
-                const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => ({ name: f.name, fsPath: f.uri.fsPath }));
-                const version = String((context.extension.packageJSON as { version?: string }).version ?? '');
-                return Promise.all(
-                    mcpServerSpecs(folders, command).map(async (spec) => {
-                        const env = { ...logEnv(), ...(await secretEnv(spec.cwd)) };
-                        const def = new Definition(spec.label, spec.command, spec.args, env, version);
-                        def.cwd = vscode.Uri.file(path.resolve(spec.cwd));
-                        return def;
-                    })
-                );
-            }
-        })
+        lm.registerMcpServerDefinitionProvider(MCP_PROVIDER_ID, { ...provider, onDidChangeMcpServerDefinitions: changed.event })
     );
 }

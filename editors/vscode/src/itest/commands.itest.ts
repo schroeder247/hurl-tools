@@ -686,6 +686,9 @@ describe('Every Hurl command', function () {
                 prompts.answer('token', 's3cret');
                 await exec('hurl.setSecret');
                 assert.deepStrictEqual(await api.secretNames(f('api.hurl')), ['token']);
+                // The name is recorded, so {{token}} is not "used but not defined"; the value is not.
+                assert.ok(JSON.parse(read('.hurl/settings.json')).variables.requiredSecrets.includes('token'));
+                assert.ok(!read('.hurl/settings.json').includes('s3cret'));
             }
         }],
         ['hurl.removeSecret', {
