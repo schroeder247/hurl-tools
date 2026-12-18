@@ -103,7 +103,7 @@ const PARTS: Record<string, [number, string]> = {
 const PAIRS: { a: string; b: string; weight: number; everywhere?: boolean; why: string }[] = [
     { a: 'headerName', b: 'headerValue', weight: 3, everywhere: true, why: 'header name vs its value' },
     { a: 'paramKey', b: 'paramValue', weight: 3, everywhere: true, why: 'query/form key vs its value' },
-    { a: 'variable', b: 'headerValue', weight: 3, why: '{{variable}} inside a value' },
+{ a: 'variable', b: 'headerValue', weight: 3, why: '{{variable}} inside a value' },
     { a: 'variable', b: 'url', weight: 3, why: '{{variable}} inside the URL' },
     { a: 'braces', b: 'headerValue', weight: 2, why: '{{ }} inside a value' },
     { a: 'braces', b: 'url', weight: 2, why: '{{ }} inside the URL' },
@@ -111,16 +111,13 @@ const PAIRS: { a: string; b: string; weight: number; everywhere?: boolean; why: 
     { a: 'query', b: 'predicate', weight: 3, everywhere: true, why: 'assert query vs predicate' },
     { a: 'query', b: 'queryArg', weight: 2, why: 'query vs its argument' },
     { a: 'predicate', b: 'queryArg', weight: 2, why: 'predicate vs expected value' },
-    { a: 'headerName', b: 'paramKey', weight: 2, why: 'header names vs query/form keys' },
-    { a: 'section', b: 'headerName', weight: 2, why: 'section vs header name' },
+        { a: 'section', b: 'headerName', weight: 2, why: 'section vs header name' },
     { a: 'section', b: 'paramKey', weight: 2, why: 'section vs key' },
     { a: 'captureName', b: 'query', weight: 2, why: 'capture name vs query' },
-    { a: 'optionName', b: 'headerValue', weight: 2, why: 'option name vs value' },
     { a: 'jsonKey', b: 'jsonString', weight: 2, why: 'JSON key vs value' },
+    { a: 'optionName', b: 'headerValue', weight: 2, why: 'option name vs value' },
     { a: 'comment', b: 'headerValue', weight: 2, everywhere: true, why: 'comment vs value' },
-    { a: 'filter', b: 'query', weight: 1, why: 'filter vs query' },
     { a: 'filter', b: 'predicate', weight: 1, why: 'filter vs predicate' },
-    { a: 'optionName', b: 'paramKey', weight: 1, why: 'option vs query key' },
     { a: 'number', b: 'headerValue', weight: 1, why: 'number vs string' },
     { a: 'status', b: 'http', weight: 1, why: 'status vs HTTP' },
     { a: 'variable', b: 'headerName', weight: 1, why: 'variable vs header name' },
@@ -130,14 +127,14 @@ const PAIRS: { a: string; b: string; weight: number; everywhere?: boolean; why: 
 
 /**
  * Themes whose palette has too few colors for a pair: no scope choice separates them.
- * Light High Contrast paints keywords, strings, tags and attributes the same dark blue.
+ * None today; Light High Contrast's keys and strings were the last ones.
  */
-const KNOWN_LIMITS: Record<string, string[]> = {
-    'Light High Contrast': ['header name vs its value'],
-};
+const KNOWN_LIMITS: Record<string, string[]> = {};
 
-/** Minimum share of weighted pairs told apart, over all themes. Measured: 96%. */
-const MIN_SCORE = 0.95;
+/** Minimum share of weighted pairs told apart, over all themes. Measured: 94.8%. Calmer palettes trade a little separation for fewer colors. */
+const MIN_SCORE = 0.93;
+/** Most distinct text colors one request may use (comment and plain text included). */
+const MAX_COLORS = 10;
 /** CIEDE2000 distance at which two text colors read as different at a glance. */
 const DISTINCT = 10;
 
@@ -314,19 +311,19 @@ describe('Hurl colors across themes', () => {
     it('every part of a request has its own scope', () => {
         const p = painted['Dark Modern / Dark+'];
         const scopes = Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v.scope]));
-        assert.match(scopes.method, /^keyword\.control\.method/);
+        assert.match(scopes.method, /^keyword\.other\.method/);
         assert.match(scopes.url, /^entity\.name\.url/);
         assert.match(scopes.braces, /^punctuation\.section\.embedded\.begin/);
         assert.match(scopes.variable, /^variable\.other\.constant\.template/);
-        assert.match(scopes.headerName, /^keyword\.other\.header/);
+        assert.match(scopes.headerName, /^variable\.parameter\.header/);
         assert.match(scopes.headerValue, /^string\.unquoted\.header-value/);
-        assert.match(scopes.section, /^entity\.name\.section/);
+        assert.match(scopes.section, /^keyword\.control\.section/);
         assert.match(scopes.paramKey, /^variable\.parameter\.key/);
         assert.match(scopes.paramValue, /^string\.unquoted\.value/);
-        assert.match(scopes.optionName, /^keyword\.other\.option/);
-        assert.match(scopes.captureName, /^entity\.name\.variable\.capture/);
+        assert.match(scopes.optionName, /^variable\.parameter\.option/);
+        assert.match(scopes.captureName, /^variable\.parameter\.capture/);
         assert.match(scopes.query, /^support\.function\.query/);
-        assert.match(scopes.filter, /^variable\.function\.filter/);
+        assert.match(scopes.filter, /^support\.function\.filter/);
         assert.match(scopes.predicate, /^keyword\.operator\.predicate/);
     });
 
@@ -343,7 +340,7 @@ describe('Hurl colors across themes', () => {
             const toks = g.tokenizeLine(line, stack).tokens;
             const second = line.indexOf('jsonpath', 1);
             const t = toks.find((x) => x.startIndex === second)!;
-            assert.match(t.scopes[t.scopes.length - 1], /variable\.function\.filter/);
+            assert.match(t.scopes[t.scopes.length - 1], /support\.function\.filter/);
             const first = toks.find((x) => x.startIndex === 0)!;
             assert.match(first.scopes[first.scopes.length - 1], /support\.function\.query/);
         })();
@@ -401,6 +398,28 @@ describe('Hurl colors across themes', () => {
             console.log(`OVERALL ${((100 * score) / max).toFixed(1)}%`);
         }
         assert.ok(score / max >= MIN_SCORE, `${((100 * score) / max).toFixed(1)}%\n${rows.join('\n')}`);
+    });
+
+    it('stays calm: every key shares one color, every value another, and few colors in all', () => {
+        const failures: string[] = [];
+        for (const [label] of THEMES) {
+            const p = painted[label];
+            const same = (parts: string[]) => parts.every((x) => p[x].fg === p[parts[0]].fg);
+            if (!same(['headerName', 'paramKey', 'optionName', 'captureName'])) {
+                failures.push(`${label}: keys differ`);
+            }
+            if (!same(['headerValue', 'paramValue'])) {
+                failures.push(`${label}: values differ`);
+            }
+            if (!same(['method', 'http'])) {
+                failures.push(`${label}: method and HTTP differ`);
+            }
+            const colors = new Set(Object.values(p).map((x) => x.fg.toLowerCase()));
+            if (colors.size > MAX_COLORS) {
+                failures.push(`${label}: ${colors.size} colors`);
+            }
+        }
+        assert.deepStrictEqual(failures, []);
     });
 
     it('semantic tokens fall back to the grammar\'s own scopes', () => {

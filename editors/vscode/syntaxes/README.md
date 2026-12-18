@@ -18,25 +18,20 @@ high-contrast ones and the user's own customizations, in charge.
 
 ## The scheme
 
-| Part of the request | Example | Scope |
+Few colors, each with one job:
+
+| Color role | Parts | Scope |
 |---|---|---|
-| Method | `POST` | `keyword.control.method.hurl` |
-| URL | `https://example.com/a` | `entity.name.url.hurl` |
-| Template braces | `{{` `}}` | `punctuation.section.embedded.begin/end.hurl` |
-| Template variable | `host` in `{{host}}` | `variable.other.constant.template.hurl` |
-| Built-in function | `newUuid` in `{{newUuid}}` | `support.function.builtin.hurl` |
-| Header name | `Content-Type` | `keyword.other.header.hurl` |
-| Header, query, form, cookie value | `application/json` | `string.unquoted.*.hurl` |
-| Section | `[Query]` | `markup.heading.section.hurl` › `entity.name.section.hurl` |
-| Query, form, multipart, cookie key | `page` | `variable.parameter.key.hurl` |
-| Option name | `retry` | `keyword.other.option.hurl` |
-| Response line | `HTTP` `200` | `keyword.other.http.hurl`, `constant.numeric.status-code.hurl` |
-| Capture name | `token:` | `entity.name.variable.capture.hurl` |
-| Query (starts an assert or capture) | `jsonpath`, `header`, `status` | `support.function.query.hurl` |
-| Filter (after the query) | `count`, `nth`, a second `jsonpath` | `variable.function.filter.hurl` |
-| Predicate | `==`, `contains`, `exists`, `not` | `keyword.operator.*.hurl` |
-| Expected value | `"Bob"`, `/regex/`, `3`, `true` | `string.*`, `string.regexp`, `constant.*` |
-| Comment, directive | `# …`, `# @name x` | `comment.line.number-sign.hurl`, `storage.type.directive.hurl` |
+| Structure | method, `HTTP`, status | `keyword.other.method.hurl`, `keyword.other.http.hurl`, `constant.numeric.status-code.hurl` |
+| Section | `[Query]`, `[Asserts]`… (not bold) | `keyword.control.section.hurl` |
+| Key | header names, query/form/multipart/cookie keys, option names, capture names | `variable.parameter.{header,key,option,capture}.hurl` |
+| Value | header, query, form and option values | `string.unquoted.*.hurl` |
+| Variable | `{{` `}}` and the name inside | `punctuation.section.embedded.*.hurl`, `variable.other.constant.template.hurl` |
+| Query and filter | `jsonpath`, `header`, `count`, `nth`… | `support.function.query.hurl`, `support.function.filter.hurl` |
+| Predicate | `==`, `contains`, `exists`, `not` | `keyword.operator.*.hurl` (most themes keep operators plain) |
+| Literal | `"Bob"`, `/regex/`, `3`, `true` | `string.*`, `string.regexp`, `constant.*` |
+| URL | `https://example.com/a` | `entity.name.url.hurl` (plain text in most themes, so `{{variables}}` stand out) |
+| Comment | `# …`, `# @name x` | `comment.line.number-sign.hurl`, `storage.type.directive.hurl` |
 
 JSON, XML and GraphQL bodies use the scopes those languages use (`support.type.property-name.json`, …).
 
@@ -58,12 +53,14 @@ parameter, `entity.name.variable` for the variable a capture defines). Results:
 | | Parts told apart, all themes |
 |---|---|
 | Before (grammar on main) | 36% |
-| After | 96% |
+| First draft (a color per part) | 96% |
+| Now (calm: one key color, one value color) | 95% |
 
-The test fails if the score drops under 95%, or if any theme loses a must-read pair (header
-name vs value, key vs value, method vs URL, query vs predicate, comment vs value). One known
-limit: Light High Contrast paints keywords, strings and tags the same dark blue, so header
-names and values share a color there; no scope choice separates them.
+The first draft separated every part and read as busy, so the scheme now favors calm: every
+key shares one color and every value another, and a request uses at most 10 colors in any
+theme. The test enforces that, keeps the score above 93%, and requires the must-read pairs
+(header name vs value, key vs value, method vs URL, query vs predicate, comment vs value) in
+every theme.
 
 Readability research behind this is mixed, and shapes the scheme. Sarkar (2015, "The impact of
 syntax colouring on program comprehension") found colored code was read faster, most of all
@@ -82,13 +79,26 @@ adds semantic tokens:
 - `hurlQuery`, `hurlFilter`, `hurlPredicate`: the role of each word on assert and capture lines,
   using the same parser as completion. `jsonpath "$.a" jsonpath "$.b"` is a query, then a filter.
 - `hurlVariable`: `{{name}}`, with `declaration` on a capture name and `captured` when the
-  variable was set by a capture earlier in the file (a value from a previous response). Those
-  share the capture name's color, so a value can be traced to where it was captured.
+  variable was set by a capture earlier in the file (a value from a previous response). They
+  look like any variable by default; style `hurlVariable.captured` to tell them apart.
 - `hurlFunction`: built-ins such as `{{newUuid}}`.
 
 These types have no super type and `semanticTokenScopes` in package.json maps each one to the
 grammar's own scope, so a theme colors a semantic token exactly as it colors the grammar's
 token, and the measured palette holds with semantic highlighting on or off.
+
+## Request anatomy
+
+Color alone does not say where the headers end and the body starts, so the editor also draws
+the parts of each request (`src/anatomy.ts`, `src/anatomyView.ts`), with native features only:
+
+- quiet headings above the parts that have none of their own: **Headers**, **Body · JSON**
+  (XML, GraphQL, Text, Base64, Hex, File · name), **Response**. Sections already head
+  themselves (`[Query]`, `[Asserts]`);
+- a faint rule between requests, and a dotted one between a request and its response;
+- folding by request, by part, and by response (with its sections).
+
+`hurl.editor.anatomy: false` turns the headings and rules off.
 
 ## Customizing
 
@@ -97,7 +107,7 @@ Any part can be restyled in settings, for example:
 ```jsonc
 "editor.tokenColorCustomizations": {
   "textMateRules": [
-    { "scope": "keyword.other.header.hurl", "settings": { "foreground": "#C586C0" } },
+    { "scope": "variable.parameter.header.hurl", "settings": { "foreground": "#C586C0" } },
     { "scope": "variable.other.constant.template.hurl", "settings": { "fontStyle": "bold" } }
   ]
 },
