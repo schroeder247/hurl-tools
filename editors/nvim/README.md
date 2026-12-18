@@ -140,12 +140,7 @@ Or use your preferred DAP UI plugin (nvim-dap-ui, etc.).
 
 ### LSP Settings
 
-The LSP reads configuration from these files (searched upward from .hurl file):
-
-- `hurl.settings.json` (JSON format, recommended)
-- `hurl.config` (TOML format)
-
-Example `hurl.settings.json`:
+The LSP reads the project's `.hurl/settings.json`, found in the folder of the .hurl file or a parent folder (`hurl-tools init` creates it):
 
 ```json
 {

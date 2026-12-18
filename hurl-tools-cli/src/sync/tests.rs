@@ -576,6 +576,29 @@ fn check_exits_2_when_a_description_cannot_be_read() {
     assert_eq!(code, 2);
 }
 
+#[test]
+fn check_passes_for_a_project_without_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+    let opts = |check| Options {
+        root: Some(dir.path().to_path_buf()),
+        from: None,
+        name: None,
+        save: false,
+        check,
+        dry_run: false,
+        json: false,
+        offline: false,
+        accept: vec![],
+        headers: vec![],
+    };
+    assert_eq!(run(opts(true)).unwrap(), 0);
+    assert!(
+        run(opts(false)).is_err(),
+        "a plain sync still says what to add"
+    );
+}
+
 fn new_source(name: &str, from: &str) -> Source {
     Source {
         name: name.into(),

@@ -2930,16 +2930,14 @@ fn jsonpath_completions(body: &serde_json::Value, typed: &str) -> Vec<Completion
 }
 
 /// Maps a process environment variable to the Hurl variable it defines, as Hurl does:
-/// `HURL_VARIABLE_x` and `HURL_SECRET_x` define `x` (a secret's value is masked); other
-/// `HURL_x` names define `x`, except Hurl's own option variables.
+/// `HURL_VARIABLE_x` and `HURL_SECRET_x` define `x` (a secret's value is masked). Other
+/// `HURL_*` names are Hurl's options (`HURL_VERBOSE`) or hurl-tools' own (`HURL_TOOLS_LOG`)
+/// and define no variable.
 fn system_variable(key: &str, value: String) -> Option<(String, String)> {
     if let Some(name) = key.strip_prefix("HURL_SECRET_") {
         return (!name.is_empty()).then(|| (name.to_string(), "<secret>".to_string()));
     }
-    if let Some(name) = key.strip_prefix("HURL_VARIABLE_") {
-        return (!name.is_empty()).then(|| (name.to_string(), value));
-    }
-    let name = key.strip_prefix("HURL_")?;
+    let name = key.strip_prefix("HURL_VARIABLE_")?;
     (!name.is_empty()).then(|| (name.to_string(), value))
 }
 
@@ -9397,10 +9395,9 @@ mod tests {
             system_variable("HURL_VARIABLE_host", "h".into()),
             Some(("host".into(), "h".into()))
         );
-        assert_eq!(
-            system_variable("HURL_HOST", "h".into()),
-            Some(("HOST".into(), "h".into()))
-        );
+        assert_eq!(system_variable("HURL_HOST", "h".into()), None);
+        assert_eq!(system_variable("HURL_TOOLS_LOG", "debug".into()), None);
+        assert_eq!(system_variable("HURL_VERBOSE", "1".into()), None);
         assert_eq!(system_variable("HURL_SECRET_", "x".into()), None);
         assert_eq!(system_variable("PATH", "x".into()), None);
     }
