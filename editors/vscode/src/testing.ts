@@ -218,7 +218,10 @@ export class HurlTestController implements vscode.Disposable {
         const uri = file.uri!;
         const children: vscode.TestItem[] = [];
         for (const e of parseEntries(text)) {
-            const child = this.make(`${uri.toString()}#${e.index}`, `${e.index}. ${entryLabel(e)}`, uri, 'entry');
+            const child = this.make(`${uri.toString()}#${e.index}`, `${e.index}. ${e.name ?? entryLabel(e)}`, uri, 'entry');
+            if (e.name) {
+                child.description = entryLabel(e);
+            }
             child.range = new vscode.Range(e.line, 0, e.endLine, 0);
             child.sortText = String(e.index).padStart(5, '0');
             children.push(child);

@@ -418,6 +418,11 @@ export function inheritedLevels(root: string): string[] {
 
 /** How many values a `.hurl/` level defines itself: its `.env` and its settings' inline variables. */
 export function levelValueCount(dir: string): number {
+    return levelValueNames(dir).size;
+}
+
+/** The names a `.hurl/` level defines itself: its `.env` and its settings' inline variables. */
+export function levelValueNames(dir: string): Set<string> {
     const names = new Set<string>();
     try {
         Object.keys(parseDotenv(fs.readFileSync(path.join(dir, '.hurl', '.env'), 'utf8'))).forEach((n) => names.add(n));
@@ -430,5 +435,15 @@ export function levelValueCount(dir: string): number {
     } catch {
         // No settings.
     }
-    return names.size;
+    return names;
+}
+
+/** A first request for a new file: `GET {{host}}` when the project (or a level it inherits) defines a base URL variable. */
+export function newRequestTemplate(root: string): string {
+    const names = new Set<string>();
+    for (const dir of [...inheritedLevels(root), root]) {
+        levelValueNames(dir).forEach((n) => names.add(n));
+    }
+    const base = ['host', 'HOST', 'base', 'base_url', 'baseUrl', 'BASE_URL'].find((n) => names.has(n));
+    return base ? `GET {{${base}}}\nHTTP 200\n` : 'GET https://example.org\nHTTP 200\n';
 }

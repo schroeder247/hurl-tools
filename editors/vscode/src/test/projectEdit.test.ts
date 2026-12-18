@@ -1,6 +1,7 @@
 import * as assert from 'assert';
+import { applyEdits, modify } from 'jsonc-parser';
 import {
-    addProfile, attachHook, dotenvValue, removeDotenv, removeProfile, removeSettingsVariable, renameDotenv,
+    addProfile, attachHook, dotenvValue, jsonEditOptions, removeDotenv, removeProfile, removeSettingsVariable, renameDotenv,
     renameProfile, renameSettingsVariable, requireSecret, setDotenv, setSettingsVariable, settingsVariables, typedValue
 } from '../projectEdit';
 
@@ -56,5 +57,30 @@ describe('project edits', () => {
 describe('attachHook line endings', () => {
     it('keeps CRLF files CRLF', () => {
         assert.strictEqual(attachHook('GET x\r\nHTTP 200\r\n', 0, 'after', 'a.js'), '# @after a.js\r\nGET x\r\nHTTP 200\r\n');
+    });
+});
+
+describe('jsonEditOptions', () => {
+    const add = (text: string, path: string[], value: unknown) => applyEdits(text, modify(text, path, value, jsonEditOptions(text)));
+
+    it('keeps a file\'s own indentation when adding a key', () => {
+        const two = '{\n  "profiles": {\n    "dev": {\n      "insecure": true\n    }\n  }\n}\n';
+        assert.strictEqual(
+            add(two, ['files', 'patterns'], ['**/*.hurl']),
+            '{\n  "profiles": {\n    "dev": {\n      "insecure": true\n    }\n  },\n  "files": {\n    "patterns": [\n      "**/*.hurl"\n    ]\n  }\n}\n'
+        );
+        const tabs = '{\n\t"a": 1\n}\n';
+        assert.strictEqual(add(tabs, ['b'], 2), '{\n\t"a": 1,\n\t"b": 2\n}\n');
+    });
+
+    it('leaves a one-line file on one line, so the diff is the new key only', () => {
+        const pkg = '{ "name": "shop", "scripts": { "start": "node server.js" } }\n';
+        const out = add(pkg, ['scripts', 'test:api'], 'cd api-tests && hurl-tools run');
+        assert.strictEqual(out.trim().split('\n').length, 1);
+        assert.deepStrictEqual(JSON.parse(out).scripts, { start: 'node server.js', 'test:api': 'cd api-tests && hurl-tools run' });
+    });
+
+    it('writes two spaces into an empty file', () => {
+        assert.strictEqual(add('{}\n', ['a'], 1), '{\n  "a": 1\n}\n');
     });
 });

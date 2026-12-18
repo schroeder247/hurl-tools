@@ -25,6 +25,8 @@ export interface HurlEntry {
     statusLine?: number;
     /** Line of the `[Asserts]` header, if any. */
     assertsLine?: number;
+    /** From a `# @name <name>` comment directly above the request line. */
+    name?: string;
 }
 
 const METHOD_LINE = /^\s*([A-Z][A-Z0-9_-]*)\s+(\S.*?)\s*$/;
@@ -48,6 +50,19 @@ function isMethodLine(text: string): RegExpMatchArray | null {
 }
 
 /** Splits Hurl source into entries. Multiline bodies (```) and comments are skipped. */
+const NAME_COMMENT = /^\s*#\s*@name\s+(\S+)/;
+
+/** The `# @name` in the run of comment lines right above `line`, if any. */
+function nameAbove(lines: string[], line: number): string | undefined {
+    for (let j = line - 1; j >= 0 && lines[j].trim().startsWith('#'); j--) {
+        const m = NAME_COMMENT.exec(lines[j]);
+        if (m) {
+            return m[1];
+        }
+    }
+    return undefined;
+}
+
 export function parseEntries(text: string): HurlEntry[] {
     const lines = text.split(/\r?\n/);
     const entries: HurlEntry[] = [];
@@ -100,6 +115,10 @@ export function parseEntries(text: string): HurlEntry[] {
                 captures: [],
                 uses: []
             };
+            const name = nameAbove(lines, i);
+            if (name) {
+                current.name = name;
+            }
             entries.push(current);
             section = '';
             collectUses(raw, current);

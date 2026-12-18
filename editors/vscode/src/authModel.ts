@@ -1,4 +1,5 @@
 import { applyEdits, modify } from 'jsonc-parser';
+import { jsonEditOptions } from './projectEdit';
 
 /**
  * Auth from `.hurl/settings.json` ("auth"), as `hurl-tools auth` reports it. The binary
@@ -89,6 +90,6 @@ export function freeSecretName(name: string, taken: string[]): string {
 export function setAuth(text: string, auth: unknown, profile?: string): string {
     const base = text.trim() ? text : '{}\n';
     const at = profile ? ['profiles', profile, 'auth'] : ['auth'];
-    return applyEdits(base, modify(base, at, auth, { formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' } }));
+    return applyEdits(base, modify(base, at, auth, jsonEditOptions(base)));
 }
 

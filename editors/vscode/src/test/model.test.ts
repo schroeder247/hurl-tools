@@ -62,6 +62,12 @@ describe('parseEntries', () => {
         assert.strictEqual(entryAtLine(es, 0), undefined, 'without the text, as before');
     });
 
+    it('reads # @name from the comment lines right above the request', () => {
+        const text = '# @name list\n# Lists users\nGET {{host}}/users\nHTTP 200\n\n# @name stale\n\nGET {{host}}/a\n\nGET {{host}}/b\n# @name next\n';
+        assert.deepStrictEqual(parseEntries(text).map((e) => e.name), ['list', undefined, undefined]);
+        assert.strictEqual(entries[0].name, undefined);
+    });
+
     it('labels entries without the host', () => {
         assert.strictEqual(entryLabel(entries[1]), 'GET /users/me');
         assert.strictEqual(entryLabel(entries[2]), 'DELETE /sessions/{{token}}');

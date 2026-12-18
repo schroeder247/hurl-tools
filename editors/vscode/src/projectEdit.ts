@@ -5,7 +5,21 @@
  */
 import { applyEdits, FormattingOptions, modify, parse } from 'jsonc-parser';
 
-const FORMAT: FormattingOptions = { insertSpaces: true, tabSize: 4, eol: '\n' };
+/**
+ * How to format an edit to JSON `text` so it matches the file: its own indentation and line
+ * ends. A file written on one line stays on one line (a minimal edit, so the diff is one
+ * key), and an empty one gets two spaces, as `hurl-tools init` writes.
+ */
+export function jsonEditOptions(text: string): { formattingOptions?: FormattingOptions } {
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
+    const m = /\n([ \t]+)["}\]]/.exec(text);
+    if (m) {
+        const tabs = m[1].startsWith('\t');
+        return { formattingOptions: { insertSpaces: !tabs, tabSize: tabs ? 1 : m[1].length, eol } };
+    }
+    const body = text.trim();
+    return body.includes('"') && !body.includes('\n') ? {} : { formattingOptions: { insertSpaces: true, tabSize: 2, eol } };
+}
 
 /** A dotenv value, quoted when it would not survive unquoted. */
 export function dotenvValue(value: string): string {
@@ -61,7 +75,7 @@ function varPath(scope: SettingsScope, name: string): (string | number)[] {
 
 function edit(text: string, path: (string | number)[], value: unknown): string {
     const base = text.trim() ? text : '{}\n';
-    return applyEdits(base, modify(base, path, value, { formattingOptions: FORMAT }));
+    return applyEdits(base, modify(base, path, value, jsonEditOptions(base)));
 }
 
 /** Reads settings.json text, tolerating comments and trailing commas. */
