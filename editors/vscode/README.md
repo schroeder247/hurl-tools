@@ -110,17 +110,18 @@ POST {{host}}/orders
 
 ```js
 // .hurl/scripts/sign.js
-/** @param {HurlBeforeContext} ctx */
-export function before({ request, vars, secrets }) {
-  vars.set("signature", sign(request.url, secrets.get("API_KEY")));
-}
-
-// .hurl/scripts/check.js
-/** @param {HurlAfterContext} ctx */
-export function after({ response, test, expect }) {
-  test("created", () => expect(response.status).toBe(201));
-}
+vars.set("signature", sign(request.url, secrets.get("API_KEY")));
 ```
+
+```js
+// .hurl/scripts/check.js
+test("created", () => expect(response.status).toBe(201));
+```
+
+A script is plain JavaScript that runs top to bottom. `request`, `response`, `vars`,
+`secrets`, `test`, `expect` and the rest are already in scope, and the `# @before`,
+`# @after` or `# @onError` comment decides when it runs, so there is nothing to export.
+Using `response` in a `@before` script gives an error that says why.
 
 Variables a hook sets are available to later requests as `{{signature}}`. Failed `test()`s are
 reported on the hook's line like a failed assert. **Hurl: Add Script Hook** (right-click a
@@ -143,15 +144,12 @@ GET {{host}}/me
 
 ```js
 // .hurl/scripts/use-token.js
-/** @param {HurlBeforeContext} ctx */
-export function before({ steps, vars }) {
-  vars.set("token", steps.login.response.json().token);
-}
+vars.set("token", steps.login.response.json().token);
 ```
 
 #### What a hook can read and change
 
-| In the context | Read | Change |
+| In scope | Read | Change |
 |---|---|---|
 | `request` | method, url, headers, query, cookies, body (`text()`, `json()`, `bytes()`); after sending, what Hurl actually sent | in `before`: `headers.set/add/delete`, `query.set/add/delete`, `body.set(obj or text)`, `method`, `url` |
 | `response` (after) | status, version, url, `headers.get/getAll`, cookies, `text()`/`json()`/`bytes()`, timings, redirects, certificate | read-only: it is what the server sent |
@@ -164,13 +162,10 @@ export function before({ steps, vars }) {
 | `steps` | other requests of the file: request, response, captures | |
 
 ```js
-/** @param {HurlBeforeContext} ctx */
-export function before({ request, project, secrets, hurl }) {
-  request.headers.set("X-Request-Id", hurl.newUuid());
-  request.headers.set("Authorization", `Bearer ${secrets.get("API_KEY")}`);
-  request.query.set("region", project.variables.region ?? "eu");
-  request.body.set({ ...request.body.json(), sentAt: hurl.newDate() });
-}
+request.headers.set("X-Request-Id", hurl.newUuid());
+request.headers.set("Authorization", `Bearer ${secrets.get("API_KEY")}`);
+request.query.set("region", project.variables.region ?? "eu");
+request.body.set({ ...request.body.json(), sentAt: hurl.newDate() });
 ```
 
 Every `test()` shows as a check, passed or failed: in the response's Asserts tab, under the
@@ -178,8 +173,7 @@ request in Test Explorer, in the Output log and, when it fails, in Problems on t
 Saved variables and secrets are logged in the Output view. Response history and the cache are
 never changed by hooks.
 
-The `@param` line types the hook's context; without it VS Code shows a hint with an
-**Add Hurl types** quick fix. After a run, `steps.login.response.json()` is typed from the cached body, so `.token` completes
+Everything in scope is typed, so it completes with no setup. After a run, `steps.login.response.json()` is typed from the cached body, so `.token` completes
 and a wrong type is flagged. In `.hurl` files, `jsonpath "$.`, `xpath "/` and `header "` in
 asserts and captures complete from the request's last cached response.
 
@@ -191,20 +185,29 @@ next.
 - `hurl.run("items/get.hurl", { vars: { id }, key: id })` runs another file now, with this
   run's variables, secrets and cookies, and returns its captures, steps and tests. Loops and
   conditions are ordinary JavaScript around it.
-- `skip("reason")` in a `before` hook leaves the request unsent; it shows as skipped in Test
-  Explorer. `hurl.stop("reason")` runs no more requests of the file.
-- `# @onError retry.js` above a request runs `onError({ event })` when it fails. Return
-  `"retry"` (or `{ action: "retry", vars }`), `"skip"`, `"continue"` or `"abort"`. Retries
-  stop at `scripts.maxRetries` (2), nesting at `scripts.maxDepth` (16).
+- `skip("reason")` in a `@before` script leaves the request unsent; it shows as skipped in
+  Test Explorer. `hurl.stop("reason")` runs no more requests of the file.
+- `# @onError retry.js` above a request runs the script when the request fails. It reads
+  `event` and calls `retry()` (or `retry({ vars })`), `skip(reason)` or `abort(reason)`;
+  doing nothing continues the run. Retries stop at `scripts.maxRetries` (2), nesting at
+  `scripts.maxDepth` (16).
 
 ```js
-/** @param {HurlErrorContext} ctx */
-export function onError({ event }) {
-  return event.status === 503 && event.canRetry ? "retry" : "continue";
-}
+// .hurl/scripts/retry.js
+if (event.status === 503 && event.canRetry) retry();
 ```
 
 Every call, retry and skip is in the run's trace, under its run-time path.
+
+#### Module scripts
+
+A script can also be an ES module that exports one function per phase:
+`export function before(ctx)`, `after(ctx)` and `onError(ctx)`, where `ctx` holds the same
+names. Use it when one file serves several phases. An `onError` function returns its
+decision: `"retry"`, `{ action: "retry", vars }`, `"skip"`, `"continue"` or `"abort"`. Type
+the context with `/** @param {HurlBeforeContext} ctx */` (or `HurlAfterContext`,
+`HurlErrorContext`); **Add Hurl types** adds it. Any file with an `export` is a module
+script; one without is a plain script.
 
 ### Logs and run traces
 

@@ -14,6 +14,7 @@ name = "hurl-lsp"
 path = "src/main.rs"
 
 [dependencies]
+hurl-script = { path = "../hurl-script", default-features = false }
 hurl-embedded = { path = "../hurl-embedded" }
 tower-lsp.workspace = true
 tokio.workspace = true

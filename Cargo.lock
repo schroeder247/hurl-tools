@@ -1250,6 +1250,7 @@ dependencies = [
  "dashmap 6.1.0",
  "globwalk",
  "hurl-embedded",
+ "hurl-script",
  "hurl_core",
  "hurlfmt",
  "jsonschema",

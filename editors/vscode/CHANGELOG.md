@@ -8,6 +8,9 @@ across minor versions. Release tags are `vscode-v<version>`.
 
 ## [Unreleased]
 
+### Changed
+- **Plain scripts.** A hook script no longer needs `export function before(ctx)`. A file with no `export` runs top to bottom, with `request`, `response`, `vars`, `secrets`, `cookies`, `steps`, `project`, `hurl`, `test`, `expect` and the rest already in scope; the `# @before`, `# @after` or `# @onError` comment decides when it runs. `bearer.js` is now one line: `request.headers.set("Authorization", `Bearer ${vars.get("token")}`)`. An `@onError` script calls `retry()`, `skip()` or `abort()`, and doing nothing continues. Everything in scope is typed, so completion works with no `@param` line, and using `response` in a `@before` script says why it isn't there. Errors and breakpoints keep the script's own line numbers. **Add Script Hook** and **New Script Hook** write the plain style. Scripts with exports work as before, and a project's `.hurl/jsconfig.json` is updated so each script keeps its own names.
+
 ### Fixed
 - **Nearest level wins, for every kind of value.** A project's own `.env` now beats a value in the workspace's `settings.json`, in runs, hooks (`project.variables`) and hovers alike. Before, settings from any level beat `.env` files from every level, so a nested project sent the workspace's value. Hovers name the level of each source (`orders/.hurl/.env`), and an env file that `HURL_ENV` doesn't select (`.env.staging`) ranks last instead of winning.
 - **The debugger follows workspace levels.** Debugging a file in a nested project read only that project's `.hurl/`, so values from the workspace (`{{host}}`, shared settings, hooks) were missing. It now loads the levels, env files and settings exactly like a run.

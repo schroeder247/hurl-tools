@@ -136,6 +136,21 @@ describe('Automating API tests with scripts', function () {
     });
 
     describe('running scripted flows', () => {
+        it('completes a plain script with no export and no types line', async () => {
+            const file = f('.hurl/scripts/plain-typed.js');
+            fs.writeFileSync(file, 'const s = response.\n');
+            const doc = await vscode.workspace.openTextDocument(file);
+            await vscode.window.showTextDocument(doc);
+            const got = await eventuallyAsync('completion on response. in a plain script', async () => {
+                const list = await vscode.commands.executeCommand<vscode.CompletionList>('vscode.executeCompletionItemProvider', doc.uri, new vscode.Position(0, 19));
+                const n = (list?.items ?? []).map((x) => (typeof x.label === 'string' ? x.label : x.label.label).replace(/\?$/, ''));
+                return n.includes('json') && n.includes('status') ? n : undefined;
+            });
+            assert.ok(got.includes('headers'), got.join(','));
+            await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+            fs.rmSync(file);
+        });
+
         it('chains captures, changes the request in @before and checks it in @after', async () => {
             await vscode.commands.executeCommand('hurl.runFile', uri('flow.hurl'));
             const run = api.lastRun()!;
@@ -186,27 +201,19 @@ describe('Automating API tests with scripts', function () {
         });
 
         it('loops over another file, retries a flaky request and skips one by choice', async () => {
+            // Plain scripts, as Add Script Hook writes them: no export, everything in scope.
             fs.writeFileSync(f('.hurl/scripts/loop.js'), [
-                '/** @param {HurlAfterContext} ctx */',
-                'export async function after({ hurl, test, expect, vars }) {',
-                '    const seen = [];',
-                '    for (const n of [1, 2, 3]) {',
-                '        const r = hurl.run("item.hurl", { vars: { n }, key: n });',
-                '        seen.push(r.captures.url);',
-                '        await test(`item ${n}`, () => expect(r.passed).toBe(true));',
-                '    }',
-                '    vars.set("seen", seen.join(","));',
+                'const seen = [];',
+                'for (const n of [1, 2, 3]) {',
+                '    const r = hurl.run("item.hurl", { vars: { n }, key: n });',
+                '    seen.push(r.captures.url);',
+                '    test(`item ${n}`, () => expect(r.passed).toBe(true));',
                 '}',
+                'vars.set("seen", seen.join(","));',
                 ''
             ].join('\n'));
-            fs.writeFileSync(f('.hurl/scripts/retry.js'), [
-                '/** @param {HurlErrorContext} ctx */',
-                'export function onError({ event }) {',
-                '    return event.status === 503 ? "retry" : "continue";',
-                '}',
-                ''
-            ].join('\n'));
-            fs.writeFileSync(f('.hurl/scripts/gate.js'), 'export function before({ skip }) { skip("not on this server"); }\n');
+            fs.writeFileSync(f('.hurl/scripts/retry.js'), 'if (event.status === 503) retry();\n');
+            fs.writeFileSync(f('.hurl/scripts/gate.js'), 'skip("not on this server");\n');
             fs.writeFileSync(f('item.hurl'), 'GET {{host}}/items/{{n}}\nHTTP 200\n[Captures]\nurl: jsonpath "$.url"\n');
             fs.writeFileSync(f('control.hurl'), [
                 '# @after loop.js',
