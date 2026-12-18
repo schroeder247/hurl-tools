@@ -14,11 +14,11 @@
 //!
 //! Optimized with jemalloc, lazy statics, and memchr SIMD search.
 
-mod hurl_spec;
+pub mod hurl_spec;
 mod payloads;
 pub mod query_params;
 mod script_hooks;
-mod spec;
+pub mod spec;
 
 use dashmap::DashMap;
 use globwalk::GlobWalkerBuilder;

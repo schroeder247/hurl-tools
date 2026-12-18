@@ -229,6 +229,7 @@ async fn lists_tools_with_safety_annotations_and_a_read_only_tier() {
         "hurl_history",
         "hurl_graph",
         "hurl_schema",
+        "hurl_reference",
         "hurl_sync",
         "hurl_auth",
     ] {
@@ -264,6 +265,11 @@ async fn lists_tools_with_safety_annotations_and_a_read_only_tier() {
         "{names:?}"
     );
     assert!(names.iter().any(|n| n == "hurl_history"), "{names:?}");
+    assert!(names.iter().any(|n| n == "hurl_reference"), "{names:?}");
+    let (_, refs, text) = call(&read, "hurl_reference", json!({"name": "isIsoDate"})).await;
+    assert_eq!(refs["entries"][0]["kind"], "predicate", "{text}");
+    let (_, _, text) = call(&read, "hurl_reference", json!({"kind": "verbs"})).await;
+    assert!(text.contains("unknown kind"), "{text}");
     read.cancel().await.ok();
 }
 

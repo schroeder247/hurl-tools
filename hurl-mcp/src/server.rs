@@ -73,6 +73,15 @@ pub struct GraphArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReferenceArgs {
+    /// One kind: queries, predicates, filters, options, functions, sections or multiline.
+    pub kind: Option<String>,
+    /// A keyword, such as jsonpath, isUuid, toDate, retry, [Asserts] or newUuid.
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SchemaArgs {
     /// The .hurl file of the request.
     pub file: Option<String>,
@@ -424,6 +433,20 @@ impl HurlMcp {
             .collect::<Vec<_>>();
         project::redact(&mut out, &secrets);
         Ok(text_result(out))
+    }
+
+    #[tool(
+        description = "Hurl's own language reference, for the Hurl version this server runs: queries, predicates, filters, [Options], template functions, sections and multiline body types, each with its syntax, doc and an example. Pass `name` for one keyword (any kind), `kind` to list one kind, or nothing for the index. Use it before writing an assert, capture or option you are unsure of.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn hurl_reference(
+        &self,
+        Parameters(args): Parameters<ReferenceArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match crate::reference::lookup(args.kind.as_deref(), args.name.as_deref()) {
+            Ok(v) => Ok(text_result(v)),
+            Err(e) => Ok(error_result(e)),
+        }
     }
 
     #[tool(
@@ -1201,7 +1224,7 @@ impl ServerHandler for HurlMcp {
     }
 }
 
-const INSTRUCTIONS: &str = "Hurl Tools: run and inspect the Hurl HTTP requests of this project (.hurl files, settings and profiles in .hurl/). Start with hurl_project, then hurl_list_requests. Check new or edited requests with hurl_check before running them; hurl_schema gives the API's schema for a request, hurl_graph shows where values come from, hurl_history what changed between runs. hurl_run and hurl_send reach only the project's own hosts; requests that change data need the person's approval or are refused, depending on the project's policy. Edit .hurl files with your own file tools.";
+const INSTRUCTIONS: &str = "Hurl Tools: run and inspect the Hurl HTTP requests of this project (.hurl files, settings and profiles in .hurl/). Start with hurl_project, then hurl_list_requests. Check new or edited requests with hurl_check before running them; hurl_schema gives the API's schema for a request, hurl_reference gives Hurl syntax (asserts, filters, options), hurl_graph shows where values come from, hurl_history what changed between runs. hurl_run and hurl_send reach only the project's own hosts; requests that change data need the person's approval or are refused, depending on the project's policy. Edit .hurl files with your own file tools.";
 
 /// The cache document of a .hurl file, or null.
 fn read_cache(project: &Path, file: &Path) -> Value {
