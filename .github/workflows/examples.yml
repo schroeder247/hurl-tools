@@ -1,0 +1,75 @@
+name: Examples
+
+# Runs examples/public-apis against the real public APIs it uses: every scripting
+# feature end to end. Network-dependent, so it is its own workflow, not part of CI.
+on:
+  push:
+    branches: [main]
+    paths: ['examples/**', 'hurl-runner/**', 'hurl-script/**', 'hurl-embedded/**', 'hurl-tools-cli/**', '.github/workflows/examples.yml']
+  pull_request:
+    paths: ['examples/**', 'hurl-runner/**', 'hurl-script/**', 'hurl-embedded/**', 'hurl-tools-cli/**', '.github/workflows/examples.yml']
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: examples-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  public-apis:
+    name: Scripting against public APIs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Same step as in ci.yml: rust-cache can drop V8's prebuilt library.
+      - name: Fetch V8's library again if the cache dropped it
+        shell: bash
+        run: |
+          for p in target/*/ target/*/*/; do
+            [ -d "${p}build" ] || continue
+            if ! ls "${p}"build/gn_out/obj/*rusty_v8* "${p}"gn_out/obj/*rusty_v8* >/dev/null 2>&1; then
+              rm -rf "${p}"build/v8 "${p}"build/v8-* "${p}".fingerprint/v8-*
+            fi
+          done
+      - run: sudo apt-get update && sudo apt-get install -y pkg-config libxml2-dev libcurl4-openssl-dev
+      - name: Build hurl-tools
+        run: cargo build -p hurl-tools-cli --locked
+      - name: Check the configuration
+        working-directory: examples/public-apis
+        run: |
+          for d in . odata gitlab registries; do (cd "$d" && "$GITHUB_WORKSPACE/target/debug/hurl-tools" check); done
+      - name: Run every project
+        working-directory: examples/public-apis
+        env:
+          HURL_SECRET_demo_key: ci-demo-key
+        run: |
+          "$GITHUB_WORKSPACE/target/debug/hurl-tools" run --no-color -f junit -o results.xml --trace trace.json
+      - name: Profiles that stop early
+        working-directory: examples/public-apis
+        env:
+          HURL_SECRET_demo_key: ci-demo-key
+        run: |
+          "$GITHUB_WORKSPACE/target/debug/hurl-tools" run --no-color -p readonly odata/crud.hurl
+          "$GITHUB_WORKSPACE/target/debug/hurl-tools" run --no-color -p offline registries/versions.hurl
+      - name: The API key never shows unmasked
+        working-directory: examples/public-apis
+        run: |
+          if grep -r "ci-demo-key" results.xml trace.json odata/.hurl/cache 2>/dev/null; then
+            echo "::error::the demo key leaked"; exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-apis-results
+          path: |
+            examples/public-apis/results.xml
+            examples/public-apis/trace.json

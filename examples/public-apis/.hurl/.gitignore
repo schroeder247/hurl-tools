@@ -1,0 +1,9 @@
+# Per-user Hurl files (auto-generated or local overrides)
+cache/
+history/
+.env.cache
+.env.local
+.env.*.local
+# Generated script types
+types/
+jsconfig.json

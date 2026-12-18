@@ -50,7 +50,7 @@ pub fn run_seq(
     let mut append = false;
 
     for filename in queue {
-        let content = filename.read_to_string();
+        let content = crate::read_input(&filename);
         let content = match content {
             Ok(c) => c,
             Err(error) => {

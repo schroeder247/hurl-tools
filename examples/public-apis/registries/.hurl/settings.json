@@ -1,0 +1,12 @@
+{
+  "variables": {
+    "inline": {
+      "npm": "https://registry.npmjs.org",
+      "pypi": "https://pypi.org/pypi",
+      "jsr": "https://jsr.io"
+    }
+  },
+  "profiles": {
+    "offline": { "variables": { "offline": "true" } }
+  }
+}

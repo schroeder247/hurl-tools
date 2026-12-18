@@ -30,6 +30,43 @@ where
     main_with_args(args)
 }
 
+/// Environment variable naming a file whose text Hurl runs in place of its input file's,
+/// while messages and reports keep the input file's name. hurl-tools sets it when a hook
+/// changed a request, so errors point at `api.hurl:12`, not at a temporary copy.
+pub const INPUT_TEXT_FROM_ENV: &str = "HURL_TOOLS_INPUT_TEXT_FROM";
+
+thread_local! {
+    static INPUT_TEXT_FROM: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the Hurl CLI in-process like [`run_cli`], reading the input file's text from
+/// `text_from` (see [`INPUT_TEXT_FROM_ENV`], which does the same for a child process).
+pub fn run_cli_with_text_from<I, T>(args: I, text_from: &std::path::Path) -> std::process::ExitCode
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    INPUT_TEXT_FROM.with(|t| *t.borrow_mut() = Some(text_from.to_path_buf()));
+    let code = run_cli(args);
+    INPUT_TEXT_FROM.with(|t| *t.borrow_mut() = None);
+    code
+}
+
+/// Reads a Hurl input, or the file [`run_cli_with_text_from`] or [`INPUT_TEXT_FROM_ENV`]
+/// names in its place.
+fn read_input(input: &hurl_core::input::Input) -> std::io::Result<String> {
+    let from = INPUT_TEXT_FROM
+        .with(|t| t.borrow().clone())
+        .or_else(|| std::env::var_os(INPUT_TEXT_FROM_ENV).map(Into::into));
+    match from {
+        Some(path) if matches!(input.kind(), hurl_core::input::InputKind::File(_)) => {
+            std::fs::read_to_string(path)
+        }
+        _ => input.read_to_string(),
+    }
+}
+
 /// Hidden first argument that makes any hurl-tools binary act as the Hurl CLI.
 pub const SELF_HURL_ARG: &str = "__hurl";
 

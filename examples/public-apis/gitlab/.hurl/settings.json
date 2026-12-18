@@ -1,0 +1,9 @@
+{
+  "variables": {
+    "inline": {
+      "gitlab": "https://gitlab.com/api/v4",
+      "project": "gitlab-org%2Fgitlab",
+      "per_page": "5"
+    }
+  }
+}

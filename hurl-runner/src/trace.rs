@@ -88,6 +88,29 @@ pub fn document(run: Value) -> Value {
     serde_json::json!({ "version": TRACE_VERSION, "run": run, "events": events() })
 }
 
+/// One trace for a run that ran several projects one after the other (each in its own
+/// process): their events in order, numbered again, under one `run` with every file.
+pub fn merge(parts: &[Value], exit_code: i32) -> Value {
+    let mut files = Vec::new();
+    let mut events = Vec::new();
+    for part in parts {
+        files.extend(part["run"]["files"].as_array().cloned().unwrap_or_default());
+        events.extend(part["events"].as_array().cloned().unwrap_or_default());
+    }
+    for (n, e) in events.iter_mut().enumerate() {
+        e["seq"] = (n as u64 + 1).into();
+    }
+    let profile = parts
+        .first()
+        .map(|p| p["run"]["profile"].clone())
+        .unwrap_or(Value::Null);
+    serde_json::json!({
+        "version": TRACE_VERSION,
+        "run": { "files": files, "profile": profile, "exitCode": exit_code },
+        "events": events,
+    })
+}
+
 /// Writes the trace to `path`.
 pub fn write(path: &Path, run: Value) -> anyhow::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -130,5 +153,23 @@ mod tests {
         );
         assert!(doc.get("js").is_none());
         assert_eq!(step_path(Path::new("x/a.hurl"), None, 2), "x/a.hurl#2");
+    }
+
+    #[test]
+    fn merges_the_traces_of_several_projects() {
+        let a = serde_json::json!({"version": 1, "run": {"files": ["a.hurl"], "profile": "dev", "exitCode": 0},
+            "events": [{"seq": 1, "kind": "run.start"}, {"seq": 2, "kind": "run.end"}]});
+        let b = serde_json::json!({"version": 1, "run": {"files": ["b.hurl"], "profile": "dev", "exitCode": 4},
+            "events": [{"seq": 1, "kind": "run.start"}]});
+        let m = merge(&[a, b], 4);
+        assert_eq!(m["run"]["files"], serde_json::json!(["a.hurl", "b.hurl"]));
+        assert_eq!(m["run"]["exitCode"], 4);
+        let seqs: Vec<u64> = m["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, [1, 2, 3]);
     }
 }

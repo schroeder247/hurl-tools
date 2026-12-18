@@ -57,7 +57,8 @@ fails with a message that says why.
 
 Scripts are found in the project's `.hurl/scripts/`, then in the
 [levels above it](./workspaces.md), so a workspace can share one `auth.js` with every
-project.
+project. These lists add up across levels: a project's own `"before"` runs after the
+workspace's, it doesn't replace it. A project with `"inherit": false` gets only its own.
 
 ## What a script can use
 
@@ -113,10 +114,10 @@ vars.set("order_id", order.id);   // {{order_id}} in later requests
 
 ### Read other requests
 
-`steps` holds the file's other requests, by position (`steps[1]`) or by `# @name`. Each has
-its latest request, response and captures: from this run if it already ran, otherwise from
-the last run cached in `.hurl/cache/` (`step.fromCache` says which). So sending one request
-on its own still sees what the earlier ones returned.
+`steps` holds the file's other requests, by position from 1 (`steps[1]` is the first
+request) or by `# @name`. Each has its latest request, response and captures: from this run
+if it already ran, otherwise from the last run cached in `.hurl/cache/` (`step.fromCache`
+says which). So sending one request on its own still sees what the earlier ones returned.
 
 ```hurl
 # @name login
