@@ -649,7 +649,8 @@ describe('Every Hurl command', function () {
                     assert.match(tree, /^ {4}a\.hurl/m, 'the file sits under the project, under the workspace');
                 } finally {
                     await closeAll();
-                    fs.rmSync(f('levels'), { recursive: true, force: true });
+                    // Windows: a watcher can still hold the folder for a moment (EPERM).
+                    fs.rmSync(f('levels'), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
                 }
             }
         }],

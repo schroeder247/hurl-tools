@@ -18,6 +18,8 @@ export interface HurlCall {
         cookies?: Record<string, unknown>[];
         bodyText?: string;
         bodyBase64?: string;
+        /** Set when the body was cut for the editor: its full size in bytes. */
+        bodyTruncated?: number;
     };
     timings: Record<string, number | string>;
 }
@@ -118,6 +120,14 @@ export async function runEnvironment(root: string): Promise<NodeJS.ProcessEnv> {
     return { ...process.env, ...proxyEnv(), ...logEnv(), ...(await envProvider(root)) };
 }
 
+/** At most this much of a run's stderr is kept (a hook can log megabytes). */
+const STDERR_LIMIT = 4 * 1024 * 1024;
+
+/** The text of the last `limit` bytes of `buf`. */
+function tail(buf: Buffer, limit: number): string {
+    return buf.length > limit ? '…\n' + buf.subarray(buf.length - limit).toString('utf8') : buf.toString('utf8');
+}
+
 /** Runs `hurl-tools run --json` on `file` and parses its result document. */
 export async function runHurl(
     tool: ToolCommand,
@@ -155,23 +165,35 @@ export async function runHurl(
         });
         child.on('close', async (code) => {
             sub?.dispose();
-            await saveHookSecrets(cwd, secretsOut);
-            const stdout = Buffer.concat(out).toString('utf8').trim();
-            const stderr = Buffer.concat(err).toString('utf8');
-            let doc: { exitCode?: number; files?: HurlFileResult[] } = {};
-            const lastLine = stdout.split('\n').pop() ?? '';
+            // Whatever happens here, the run must settle: a throw in this handler (a
+            // result too large for one string) would leave the run spinning forever.
             try {
-                doc = lastLine ? JSON.parse(lastLine) : {};
-            } catch {
-                // Not JSON: an old binary, or a crash. Report what Hurl printed.
+                await saveHookSecrets(cwd, secretsOut);
+                const stderr = tail(Buffer.concat(err), STDERR_LIMIT);
+                let doc: { exitCode?: number; files?: HurlFileResult[] } = {};
+                let note = '';
+                try {
+                    const stdout = Buffer.concat(out);
+                    // The document is the last line; anything before it is not ours.
+                    const start = stdout.lastIndexOf(0x0a, stdout.length - 2) + 1;
+                    const lastLine = stdout.subarray(start).toString('utf8').trim();
+                    doc = lastLine ? JSON.parse(lastLine) : {};
+                } catch (e) {
+                    // Not JSON (an old binary, or a crash), or too large to read.
+                    if (e instanceof RangeError) {
+                        note = `\nerror: the run's results are too large to show (${e.message}).`;
+                    }
+                }
+                resolve({
+                    file,
+                    exitCode: doc.exitCode ?? code ?? 1,
+                    files: doc.files ?? [],
+                    stderr: stderr + note,
+                    finishedAt: new Date()
+                });
+            } catch (e) {
+                reject(e);
             }
-            resolve({
-                file,
-                exitCode: doc.exitCode ?? code ?? 1,
-                files: doc.files ?? [],
-                stderr,
-                finishedAt: new Date()
-            });
         });
     });
 }

@@ -11,6 +11,28 @@ export interface ResponseValueContext {
     /** The XPath expression whose result is `value`, e.g. `normalize-space(/a/b)`; defaults to `string(xpath)`. */
     expr?: string;
     value?: string;
+    /** A JSON object or array: its kind and size (it carries no `value`). */
+    kind?: 'array' | 'object';
+    count?: number;
+}
+
+/**
+ * The value at `p` in `root`, for paths as the response tree writes them:
+ * `$.a`, `$['odd key']`, `$[0]`.
+ */
+export function valueAtPath(root: unknown, p: string): unknown {
+    const step = /\.([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]|\['((?:[^'\\]|\\.)*)'\]/y;
+    step.lastIndex = p.startsWith('$') ? 1 : 0;
+    let cur = root;
+    while (step.lastIndex < p.length) {
+        const m = step.exec(p);
+        if (!m || cur === null || typeof cur !== 'object') {
+            return undefined;
+        }
+        const key = m[1] ?? (m[2] !== undefined ? Number(m[2]) : m[3].replace(/\\'/g, "'"));
+        cur = (cur as Record<string | number, unknown>)[key];
+    }
+    return cur;
 }
 
 /** The value a context carries, decoded. */
@@ -39,6 +61,12 @@ export function responseQuery(c?: ResponseValueContext): string {
 export function responseAssert(c?: ResponseValueContext): string {
     const value = contextValue(c);
     if (c?.xpath && value === undefined) {
+        return `${responseQuery(c)} exists`;
+    }
+    if (c?.kind === 'array') {
+        return `${responseQuery(c)} count == ${c.count ?? 0}`;
+    }
+    if (c?.kind === 'object') {
         return `${responseQuery(c)} exists`;
     }
     return `${responseQuery(c)} == ${hurlLiteral(value)}`;

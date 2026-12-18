@@ -786,6 +786,19 @@ pub fn check_dotenv(rel: &str, text: &str, out: &mut Vec<Finding>) {
             add(name_at, name_end.max(name_at + 1), Severity::Error, "env-name", format!("\"{name}\" can't be used as a Hurl variable: use letters, digits, _ and -, not starting with a digit."), None);
             continue;
         }
+        if ["getEnv", "newDate", "newUuid"].contains(&name) {
+            add(
+                name_at,
+                name_end,
+                Severity::Error,
+                "env-reserved",
+                format!(
+                    "{name} is the name of a Hurl function: Hurl refuses it as a variable name."
+                ),
+                None,
+            );
+            continue;
+        }
         let value = body[eq + 1..].trim();
         for q in ['"', '\''] {
             if value.starts_with(q) && (value.len() < 2 || !value.ends_with(q)) {

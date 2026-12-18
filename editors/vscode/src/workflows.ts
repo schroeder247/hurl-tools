@@ -483,7 +483,8 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     reg('hurl.response.copyXPath', (c?: ResponseValueContext) => copyPath(c?.xpath));
 
     reg('hurl.response.copyValue', async (c?: ResponseValueContext) => {
-        const v = contextValue(c);
+        // An object or array is read from the body: the tree doesn't carry its JSON.
+        const v = c?.kind && c.jsonPath ? ResponsePanel.current()?.jsonValueAt(c.jsonPath) : contextValue(c);
         await vscode.env.clipboard.writeText(typeof v === 'string' ? v : JSON.stringify(v, null, 2));
     });
 
