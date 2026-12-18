@@ -73,7 +73,8 @@ their own values in the OS keychain.
 
 3. Each person runs **Hurl: Set Secret...** once per secret. The value is stored in the OS
    keychain (macOS Keychain, Windows Credential Manager, libsecret on Linux) for that
-   project. **Hurl: Remove Secret...** deletes it.
+   project. **Hurl: Remove Secret...** deletes it. On Linux with no keyring (WSL,
+   containers), see [Troubleshooting](./troubleshooting.md#set-secret-says-an-os-keyring-couldn-t-be-identified).
 
 Hurl treats them as secrets: values are replaced with `***` in responses, logs, reports,
 traces and history. When you open a file of a project with a required secret you haven't
