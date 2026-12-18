@@ -186,7 +186,11 @@ fn reports_and_traces_cover_every_project_with_one_test_per_file() {
     assert_eq!(xml.matches("<testcase").count(), 2, "{xml}");
     assert!(!xml.contains("edited-"), "{xml}");
     assert_eq!(xml.matches("<failure>").count(), 1, "{xml}");
-    assert!(xml.contains("a/api.hurl\" time="), "{xml}");
+    // The report names files with the platform's separator.
+    assert!(
+        xml.replace('\\', "/").contains("a/api.hurl\" time="),
+        "{xml}"
+    );
     // One trace for both projects.
     let trace: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(ws.path().join("out/trace.json")).unwrap())
