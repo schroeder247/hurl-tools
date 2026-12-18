@@ -281,7 +281,12 @@ interface HurlWorkspace {
     readonly sources: Readonly<Record<string, string>>;
 }
 
-/** Hurl's built-in functions, as in `{{newUuid}}`. */
+/** Bytes: an ArrayBuffer or a view on one, such as a Uint8Array. */
+type HurlBufferSource = ArrayBuffer | ArrayBufferView;
+/** A hash algorithm, by its Web Crypto name or the short one (`"sha256"`). */
+type HurlHashAlgorithm = 'SHA-1' | 'SHA-256' | 'SHA-384' | 'SHA-512' | 'sha1' | 'sha256' | 'sha384' | 'sha512' | (string & {});
+
+/** Hurl's built-in functions, as in `{{newUuid}}`, and hashing helpers. */
 interface HurlBuiltins {
     /** The Hurl version running the request. */
     readonly version: string;
@@ -291,6 +296,20 @@ interface HurlBuiltins {
     newDate(): string;
     /** An environment variable of the process, like `{{getEnv "NAME"}}`. */
     getEnv(name: string): string | undefined;
+    /**
+     * The hash of `data` (text is hashed as UTF-8), as hex by default.
+     * @param algorithm `"sha256"`, `"SHA-256"`, `"sha1"`, `"sha384"` or `"sha512"`.
+     * @example hurl.hash("sha256", request.body.text())  // "e3b0c442…"
+     */
+    hash(algorithm: HurlHashAlgorithm, data: string | HurlBufferSource, encoding?: 'hex' | 'base64' | 'base64url'): string;
+    hash(algorithm: HurlHashAlgorithm, data: string | HurlBufferSource, encoding: 'bytes'): Uint8Array;
+    /**
+     * The HMAC of `data` with `key` (text is used as UTF-8), as hex by default. For
+     * request signing; the standard `crypto.subtle.sign("HMAC", …)` works too.
+     * @example request.headers.set("X-Signature", hurl.hmac("sha256", secrets.get("apiSecret"), payload, "base64"));
+     */
+    hmac(algorithm: HurlHashAlgorithm, key: string | HurlBufferSource, data: string | HurlBufferSource, encoding?: 'hex' | 'base64' | 'base64url'): string;
+    hmac(algorithm: HurlHashAlgorithm, key: string | HurlBufferSource, data: string | HurlBufferSource, encoding: 'bytes'): Uint8Array;
     /**
      * Runs another .hurl file now, with this run's variables, secrets and cookie jar, and
      * returns its result. The runner executes it; the file stays plain Hurl. The path is
@@ -391,7 +410,7 @@ interface HurlContext {
     project: HurlProject;
     /** The workspace level above the project: `workspace.variables.region`. */
     workspace: HurlWorkspace;
-    /** Hurl's built-ins: newUuid(), newDate(), getEnv(). */
+    /** Hurl's built-ins: newUuid(), newDate(), getEnv(), hash(), hmac(). */
     hurl: HurlBuiltins;
     /** This run: id, file, phase, OS, CI. */
     run: HurlRun;
@@ -507,3 +526,56 @@ declare var console: {
     warn(...args: unknown[]): void;
     error(...args: unknown[]): void;
 };
+
+// Standard globals hooks have, in modules and plain scripts alike. `crypto` is the part of
+// Web Crypto that request signing needs; the rest of crypto.subtle rejects with
+// NotSupportedError.
+
+/** A key from `crypto.subtle.importKey()`. Its bytes can't be read unless it is extractable. */
+interface CryptoKey {
+    readonly type: 'secret';
+    readonly extractable: boolean;
+    readonly algorithm: { name: 'HMAC'; hash: { name: string }; length: number };
+    readonly usages: readonly ('sign' | 'verify')[];
+}
+declare var CryptoKey: { prototype: CryptoKey };
+
+type HurlHmacImportParams = { name: 'HMAC'; hash: HurlHashAlgorithm | { name: HurlHashAlgorithm } };
+
+/** Web Crypto, as in browsers, Node and Deno: digests and HMAC, computed natively. */
+interface HurlSubtleCrypto {
+    /** @example const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body)); */
+    digest(algorithm: HurlHashAlgorithm | { name: HurlHashAlgorithm }, data: HurlBufferSource): Promise<ArrayBuffer>;
+    /**
+     * Only `"raw"` HMAC keys.
+     * @example const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+     */
+    importKey(format: 'raw', keyData: HurlBufferSource, algorithm: HurlHmacImportParams, extractable: boolean, keyUsages: ('sign' | 'verify')[]): Promise<CryptoKey>;
+    exportKey(format: 'raw', key: CryptoKey): Promise<ArrayBuffer>;
+    sign(algorithm: 'HMAC' | { name: 'HMAC' }, key: CryptoKey, data: HurlBufferSource): Promise<ArrayBuffer>;
+    /** Compares in constant time. */
+    verify(algorithm: 'HMAC' | { name: 'HMAC' }, key: CryptoKey, signature: HurlBufferSource, data: HurlBufferSource): Promise<boolean>;
+}
+interface HurlCrypto {
+    readonly subtle: HurlSubtleCrypto;
+    /** Fills an integer typed array (up to 65536 bytes) with secure random values. */
+    getRandomValues<T extends Int8Array | Uint8Array | Uint8ClampedArray | Int16Array | Uint16Array | Int32Array | Uint32Array | BigInt64Array | BigUint64Array>(array: T): T;
+    /** A random UUID v4. */
+    randomUUID(): string;
+}
+declare var crypto: HurlCrypto;
+
+declare class TextEncoder {
+    readonly encoding: 'utf-8';
+    encode(input?: string): Uint8Array;
+}
+/** UTF-8 only. */
+declare class TextDecoder {
+    constructor(label?: 'utf-8' | 'utf8', options?: { fatal?: boolean });
+    readonly encoding: 'utf-8';
+    readonly fatal: boolean;
+    decode(input?: HurlBufferSource): string;
+}
+/** Base64 of a Latin-1 string. For bytes or UTF-8 text use `hurl.hash`/`hurl.hmac` with "base64", or encode first. */
+declare function btoa(data: string): string;
+declare function atob(data: string): string;

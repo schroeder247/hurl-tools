@@ -58,7 +58,8 @@ None. The extension ships a `hurl-tools` binary for your platform (Windows, macO
 Linux, Alpine) that contains the language server, debug adapter, runner, and
 Hurl 8.1 itself, so you do not need to install `hurl` or `hurlfmt`.
 
-To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary.
+To use your own build instead, set `hurl.server.path` to a `hurl-tools` binary. Either
+way, `hurl-tools` is on `PATH` in the integrated terminal (`hurl.terminal.addToPath`).
 
 ## A look around
 

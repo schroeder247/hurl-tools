@@ -72,11 +72,12 @@ workspace's, it doesn't replace it. A project with `"inherit": false` gets only 
 | `project` | `project.variables.host`, `project.sources.host`, root, scope, profile | assigning `project.variables.x` is `vars.set` |
 | `workspace` | `workspace.variables.x`: the workspace level's own values | |
 | `steps` | the file's other requests, by position or `# @name` | |
-| `hurl` | `newUuid()`, `newDate()`, `getEnv(name)`, `version` | `run(file, options)`, `stop(reason)` |
+| `hurl` | `newUuid()`, `newDate()`, `getEnv(name)`, `version`, `hash(algorithm, data)`, `hmac(algorithm, key, data)` | `run(file, options)`, `stop(reason)` |
 | `run` | id, file, phase, os, arch, ci, startedAt, versions | |
 | `profile` | the active profile's name | |
 | `test`, `expect` | | record checks, see below |
 | `console` | | `log`, `info`, `warn`, `error` go to the Hurl output |
+| standard globals | `crypto` (`subtle.digest`, HMAC `importKey`/`sign`/`verify`, `getRandomValues`, `randomUUID`), `TextEncoder`, `TextDecoder`, `btoa`, `atob` | |
 
 Secrets are masked as `***` in everything a script logs.
 
@@ -89,6 +90,38 @@ request.headers.set("Authorization", `Bearer ${secrets.get("API_KEY")}`);
 request.query.set("region", project.variables.region ?? "eu");
 request.body.set({ ...request.body.json(), sentAt: hurl.newDate() });
 ```
+
+### Sign a request
+
+Many APIs want a signature of the request in a header: an HMAC of the body, or of the
+method, path and a timestamp, made with a shared secret. `hurl.hmac(algorithm, key, data,
+encoding)` does it in one line, and `hurl.hash(algorithm, data, encoding)` gives a digest.
+Text is used as UTF-8; the result is hex unless you ask for `"base64"`, `"base64url"` or
+`"bytes"`. The algorithms are SHA-1, SHA-256, SHA-384 and SHA-512 (`"sha256"` and
+`"SHA-256"` both work).
+
+```js
+// .hurl/scripts/sign.js  (@before)
+const timestamp = Math.floor(Date.now() / 1000);
+const payload = `${timestamp}.${request.method}.${request.url}.${request.body.text()}`;
+request.headers.set("X-Timestamp", String(timestamp));
+request.headers.set("X-Signature", hurl.hmac("sha256", secrets.get("API_SECRET"), payload, "base64"));
+request.headers.set("X-Content-SHA256", hurl.hash("sha256", request.body.text()));
+```
+
+Code written for browsers, Node or Deno works too: scripts have the standard Web Crypto
+calls a signature needs, computed natively, not in JavaScript.
+
+```js
+const enc = new TextEncoder();
+const key = await crypto.subtle.importKey(
+  "raw", enc.encode(secrets.get("API_SECRET")), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+const signature = await crypto.subtle.sign("HMAC", key, enc.encode(payload));
+```
+
+Only digests and HMAC are there: other `crypto.subtle` calls, such as `encrypt` or RSA
+signing, reject with `NotSupportedError`. For a signed JWT use the `jwt`
+[auth method](./auth.md).
 
 ### Check the response
 
@@ -165,7 +198,8 @@ From there you can create one, attach it to a request or delete it.
 
 Scripts run in a sandbox, on purpose:
 
-- They can `import` other files in `.hurl/scripts/`, but not npm packages.
+- They can `import` other files in `.hurl/scripts/`, but not npm packages. Hashing and
+  HMAC are built in ([Sign a request](#sign-a-request)), so `crypto-js` isn't needed.
 - They have no file system, network or process access. To call another endpoint, put it
   in a `.hurl` file and use [`hurl.run`](./control-flow.md).
 - Each call has a time limit (`scripts.timeoutMs`, default 5 seconds).

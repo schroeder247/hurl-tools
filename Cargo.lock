@@ -1329,9 +1329,11 @@ dependencies = [
  "glob",
  "hurl",
  "hurl_core",
+ "libc",
  "regex",
  "tempfile",
  "terminal_size",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1417,9 +1419,13 @@ dependencies = [
  "anyhow",
  "deno_core",
  "dunce",
+ "getrandom 0.3.4",
+ "hmac",
  "libc",
  "serde",
  "serde_json",
+ "sha1",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tracing",

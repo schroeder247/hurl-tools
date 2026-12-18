@@ -6,6 +6,11 @@ scripts and results as the editor. If it passes in VS Code, it passes in CI.
 
 ## Install the CLI
 
+**In VS Code's terminal there is nothing to install**: the extension puts the `hurl-tools` it
+uses (the bundled binary, or `hurl.server.path`) on `PATH` in the integrated terminal. Open a
+new terminal and run `hurl-tools --version`. Set `hurl.terminal.addToPath` to `false` to turn
+that off. Elsewhere, install it:
+
 ```bash
 # macOS and Linux: installs to ~/.local/bin (set HURL_TOOLS_INSTALL_DIR to change it)
 curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash

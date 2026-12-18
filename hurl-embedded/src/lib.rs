@@ -53,6 +53,145 @@ where
     code
 }
 
+/// Runs the Hurl CLI in-process like [`run_cli`] (or [`run_cli_with_text_from`] when
+/// `text_from` is given), and returns what it wrote to standard error instead of letting
+/// it through, so the caller can decide how to show it: hurl-tools holds back the error
+/// of an attempt that an `@onError` handler then retries, and shows it as a retry.
+///
+/// Standard error is redirected at the process level for the duration of the call, so
+/// call it from one thread at a time. Where that isn't supported the text goes straight
+/// through and the returned string is empty.
+pub fn run_cli_capturing_stderr<I, T>(
+    args: I,
+    text_from: Option<&std::path::Path>,
+) -> (std::process::ExitCode, String)
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let run = move || match text_from {
+        Some(p) => run_cli_with_text_from(args, p),
+        None => run_cli(args),
+    };
+    match stderr_capture::Capture::start() {
+        Some(capture) => {
+            let code = run();
+            (code, capture.finish())
+        }
+        None => (run(), String::new()),
+    }
+}
+
+/// Points the process's standard error at a temporary file, and back.
+mod stderr_capture {
+    use std::io::{Read, Seek, Write};
+
+    pub struct Capture {
+        file: std::fs::File,
+        #[cfg(any(unix, windows))]
+        restored: bool,
+        #[cfg(unix)]
+        saved: libc::c_int,
+        #[cfg(windows)]
+        saved: windows_sys::Win32::Foundation::HANDLE,
+    }
+
+    impl Capture {
+        #[cfg(unix)]
+        pub fn start() -> Option<Self> {
+            use std::os::fd::AsRawFd;
+            let file = tempfile::tempfile().ok()?;
+            let _ = std::io::stderr().flush();
+            // SAFETY: plain descriptor calls; the saved copy is restored in `finish`.
+            unsafe {
+                let saved = libc::dup(libc::STDERR_FILENO);
+                if saved < 0 {
+                    return None;
+                }
+                if libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) < 0 {
+                    libc::close(saved);
+                    return None;
+                }
+                Some(Self {
+                    file,
+                    saved,
+                    restored: false,
+                })
+            }
+        }
+
+        #[cfg(windows)]
+        pub fn start() -> Option<Self> {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Console::{
+                GetStdHandle, STD_ERROR_HANDLE, SetStdHandle,
+            };
+            let file = tempfile::tempfile().ok()?;
+            let _ = std::io::stderr().flush();
+            // SAFETY: swaps the standard error handle; Rust's stderr looks it up on each
+            // write, and `finish` puts the saved one back.
+            unsafe {
+                let saved = GetStdHandle(STD_ERROR_HANDLE);
+                if SetStdHandle(STD_ERROR_HANDLE, file.as_raw_handle() as _) == 0 {
+                    return None;
+                }
+                Some(Self {
+                    file,
+                    saved,
+                    restored: false,
+                })
+            }
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        pub fn start() -> Option<Self> {
+            None
+        }
+
+        /// Restores standard error and returns what was written to it meanwhile.
+        pub fn finish(mut self) -> String {
+            let _ = std::io::stderr().flush();
+            self.restore();
+            let mut bytes = Vec::new();
+            let _ = self.file.seek(std::io::SeekFrom::Start(0));
+            let _ = self.file.read_to_end(&mut bytes);
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+
+        #[cfg(unix)]
+        fn restore(&mut self) {
+            if !self.restored {
+                self.restored = true;
+                // SAFETY: `saved` is the descriptor `start` duplicated.
+                unsafe {
+                    libc::dup2(self.saved, libc::STDERR_FILENO);
+                    libc::close(self.saved);
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        fn restore(&mut self) {
+            use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, SetStdHandle};
+            if !self.restored {
+                self.restored = true;
+                // SAFETY: `saved` is the handle `start` replaced.
+                unsafe { SetStdHandle(STD_ERROR_HANDLE, self.saved) };
+            }
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        fn restore(&mut self) {}
+    }
+
+    impl Drop for Capture {
+        // A panic while capturing still gives standard error back.
+        fn drop(&mut self) {
+            self.restore();
+        }
+    }
+}
+
 /// Reads a Hurl input, or the file [`run_cli_with_text_from`] or [`INPUT_TEXT_FROM_ENV`]
 /// names in its place.
 fn read_input(input: &hurl_core::input::Input) -> std::io::Result<String> {

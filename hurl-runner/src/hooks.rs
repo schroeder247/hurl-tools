@@ -248,6 +248,10 @@ pub struct EntryOutcome {
     pub stop: Option<String>,
     /// How many times `onError` handlers had the request run again.
     pub retries: u32,
+    /// What Hurl wrote to standard error for this request, when it was held back because
+    /// the request has `onError` handlers: errors of attempts a handler retried come first,
+    /// marked as retries. Empty when Hurl's output went straight through.
+    pub stderr: String,
 }
 
 impl EntryOutcome {
@@ -713,12 +717,16 @@ impl EntryRunner {
         // Console output of earlier attempts and their onError handlers, printed with the
         // final attempt's so a retried request keeps every line its scripts logged.
         let mut earlier_logs: Vec<(String, String, String)> = Vec::new();
+        // Hurl's error output of the attempts handlers retried, shown as retries.
+        let mut earlier_stderr = String::new();
         loop {
             let mut outcome = self.run_entry_once(index, last)?;
             if !earlier_logs.is_empty() {
                 earlier_logs.append(&mut outcome.logs);
                 outcome.logs = std::mem::take(&mut earlier_logs);
             }
+            let attempt_stderr = std::mem::take(&mut outcome.stderr);
+            outcome.stderr = format!("{earlier_stderr}{attempt_stderr}");
             outcome.retries = attempt;
             if attempt > 0 {
                 // The report keeps only this attempt: say how many came before it.
@@ -821,6 +829,7 @@ impl EntryRunner {
                         }
                     }
                     earlier_logs = std::mem::take(&mut outcome.logs);
+                    earlier_stderr.push_str(&as_retry(&attempt_stderr, attempt + 1, &b.script));
                     // The failed attempt's result gives way to the next one.
                     drop_last_file_result(&self.report)?;
                     attempt += 1;
@@ -940,6 +949,7 @@ impl EntryRunner {
                 skipped: None,
                 stop,
                 retries: 0,
+                stderr: String::new(),
             });
         }
         if let Some(reason) = skip {
@@ -968,6 +978,7 @@ impl EntryRunner {
                 skipped: Some(reason),
                 stop,
                 retries: 0,
+                stderr: String::new(),
             });
         }
 
@@ -1123,10 +1134,14 @@ impl EntryRunner {
         // go back in front of its own after it runs.
         let earlier = read_report(&self.report);
         let _ = fs::remove_file(&self.report);
+        // With onError handlers, Hurl's error output waits until they decide: an attempt
+        // they retry is shown as a retry, not as an error (see `run_entry`).
+        let hold = !entry.on_error.is_empty();
+        let mut held = String::new();
         let entry_code = if self.run.isolated {
-            hurl_embedded::self_command()
-                .context("locating the hurl-tools executable")?
-                .args(&args)
+            let mut cmd =
+                hurl_embedded::self_command().context("locating the hurl-tools executable")?;
+            cmd.args(&args)
                 .envs(env_secrets.iter().map(|(k, v)| (k, v)))
                 .envs(
                     text_from
@@ -1134,11 +1149,27 @@ impl EntryRunner {
                         .map(|p| (hurl_embedded::INPUT_TEXT_FROM_ENV, p.as_os_str())),
                 )
                 .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .status()
-                .context("running Hurl")?
-                .code()
-                .unwrap_or(3)
+                .stdout(std::process::Stdio::null());
+            if hold {
+                let out = cmd
+                    .stderr(std::process::Stdio::piped())
+                    .output()
+                    .context("running Hurl")?;
+                held = String::from_utf8_lossy(&out.stderr).into_owned();
+                out.status.code().unwrap_or(3)
+            } else {
+                cmd.status().context("running Hurl")?.code().unwrap_or(3)
+            }
+        } else if hold {
+            for (k, v) in &env_secrets {
+                // SAFETY: as below.
+                unsafe { std::env::set_var(k, v) };
+            }
+            let args = std::iter::once(std::ffi::OsString::from("hurl"))
+                .chain(args.iter().map(std::ffi::OsString::from));
+            let (code, text) = hurl_embedded::run_cli_capturing_stderr(args, text_from.as_deref());
+            held = text;
+            hurl_embedded::exit_code_to_i32(code)
         } else {
             for (k, v) in &env_secrets {
                 // SAFETY: hooks run requests one at a time on this thread; nothing else
@@ -1271,6 +1302,7 @@ impl EntryRunner {
             skipped: None,
             stop,
             retries: 0,
+            stderr: held,
         })
     }
 
@@ -1422,6 +1454,41 @@ impl NestedCall {
     }
 }
 
+/// Hurl's error output for an attempt an `onError` handler retried: each `error:` becomes
+/// `retry:`, says which attempt it was and who retried it, and red turns yellow.
+fn as_retry(stderr: &str, attempt: u32, script: &str) -> String {
+    const RED: &str = "\x1b[1;31m";
+    const YELLOW: &str = "\x1b[1;33m";
+    let mut out = String::with_capacity(stderr.len() + 64);
+    for line in stderr.split_inclusive('\n') {
+        let (text, end) = match line.strip_suffix('\n') {
+            Some(t) => (t, "\n"),
+            None => (line, ""),
+        };
+        let colored = text.starts_with(RED);
+        let rest = text
+            .strip_prefix("error:")
+            .or_else(|| text.strip_prefix(&format!("{RED}error\x1b[0m:")));
+        match rest {
+            Some(rest) => {
+                let label = if colored {
+                    format!("{YELLOW}retry\x1b[0m:")
+                } else {
+                    "retry:".to_string()
+                };
+                out.push_str(&format!(
+                    "{label}{rest} (attempt {attempt}, retried by {script}){end}"
+                ));
+            }
+            None => {
+                out.push_str(&text.replace(RED, YELLOW));
+                out.push_str(end);
+            }
+        }
+    }
+    out
+}
+
 /// Runs `file` request by request with its hooks. Returns Hurl's exit code for the file
 /// (4 when a hook test fails, 3 when a hook throws).
 pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result<i32> {
@@ -1435,6 +1502,7 @@ pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result
     let mut code = 0;
     for index in from..=to {
         let outcome = runner.run_entry(index, index == to)?;
+        eprint!("{}", outcome.stderr);
         for (script, level, message) in &outcome.logs {
             eprintln!("[{script} {level}] {message}");
         }
@@ -2187,6 +2255,21 @@ mod tests {
         let err = anyhow::anyhow!("boom s3cr3t");
         let record = hook_record(Phase::After, &binding, Err(&err), &secrets);
         assert_eq!(record["error"], "boom ***");
+    }
+
+    #[test]
+    fn retried_errors_read_as_retries() {
+        let plain = "error: Assert status code\n  --> a.hurl:3:6\n   |\n 3 | HTTP 200\n   |      ^^^ actual value is <503>\n\n";
+        let shown = as_retry(plain, 1, "retry.js");
+        assert!(shown.starts_with(
+            "retry: Assert status code (attempt 1, retried by retry.js)\n  --> a.hurl:3:6\n"
+        ));
+        assert!(shown.ends_with("actual value is <503>\n\n"));
+        let colored = "\x1b[1;31merror\x1b[0m: \x1b[1mAssert status code\x1b[0m\n   |\x1b[1;31m ^^^ x\x1b[0m\n";
+        let shown = as_retry(colored, 2, "r.js");
+        assert!(shown.starts_with("\x1b[1;33mretry\x1b[0m: \x1b[1mAssert status code\x1b[0m (attempt 2, retried by r.js)\n"));
+        assert!(!shown.contains("1;31m"));
+        assert_eq!(as_retry("", 1, "r.js"), "");
     }
 
     #[test]
