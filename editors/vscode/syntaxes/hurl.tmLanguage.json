@@ -422,11 +422,11 @@
         },
         {
           "match": "\\G(certificate|redirects|duration|jsonpath|rawbytes|variable|version|cookie|header|sha256|status|bytes|regex|xpath|body|md5|url|ip)(?![\\w-])",
-          "name": "support.function.query.hurl"
+          "name": "entity.name.type.query.hurl"
         },
         {
           "match": "(?<![\\w-])(base64UrlSafeDecode|base64UrlSafeEncode|charsetDecode|daysBeforeNow|urlQueryParam|base64Decode|base64Encode|daysAfterNow|htmlUnescape|replaceRegex|dateFormat|htmlEscape|utf8Decode|utf8Encode|urlDecode|urlEncode|jsonpath|location|toString|replace|toFloat|decode|format|toDate|count|first|regex|split|toHex|toInt|xpath|last|nth)(?![\\w-])",
-          "name": "support.function.filter.hurl"
+          "name": "entity.name.type.filter.hurl"
         },
         {
           "include": "#value"

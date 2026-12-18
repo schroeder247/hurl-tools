@@ -203,8 +203,8 @@ grammar = {
                 {"include": "#comment"},
                 # A query only starts the line (or follows `name:`); the same word later is a
                 # filter: `jsonpath "$.a" jsonpath "$.b"`, `body regex /x/`.
-                {"match": rf"\G({alt(QUERIES)})(?![\w-])", "name": "support.function.query.hurl"},
-                {"match": rf"(?<![\w-])({alt(FILTERS)})(?![\w-])", "name": "support.function.filter.hurl"},
+                {"match": rf"\G({alt(QUERIES)})(?![\w-])", "name": "entity.name.type.query.hurl"},
+                {"match": rf"(?<![\w-])({alt(FILTERS)})(?![\w-])", "name": "entity.name.type.filter.hurl"},
                 {"include": "#value"},
             ]
         },

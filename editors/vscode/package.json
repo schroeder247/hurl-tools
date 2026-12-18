@@ -140,10 +140,10 @@
         "language": "hurl",
         "scopes": {
           "hurlQuery": [
-            "support.function.query.hurl"
+            "entity.name.type.query.hurl"
           ],
           "hurlFilter": [
-            "support.function.filter.hurl"
+            "entity.name.type.filter.hurl"
           ],
           "hurlPredicate": [
             "keyword.operator.predicate.hurl"

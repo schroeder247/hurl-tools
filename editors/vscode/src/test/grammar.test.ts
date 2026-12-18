@@ -52,10 +52,10 @@ function scopeOf(text: string, lineNo: number, word: string): string {
 describe('Hurl grammar', () => {
     it('scopes every query, filter and predicate of the catalog in [Asserts]', () => {
         for (const q of catalog('QUERIES')) {
-            assert.match(scopeOf(`GET http://x\nHTTP 200\n[Asserts]\n${q} == 1`, 3, q), /support\.function\.query/, q);
+            assert.match(scopeOf(`GET http://x\nHTTP 200\n[Asserts]\n${q} == 1`, 3, q), /entity\.name\.type\.query/, q);
         }
         for (const f of catalog('FILTERS')) {
-            assert.match(scopeOf(`GET http://x\nHTTP 200\n[Asserts]\nbody ${f} exists`, 3, f), /support\.function\.(filter|query)/, f);
+            assert.match(scopeOf(`GET http://x\nHTTP 200\n[Asserts]\nbody ${f} exists`, 3, f), /entity\.name\.type\.(filter|query)/, f);
         }
         for (const p of catalog('PREDICATES')) {
             assert.match(scopeOf(`GET http://x\nHTTP 200\n[Asserts]\nbody ${p} 1`, 3, p), /keyword\.operator/, p);

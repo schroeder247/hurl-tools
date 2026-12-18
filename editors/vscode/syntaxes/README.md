@@ -27,7 +27,7 @@ Few colors, each with one job:
 | Key | header names, query/form/multipart/cookie keys, option names, capture names | `variable.parameter.{header,key,option,capture}.hurl` |
 | Value | header, query, form and option values | `string.unquoted.*.hurl` |
 | Variable | `{{` `}}` and the name inside | `punctuation.section.embedded.*.hurl`, `variable.other.constant.template.hurl` |
-| Query and filter | `jsonpath`, `header`, `count`, `nth`… | `support.function.query.hurl`, `support.function.filter.hurl` |
+| Query and filter | `jsonpath`, `header`, `count`, `nth`… | `entity.name.type.query.hurl`, `entity.name.type.filter.hurl` (teal in VS Code's themes; `support.function` was pale yellow and read as plain text) |
 | Predicate | `==`, `contains`, `exists`, `not` | `keyword.operator.*.hurl` (most themes keep operators plain) |
 | Literal | `"Bob"`, `/regex/`, `3`, `true` | `string.*`, `string.regexp`, `constant.*` |
 | URL | `https://example.com/a` | `entity.name.url.hurl` (plain text in most themes, so `{{variables}}` stand out) |
