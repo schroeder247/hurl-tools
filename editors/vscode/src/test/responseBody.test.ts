@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import { bodyFileName, bodyKind, formatBytes, hexDump, responseBytes } from '../responseBody';
-import { responseAssert, responseQuery, suggestedCaptureName } from '../responseQuery';
+import { responseAssert, responseQuery, suggestedCaptureName, valueAtPath } from '../responseQuery';
 
 describe('bodyKind', () => {
     it('follows the Content-Type', () => {
@@ -67,5 +67,20 @@ describe('response viewer queries', () => {
         assert.strictEqual(responseAssert({ xpath: '/order/items' }), 'xpath "/order/items" exists');
         assert.strictEqual(suggestedCaptureName({ xpath: '/order/@id' }), 'id');
         assert.strictEqual(suggestedCaptureName({ xpath: '/_:feed/_:entry[2]' }), 'entry');
+    });
+});
+
+describe('response tree contexts (large and odd bodies)', () => {
+    it('objects and arrays assert on their shape, not their JSON', () => {
+        assert.strictEqual(responseAssert({ jsonPath: '$.users', kind: 'array', count: 3 }), 'jsonpath "$.users" count == 3');
+        assert.strictEqual(responseAssert({ jsonPath: '$.user', kind: 'object', count: 2 }), 'jsonpath "$.user" exists');
+    });
+    it('values are found again by the paths the tree writes', () => {
+        const body = { a: { 'odd key': [1, { "it's": 'x' }] }, b: null };
+        assert.strictEqual(valueAtPath(body, "$.a['odd key'][1]['it\\'s']"), 'x');
+        assert.deepStrictEqual(valueAtPath(body, '$.a'), body.a);
+        assert.strictEqual(valueAtPath(body, '$'), body);
+        assert.strictEqual(valueAtPath(body, '$.b.c'), undefined);
+        assert.strictEqual(valueAtPath(body, '$.nope[3]'), undefined);
     });
 });

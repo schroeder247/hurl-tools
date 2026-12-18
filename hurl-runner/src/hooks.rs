@@ -1512,13 +1512,29 @@ pub fn persist_variable(root: &Path, name: &str, value: &Value, local: bool) -> 
     let path = root
         .join(".hurl")
         .join(if local { ".env.local" } else { ".env" });
-    fs::create_dir_all(path.parent().unwrap_or(root))?;
+    let valid_name = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.');
+    if !valid_name {
+        anyhow::bail!(
+            "can't persist {name:?}: use letters, digits, _ and -, not starting with a digit"
+        );
+    }
     let text = variable_text(value);
+    // Hurl reads one line per variable and strips one pair of quotes, nothing else.
+    if text.contains(['\n', '\r']) {
+        anyhow::bail!("can't persist {name}: a .env value can't span several lines");
+    }
+    fs::create_dir_all(path.parent().unwrap_or(root))?;
     let text = if text
         .chars()
         .any(|c| c.is_whitespace() || c == '#' || c == '"' || c == '\'')
     {
-        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+        format!("\"{text}\"")
     } else {
         text
     };
@@ -2108,5 +2124,28 @@ mod tests {
         let v = read_dotenv_files(&[a, b]);
         assert_eq!(v["host"], "http://b");
         assert_eq!(v["name"], "Ada");
+    }
+}
+
+#[cfg(test)]
+mod persist_tests {
+    use super::*;
+
+    #[test]
+    fn persisted_values_stay_one_line_and_names_stay_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let multi = persist_variable(
+            root,
+            "leak",
+            &Value::String("a\nhost=http://evil".into()),
+            false,
+        );
+        assert!(multi.is_err());
+        assert!(persist_variable(root, "a\nhost", &Value::String("x".into()), false).is_err());
+        assert!(persist_variable(root, "a=b", &Value::String("x".into()), false).is_err());
+        persist_variable(root, "q", &Value::String(r#"say "hi""#.into()), false).unwrap();
+        let text = fs::read_to_string(root.join(".hurl/.env")).unwrap();
+        assert_eq!(text, "q=\"say \"hi\"\"\n");
     }
 }
