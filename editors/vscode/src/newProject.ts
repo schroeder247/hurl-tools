@@ -69,7 +69,7 @@ export async function newProject(tool: () => ToolCommand, output: vscode.OutputC
 
     const url = await vscode.window.showInputBox({
         title: 'New Hurl Project: API base URL',
-        prompt: 'Saved as {{host}} in .hurl/.env. The example requests use JSONPlaceholder.',
+        prompt: 'Saved as {{host}} in .hurl/.env. With JSONPlaceholder you get a sample suite; with your own API, a first request to start from.',
         value: 'https://jsonplaceholder.typicode.com'
     });
     if (url === undefined) {

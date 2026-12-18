@@ -1061,6 +1061,13 @@ pub fn run(opts: Options) -> Result<i32> {
         sources.retain(|s| s.name != source.name);
         sources.push(source);
     }
+    if sources.is_empty() && opts.check {
+        // Nothing to drift from: a CI step that checks every project passes for one without sources.
+        eprintln!(
+            "No API descriptions to check (none under \"sync.sources\" in .hurl/settings.json)."
+        );
+        return Ok(0);
+    }
     if sources.is_empty() {
         bail!("No API descriptions to sync. Add one with `hurl-tools sync --from <openapi.json|url> --save`, or list them under \"sync.sources\" in .hurl/settings.json.");
     }
