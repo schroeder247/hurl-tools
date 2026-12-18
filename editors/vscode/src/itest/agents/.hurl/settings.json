@@ -1,0 +1,6 @@
+{
+  "profiles": {
+    "dev": { "mcp": { "mutating": "allow" } },
+    "prod": { "mcp": { "mutating": "deny" } }
+  }
+}

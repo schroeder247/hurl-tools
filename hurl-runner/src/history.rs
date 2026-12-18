@@ -95,6 +95,11 @@ pub fn record(
     fs::create_dir_all(&dir)?;
     let bodies = root.join(DIR).join(BODIES);
     let mut run = run.clone();
+    if let Ok(origin) = std::env::var(crate::RUN_ORIGIN_ENV) {
+        if let Some(obj) = run.as_object_mut() {
+            obj.insert("origin".into(), json!(origin));
+        }
+    }
     for entry in run
         .get_mut("entries")
         .and_then(Value::as_array_mut)

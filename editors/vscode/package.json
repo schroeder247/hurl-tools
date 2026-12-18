@@ -322,6 +322,11 @@
           "markdownDescription": "How much `hurl-tools` logs to the Hurl output and the language server log: `warn` shows problems only, `debug` every step, hook, variable and cookie change, `trace` everything. Applies to runs right away and to the language server and debugger after a restart.",
           "scope": "window"
         },
+        "hurl.mcp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Offer this workspace's Hurl projects to AI agents in VS Code (such as Copilot agent mode) as an MCP server, `hurl-tools mcp`. Agents can read the project, check requests and run them, limited to the project's hosts, with your approval for requests that change data. Set the rules in `.hurl/settings.json` under `\"mcp\"`. Not offered in Restricted Mode."
+        },
         "hurl.form.codeLens": {
           "type": "boolean",
           "default": true,
@@ -383,6 +388,16 @@
         "title": "Paste cURL as Hurl",
         "category": "Hurl",
         "icon": "$(clippy)"
+      },
+      {
+        "command": "hurl.exportJson",
+        "title": "Export File as JSON",
+        "category": "Hurl"
+      },
+      {
+        "command": "hurl.exportHtml",
+        "title": "Export File as HTML",
+        "category": "Hurl"
       },
       {
         "command": "hurl.showResponse",
@@ -847,6 +862,14 @@
           "when": "editorLangId == hurl || !editorIsOpen"
         },
         {
+          "command": "hurl.exportJson",
+          "when": "editorLangId == hurl"
+        },
+        {
+          "command": "hurl.exportHtml",
+          "when": "editorLangId == hurl"
+        },
+        {
           "command": "hurl.showResponse",
           "when": "editorLangId == hurl"
         },
@@ -1134,6 +1157,14 @@
         {
           "command": "hurl.pasteCurl",
           "group": "3_copy@2"
+        },
+        {
+          "command": "hurl.exportJson",
+          "group": "3_copy@3"
+        },
+        {
+          "command": "hurl.exportHtml",
+          "group": "3_copy@4"
         },
         {
           "command": "hurl.showResponse",
@@ -2015,7 +2046,62 @@
           "when": "hurl.workspaceHasHurl"
         }
       ]
-    }
+    },
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "hurl.mcpServers",
+        "label": "Hurl"
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "hurl_currentRequest",
+        "displayName": "Hurl: Current Request",
+        "toolReferenceName": "hurlRequest",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(file-code)",
+        "tags": [
+          "hurl",
+          "http"
+        ],
+        "userDescription": "The Hurl request under the cursor in the active editor.",
+        "modelDescription": "The Hurl request under the cursor in the active .hurl editor: file (workspace-relative), 1-based line, method, URL template, `# @name`, its full text with comments and response sections, whether the file has unsaved changes, the project's active profile, and the selected text if any. Use it when the person says 'this request' or 'here'. To run it, call the hurl MCP server's hurl_run with the file and line.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "hurl_showResponse",
+        "displayName": "Hurl: Show Response",
+        "toolReferenceName": "hurlShowResponse",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(preview)",
+        "tags": [
+          "hurl",
+          "http"
+        ],
+        "userDescription": "Open a request's latest response in the Hurl response viewer.",
+        "modelDescription": "Open the latest response of a Hurl request in the editor's response viewer, so the person can see it (status, headers, body tree, timings). Sends nothing: use the latest run from this session or the project's cache. Pass `file` (workspace-relative) with `line` or `name`, or nothing for the request under the cursor.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string",
+              "description": "The .hurl file, relative to the workspace."
+            },
+            "line": {
+              "type": "number",
+              "description": "A 1-based line in the request."
+            },
+            "name": {
+              "type": "string",
+              "description": "The request's # @name."
+            }
+          }
+        }
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run bundle",

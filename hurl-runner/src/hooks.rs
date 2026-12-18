@@ -1018,6 +1018,25 @@ impl EntryRunner {
             None => self.file.clone(),
         };
 
+        // Runs from `hurl-tools mcp` without approval: a hook may not turn a request into
+        // one that changes data.
+        if let Ok(denied) = std::env::var(crate::DENY_METHODS_ENV) {
+            let method = edits
+                .method
+                .clone()
+                .or_else(|| written.as_ref().map(|w| w.method.clone()))
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            if denied
+                .split(',')
+                .any(|m| m.trim().eq_ignore_ascii_case(&method))
+            {
+                anyhow::bail!(
+                    "request {} would be sent as {method}, which changes data: this agent run was not approved for that",
+                    index
+                );
+            }
+        }
         let mut args = self.run.base_args.clone();
         args.extend(auth_args);
         args.extend([

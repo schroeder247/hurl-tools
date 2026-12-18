@@ -12,7 +12,8 @@ with any earlier run, all without leaving VS Code.
 The bar at the top shows the **method**, the **URL** (its origin dimmed, so the path
 stands out), the **status** with its reason phrase (`201 Created`: green for 2xx, blue for
 3xx, red for 4xx and 5xx, grey when a hook skipped the request), the **time**, **body
-size**, **HTTP version**, any `@onError` **retries**, and a link to the request's line.
+size**, **HTTP version**, any `@onError` **retries**, how many **redirects** were followed,
+a **TLS** link on HTTPS, and a link to the request's line.
 Its buttons are **Open in Editor**, **Save Body**, **Copy as cURL** and **Pin**. When an
 assert fails, a red banner shows the first failure with Hurl's actual and expected values,
 and the viewer opens on **Asserts**.
@@ -24,11 +25,20 @@ and the viewer opens on **Asserts**.
 | **Query** | The query parameters sent, when there were any |
 | **Cookies** | Cookies received, with Domain, Path, Expires, Secure and HttpOnly |
 | **Timings** | A waterfall of DNS lookup, TCP connect, TLS handshake, waiting (TTFB) and download |
+| **Redirects** | With `location: true`, every hop Hurl followed: method, URL, status, its `Location`, and its headers |
+| **TLS** | On HTTPS, the server's certificate: subject, issuer, validity (expired, or days left), serial number, alternative names and the PEM |
 | **Asserts** | Every assert and script `test()` as written in the file, failures first, each linked to its line |
 | **Captures** | What each capture got, with copy buttons |
 | **cURL** | The request as a `curl` command |
 
 Tab labels carry counts, and the Asserts count turns red when one failed.
+
+![The Redirects tab: each hop with its status and Location](../images/24-response-redirects.jpg)
+
+The **TLS** tab flags a certificate that expires within 30 days or has expired, which is what
+`certificate "Expire-Date" daysAfterNow > 30` would assert.
+
+![The TLS tab: certificate, validity, alternative names](../images/25-response-tls.jpg)
 
 ![The response viewer showing an XML tree](../images/03-response-xml.jpg)
 
