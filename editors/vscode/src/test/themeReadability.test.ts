@@ -135,6 +135,8 @@ const KNOWN_LIMITS: Record<string, string[]> = {};
 const MIN_SCORE = 0.93;
 /** Most distinct text colors one request may use (comment and plain text included). */
 const MAX_COLORS = 10;
+/** CIEDE2000 distance from the plain text color at which a part reads as colored. */
+const SALIENT = 15;
 /** CIEDE2000 distance at which two text colors read as different at a glance. */
 const DISTINCT = 10;
 
@@ -322,8 +324,8 @@ describe('Hurl colors across themes', () => {
         assert.match(scopes.paramValue, /^string\.unquoted\.value/);
         assert.match(scopes.optionName, /^variable\.parameter\.option/);
         assert.match(scopes.captureName, /^variable\.parameter\.capture/);
-        assert.match(scopes.query, /^support\.function\.query/);
-        assert.match(scopes.filter, /^support\.function\.filter/);
+        assert.match(scopes.query, /^entity\.name\.type\.query/);
+        assert.match(scopes.filter, /^entity\.name\.type\.filter/);
         assert.match(scopes.predicate, /^keyword\.operator\.predicate/);
     });
 
@@ -340,9 +342,9 @@ describe('Hurl colors across themes', () => {
             const toks = g.tokenizeLine(line, stack).tokens;
             const second = line.indexOf('jsonpath', 1);
             const t = toks.find((x) => x.startIndex === second)!;
-            assert.match(t.scopes[t.scopes.length - 1], /support\.function\.filter/);
+            assert.match(t.scopes[t.scopes.length - 1], /entity\.name\.type\.filter/);
             const first = toks.find((x) => x.startIndex === 0)!;
-            assert.match(first.scopes[first.scopes.length - 1], /support\.function\.query/);
+            assert.match(first.scopes[first.scopes.length - 1], /entity\.name\.type\.query/);
         })();
     });
 
@@ -417,6 +419,23 @@ describe('Hurl colors across themes', () => {
             const colors = new Set(Object.values(p).map((x) => x.fg.toLowerCase()));
             if (colors.size > MAX_COLORS) {
                 failures.push(`${label}: ${colors.size} colors`);
+            }
+        }
+        assert.deepStrictEqual(failures, []);
+    });
+
+    it('colors on assert lines stand out from plain text in VS Code\'s own themes', () => {
+        // A pale yellow query on a light gray foreground reads as uncolored.
+        const failures: string[] = [];
+        for (const [label] of THEMES.slice(0, 6)) {
+            const fg = themes.get(label)!.fg;
+            for (const part of ['query', 'filter', 'headerName', 'headerValue', 'section', 'method']) {
+                const d = deltaE(painted[label][part].fg, fg);
+                // Queries carry an assert line, so they get a higher bar (pale yellow on
+                // light gray, 17, read as plain text in review).
+                if (d < (part === 'query' || part === 'filter' ? 20 : SALIENT)) {
+                    failures.push(`${label}: ${part} ${painted[label][part].fg} is ${d.toFixed(1)} from text ${fg}`);
+                }
             }
         }
         assert.deepStrictEqual(failures, []);
