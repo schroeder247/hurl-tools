@@ -34,7 +34,7 @@ impl Level {
     pub fn settings(&self) -> Value {
         fs::read_to_string(self.settings_path())
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .and_then(|s| crate::jsonc::parse(&s).ok())
             .unwrap_or(Value::Null)
     }
 
@@ -90,6 +90,33 @@ pub fn levels(start: &Path) -> Vec<Level> {
     }
     out.reverse();
     out
+}
+
+/// The folder that files of `start`'s workspace must stay inside: the repository root
+/// (the nearest folder above with `.git`), else the topmost level, else `start` itself.
+/// Never the home folder or above it.
+pub fn workspace_boundary(start: &Path) -> PathBuf {
+    let start = if start.is_absolute() {
+        start.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(start)
+    };
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let mut top = None;
+    for dir in start.ancestors() {
+        if home.as_deref() == Some(dir) {
+            break;
+        }
+        if dir.join(".git").exists() {
+            return dir.to_path_buf();
+        }
+        if dir.join(".hurl").is_dir() {
+            top = Some(dir.to_path_buf());
+        }
+    }
+    top.unwrap_or(start)
 }
 
 /// Merges `over` into `base`: objects key by key, anything else replaced.

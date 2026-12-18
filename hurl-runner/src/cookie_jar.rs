@@ -89,9 +89,107 @@ pub fn apply(cookies: &mut Vec<JarCookie>, edits: &[CookieEdit]) {
     }
 }
 
+fn same_cookie(a: &JarCookie, b: &JarCookie) -> bool {
+    a.name == b.name && a.path == b.path && same_domain(&a.domain, &b.domain)
+}
+
+/// What a run changed, applied to `current`: cookies the run set or changed (compared with
+/// `before`, the jar as the run started) replace their match in `current`, cookies the run
+/// removed are removed, and everything else in `current` stays, including what other runs
+/// wrote meanwhile.
+pub fn merge_run(
+    current: &[JarCookie],
+    before: &[JarCookie],
+    after: &[JarCookie],
+) -> Vec<JarCookie> {
+    let mut out = current.to_vec();
+    for gone in before
+        .iter()
+        .filter(|b| !after.iter().any(|a| same_cookie(a, b)))
+    {
+        out.retain(|c| !same_cookie(c, gone));
+    }
+    for changed in after.iter().filter(|a| !before.contains(a)) {
+        match out.iter_mut().find(|c| same_cookie(c, changed)) {
+            Some(c) => *c = changed.clone(),
+            None => out.push(changed.clone()),
+        }
+    }
+    out
+}
+
+/// Writes a run's cookie changes into the shared jar at `shared` (see [`merge_run`]).
+/// Runs at the same time take turns through a lock on the file, so none loses the
+/// cookies another set.
+pub fn merge_into(shared: &Path, before: &[JarCookie], after: &[JarCookie]) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    if let Some(dir) = shared.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(shared)?;
+    file.lock()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let merged = merge_run(&parse(&text), before, after);
+    file.seek(SeekFrom::Start(0))?;
+    file.set_len(0)?;
+    file.write_all(serialize(&merged).as_bytes())?;
+    file.flush()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sixteen_runs_at_once_lose_no_cookie() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("cache/cookies.txt");
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let shared = shared.clone();
+                std::thread::spawn(move || {
+                    let mine = parse(&format!("h{i}.com\tFALSE\t/\tFALSE\t0\tsid\t{i}\n"));
+                    merge_into(&shared, &[], &mine).unwrap()
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        assert_eq!(read(&shared).len(), 16);
+    }
+
+    #[test]
+    fn concurrent_runs_keep_each_others_cookies() {
+        let start =
+            parse("a.com\tFALSE\t/\tFALSE\t0\tsid\told\na.com\tFALSE\t/\tFALSE\t0\tgone\tx\n");
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("cookies.txt");
+        std::fs::write(&shared, serialize(&start)).unwrap();
+        // Run 1 logs in to b.com; run 2, started from the same jar, renews sid and logs out of `gone`.
+        let run1 = [
+            start.clone(),
+            parse("b.com\tFALSE\t/\tFALSE\t0\ttoken\tt1\n"),
+        ]
+        .concat();
+        let run2 = parse("a.com\tFALSE\t/\tFALSE\t0\tsid\tnew\n");
+        merge_into(&shared, &start, &run1).unwrap();
+        merge_into(&shared, &start, &run2).unwrap();
+        let jar = read(&shared);
+        let get = |n: &str| jar.iter().find(|c| c.name == n).map(|c| c.value.clone());
+        assert_eq!(
+            get("token").as_deref(),
+            Some("t1"),
+            "run 1's login survives run 2"
+        );
+        assert_eq!(get("sid").as_deref(), Some("new"));
+        assert_eq!(get("gone"), None);
+        assert_eq!(jar.len(), 2, "{jar:?}");
+    }
 
     #[test]
     fn round_trips_hurl_jars() {

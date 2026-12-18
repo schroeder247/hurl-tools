@@ -513,6 +513,7 @@ describe('Every Hurl command', function () {
                 ed.selection = new vscode.Selection(second, 0, second, 0);
                 await exec('hurl.editForm');
                 await eventually('the form tab', () => webview('hurl.form'));
+                assert.ok(vscode.window.tabGroups.all.length <= 2, 'the form joins the Hurl panels\' group beside the editor');
                 const form = () => api.form()!;
                 await eventually('the form of the second request', () => form().state.form?.line === second || undefined);
                 assert.ok(await form().apply({ op: 'add', kind: 'query', name: 'page', value: '2 # not a comment' }));

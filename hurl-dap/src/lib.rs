@@ -471,7 +471,7 @@ impl HurlDebugSession {
             tracing::debug!("Loading settings from: {}", config_path.display());
             fs::read_to_string(&config_path)
                 .ok()
-                .and_then(|content| serde_json::from_str::<Value>(&content).ok())
+                .and_then(|content| hurl_runner::jsonc::parse(&content).ok())
         } else {
             None
         };
@@ -1632,6 +1632,132 @@ fn send_message<W: Write>(writer: &mut W, buf: &mut Vec<u8>, msg: &impl Serializ
 // Main
 // ============================================================================
 
+/// Largest message body the adapter reads (a client never sends one near this).
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// One framed message from the client, or why it could not be read.
+enum Incoming {
+    Message(Request),
+    /// The stream ended.
+    Eof,
+    /// A message that could not be used: answered with an error, then skipped.
+    Bad {
+        seq: i64,
+        reason: String,
+    },
+}
+
+/// Reads one `Content-Length`-framed message. Any problem with one message (a bad header,
+/// bad UTF-8, bad JSON, a missing `seq`) is returned as [`Incoming::Bad`] so the session
+/// goes on; only an I/O error on the stream itself ends it.
+fn read_message<R: BufRead>(reader: &mut R) -> std::io::Result<Incoming> {
+    // Headers up to the blank line; only Content-Length matters (Content-Type is allowed).
+    let mut length: Option<std::result::Result<usize, String>> = None;
+    let mut saw_header = false;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(Incoming::Eof);
+        }
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            if saw_header {
+                break;
+            }
+            continue; // stray blank line between messages
+        }
+        saw_header = true;
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("Content-Length") {
+                length = Some(
+                    value
+                        .trim()
+                        .parse::<usize>()
+                        .map_err(|_| format!("invalid Content-Length {:?}", value.trim())),
+                );
+            }
+        }
+    }
+    let length = match length {
+        None => return Ok(bad(0, "message has no Content-Length header")),
+        Some(Err(e)) => return Ok(bad(0, &e)),
+        Some(Ok(n)) if n > MAX_MESSAGE_BYTES => {
+            // Skip the body so the next message still lines up.
+            std::io::copy(&mut reader.take(n as u64), &mut std::io::sink())?;
+            return Ok(bad(
+                0,
+                &format!("message of {n} bytes is over the {MAX_MESSAGE_BYTES}-byte limit"),
+            ));
+        }
+        Some(Ok(n)) => n,
+    };
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body)?;
+    let Ok(text) = String::from_utf8(body) else {
+        return Ok(bad(0, "message is not UTF-8"));
+    };
+    tracing::trace!("Received: {}", text);
+    let value: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => return Ok(bad(0, &format!("message is not JSON: {e}"))),
+    };
+    let seq = value.get("seq").and_then(Value::as_i64).unwrap_or(0);
+    match serde_json::from_value::<Request>(value) {
+        Ok(request) => Ok(Incoming::Message(request)),
+        Err(e) => Ok(bad(seq, &format!("message is not a DAP request: {e}"))),
+    }
+}
+
+fn bad(seq: i64, reason: &str) -> Incoming {
+    Incoming::Bad {
+        seq,
+        reason: reason.to_string(),
+    }
+}
+
+/// Serves DAP messages from `reader` to `writer` until the stream ends or the session
+/// terminates. A malformed message gets an error response and the session goes on.
+fn serve<R: BufRead, W: Write>(
+    adapter: &mut HurlDebugAdapter,
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<()> {
+    // Reusable message buffer
+    let mut msg_buf = Vec::with_capacity(MSG_BUFFER_CAPACITY);
+    loop {
+        let request = match read_message(reader)? {
+            Incoming::Eof => break,
+            Incoming::Bad { seq, reason } => {
+                tracing::warn!("hurl-dap: {reason}");
+                send_message(writer, &mut msg_buf, &Response::error(seq, reason))?;
+                continue;
+            }
+            Incoming::Message(request) => request,
+        };
+        if request.msg_type == "response" {
+            // The client's answer to a startDebugging request: nothing to do.
+            continue;
+        }
+
+        let (response, events) = adapter.handle_request(request);
+
+        // Send response first
+        send_message(writer, &mut msg_buf, &response)?;
+
+        // Then send any events
+        for event in events {
+            send_message(writer, &mut msg_buf, &event)?;
+        }
+
+        // Check if we should exit
+        if adapter.session.terminated {
+            tracing::debug!("Session terminated, exiting");
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Runs the debug adapter over stdio.
 pub fn main() -> Result<()> {
     tracing::debug!("hurl-dap: Starting Debug Adapter Protocol server");
@@ -1643,62 +1769,7 @@ pub fn main() -> Result<()> {
     // Use larger buffers for better I/O performance
     let mut reader = BufReader::with_capacity(IO_BUFFER_SIZE, stdin.lock());
     let mut writer = stdout.lock();
-
-    // Reusable message buffer
-    let mut msg_buf = Vec::with_capacity(MSG_BUFFER_CAPACITY);
-
-    loop {
-        // Read header
-        let mut header = String::new();
-        if reader.read_line(&mut header)? == 0 {
-            break;
-        }
-
-        if !header.starts_with("Content-Length:") {
-            continue;
-        }
-
-        let content_length: usize = header
-            .trim_start_matches("Content-Length:")
-            .trim()
-            .parse()
-            .context("Invalid Content-Length")?;
-
-        // Read empty line
-        let mut empty = String::new();
-        reader.read_line(&mut empty)?;
-
-        // Read body
-        let mut body = vec![0u8; content_length];
-        reader.read_exact(&mut body)?;
-
-        let body_str = String::from_utf8(body)?;
-        tracing::trace!("Received: {}", body_str);
-
-        // Parse and handle request
-        let request: Request =
-            serde_json::from_str(&body_str).context("Failed to parse request")?;
-        if request.msg_type == "response" {
-            // The client's answer to a startDebugging request: nothing to do.
-            continue;
-        }
-
-        let (response, events) = adapter.handle_request(request);
-
-        // Send response first
-        send_message(&mut writer, &mut msg_buf, &response)?;
-
-        // Then send any events
-        for event in events {
-            send_message(&mut writer, &mut msg_buf, &event)?;
-        }
-
-        // Check if we should exit
-        if adapter.session.terminated {
-            tracing::debug!("Session terminated, exiting");
-            break;
-        }
-    }
+    serve(&mut adapter, &mut reader, &mut writer)?;
 
     tracing::debug!("hurl-dap: Exiting");
     Ok(())
@@ -1732,6 +1803,67 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    fn frame(body: &str) -> String {
+        format!("Content-Length: {}\r\n\r\n{body}", body.len())
+    }
+
+    /// Feeds `input` to a fresh adapter and returns the messages it wrote.
+    fn serve_all(input: &str) -> Vec<Value> {
+        let mut adapter = HurlDebugAdapter::new();
+        let mut reader = std::io::Cursor::new(input.as_bytes().to_vec());
+        let mut out = Vec::new();
+        serve(&mut adapter, &mut reader, &mut out).expect("serve");
+        let text = String::from_utf8(out).unwrap();
+        text.split("Content-Length: ")
+            .filter(|p| !p.is_empty())
+            .map(|p| serde_json::from_str(p.split_once("\r\n\r\n").unwrap().1).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn malformed_messages_get_errors_and_the_session_goes_on() {
+        let mut input = String::new();
+        input += &frame("{not json");
+        input += &frame(r#"{"type":"request","command":"initialize"}"#); // no seq
+        input += "Content-Length: nope\r\n\r\n";
+        input += "Content-Type: application/json\r\n\r\n"; // no length
+        input += &frame(r#"{"seq":7,"type":"request","command":"initialize","arguments":{}}"#);
+        let out = serve_all(&input);
+        let responses: Vec<&Value> = out.iter().filter(|m| m["type"] == "response").collect();
+        assert_eq!(responses.len(), 5, "{out:?}");
+        for r in &responses[..4] {
+            assert_eq!(r["success"], false, "{r}");
+        }
+        assert!(responses[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not JSON"));
+        assert!(responses[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not a DAP request"));
+        assert!(responses[2]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Content-Length"));
+        assert_eq!(responses[4]["request_seq"], 7);
+        assert_eq!(
+            responses[4]["success"], true,
+            "initialize still works after bad input"
+        );
+    }
+
+    #[test]
+    fn headers_in_any_order_and_case_are_read() {
+        let body = r#"{"seq":1,"type":"request","command":"initialize","arguments":{}}"#;
+        let input = format!(
+            "content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let out = serve_all(&input);
+        assert_eq!(out[0]["success"], true, "{out:?}");
+    }
 
     #[test]
     fn json_child_paths_quote_keys_jsonpath_needs_quoted() {

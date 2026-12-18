@@ -68,7 +68,7 @@ change; URLs and commands are only fetched when you sync.
 - **Operations removed upstream** offer **Delete This Request**.
 
 To review each file before writing it, turn on `hurl.sync.previewChanges`: syncs then open
-in the Refactor Preview, where you tick the changes to apply.
+in the Refactor Preview with every change ticked: untick any you want to skip, then Apply.
 
 ![A sync in the Refactor Preview](../images/18-url-pull-preview.jpg)
 

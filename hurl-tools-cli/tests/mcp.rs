@@ -1260,12 +1260,12 @@ async fn runs_chain_to_a_corporate_proxy() {
     // connection), and says why.
     std::fs::write(
         dir.path().join(".hurl/settings.json"),
-        json!({"http": {"proxy": "socks5://p:1080"}}).to_string(),
+        json!({"http": {"proxy": "socks4://p:1080"}}).to_string(),
     )
     .unwrap();
     let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
     let (err, _, text) = call(&client, "hurl_run", json!({"file": "corp.hurl"})).await;
-    assert!(err && text.contains("socks5:// proxies"), "{text}");
+    assert!(err && text.contains("socks4:// proxies"), "{text}");
     client.cancel().await.ok();
 }
 
