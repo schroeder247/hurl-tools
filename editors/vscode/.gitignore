@@ -4,3 +4,5 @@ out-test/
 bin/
 *.vsix
 LICENSE
+media/codicons/
+.vscode-test/
