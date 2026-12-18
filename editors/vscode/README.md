@@ -2,6 +2,8 @@
 
 Language support for [Hurl](https://hurl.dev) HTTP testing files.
 
+**[Read the user guide](https://schroeder247.github.io/hurl-tools/)** for a tour of every feature, with examples.
+
 ## Features
 
 - **Syntax Highlighting** - Full syntax support for .hurl files
