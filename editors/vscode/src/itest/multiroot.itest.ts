@@ -119,4 +119,30 @@ describe('Hurl in a multi-root workspace', () => {
             60000
         );
     });
+
+    it('asks which project an Add from the sidebar is for, unless a file of one is open', async () => {
+        const w = vscode.window as unknown as { showQuickPick: unknown; showInputBox: unknown };
+        const saved = { pick: w.showQuickPick, input: w.showInputBox };
+        const titles: string[] = [];
+        const picked: string[][] = [];
+        w.showQuickPick = async (items: readonly vscode.QuickPickItem[], o?: vscode.QuickPickOptions) => {
+            titles.push(o?.title ?? '');
+            picked.push((await items).map((i) => i.label));
+            return undefined;
+        };
+        w.showInputBox = async () => undefined;
+        try {
+            await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+            await vscode.commands.executeCommand('hurl.profile.add');
+            assert.deepStrictEqual(titles, ['Add a profile to which project?']);
+            assert.deepStrictEqual(picked[0], ['api-tests', 'standalone']);
+            titles.length = 0;
+            await vscode.window.showTextDocument(vscode.Uri.file(standalone));
+            await vscode.commands.executeCommand('hurl.profile.add');
+            assert.deepStrictEqual(titles, [], 'the open file\'s project is used without asking');
+        } finally {
+            w.showQuickPick = saved.pick;
+            w.showInputBox = saved.input;
+        }
+    });
 });
