@@ -72,7 +72,8 @@ const MAX_SEARCH_DEPTH: usize = 4;
 
 /// Pre-compiled regex for variable references - compiled once at first use.
 static VAR_REGEX: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}").unwrap());
+    // Hurl: `{{ name }}`, spaces allowed, names of letters, digits, `_` and `-`.
+    Lazy::new(|| Regex::new(r"\{\{\s*([\w-]+)\s*\}\}").unwrap());
 
 /// Environment file patterns to search for variables.
 const ENV_FILE_PATTERNS: &[&str] = &[".hurl/.env", ".hurl/.env.local", ".hurl/.env.*"];
@@ -5062,6 +5063,13 @@ impl HurlLanguageServer {
                 });
             }
 
+            // `[Options] variable: name=value` defines `name` for this and later requests.
+            for option in request.options() {
+                if let hurl_core::ast::OptionKind::Variable(def) = &option.kind {
+                    defined_variables.insert(def.name.clone());
+                }
+            }
+
             // Collect captured variables
             if let Some(response) = &entry.response {
                 for capture in response.captures() {
@@ -6552,7 +6560,7 @@ impl HurlLanguageServer {
             CompletionContext::MethodUrl => {
                 // Smart URL completion: learn from other entries in the document
                 let vars = self.get_variables(uri).await;
-                let var_re = regex::Regex::new(r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}").unwrap();
+                let var_re = &*VAR_REGEX;
 
                 // Get current line context
                 let lines: Vec<&str> = content.lines().collect();
@@ -8951,6 +8959,36 @@ mod tests {
                 .any(|d| d.message.contains("space after the colon")),
             "a request line is not a header: {diags:?}"
         );
+    }
+
+    /// Variables as Hurl reads them: `{{ name }}` with spaces, `-` in names, and names that
+    /// `[Options] variable:` defines for the next requests.
+    #[tokio::test]
+    async fn variables_read_like_hurl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".hurl")).unwrap();
+        let uri = Url::from_file_path(root.join("a.hurl")).unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        let src = "GET http://x/{{ missing-one }}\n[Options]\nvariable: api-key=1\nHTTP 200\n\nGET http://x/{{api-key}}?d={{ newDate }}\nHTTP 200\n[Asserts]\nbytes decode \"utf-8\" == \"x\"\n";
+        let diags = server.get_diagnostics(&uri, src).await;
+        let undefined: Vec<_> = diags
+            .iter()
+            .filter(|d| d.message.contains("is used but not defined"))
+            .map(|d| d.message.lines().next().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            undefined,
+            vec!["Variable `missing-one` is used but not defined.".to_string()],
+            "{diags:?}"
+        );
+        let old = diags
+            .iter()
+            .find(|d| d.message.contains("older name"))
+            .expect("decode flagged");
+        assert_eq!(old.tags, Some(vec![DiagnosticTag::DEPRECATED]));
+        assert_eq!((old.range.start.line, old.range.start.character), (8, 6));
     }
 
     #[test]
