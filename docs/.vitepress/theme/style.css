@@ -1,0 +1,32 @@
+/* Hurl's pink as the brand colour, with VS Code-like screenshots framed. */
+:root {
+  --vp-c-brand-1: #d6007a;
+  --vp-c-brand-2: #ff0288;
+  --vp-c-brand-3: #ff4fa8;
+  --vp-c-brand-soft: rgba(255, 2, 136, 0.12);
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #ff0288 20%, #7a5cff);
+}
+.dark {
+  --vp-c-brand-1: #ff4fa8;
+  --vp-c-brand-2: #ff0288;
+  --vp-c-brand-3: #d6007a;
+}
+.vp-doc img {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.12);
+}
+.vp-doc p:has(> img) + p > em:only-child {
+  display: block;
+  margin-top: -8px;
+  font-size: 14px;
+  color: var(--vp-c-text-2);
+}
+.VPHero .image-src {
+  max-width: 560px;
+  border-radius: 10px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.35);
+}
+.vp-doc img { cursor: zoom-in; }
+.medium-zoom-overlay, .medium-zoom-image--opened { z-index: 999; }
