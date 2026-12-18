@@ -76,8 +76,20 @@ fn strip_noise(text: &str) -> String {
 }
 
 const NOISE_WORDS: &[&str] = &[
-    "-s", "-S", "-sS", "-Ss", "--silent", "--show-error", "-i", "--include", "-g", "--globoff",
-    "-f", "--fail", "--fail-with-body", "--no-progress-meter",
+    "-s",
+    "-S",
+    "-sS",
+    "-Ss",
+    "--silent",
+    "--show-error",
+    "-i",
+    "--include",
+    "-g",
+    "--globoff",
+    "-f",
+    "--fail",
+    "--fail-with-body",
+    "--no-progress-meter",
 ];
 
 /// `hurl-tools import curl [FILE]`: reads FILE (or stdin for `-` or none), prints Hurl.
@@ -111,7 +123,10 @@ mod tests {
   --data-raw '{"name":"Ada -s"}' \
   --compressed -sS"#;
         let hurl = curl_to_hurl(curl).unwrap();
-        assert!(hurl.starts_with("POST https://api.example.com/users"), "{hurl}");
+        assert!(
+            hurl.starts_with("POST https://api.example.com/users"),
+            "{hurl}"
+        );
         assert!(hurl.contains("accept: application/json"), "{hurl}");
         assert!(hurl.contains("Ada -s"), "quoted text kept: {hurl}");
         assert!(hurl.contains("compressed: true"), "{hurl}");
@@ -121,7 +136,9 @@ mod tests {
 
     #[test]
     fn several_commands_and_prompts() {
-        let hurl = curl_to_hurl("$ curl https://a.example/x\n$ curl -X DELETE https://a.example/y\n").unwrap();
+        let hurl =
+            curl_to_hurl("$ curl https://a.example/x\n$ curl -X DELETE https://a.example/y\n")
+                .unwrap();
         assert!(hurl.contains("GET https://a.example/x"));
         assert!(hurl.contains("DELETE https://a.example/y"));
     }
