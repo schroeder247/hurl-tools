@@ -878,13 +878,11 @@ mod tests {
         let rsa = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
         let key_pem = rsa.to_pkcs8_pem(LineEnding::LF).unwrap();
         let key = rcgen::KeyPair::from_pem(&key_pem).unwrap();
-        let cert = rcgen::CertificateParams::new(vec![
-            "localhost".to_string(),
-            "127.0.0.1".to_string(),
-        ])
-        .unwrap()
-        .self_signed(&key)
-        .unwrap();
+        let cert =
+            rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+                .unwrap()
+                .self_signed(&key)
+                .unwrap();
         let identity = tokio_native_tls::native_tls::Identity::from_pkcs8(
             cert.pem().as_bytes(),
             key_pem.as_bytes(),
