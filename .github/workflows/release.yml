@@ -201,7 +201,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.publish }}
         run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.vsix' -D release
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       # A managed identity with a federated credential for this repository's "marketplace"
@@ -240,7 +240,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.publish }}
         run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.vsix' -D release
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Publish
