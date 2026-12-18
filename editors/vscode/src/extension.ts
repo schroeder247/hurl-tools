@@ -6,6 +6,7 @@ import type { RequestSchemas } from './formView';
 import { describeSource, resolveTool, ToolCommand } from './server';
 import { logEnv, projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
+import { registerImportCurl } from './importCurl';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 import {
     LanguageClient,
@@ -47,6 +48,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
 
     // Editor workflows first, so they work even if the language server fails to start.
     workflows = registerWorkflows(context, () => tool('run'), outputChannel);
+    registerImportCurl(context, () => tool('run'));
     const store = workflows.store;
 
     // VS Code's built-in dotenv language claims every file named .env by exact name,
