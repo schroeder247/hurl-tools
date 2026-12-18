@@ -132,6 +132,12 @@ Variable definitions
 | `secretsFile` | string |  | Path to secrets file |
 | `requiredSecrets` | array |  | Names of secrets this project needs. Values never go in the repo: each user sets them with 'Hurl: Set Secret' (kept in the OS keychain) or as `HURL_SECRET_<name>` environment variables. Hurl redacts them in all output. |
 
+### `auth`
+
+How requests authenticate: a `method` (`basic`, `bearer`, `apiKey`, `oauth2`, `jwt`,
+`awsSigv4`, `digest`, `ntlm`, `negotiate`, `mtls`) and its keys, or `"none"`. It can also go
+in a profile. See [Auth](../guide/auth.md) for every method and key.
+
 ### `reports`
 
 Report generation options
@@ -189,7 +195,7 @@ JavaScript hooks in .hurl/scripts that run for every request. Bind a hook to one
 ### `profiles`
 
 Named profiles for different environments. Each profile can set `variables` (an object),
-`insecure` (boolean) and `retry` (integer), and is picked from the status bar or with
+`auth` (overrides the project's auth), `insecure` (boolean) and `retry` (integer), and is picked from the status bar or with
 `--profile`. See [Profiles](../guide/workspaces.md#profiles).
 
 Type: object.
