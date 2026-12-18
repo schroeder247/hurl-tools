@@ -175,12 +175,31 @@ pub fn caller_variables(file: &Path, root: &Path) -> HashSet<String> {
 
 /// Resolves a script name the way the runner does: relative to the scripts folder,
 /// optionally written with a leading `./` or `scripts/`, and never outside it.
+/// A hook the project does not have itself comes from the nearest workspace level above
+/// that has it, as in the runner.
 pub fn resolve(scripts_dir: &Path, name: &str) -> Option<PathBuf> {
-    let root = scripts_dir.canonicalize().ok()?;
     let trimmed = name.trim().trim_start_matches("./");
     let trimmed = trimmed.strip_prefix("scripts/").unwrap_or(trimmed);
-    let p = scripts_dir.join(trimmed).canonicalize().ok()?;
-    (p.starts_with(&root) && p.is_file()).then_some(p)
+    script_dirs(scripts_dir).into_iter().find_map(|dir| {
+        let root = dir.canonicalize().ok()?;
+        let p = dir.join(trimmed).canonicalize().ok()?;
+        (p.starts_with(&root) && p.is_file()).then_some(p)
+    })
+}
+
+/// `scripts_dir`, then the scripts folders of the workspace levels above its project,
+/// nearest first.
+pub fn script_dirs(scripts_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![scripts_dir.to_path_buf()];
+    if let Some(project) = scripts_dir.parent().and_then(Path::parent) {
+        dirs.extend(
+            crate::inherited_levels(project)
+                .into_iter()
+                .rev()
+                .map(|l| l.join(SCRIPTS_DIR)),
+        );
+    }
+    dirs
 }
 
 /// The scripts in the folder, as names relative to it (`/`-separated), sorted.
@@ -203,8 +222,11 @@ pub fn list_scripts(scripts_dir: &Path) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    walk(scripts_dir, "", 0, &mut out);
+    for dir in script_dirs(scripts_dir) {
+        walk(&dir, "", 0, &mut out);
+    }
     out.sort();
+    out.dedup();
     out
 }
 
@@ -277,7 +299,9 @@ pub fn completions(before_cursor: &str, scripts_dir: &Path) -> Option<Vec<Comple
     let items = list_scripts(scripts_dir)
         .into_iter()
         .map(|name| {
-            let source = fs::read_to_string(scripts_dir.join(&name)).unwrap_or_default();
+            let source = resolve(scripts_dir, &name)
+                .and_then(|p| fs::read_to_string(p).ok())
+                .unwrap_or_default();
             let exports = export_line(&source, d.phase).is_some();
             CompletionItem {
                 label: name.clone(),
@@ -331,7 +355,10 @@ pub fn diagnostics(content: &str, scripts_dir: &Path) -> Vec<Diagnostic> {
                 range,
                 severity: Some(DiagnosticSeverity::ERROR),
                 source: Some("hurl".into()),
-                message: format!("Script {} not found in {SCRIPTS_DIR}", d.name),
+                message: format!(
+                    "Script {} not found in {SCRIPTS_DIR} (here or in a workspace level above)",
+                    d.name
+                ),
                 ..Default::default()
             }),
             Some(path) => {

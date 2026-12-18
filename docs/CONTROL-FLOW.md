@@ -44,7 +44,12 @@ scripts, cookies and history. A level differs only in where it sits in the tree.
 - Runner, LSP (completion, undefined variables), hook types, the Variables view
   (**Inherited from …**, overrides marked) and **Hurl: Show Workspace Levels** follow it.
 - Scripts: `workspace.variables`, `workspace.sources`, `project.scope`.
-- Not built yet: `# @export`, `steps.from(...)`, secrets per level, Test Explorer by level.
+- The nearest level wins whatever the kind of value: a project's `.env` beats a
+  workspace's `settings.json`. Within one level, settings beat `.env`.
+- Hooks: a script a project does not have is taken from the nearest level above.
+- Helper files that hooks run with `hurl.run(file, { vars })`, and that read a passed
+  variable, are left out of project and workspace runs and Test Explorer.
+- Not built yet: `# @export`, `steps.from(...)`, secrets per level.
 
 ### Steps across files and levels
 

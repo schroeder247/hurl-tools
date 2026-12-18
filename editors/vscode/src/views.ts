@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { findHurlFiles } from './discovery';
+import { findHurlFiles, isLibraryFile } from './discovery';
+import { calledHelpers } from './helpers';
 import { HurlEntry, parseEntries } from './model';
 import { inheritedLevels, levelValueCount } from './project';
 import { entryFailed, HurlEntryResult, projectRoot, ResultStore } from './run';
@@ -22,6 +23,8 @@ export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscod
     readonly onDidChangeTreeData = this.changed.event;
     private readonly disposables: vscode.Disposable[] = [];
     private files: string[] | undefined;
+    /** Helpers that hooks run with `hurl.run`, and the scripts that call them. */
+    private helpers = new Map<string, string[]>();
     private timer: NodeJS.Timeout | undefined;
 
     constructor(private readonly store: ResultStore) {
@@ -53,6 +56,7 @@ export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscod
     private async allFiles(): Promise<string[]> {
         if (!this.files) {
             this.files = (await findHurlFiles()).map((u) => u.fsPath).sort();
+            this.helpers = calledHelpers(this.files, { rootOf: (f) => projectRoot(f), levelsOf: inheritedLevels });
         }
         return this.files;
     }
@@ -120,7 +124,12 @@ export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscod
             item.iconPath = vscode.ThemeIcon.File;
             item.contextValue = 'hurlFile';
             const results = this.store.forFile(node.file);
-            if (results?.size) {
+            const callers = this.helpers.get(path.resolve(node.file));
+            if (callers || isLibraryFile(node.file)) {
+                // Run by hooks with hurl.run, so workspace and folder runs leave it out.
+                item.description = callers ? `helper · run by ${callers.join(', ')}` : 'library';
+                item.tooltip = `${path.basename(node.file)} is run by hooks with hurl.run(), not as a test of its own.`;
+            } else if (results?.size) {
                 const all = [...results.values()];
                 const failed = all.filter(failedEntry).length;
                 item.description = failed ? `✗ ${failed} failed` : `✓ ${all.length} passed`;
