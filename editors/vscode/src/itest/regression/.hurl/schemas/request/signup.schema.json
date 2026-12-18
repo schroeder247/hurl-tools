@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-url": "**/echo/signup",
+  "x-method": "POST",
+  "x-content-type": "multipart/form-data",
+  "type": "object",
+  "required": ["name", "email", "role"],
+  "additionalProperties": false,
+  "properties": {
+    "name": { "type": "string", "description": "Full name" },
+    "email": { "type": "string", "format": "email" },
+    "role": { "enum": ["admin", "user", "viewer"] },
+    "newsletter": { "type": "boolean" },
+    "avatar": { "type": "string", "format": "binary", "description": "PNG or JPEG" }
+  }
+}

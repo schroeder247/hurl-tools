@@ -116,6 +116,7 @@ the pipeline.
 | Inspect JSON, XML, images and compare runs | [Responses, history and diffs](./responses.md) |
 | Switch between dev, staging and prod | [Workspaces, projects and profiles](./workspaces.md) |
 | Keep tokens and passwords out of git | [Variables and secrets](./variables.md) |
+| Sign in with OAuth 2, API keys or certificates | [Auth](./auth.md) |
 | Generate requests from an OpenAPI spec | [API sync](./api-sync.md) |
 | Run everything as tests, and debug | [Test Explorer and debugging](./testing.md) |
 | Sign requests, loop or retry with JavaScript | [Scripts and hooks](./scripts.md) |
