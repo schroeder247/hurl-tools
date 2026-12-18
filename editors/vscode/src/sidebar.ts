@@ -750,7 +750,7 @@ export class ScriptsView implements vscode.TreeDataProvider<ScriptNode>, vscode.
 
 // ─── Responses: this session's runs, each project's cached last results, run history ──
 
-interface CacheEntry {
+export interface CacheEntry {
     index: number;
     line: number;
     request: string;
@@ -796,7 +796,7 @@ function distinct<T extends { origin: Origin; at?: number }>(items: T[], sig: (x
 const HISTORY = `${path.sep}.hurl${path.sep}history${path.sep}`;
 const CACHE = `${path.sep}.hurl${path.sep}cache${path.sep}`;
 
-function fromCache(e: CacheEntry, body = e.response?.body): HurlEntryResult {
+export function fromCache(e: CacheEntry, body = e.response?.body): HurlEntryResult {
     const [method, ...url] = e.request.split(' ');
     return {
         index: e.index,
