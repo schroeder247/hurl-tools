@@ -4,10 +4,8 @@ import * as vscode from 'vscode';
 import { applyEdits, modify } from 'jsonc-parser';
 import { githubWorkflow, gitlabJob, npmScript } from './ciTemplates';
 import { readSettings } from './project';
-import { readSettingsJson } from './projectEdit';
+import { jsonEditOptions, readSettingsJson } from './projectEdit';
 import { findProjects, readText, writeText } from './sidebar';
-
-const FORMAT = { formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' } };
 
 /** Makes `hurl-tools run` with no arguments run the project's .hurl files. */
 async function ensurePatterns(root: string): Promise<void> {
@@ -15,7 +13,7 @@ async function ensurePatterns(root: string): Promise<void> {
     const text = readText(file) || '{}\n';
     const patterns = readSettingsJson(text).files?.patterns;
     if (!Array.isArray(patterns) || patterns.length === 0) {
-        await writeText(file, applyEdits(text, modify(text, ['files', 'patterns'], ['**/*.hurl'], { formattingOptions: { insertSpaces: true, tabSize: 4, eol: '\n' } })));
+        await writeText(file, applyEdits(text, modify(text, ['files', 'patterns'], ['**/*.hurl'], jsonEditOptions(text))));
     }
 }
 
@@ -63,7 +61,7 @@ export async function addCi(): Promise<void> {
         target = pkg!;
         const text = readText(target);
         const fromPkg = path.relative(path.dirname(target), root).split(path.sep).join('/') || '.';
-        await writeText(target, applyEdits(text, modify(text, ['scripts', 'test:api'], npmScript(fromPkg), FORMAT)));
+        await writeText(target, applyEdits(text, modify(text, ['scripts', 'test:api'], npmScript(fromPkg), jsonEditOptions(text))));
     }
     await vscode.window.showTextDocument(vscode.Uri.file(target));
     if (secrets.length && choice.id !== 'npm') {
