@@ -195,11 +195,17 @@ pub fn check_project(project: &Path) -> Vec<Finding> {
 fn check_json(project: &Path, file: &Path, schema: &str, out: &mut Vec<Finding>) -> Option<Value> {
     let text = std::fs::read_to_string(file).ok()?;
     let rel = rel(project, file);
-    let doc: Value = match serde_json::from_str(&text) {
+    // settings.json is JSONC, like VS Code's settings; the generated files are plain JSON.
+    let parsed = if file.file_name().is_some_and(|n| n == "settings.json") {
+        hurl_runner::jsonc::parse_at(&text).map_err(|e| (e.line, e.column, e.message))
+    } else {
+        serde_json::from_str(&text).map_err(|e| (e.line(), e.column(), e.to_string()))
+    };
+    let doc: Value = match parsed {
         Ok(d) => d,
-        Err(e) => {
-            let line = e.line().saturating_sub(1) as u32;
-            let col = e.column().saturating_sub(1) as u32;
+        Err((line, column, e)) => {
+            let line = line.saturating_sub(1) as u32;
+            let col = column.saturating_sub(1) as u32;
             out.push(Finding {
                 file: rel,
                 line,

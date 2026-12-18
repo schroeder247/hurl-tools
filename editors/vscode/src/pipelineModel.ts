@@ -8,6 +8,7 @@ import * as path from 'path';
 import { buildDataFlow, CalledFile, DataFlow, FlowLevel, FlowResult, VariableSource } from './dataFlow';
 import { entryLabel, parseEntries } from './model';
 import { inheritedLevels } from './project';
+import { readSettingsJson } from './projectEdit';
 
 /** The project and the workspace levels above it, outermost first. */
 export function flowLevels(root: string): FlowLevel[] {
@@ -65,7 +66,7 @@ export function variableSources(root: string, profile?: string, env: NodeJS.Proc
         const text = read(file) ?? '';
         let json: Settings = {};
         try {
-            json = JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')) as Settings;
+            json = readSettingsJson(text) as Settings;
         } catch {
             // Invalid or missing settings: .env layers only.
         }

@@ -180,7 +180,7 @@ pub fn configured_sources(root: &Path) -> Result<Vec<Source>> {
     let Ok(text) = fs::read_to_string(&file) else {
         return Ok(Vec::new());
     };
-    let settings: Value = serde_json::from_str(&strip_jsonc(&text))
+    let settings: Value = hurl_runner::jsonc::parse_at(&text)
         .with_context(|| format!("{} is not valid JSON", file.display()))?;
     match settings.pointer("/sync/sources") {
         Some(v) => {
@@ -188,47 +188,6 @@ pub fn configured_sources(root: &Path) -> Result<Vec<Source>> {
         }
         None => Ok(Vec::new()),
     }
-}
-
-/// Settings may hold comments (VS Code edits it as JSONC): drop them before parsing.
-fn strip_jsonc(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    let mut in_string = false;
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            if c == '\\' {
-                if let Some(n) = chars.next() {
-                    out.push(n);
-                }
-            } else if c == '"' {
-                in_string = false;
-            }
-        } else if c == '"' {
-            in_string = true;
-            out.push(c);
-        } else if c == '/' && chars.peek() == Some(&'/') {
-            for n in chars.by_ref() {
-                if n == '\n' {
-                    out.push('\n');
-                    break;
-                }
-            }
-        } else if c == '/' && chars.peek() == Some(&'*') {
-            chars.next();
-            let mut prev = ' ';
-            for n in chars.by_ref() {
-                if prev == '*' && n == '/' {
-                    break;
-                }
-                prev = n;
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// Reads a source's description: runs its command, then reads its file or URL.
@@ -798,7 +757,7 @@ fn defined(root: &Path, var: &str) -> Option<String> {
         return Some(String::new());
     }
     let settings = fs::read_to_string(root.join(".hurl/settings.json")).unwrap_or_default();
-    let settings: Value = serde_json::from_str(&strip_jsonc(&settings)).unwrap_or(Value::Null);
+    let settings: Value = hurl_runner::jsonc::parse(&settings).unwrap_or(Value::Null);
     if let Some(v) = settings.pointer(&format!("/variables/inline/{var}")) {
         return Some(v.as_str().unwrap_or_default().to_string());
     }
@@ -888,7 +847,7 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
 pub fn add_source(root: &Path, source: &Source) -> Result<()> {
     let file = root.join(".hurl/settings.json");
     let text = fs::read_to_string(&file).unwrap_or_else(|_| "{}".into());
-    let mut settings: Value = serde_json::from_str(&strip_jsonc(&text))
+    let mut settings: Value = hurl_runner::jsonc::parse_at(&text)
         .with_context(|| format!("{} is not valid JSON", file.display()))?;
     if !settings.is_object() {
         settings = json!({});
@@ -1182,7 +1141,7 @@ fn seed_hosts(root: &Path, sources: &[Source], only: &Option<String>) {
 /// Whether settings.json gives `var` a value: in `variables.inline` or a profile's
 /// `variables` (not just mentions it, as a source's `hostVariable` does).
 fn settings_defines(settings: &str, var: &str) -> bool {
-    let Ok(doc) = serde_json::from_str::<Value>(settings) else {
+    let Ok(doc) = hurl_runner::jsonc::parse(settings) else {
         return false;
     };
     doc["variables"]["inline"].get(var).is_some()

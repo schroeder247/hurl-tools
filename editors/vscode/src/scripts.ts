@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { entryAtLine, parseEntries } from './model';
 import { collectSteps, hookScriptBase, inheritedLevels, hookTemplate, hookTypeComment, isOldJsconfig, JSCONFIG, parseDotenv, projectTypes, readSettings, untypedHooks } from './project';
 import { projectRoot } from './run';
+import { readSettingsJson } from './projectEdit';
 
 /**
  * Variables a hook can read: env files, settings (base and every profile) and cached
@@ -40,7 +41,7 @@ function levelVariables(root: string): Record<string, unknown> {
         }
     }
     try {
-        const settings = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8')) as {
+        const settings = readSettingsJson(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8')) as {
             variables?: { inline?: Record<string, unknown> };
             profiles?: Record<string, { variables?: Record<string, unknown> }>;
         };

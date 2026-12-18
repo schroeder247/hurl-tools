@@ -88,7 +88,7 @@ pub fn settings_hooks(scripts_dir: &Path) -> Vec<String> {
         let Some(settings) = dir
             .parent()
             .and_then(|hurl| fs::read_to_string(hurl.join("settings.json")).ok())
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|t| crate::jsonc::parse(&t).ok())
         else {
             continue;
         };

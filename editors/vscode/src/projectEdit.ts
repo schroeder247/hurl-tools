@@ -80,7 +80,8 @@ function edit(text: string, path: (string | number)[], value: unknown): string {
 
 /** Reads settings.json text, tolerating comments and trailing commas. */
 export function readSettingsJson(text: string): Record<string, any> {
-    const value = parse(text || '{}', [], { allowTrailingComma: true });
+    // JSONC like VS Code's settings: comments, trailing commas, a byte order mark.
+    const value = parse((text || '{}').replace(/^\uFEFF/, ''), [], { allowTrailingComma: true });
     return value && typeof value === 'object' ? value : {};
 }
 

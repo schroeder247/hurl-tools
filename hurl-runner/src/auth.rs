@@ -1512,7 +1512,8 @@ pub fn load(root: &Path, profile: Option<&str>) -> Result<(Option<AuthConfig>, O
         let Ok(text) = fs::read_to_string(&f) else {
             continue;
         };
-        let s: Value = serde_json::from_str(&text)
+        let s: Value = crate::jsonc::parse(&text)
+            .map_err(anyhow::Error::msg)
             .with_context(|| format!("Failed to parse JSON config: {}", f.display()))?;
         if let Some(a) = s.get("auth") {
             overlay(&mut merged, a);

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { readSettingsJson } from './projectEdit';
 
 /** What the extension reads from a project's `.hurl/settings.json`. */
 export interface ProjectSettings {
@@ -19,7 +20,7 @@ export function isValidSecretName(name: string): boolean {
 /** Parses settings JSON text; invalid or missing parts give empty lists. */
 export function parseSettings(text: string): ProjectSettings {
     try {
-        const json = JSON.parse(text) as { profiles?: Record<string, unknown>; variables?: { requiredSecrets?: unknown } };
+        const json = readSettingsJson(text) as { profiles?: Record<string, unknown>; variables?: { requiredSecrets?: unknown } };
         const required = Array.isArray(json.variables?.requiredSecrets) ? json.variables!.requiredSecrets : [];
         return {
             profiles: Object.keys(json.profiles ?? {}),
@@ -390,7 +391,7 @@ export function hookScriptBase(text: string, entry: { index: number; line: numbe
 export function inheritedLevels(root: string): string[] {
     const standalone = (dir: string): boolean => {
         try {
-            return (JSON.parse(fs.readFileSync(path.join(dir, '.hurl', 'settings.json'), 'utf8')) as { inherit?: unknown }).inherit === false;
+            return (readSettingsJson(fs.readFileSync(path.join(dir, '.hurl', 'settings.json'), 'utf8')) as { inherit?: unknown }).inherit === false;
         } catch {
             return false;
         }
@@ -430,7 +431,7 @@ export function levelValueNames(dir: string): Set<string> {
         // No .env.
     }
     try {
-        const json = JSON.parse(fs.readFileSync(path.join(dir, '.hurl', 'settings.json'), 'utf8').replace(/^\s*\/\/.*$/gm, '')) as { variables?: { inline?: Record<string, unknown> } };
+        const json = readSettingsJson(fs.readFileSync(path.join(dir, '.hurl', 'settings.json'), 'utf8')) as { variables?: { inline?: Record<string, unknown> } };
         Object.keys(json.variables?.inline ?? {}).forEach((n) => names.add(n));
     } catch {
         // No settings.

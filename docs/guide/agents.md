@@ -215,13 +215,15 @@ They are sent only to the proxy and never appear in results. A variable used in
 A dry run shows each request's route (`direct`, `proxy proxy.corp.example.com:3128`, or
 `blocked`). When the proxy refuses or fails, the run result lists it under `proxyErrors` (a
 `407` says how to give it credentials), apart from the server's own refusals in
-`blockedByGate`. A proxy that can't be used (an `https://` or SOCKS proxy, or a variable with
-no value) stops agent runs with a message saying what to fix, rather than going around it.
+`blockedByGate`. A proxy that can't be used (a `socks4://` proxy, or a variable with no
+value) stops agent runs with a message saying what to fix, rather than going around it.
 
 ### Limits
 
-- The check chains to `http://` proxies. An `https://` or SOCKS proxy can't be used for agent
-  runs yet.
+- The check chains to `http://`, `https://` and `socks5://` (or `socks5h://`) proxies. An
+  `https://` proxy's certificate must be trusted by the system (on Linux, OpenSSL's store or
+  `SSL_CERT_FILE`). A SOCKS5 proxy takes `user:password@` in its URL; it always resolves the
+  names. SOCKS4 isn't supported.
 - Through a proxy, names are resolved by the proxy. The server still refuses metadata names
   and addresses, and checks the addresses where this machine can resolve the name.
 - These rules govern what goes through the server. An agent that can also run shell

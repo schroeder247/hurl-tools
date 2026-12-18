@@ -4,6 +4,9 @@ Each `.hurl/` level has an optional `settings.json`. It's committed with the pro
 whole team runs with the same options. VS Code validates it against a published schema, with
 completion, hovers and "did you mean" fixes, and `hurl-tools check` validates it in CI.
 
+Like VS Code's own `settings.json`, it is JSONC: `//` and `/* */` comments and trailing
+commas are fine, in the editor, at run time and in `hurl-tools check`.
+
 Settings merge from the workspace level down to the project, key by key; see
 [Workspaces](../guide/workspaces.md#how-inheritance-works).
 

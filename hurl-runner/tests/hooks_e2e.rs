@@ -289,6 +289,46 @@ fn hooks_run_other_files_and_loop_over_their_results() {
 }
 
 #[test]
+fn hurl_run_stays_inside_the_workspace() {
+    let outside = tempfile::tempdir().unwrap();
+    let elsewhere = outside.path().join("elsewhere.hurl");
+    std::fs::write(&elsewhere, "GET {{host}}/elsewhere\nHTTP 200\n").unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "TOKEN=abc\n").unwrap();
+    let call = |target: &str| {
+        let script = format!(
+            r#"export function before({{ hurl }}) {{ hurl.run({}); }}"#,
+            serde_json::to_string(target).unwrap()
+        );
+        let p = Project::new(
+            &[("call.js", script.as_str())],
+            &[
+                (
+                    "main.hurl",
+                    "# @before call.js\nGET {{host}}/main\nHTTP 200\n",
+                ),
+                ("inside.hurl", "GET {{host}}/inside\nHTTP 200\n"),
+            ],
+        );
+        let mut runner = p.runner("main.hurl", hooks::ScriptsConfig::default());
+        let out = runner.run_entry(1, true).unwrap();
+        out.failures
+            .iter()
+            .map(|(_, m)| m.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(call("inside.hurl"), "", "a file in the project runs");
+    let msg = call(elsewhere.to_str().unwrap());
+    assert!(msg.contains("outside it"), "{msg}");
+    let msg = call(outside.path().join("secret.txt").to_str().unwrap());
+    assert!(msg.contains(".hurl files only"), "{msg}");
+    assert!(
+        !msg.contains("TOKEN"),
+        "the file's text is not echoed: {msg}"
+    );
+}
+
+#[test]
 fn hurl_run_stops_at_the_depth_limit() {
     let p = Project::new(
         &[(

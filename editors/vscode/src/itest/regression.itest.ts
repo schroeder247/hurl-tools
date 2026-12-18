@@ -482,24 +482,21 @@ describe('Regression: realistic workflows', function () {
         await exec('workbench.action.closeActiveEditor');
     });
 
-    it('pulls an API from a URL: Refactor Preview first, then for real', async () => {
+    it('pulls an API from a URL: Refactor Preview with every change ticked, then again without it', async () => {
         await closeAll();
         await vscode.workspace.getConfiguration('hurl.sync').update('previewChanges', true, vscode.ConfigurationTarget.Workspace);
         try {
             prompts.answer('From a URL', `${mock.url}/openapi.json`, 'mockusers');
             const pulled = exec('hurl.sync.pull');
             const shown = await within(pulled, 15000, 'pending');
+            assert.strictEqual(shown, 'pending', 'the pull waits in the Refactor Preview');
             await shot('18-url-pull-preview', 2500);
-            if (shown === 'pending') {
-                // Apply without ticking anything, as a person does who expects the default to be "all".
-                await exec('refactorPreview.apply').then(undefined, (e) => note(`refactorPreview.apply: ${e}`));
-                await within(pulled, 15000, 'still pending');
-            }
-            const generated = fs.existsSync(f('.hurl', 'generated', 'mockusers'));
-            if (!generated) {
-                note('Refactor Preview lists every change unticked, so Apply alone writes nothing');
-                assert.ok(prompts.shown.some((m) => /nothing was applied/.test(m.text)), `the person is told nothing was applied: ${JSON.stringify(prompts.shown)}`);
-            }
+            // Apply without ticking anything: every change starts ticked, so this writes them all.
+            await exec('refactorPreview.apply');
+            await within(pulled, 15000, 'still pending');
+            assert.ok(!prompts.shown.some((m) => /nothing was applied/.test(m.text)), JSON.stringify(prompts.shown));
+            assert.ok(fs.existsSync(f('.hurl', 'generated', 'mockusers', 'users', 'createUser.hurl')), 'Apply alone writes the ticked changes');
+            assert.ok(!fs.existsSync(f('.hurl', '.sync-preview-never-exists')), 'the preview marker writes nothing');
         } finally {
             await vscode.workspace.getConfiguration('hurl.sync').update('previewChanges', undefined, vscode.ConfigurationTarget.Workspace);
         }
