@@ -1,4 +1,6 @@
 import * as vscode from 'vscode';
+import { registerMcpServers } from './mcp';
+import { registerLmTools } from './lmTools';
 import * as path from 'path';
 import { setWebviewAssetRoot } from './response';
 import { FormPanel, registerFormPanel } from './formPanel';
@@ -6,6 +8,7 @@ import type { RequestSchemas } from './formView';
 import { describeSource, resolveTool, ToolCommand } from './server';
 import { logEnv, projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
+import { registerImportCurl } from './importCurl';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 import {
     LanguageClient,
@@ -47,6 +50,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
 
     // Editor workflows first, so they work even if the language server fails to start.
     workflows = registerWorkflows(context, () => tool('run'), outputChannel);
+    registerImportCurl(context, () => tool('run'));
     const store = workflows.store;
 
     // VS Code's built-in dotenv language claims every file named .env by exact name,
@@ -98,6 +102,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
             }
         })
     );
+
+    // `hurl-tools mcp` for VS Code's agents, one server per workspace folder.
+    registerMcpServers(context, (root) => workflows.secrets.env(root));
+    registerLmTools(context, workflows.store, (file) => workflows.profileFor(file));
 
     // Register task provider
     context.subscriptions.push(

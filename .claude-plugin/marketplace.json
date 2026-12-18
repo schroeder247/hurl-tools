@@ -1,0 +1,16 @@
+{
+  "name": "hurl-tools",
+  "owner": {
+    "name": "Hurl Tools contributors"
+  },
+  "metadata": {
+    "description": "Hurl Tools: write, check and run Hurl HTTP tests from AI agents."
+  },
+  "plugins": [
+    {
+      "name": "hurl",
+      "source": "./editors/agent-plugin",
+      "description": "Write, check and run Hurl HTTP tests with the hurl-tools MCP server and a Hurl-writing skill."
+    }
+  ]
+}

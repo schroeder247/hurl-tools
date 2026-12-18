@@ -1,0 +1,10 @@
+{
+  "name": "hurl",
+  "version": "0.1.0",
+  "description": "Write, check and run Hurl HTTP tests: the hurl-tools MCP server plus a skill for writing Hurl in this project's style.",
+  "author": { "name": "Hurl Tools contributors" },
+  "homepage": "https://github.com/schroeder247/hurl-tools",
+  "repository": "https://github.com/schroeder247/hurl-tools",
+  "license": "Apache-2.0",
+  "keywords": ["hurl", "http", "api", "testing", "mcp"]
+}

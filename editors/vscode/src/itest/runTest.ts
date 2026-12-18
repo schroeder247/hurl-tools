@@ -14,6 +14,8 @@ interface Scenario {
     trusted: boolean;
     /** Opens a fresh copy of the workspace, for suites that change its files. */
     copy?: boolean;
+    /** User settings over the defaults below. */
+    settings?: Record<string, unknown>;
 }
 
 const SCENARIOS: Scenario[] = [
@@ -24,7 +26,9 @@ const SCENARIOS: Scenario[] = [
     { name: 'authoring with IntelliSense', workspace: 'authoring', suite: 'authoring.itest.js', trusted: true, copy: true },
     { name: 'automating with scripts', workspace: 'scripts', suite: 'scripts.itest.js', trusted: true, copy: true },
     { name: 'realistic workflows', workspace: 'regression', suite: 'regression.itest.js', trusted: true, copy: true },
-    { name: 'start page and sidebar', workspace: 'regression', suite: 'sidebar.itest.js', trusted: true, copy: true }
+    { name: 'start page and sidebar', workspace: 'regression', suite: 'sidebar.itest.js', trusted: true, copy: true },
+    // VS Code's agents only see MCP servers with its AI features on.
+    { name: 'AI agents (MCP)', workspace: 'agents', suite: 'agents.itest.js', trusted: true, copy: true, settings: { 'chat.disableAIFeatures': false } }
     // Restricted Mode cannot be tested here: VS Code trusts every workspace while it
     // runs extension tests.
 ];
@@ -65,6 +69,7 @@ async function main(): Promise<void> {
         if (process.env.HURL_TOOLS_PATH) {
             settings['hurl.server.path'] = process.env.HURL_TOOLS_PATH;
         }
+        Object.assign(settings, scenario.settings);
         fs.mkdirSync(path.join(userDataDir, 'User'), { recursive: true });
         fs.writeFileSync(path.join(userDataDir, 'User', 'settings.json'), JSON.stringify(settings, null, 2));
 

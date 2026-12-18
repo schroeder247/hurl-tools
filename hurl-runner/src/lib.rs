@@ -22,6 +22,7 @@
 
 pub mod auth;
 pub mod cookie_jar;
+pub mod dataflow;
 pub mod dotenv;
 pub mod history;
 pub mod hooks;
@@ -139,6 +140,10 @@ struct RunArgs {
     #[arg(long, value_name = "NAME=VALUE")]
     secret: Vec<String>,
 
+    /// Set a variable for this run; wins over settings, profiles and .env files
+    #[arg(long, value_name = "NAME=VALUE")]
+    variable: Vec<String>,
+
     /// File containing secret variables
     #[arg(long, value_name = "FILE")]
     secrets_file: Option<PathBuf>,
@@ -218,8 +223,12 @@ struct HttpConfig {
     /// Unset: Hurl's default. Only set options reach Hurl (and its copied cURL command).
     #[serde(alias = "connect_timeout")]
     connect_timeout: Option<u64>,
-    #[serde(alias = "connect_to")]
-    connect_to: Option<String>,
+    /// One `HOST1:PORT1:HOST2:PORT2`, or a list.
+    #[serde(default, alias = "connect_to", deserialize_with = "one_or_many")]
+    connect_to: Vec<String>,
+    /// HTTP Digest authentication (with `user`).
+    #[serde(default)]
+    digest: bool,
     #[serde(default)]
     headers: Vec<String>,
     #[serde(alias = "http_version")]
@@ -245,6 +254,9 @@ struct HttpConfig {
     max_time: Option<u64>,
     #[serde(default)]
     negotiate: bool,
+    /// Request headers to remove (`--no-header`), like `User-Agent`.
+    #[serde(default, alias = "no_headers")]
+    no_headers: Vec<String>,
     noproxy: Option<String>,
     #[serde(default)]
     ntlm: bool,
@@ -252,9 +264,19 @@ struct HttpConfig {
     path_as_is: bool,
     pinnedpubkey: Option<String>,
     proxy: Option<String>,
-    resolve: Option<String>,
+    /// Headers sent only to the proxy (`--proxy-header`), like `Proxy-Authorization: …`.
+    #[serde(default, alias = "proxy_headers")]
+    proxy_headers: Vec<String>,
+    /// One `HOST:PORT:ADDR`, or a list.
+    #[serde(default, deserialize_with = "one_or_many")]
+    resolve: Vec<String>,
     #[serde(default, alias = "ssl_no_revoke")]
     ssl_no_revoke: bool,
+    /// Lowest and highest TLS version allowed: "1.0", "1.1", "1.2", "1.3" (or "default").
+    #[serde(alias = "tls_min")]
+    tls_min: Option<String>,
+    #[serde(alias = "tls_max")]
+    tls_max: Option<String>,
     #[serde(alias = "unix_socket")]
     unix_socket: Option<PathBuf>,
     user: Option<String>,
@@ -290,6 +312,11 @@ struct OutputConfig {
     verbose: bool,
     #[serde(default, alias = "very_verbose")]
     very_verbose: bool,
+    /// "brief", "verbose" or "debug" (`--verbosity`).
+    verbosity: Option<String>,
+    /// Print the last response body even when the run fails (`--fail-with-body`).
+    #[serde(default, alias = "fail_with_body")]
+    fail_with_body: bool,
 }
 
 impl Default for OutputConfig {
@@ -307,6 +334,8 @@ impl Default for OutputConfig {
             progress_bar: true,
             verbose: false,
             very_verbose: false,
+            verbosity: None,
+            fail_with_body: false,
         }
     }
 }
@@ -321,8 +350,17 @@ struct RunConfig {
     delay: u64,
     #[serde(alias = "from_entry")]
     from_entry: Option<u32>,
-    #[serde(default, alias = "ignore_asserts")]
+    /// Skip every assert (`--no-assert`).
+    #[serde(
+        default,
+        alias = "ignore_asserts",
+        alias = "noAssert",
+        alias = "no_assert"
+    )]
     ignore_asserts: bool,
+    /// Compare JSONPath results as they are, without coercing them (`--no-jsonpath-coercion`).
+    #[serde(default, alias = "no_jsonpath_coercion")]
+    no_jsonpath_coercion: bool,
     #[serde(default = "default_jobs")]
     jobs: u32,
     #[serde(default)]
@@ -387,6 +425,19 @@ struct CookiesConfig {
     /// login in one file serves the others. On unless `"persist": false`, or `input` /
     /// `output` name files of their own.
     persist: Option<bool>,
+    /// `false` turns Hurl's cookie engine off (`--no-cookie-store`): requests share no
+    /// cookies, and none are kept.
+    enabled: Option<bool>,
+}
+
+impl CookiesConfig {
+    /// Cookies kept in the project's jar between runs.
+    fn uses_project_jar(&self) -> bool {
+        self.enabled.unwrap_or(true)
+            && self.persist.unwrap_or(true)
+            && self.input.is_none()
+            && self.output.is_none()
+    }
 }
 
 /// The project's cookie jar (Netscape format, as Hurl reads and writes it). Under
@@ -451,6 +502,21 @@ fn default_retry_interval() -> u64 {
 #[inline]
 fn default_true() -> bool {
     true
+}
+
+/// A string or a list of strings (`"resolve": "a:80:127.0.0.1"` or `["…", "…"]`).
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Option::<OneOrMany>::deserialize(d)? {
+        None => Vec::new(),
+        Some(OneOrMany::One(s)) => vec![s],
+        Some(OneOrMany::Many(v)) => v,
+    })
 }
 
 // ============================================================================
@@ -661,6 +727,20 @@ impl ArgBuilder {
 ///
 /// Pre-allocates argument vector with estimated capacity to minimize
 /// reallocations during argument building.
+/// The proxy that `hurl-tools mcp` routes a run through (`HURL_TOOLS_GATE_PROXY`), if any.
+pub fn gate_proxy() -> Option<String> {
+    std::env::var(GATE_PROXY_ENV).ok().filter(|v| !v.is_empty())
+}
+
+/// Set by `hurl-tools mcp` for the runs it starts: the URL of its gate proxy.
+pub const GATE_PROXY_ENV: &str = "HURL_TOOLS_GATE_PROXY";
+/// Set by `hurl-tools mcp`: comma-separated methods a hook may not turn a request into.
+pub const DENY_METHODS_ENV: &str = "HURL_TOOLS_DENY_METHODS";
+/// Set by `hurl-tools mcp` when the project turns scripts off for agent runs.
+pub const NO_SCRIPTS_ENV: &str = "HURL_TOOLS_NO_SCRIPTS";
+/// Who started the run (`mcp:<client>`), kept in run history.
+pub const RUN_ORIGIN_ENV: &str = "HURL_TOOLS_RUN_ORIGIN";
+
 fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     let mut builder = ArgBuilder::with_capacity(ESTIMATED_ARG_COUNT);
 
@@ -680,8 +760,11 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     if let Some(v) = config.http.connect_timeout {
         builder.option_num("--connect-timeout", v);
     }
-    if let Some(ref v) = config.http.connect_to {
+    for v in &config.http.connect_to {
         builder.option_str("--connect-to", v);
+    }
+    if config.http.digest {
+        builder.flag("--digest");
     }
     for header in &config.http.headers {
         builder.option_str("--header", header);
@@ -691,6 +774,7 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
             "1.0" => builder.flag("--http1.0"),
             "1.1" => builder.flag("--http1.1"),
             "2" => builder.flag("--http2"),
+            "2-prior-knowledge" => builder.flag("--http2-prior-knowledge"),
             "3" => builder.flag("--http3"),
             _ => {}
         }
@@ -728,7 +812,13 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     if config.http.negotiate {
         builder.flag("--negotiate");
     }
-    if let Some(ref v) = config.http.noproxy {
+    for v in &config.http.no_headers {
+        builder.option_str("--no-header", v);
+    }
+    // Runs started by `hurl-tools mcp` go through its gate proxy, which checks every host:
+    // the project's own proxy settings are left out so nothing can go around it.
+    let gate = gate_proxy();
+    if let (Some(ref v), None) = (&config.http.noproxy, &gate) {
         builder.option_str("--noproxy", v);
     }
     if config.http.ntlm {
@@ -740,14 +830,28 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     if let Some(ref v) = config.http.pinnedpubkey {
         builder.option_str("--pinnedpubkey", v);
     }
-    if let Some(ref v) = config.http.proxy {
-        builder.option_str("--proxy", v);
+    match (&gate, &config.http.proxy) {
+        (Some(g), _) => builder.option_str("--proxy", g),
+        (None, Some(v)) => builder.option_str("--proxy", v),
+        (None, None) => {}
     }
-    if let Some(ref v) = config.http.resolve {
+    // Proxy headers (often credentials) are for the project's own proxy, never the gate.
+    if gate.is_none() {
+        for v in &config.http.proxy_headers {
+            builder.option_str("--proxy-header", v);
+        }
+    }
+    for v in &config.http.resolve {
         builder.option_str("--resolve", v);
     }
     if config.http.ssl_no_revoke {
         builder.flag("--ssl-no-revoke");
+    }
+    if let Some(ref v) = config.http.tls_min {
+        builder.option_str("--tls-min", v);
+    }
+    if let Some(ref v) = config.http.tls_max {
+        builder.option_str("--tls-max", v);
     }
     if let Some(ref v) = config.http.unix_socket {
         builder.option_path("--unix-socket", v);
@@ -793,8 +897,13 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     }
     if config.output.very_verbose {
         builder.flag("--very-verbose");
+    } else if let Some(ref v) = config.output.verbosity {
+        builder.option_str("--verbosity", v);
     } else if config.output.verbose {
         builder.flag("--verbose");
+    }
+    if config.output.fail_with_body {
+        builder.flag("--fail-with-body");
     }
 
     // Run options
@@ -808,7 +917,10 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
         builder.option_num("--from-entry", v);
     }
     if config.run.ignore_asserts {
-        builder.flag("--ignore-asserts");
+        builder.flag("--no-assert");
+    }
+    if config.run.no_jsonpath_coercion {
+        builder.flag("--no-jsonpath-coercion");
     }
     if config.run.jobs > 1 {
         builder.option_num("--jobs", config.run.jobs);
@@ -868,15 +980,18 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
         builder.option_path("--report-tap", v);
     }
 
-    // Cookies
-    if let Some(ref v) = config.cookies.input {
-        builder.option_path("--cookie", v);
+    // Cookies (Hurl refuses cookie files with --no-cookie-store)
+    if config.cookies.enabled == Some(false) {
+        builder.flag("--no-cookie-store");
+    } else {
+        if let Some(ref v) = config.cookies.input {
+            builder.option_path("--cookie", v);
+        }
+        if let Some(ref v) = config.cookies.output {
+            builder.option_path("--cookie-jar", v);
+        }
     }
-    if let Some(ref v) = config.cookies.output {
-        builder.option_path("--cookie-jar", v);
-    }
-    let own_files = config.cookies.input.is_some() || config.cookies.output.is_some();
-    if config.cookies.persist.unwrap_or(true) && !own_files {
+    if config.cookies.uses_project_jar() {
         let jar = Path::new(COOKIE_JAR);
         if jar.is_file() {
             builder.option_path("--cookie", jar);
@@ -1038,6 +1153,7 @@ where
         cache_file: None,
         no_color: false,
         secret: Vec::new(),
+        variable: Vec::new(),
         secrets_file: None,
         json: false,
         log_level: None,
@@ -1126,6 +1242,15 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
             .apply_profile(profile)
             .with_context(|| format!("applying profile {profile:?}"))?;
         tracing::debug!(profile, "profile applied");
+    }
+    for v in &args.variable {
+        let (name, value) = v
+            .split_once('=')
+            .with_context(|| format!("--variable {v:?}: expected NAME=VALUE"))?;
+        config
+            .variables
+            .inline
+            .insert(name.trim().to_string(), Value::String(value.to_string()));
     }
 
     // --output in the --format asked for.
@@ -1685,11 +1810,7 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
 
     // The project's cookie jar exists before the run, so every request (also when hooks run
     // them one by one) reads what the previous ones set, and Hurl can write it at the end.
-    if config.cookies.persist.unwrap_or(true)
-        && config.cookies.input.is_none()
-        && config.cookies.output.is_none()
-        && !Path::new(COOKIE_JAR).exists()
-    {
+    if config.cookies.uses_project_jar() && !Path::new(COOKIE_JAR).exists() {
         let _ = fs::create_dir_all(Path::new(COOKIE_JAR).parent().unwrap_or(Path::new(".")));
         let _ = fs::write(COOKIE_JAR, "# Netscape HTTP Cookie File\n");
     }
@@ -1732,6 +1853,18 @@ fn run_hurl_with_report(args: RunArgs, config: HurlConfig, env_cache_file: &Path
 
     // Files with JavaScript hooks run request by request; the rest run in one Hurl call.
     let scripted = scripted_files(&args.files, &config.scripts, config.auth_applied.as_ref());
+    if std::env::var_os(NO_SCRIPTS_ENV).is_some()
+        && scripted.iter().any(|(_, e)| hooks::has_hooks(e))
+    {
+        anyhow::bail!(
+            "this project turns scripts off for agent runs (\"mcp\": {{\"scripts\": false}} in .hurl/settings.json), and these requests have hooks"
+        );
+    }
+    if gate_proxy().is_some() && config.http.unix_socket.is_some() {
+        anyhow::bail!(
+            "runs from an agent can't use http.unixSocket: they must go through the host check"
+        );
+    }
     let exit_code = if scripted.is_empty() {
         // Execute hurl - output goes to stdout, report goes to temp dir
         // Run the embedded Hurl CLI in-process: no separate `hurl` install is needed.
@@ -2629,12 +2762,14 @@ fn parse_file_result(
                         let url = req.get("url").and_then(|u| u.as_str()).unwrap_or("");
                         request = format!("{} {}", method, url);
                     }
-                    if let Some(resp) = call.get("response") {
-                        status = resp
-                            .get("status")
-                            .and_then(|s| s.as_u64())
-                            .map(|s| s as u16);
-                    }
+                }
+                // The status of the response kept (the last one, after redirects), as
+                // `HTTP <status>` asserts it.
+                if let Some(resp) = calls.last().and_then(|c| c.get("response")) {
+                    status = resp
+                        .get("status")
+                        .and_then(|s| s.as_u64())
+                        .map(|s| s as u16);
                 }
             }
 
@@ -3197,6 +3332,89 @@ mod tests {
         for opt in ["--connect-timeout", "--max-redirs", "--max-time"] {
             assert!(!args.contains(&opt.to_string()), "{opt} in {args:?}");
         }
+    }
+
+    /// Every key of settings.json turns into arguments the embedded Hurl accepts (a
+    /// renamed Hurl flag, like `--ignore-asserts` → `--no-assert`, fails here).
+    #[test]
+    fn args_every_setting_is_a_flag_hurl_accepts() {
+        // Hurl checks that the files it reads exist.
+        let dir = std::env::temp_dir().join(format!("hurl-args-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| {
+            let p = dir.join(name);
+            fs::write(&p, "").unwrap();
+            p.to_string_lossy().to_string()
+        };
+        let (ca, cert, key, netrc, cin) = (
+            file("ca.pem"),
+            file("c.pem"),
+            file("k.pem"),
+            file(".netrc"),
+            file("in.txt"),
+        );
+        let input = file("test.hurl");
+        let settings = json!({
+            "http": {
+                "awsSigv4": "aws:amz:eu-west-1:s3", "cacert": ca, "cert": cert,
+                "compressed": true, "connectTimeout": 5, "connectTo": ["a:80:b:8080", "c:443:d:8443"],
+                "digest": true, "headers": ["X-A: 1"], "httpVersion": "2-prior-knowledge",
+                "insecure": true, "ipv4": true, "key": key, "limitRate": 1000,
+                "location": true, "locationTrusted": true, "maxFilesize": 1000000, "maxRedirs": 3,
+                "maxTime": 30, "negotiate": true, "noHeaders": ["User-Agent"], "noproxy": "localhost",
+                "ntlm": true, "pathAsIs": true, "pinnedpubkey": "sha256//abc", "proxy": "p:3128",
+                "proxyHeaders": ["Proxy-Authorization: Basic x"], "resolve": "e:80:127.0.0.1",
+                "sslNoRevoke": true, "tlsMin": "1.2", "tlsMax": "1.3", "unixSocket": "/tmp/s",
+                "user": "u:p", "userAgent": "ua"
+            },
+            "output": {
+                "color": false, "curlExport": "c.txt", "errorFormat": "long", "includeHeaders": true,
+                "noPretty": true, "outputFile": "o.txt", "verbosity": "brief", "failWithBody": true
+            },
+            "run": {
+                "continueOnError": true, "delay": 100, "fromEntry": 1, "ignoreAsserts": true,
+                "jobs": 2, "parallel": true, "repeat": 2, "retry": 1, "retryInterval": 200,
+                "test": true, "toEntry": 2, "noJsonpathCoercion": true
+            },
+            "variables": { "inline": { "a": "1" }, "secrets": { "s": "x" } },
+            "reports": { "html": "r", "json": "j", "junit": "j.xml", "tap": "t.tap" },
+            "cookies": { "input": cin, "output": "out.txt", "enabled": false },
+            "files": { "root": "." },
+            "netrc": { "enabled": true, "file": netrc, "optional": true }
+        });
+        let config: HurlConfig = serde_json::from_value(settings).unwrap();
+        let args = build_hurl_args(&config, &[PathBuf::from(&input)]);
+        for flag in [
+            "--digest",
+            "--http2-prior-knowledge",
+            "--no-header",
+            "--proxy-header",
+            "--tls-min",
+            "--tls-max",
+            "--verbosity",
+            "--fail-with-body",
+            "--no-assert",
+            "--no-jsonpath-coercion",
+            "--no-cookie-store",
+        ] {
+            assert!(
+                args.contains(&flag.to_string()),
+                "{flag} missing from {args:?}"
+            );
+        }
+        assert_eq!(args.iter().filter(|a| *a == "--connect-to").count(), 2);
+        assert_eq!(args.iter().filter(|a| *a == "--resolve").count(), 1);
+        assert!(!args.contains(&"--cookie".to_string()));
+        let argv = std::iter::once("hurl".to_string()).chain(args.iter().cloned());
+        hurl_embedded::check_args(argv).unwrap_or_else(|e| panic!("Hurl refuses {args:?}: {e}"));
+
+        // With the cookie engine on, the cookie files and the rest pass too.
+        let mut config = config;
+        config.cookies.enabled = None;
+        let args = build_hurl_args(&config, &[PathBuf::from(&input)]);
+        assert!(args.contains(&"--cookie".to_string()));
+        let argv = std::iter::once("hurl".to_string()).chain(args.iter().cloned());
+        hurl_embedded::check_args(argv).unwrap_or_else(|e| panic!("Hurl refuses {args:?}: {e}"));
     }
 
     #[test]
