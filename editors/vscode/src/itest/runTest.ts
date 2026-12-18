@@ -16,6 +16,8 @@ interface Scenario {
     copy?: boolean;
     /** Talks to public APIs on the internet: runs only with HURL_ITEST_NETWORK=1. */
     network?: boolean;
+    /** User settings over the defaults below. */
+    settings?: Record<string, unknown>;
 }
 
 const SCENARIOS: Scenario[] = [
@@ -26,7 +28,9 @@ const SCENARIOS: Scenario[] = [
     { name: 'authoring with IntelliSense', workspace: 'authoring', suite: 'authoring.itest.js', trusted: true, copy: true },
     { name: 'automating with scripts', workspace: 'scripts', suite: 'scripts.itest.js', trusted: true, copy: true },
     { name: 'realistic workflows', workspace: 'regression', suite: 'regression.itest.js', trusted: true, copy: true },
-    { name: 'scripting against public APIs', workspace: '../../../../examples/public-apis', suite: 'publicApis.itest.js', trusted: true, copy: true, network: true }
+    { name: 'scripting against public APIs', workspace: '../../../../examples/public-apis', suite: 'publicApis.itest.js', trusted: true, copy: true, network: true },
+    // VS Code's agents only see MCP servers with its AI features on.
+    { name: 'AI agents (MCP)', workspace: 'agents', suite: 'agents.itest.js', trusted: true, copy: true, settings: { 'chat.disableAIFeatures': false } }
     // Restricted Mode cannot be tested here: VS Code trusts every workspace while it
     // runs extension tests.
 ];
@@ -71,6 +75,7 @@ async function main(): Promise<void> {
         if (process.env.HURL_TOOLS_PATH) {
             settings['hurl.server.path'] = process.env.HURL_TOOLS_PATH;
         }
+        Object.assign(settings, scenario.settings);
         fs.mkdirSync(path.join(userDataDir, 'User'), { recursive: true });
         fs.writeFileSync(path.join(userDataDir, 'User', 'settings.json'), JSON.stringify(settings, null, 2));
 
@@ -97,7 +102,13 @@ async function main(): Promise<void> {
     }
 }
 
-main().catch((err) => {
-    console.error(err);
-    process.exit(1);
-});
+// Exit explicitly: when a VS Code download is aborted and retried, @vscode/test-electron
+// can leave the abandoned extraction (a tar child) running, which kept this process alive
+// after every scenario had passed until CI timed the step out.
+main().then(
+    () => process.exit(0),
+    (err) => {
+        console.error(err);
+        process.exit(1);
+    }
+);

@@ -125,8 +125,10 @@ Add `--profile ci` and `--format junit --output results.xml` to taste.
 | `hurl-tools auth status\|login\|refresh\|logout\|claims` | Auth state and tokens. See [Auth](./auth.md#in-a-terminal-and-ci) |
 | `hurl-tools profiles` | Lists profiles |
 | `hurl-tools schemas pull --from FILE` / `schemas list` | Writes or lists body schemas |
+| `hurl-tools import curl` | Converts a `curl` command to Hurl |
 | `hurl-tools hurl ...` | The embedded Hurl CLI, exactly like `hurl` |
 | `hurl-tools lsp`, `hurl-tools dap` | The language server and debug adapter, for other editors |
+| `hurl-tools mcp [--root DIR] [--tools run\|read]` | An MCP server for AI agents. See [AI agents](./agents.md) |
 
 `hurl-tools <command> --help` lists every option.
 

@@ -21,6 +21,12 @@ Restricted Mode you can still open, edit, complete and lint `.hurl` files, but r
 tests, notebooks, scripts, API sync commands and the debugger only run once you trust the
 folder. `hurl.server.path` is ignored in untrusted folders.
 
+## AI agents
+
+Agents reach your projects only through `hurl-tools mcp`, which limits runs to the
+project's hosts, asks before requests that change data, and hides secrets. It is not offered
+in Restricted Mode. See [AI agents](./agents.md).
+
 ## Script sandbox
 
 Hook scripts run on V8 inside the binary, with no file system, network or process access.

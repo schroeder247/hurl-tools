@@ -45,3 +45,51 @@ features:
     details: hurl-tools run runs the project exactly like the editor, with JUnit, HTML and TAP reports. Hurl Add CI Workflow writes the pipeline for you.
     link: /guide/cli-ci
 ---
+
+## Quick start
+
+**1. Install.** Until the Marketplace release, grab the `vsix-<platform>` artifact from the
+latest [VS Code extension build](https://github.com/schroeder247/hurl-tools/actions/workflows/vscode.yml?query=branch%3Amain+is%3Asuccess)
+and install it with **Extensions: Install from VSIX**. Hurl itself is bundled.
+
+**2. Create a project.** **Hurl: Create Hurl Project...** in any folder, a repo of its own or
+a subfolder of your app. It writes `.hurl/settings.json` with a `host` and profiles.
+
+**3. Write and send.** In `users.hurl`, press <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
+(<kbd>Cmd</kbd>+<kbd>Enter</kbd>) on a request:
+
+```hurl
+POST {{host}}/login
+{ "user": "ada", "password": "{{password}}" }
+HTTP 200
+[Captures]
+token: jsonpath "$.token"
+
+GET {{host}}/me
+Authorization: Bearer {{token}}
+HTTP 200
+[Asserts]
+jsonpath "$.name" == "Ada"
+```
+
+**4. Keep secrets out of git.** List `"requiredSecrets": ["password"]` in settings and run
+**Hurl: Set Secret**. In CI, set `HURL_SECRET_password`.
+
+**5. Run it everywhere.** The Testing view runs every file and request. In CI,
+`hurl-tools run` runs the same files, and **Hurl: Add CI Workflow** writes the pipeline.
+
+## The essentials
+
+| Where | What it does |
+|---|---|
+| <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Enter</kbd> | Send the request under the cursor |
+| <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Alt</kbd>/<kbd>Option</kbd>+<kbd>Enter</kbd> | Run the whole file |
+| **Send · Run to here · Debug** | CodeLens above every request |
+| Status bar **Hurl: dev** | Switch profile |
+| `{{` | Complete any variable; hover to see its value and source |
+| Right-click a response value | Add an assert or capture for it |
+| `# @before x.js`, `# @after x.js` | Run a [script](/guide/scripts) around a request |
+| `.hurl/` | Settings, `.env`, scripts and schemas: commit it, except cache and history |
+
+New here? Read [Getting started](/guide/getting-started), then
+[Workspaces, projects and profiles](/guide/workspaces).

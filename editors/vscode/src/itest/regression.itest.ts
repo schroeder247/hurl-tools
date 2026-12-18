@@ -145,6 +145,39 @@ describe('Regression: realistic workflows', function () {
         }
     });
 
+    it('shows the redirect chain and the TLS certificate in the response viewer', async () => {
+        await closeAll();
+        const rel = path.join('tls', 'tls.hurl');
+        fs.mkdirSync(f('tls'), { recursive: true });
+        fs.writeFileSync(f(rel), [
+            '# @name hops',
+            `GET ${mock.tlsUrl}/hops`,
+            '[Options]',
+            'location: true',
+            'insecure: true',
+            'HTTP 200',
+            '[Asserts]',
+            'redirects count == 2',
+            'certificate "Subject" matches /CN ?= ?localhost/',
+            'certificate "Expire-Date" daysAfterNow > 30',
+            ''
+        ].join('\n'));
+        await open(rel, 2);
+        const run = await newRun(() => exec('hurl.sendRequest'));
+        const e = entries(run)[0];
+        assert.deepStrictEqual(failedAsserts(e), [], run.stderr);
+        assert.deepStrictEqual(e.calls.map((c) => c.response.status), [301, 302, 200]);
+        const cert = e.calls.at(-1)?.response.certificate;
+        assert.match(cert?.subject ?? '', /CN\s*=\s*localhost/);
+        assert.match(cert?.value ?? '', /BEGIN CERTIFICATE/);
+        await exec('hurl.showResponse');
+        await eventually('the response tab', () => webview('hurl.response'));
+        assert.ok(await api.showResponseTab('redirects'));
+        await shot('24-response-redirects', 1500);
+        assert.ok(await api.showResponseTab('tls'));
+        await shot('25-response-tls', 1500);
+    });
+
     it('opens a response in a read-only editor in its own language (XML)', async () => {
         await closeAll();
         await open('asserts.hurl', lineOf('asserts.hurl', 'xml'));

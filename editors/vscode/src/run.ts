@@ -9,6 +9,16 @@ import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 
 /** Shapes of `hurl-tools run --json` (version 1). Fields follow Hurl's JSON report. */
 export interface HurlHeader { name: string; value: string }
+export interface HurlCertificate {
+    subject?: string;
+    issuer?: string;
+    start_date?: string;
+    expire_date?: string;
+    serial_number?: string;
+    subject_alt_name?: string;
+    /** The certificate in PEM. */
+    value?: string;
+}
 export interface HurlCall {
     request: { method: string; url: string; headers: HurlHeader[]; query_string?: HurlHeader[] };
     response: {
@@ -20,6 +30,8 @@ export interface HurlCall {
         bodyBase64?: string;
         /** Set when the body was cut for the editor: its full size in bytes. */
         bodyTruncated?: number;
+        /** The server's TLS certificate, on HTTPS calls. Dates are like `2026-01-10 08:29:52 UTC`. */
+        certificate?: HurlCertificate;
     };
     timings: Record<string, number | string>;
 }
