@@ -1,2 +1,0 @@
-{"seq":1,"ts":"2026-12-18T03:33:41.137572Z","kind":"run.start","data":{"files":["/home/user/hurl-tools/editors/vscode/src/itest/fixture/secret.hurl"],"profile":null}}
-{"seq":2,"ts":"2026-12-18T03:33:41.146935Z","kind":"step.end","path":"/home/user/hurl-tools/editors/vscode/src/itest/fixture/secret.hurl#1","hurl":{"file":"/home/user/hurl-tools/editors/vscode/src/itest/fixture/secret.hurl","line":1},"data":{"status":200,"url":"http://127.0.0.1:39523/secret","startedAt":"2026-12-18T03:33:41.141579Z","ms":3,"failed":[],"ran":true}}
