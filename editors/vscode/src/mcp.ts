@@ -9,6 +9,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { logEnv } from './run';
+import { proxyEnv } from './trust';
 import { MCP_PROVIDER_ID, mcpCommand, mcpServerSpecs } from './mcpModel';
 
 /** VS Code's MCP API, when this VS Code has it. */
@@ -63,7 +64,10 @@ export function mcpProvider(
             });
         },
         // Called each time a server starts; the result goes to the process and is not saved.
+        // VS Code's proxy (`http.proxy`, which can hold credentials) goes here too: the
+        // server's gate chains agent runs to it.
         resolveMcpServerDefinition: async (server) => {
+            server.env = { ...server.env, ...proxyEnv() };
             if (server.cwd) {
                 server.env = { ...server.env, ...(await secretEnv(server.cwd.fsPath)) };
             }
@@ -84,7 +88,12 @@ export function registerMcpServers(context: vscode.ExtensionContext, secretEnv: 
         vscode.workspace.onDidChangeWorkspaceFolders(() => changed.fire()),
         vscode.workspace.onDidGrantWorkspaceTrust(() => changed.fire()),
         vscode.workspace.onDidChangeConfiguration((e) => {
-            if (e.affectsConfiguration('hurl.mcp.enabled') || e.affectsConfiguration('hurl.server.path')) {
+            if (
+                e.affectsConfiguration('hurl.mcp.enabled') ||
+                e.affectsConfiguration('hurl.server.path') ||
+                e.affectsConfiguration('http.proxy') ||
+                e.affectsConfiguration('http.noProxy')
+            ) {
                 changed.fire();
             }
         }),
