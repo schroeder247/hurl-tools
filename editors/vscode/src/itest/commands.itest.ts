@@ -71,6 +71,16 @@ describe('Every Hurl command', function () {
         const dir = f('.hurl', 'history', 'api.hurl');
         return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort().map((n) => path.join(dir, n)) : [];
     };
+    /** Runs `fn` with `auth` in the project's settings, then puts the file back. */
+    const withAuth = async (auth: unknown, fn: () => Promise<void>) => {
+        const before = read('.hurl/settings.json');
+        fs.writeFileSync(f('.hurl/settings.json'), JSON.stringify({ ...JSON.parse(before), auth }, null, 4));
+        try {
+            await fn();
+        } finally {
+            fs.writeFileSync(f('.hurl/settings.json'), before);
+        }
+    };
     const historyNode = (file: string, pinned = false) => ({ type: 'historyRun', root: ws(), file, source: f('api.hurl'), pinned });
     const pins = () => (JSON.parse(read('.hurl/history/pins.json') || '{"pinned":[]}') as { pinned: string[] }).pinned;
     const active = () => vscode.window.activeTextEditor?.document;
@@ -529,6 +539,61 @@ describe('Every Hurl command', function () {
                 assert.ok(fs.existsSync(f('created.hurl')));
                 assert.strictEqual(vscode.window.activeTextEditor?.document.uri.fsPath, f('created.hurl'));
             }
+        }],
+        // Auth. Each case sets "auth" in settings for itself and puts the file back after.
+        ['hurl.auth.configure', {
+            how: 'palette, Bearer token for every profile, token in the keychain',
+            run: async () => {
+                const before = read('.hurl/settings.json');
+                try {
+                    await open('api.hurl');
+                    prompts.answer('Bearer token', 'Every profile', 'tok-123');
+                    await exec('hurl.auth.configure');
+                    const auth = JSON.parse(read('.hurl/settings.json')).auth;
+                    assert.strictEqual(auth.method, 'bearer');
+                    assert.match(auth.token.secret, /^auth_token/);
+                    assert.ok((await api.secretNames(f('api.hurl'))).includes(auth.token.secret));
+                    assert.ok(!read('.hurl/settings.json').includes('tok-123'), 'the token stays out of settings.json');
+                    // Leave the keychain as it was for the secret cases below.
+                    prompts.answer([auth.token.secret]);
+                    await exec('hurl.removeSecret');
+                    assert.ok(!(await api.secretNames(f('api.hurl'))).includes(auth.token.secret));
+                } finally {
+                    fs.writeFileSync(f('.hurl/settings.json'), before);
+                }
+            }
+        }],
+        ['hurl.auth.signIn', {
+            how: 'palette, a JWT project: checks the credentials resolve',
+            run: async () => withAuth({ method: 'jwt', secret: 'k', claims: { sub: 'ada' } }, async () => {
+                await open('api.hurl');
+                await exec('hurl.auth.signIn');
+            })
+        }],
+        ['hurl.auth.refresh', {
+            how: 'palette, a project without auth offers Configure Auth',
+            run: async () => {
+                await open('api.hurl');
+                await exec('hurl.auth.refresh');
+            }
+        }],
+        ['hurl.auth.showClaims', {
+            how: 'palette, a JWT project: opens the decoded claims, never the token',
+            run: async () => withAuth({ method: 'jwt', secret: 'k', claims: { sub: 'ada' } }, async () => {
+                await open('api.hurl');
+                await exec('hurl.auth.showClaims');
+                const doc = await eventually('the claims document', () => active()?.languageId === 'jsonc' ? active() : undefined);
+                const text = doc.getText();
+                assert.ok(text.includes('"sub": "ada"'), text);
+                assert.ok(!/eyJ[\w-]+\.eyJ/.test(text), 'shows claims, not the token');
+                await closeAll();
+            })
+        }],
+        ['hurl.auth.signOut', {
+            how: 'Auth node in the sidebar, a bearer project (no token to clear)',
+            run: async () => withAuth({ method: 'bearer', token: 'x' }, async () => {
+                await exec('hurl.auth.signOut', { type: 'auth', root: ws() });
+            })
         }],
         ['hurl.selectProfile', {
             how: 'status bar or palette, picks "dev"',

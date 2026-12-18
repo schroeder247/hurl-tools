@@ -46,3 +46,5 @@ tikv-jemallocator.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 hurl_core.workspace = true
+sha2 = "0.10"
+base64 = "0.22"

@@ -119,6 +119,7 @@ fn hooks_change_requests_share_cookies_and_record_every_test() {
         scripts: Default::default(),
         call_path: String::new(),
         depth: 0,
+        auth: None,
     };
     let mut runner = hooks::EntryRunner::new(run, &file, entries);
     let first = runner.run_entry(1, false).unwrap();
@@ -224,6 +225,7 @@ impl Project {
             scripts,
             call_path: String::new(),
             depth: 0,
+            auth: None,
         };
         hooks::EntryRunner::new(run, &file, entries)
     }
@@ -463,6 +465,7 @@ fn hooks_see_the_workspace_level_and_projects_inherit_its_variables() {
         scripts: Default::default(),
         call_path: String::new(),
         depth: 0,
+        auth: None,
     };
     let mut runner = hooks::EntryRunner::new(run, &file, entries);
     let out = runner.run_entry(1, true).unwrap();
@@ -471,4 +474,56 @@ fn hooks_see_the_workspace_level_and_projects_inherit_its_variables() {
         runner.variables()["seen"],
         json!("eu|us|apis/pets|../../.hurl/.env")
     );
+}
+
+/// Request by request (as the debugger runs them): auth on each request, except one with
+/// `# @auth none` or its own Authorization header.
+#[test]
+fn each_request_gets_auth_unless_it_opts_out() {
+    let host = echo_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("auth.hurl");
+    let content = format!(
+        "GET {host}/a\nHTTP 200\n[Asserts]\njsonpath \"$.headers.authorization\" == \"Bearer t0k\"\n\n# @auth none\nGET {host}/b\nHTTP 200\n[Asserts]\njsonpath \"$.headers.authorization\" not exists\n\nGET {host}/c\nAuthorization: mine\nHTTP 200\n[Asserts]\njsonpath \"$.headers.authorization\" == \"mine\"\n"
+    );
+    std::fs::write(&file, &content).unwrap();
+    let entries = hooks::entry_hooks(&content, &Default::default()).unwrap();
+    let report_dir = root.join("report");
+    std::fs::create_dir_all(&report_dir).unwrap();
+    let cfg =
+        hurl_runner::auth::AuthConfig::from_value(&json!({"method": "bearer", "token": "t0k"}))
+            .unwrap()
+            .unwrap();
+    let cx = hurl_runner::auth::AuthContext {
+        resolver: Default::default(),
+        cache_root: root.to_path_buf(),
+        http: Default::default(),
+        interaction: hurl_runner::auth::Interaction::Never,
+        profile: None,
+        force_refresh: false,
+    };
+    let applied = hurl_runner::auth::prepare(&cfg, &cx).unwrap();
+    let run = ScriptedRun {
+        base_args: vec![],
+        report_dir,
+        host: ScriptHost::new(root.join(".hurl/scripts")),
+        vars: BTreeMap::new(),
+        sources: BTreeMap::new(),
+        secrets: applied.secrets.clone(),
+        profile: None,
+        from_entry: None,
+        to_entry: None,
+        quiet: true,
+        isolated: false,
+        scripts: Default::default(),
+        call_path: String::new(),
+        depth: 0,
+        auth: Some(applied),
+    };
+    let mut runner = hooks::EntryRunner::new(run, &file, entries);
+    for i in 1..=3 {
+        let out = runner.run_entry(i, i == 3).unwrap();
+        assert_eq!(out.exit_code, 0, "request {i}: {:?}", out.failures);
+    }
 }

@@ -109,6 +109,19 @@ export async function saveHookSecrets(root: string, file: string): Promise<strin
     return saved;
 }
 
+let authPrompt: (root: string, message: string) => void = () => undefined;
+
+/** Called after a run that stopped because its OAuth 2 flow needs a person to sign in. */
+export function setAuthPrompt(prompt: (root: string, message: string) => void): void {
+    authPrompt = prompt;
+}
+
+/** The "not signed in" error of a run's stderr, if that is why it stopped. */
+export function authSignInNeeded(stderr: string): string | undefined {
+    const m = /auth: (not signed in[^\n]*?)\. Sign in/.exec(stderr);
+    return m ? `Hurl: ${m[1]}.` : undefined;
+}
+
 /** `HURL_TOOLS_LOG` from the `hurl.logLevel` setting, for every hurl-tools process. */
 export function logEnv(): Record<string, string> {
     const level = vscode.workspace.getConfiguration('hurl').get<string>('logLevel', 'warn');
@@ -170,6 +183,10 @@ export async function runHurl(
             try {
                 await saveHookSecrets(cwd, secretsOut);
                 const stderr = tail(Buffer.concat(err), STDERR_LIMIT);
+                const signIn = authSignInNeeded(stderr);
+                if (signIn) {
+                    authPrompt(cwd, signIn);
+                }
                 let doc: { exitCode?: number; files?: HurlFileResult[] } = {};
                 let note = '';
                 try {

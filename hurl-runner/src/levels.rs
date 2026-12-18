@@ -136,6 +136,14 @@ pub fn merged_settings(levels: &[Level]) -> (Value, Vec<(String, PathBuf)>) {
                 origins.push((k.clone(), level.settings_path()));
             }
         }
+        // A nearer level's `auth` with another method replaces the block (see
+        // `auth::overlay`); the same method merges key by key.
+        if let (Some(over), Some(m)) = (s.get("auth"), merged.as_object_mut()) {
+            let base_method = m.get("auth").and_then(|a| a.get("method"));
+            if over.get("method").is_some_and(|om| Some(om) != base_method) {
+                m.remove("auth");
+            }
+        }
         merge(&mut merged, s);
     }
     (merged, origins)

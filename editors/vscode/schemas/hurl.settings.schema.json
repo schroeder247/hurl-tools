@@ -21,7 +21,9 @@
         "awsSigv4": {
           "type": "string",
           "description": "AWS Signature V4 authentication. Format: PROVIDER1[:PROVIDER2[:REGION[:SERVICE]]]",
-          "examples": ["aws:amz:us-east-1:s3"]
+          "examples": [
+            "aws:amz:us-east-1:s3"
+          ]
         },
         "cacert": {
           "type": "string",
@@ -48,13 +50,25 @@
         },
         "headers": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "description": "Custom headers to pass to server",
-          "examples": [["X-Custom-Header: value", "Authorization: Bearer token"]]
+          "examples": [
+            [
+              "X-Custom-Header: value",
+              "Authorization: Bearer token"
+            ]
+          ]
         },
         "httpVersion": {
           "type": "string",
-          "enum": ["1.0", "1.1", "2", "3"],
+          "enum": [
+            "1.0",
+            "1.1",
+            "2",
+            "3"
+          ],
           "description": "HTTP version to use"
         },
         "insecure": {
@@ -174,7 +188,10 @@
         },
         "errorFormat": {
           "type": "string",
-          "enum": ["short", "long"],
+          "enum": [
+            "short",
+            "long"
+          ],
           "default": "short",
           "description": "Error message format"
         },
@@ -298,23 +315,33 @@
       "properties": {
         "files": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "description": "Additional variable files to load (beyond auto-discovered .env files)"
         },
         "inline": {
           "type": "object",
           "additionalProperties": {
             "oneOf": [
-              { "type": "string" },
-              { "type": "number" },
-              { "type": "boolean" }
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
             ]
           },
           "description": "Inline variable definitions"
         },
         "secrets": {
           "type": "object",
-          "additionalProperties": { "type": "string" },
+          "additionalProperties": {
+            "type": "string"
+          },
           "description": "Secret variables (values hidden in verbose output)"
         },
         "secretsFile": {
@@ -323,13 +350,23 @@
         },
         "requiredSecrets": {
           "type": "array",
-          "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" },
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          },
           "uniqueItems": true,
           "description": "Names of secrets this project needs. Values never go in the repo: each user sets them with 'Hurl: Set Secret' (kept in the OS keychain) or as HURL_SECRET_<name> environment variables. Hurl redacts them in all output.",
-          "examples": [["API_KEY"]]
+          "examples": [
+            [
+              "API_KEY"
+            ]
+          ]
         }
       },
       "additionalProperties": false
+    },
+    "auth": {
+      "$ref": "#/$defs/auth"
     },
     "reports": {
       "type": "object",
@@ -384,7 +421,9 @@
         },
         "patterns": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "description": "Glob patterns for input files"
         }
       },
@@ -418,12 +457,16 @@
       "properties": {
         "before": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "description": "Scripts whose exported before() runs before every request, in order."
         },
         "after": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "description": "Scripts whose exported after() runs after every request, in order."
         },
         "timeoutMs": {
@@ -434,7 +477,9 @@
         },
         "onError": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "description": "Scripts whose exported onError() runs when any request fails. It returns \"retry\", \"skip\", \"continue\" or \"abort\". Bind one to a request with `# @onError name.js`."
         },
         "maxRetries": {
@@ -461,9 +506,15 @@
             "type": "object",
             "additionalProperties": {
               "oneOf": [
-                { "type": "string" },
-                { "type": "number" },
-                { "type": "boolean" }
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
               ]
             },
             "description": "Profile-specific variables"
@@ -476,6 +527,9 @@
             "type": "integer",
             "minimum": -1,
             "description": "Retry attempts for this profile"
+          },
+          "auth": {
+            "$ref": "#/$defs/authOverride"
           }
         },
         "additionalProperties": false
@@ -486,9 +540,23 @@
       "description": "Run history in .hurl/history/: the last runs of each file, to compare responses. Never commit it.",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean", "default": true, "description": "Record each run." },
-        "maxRuns": { "type": "integer", "minimum": 0, "default": 10, "description": "Runs kept per .hurl file (pinned runs come on top)." },
-        "maxSizeMb": { "type": "number", "minimum": 0, "default": 50, "description": "Size cap for the whole history, in MB; the oldest unpinned runs go first." }
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Record each run."
+        },
+        "maxRuns": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 10,
+          "description": "Runs kept per .hurl file (pinned runs come on top)."
+        },
+        "maxSizeMb": {
+          "type": "number",
+          "minimum": 0,
+          "default": 50,
+          "description": "Size cap for the whole history, in MB; the oldest unpinned runs go first."
+        }
       }
     },
     "sync": {
@@ -543,7 +611,9 @@
               "headers": {
                 "type": "object",
                 "description": "Headers sent when downloading a URL description, e.g. {\"Authorization\": \"Bearer {{spec_token}}\"}. {{name}} is read from a stored secret (Hurl: Set Secret), HURL_<name>, .hurl/.env.local or .hurl/.env.",
-                "additionalProperties": { "type": "string" }
+                "additionalProperties": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -551,5 +621,541 @@
       }
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "credential": {
+      "description": "A value: plain text ({{variables}} allowed), {\"secret\": \"name\"} from the OS keychain (HURL_SECRET_<name> in CI), or {\"env\": \"NAME\"} from the environment.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "secret": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$",
+              "description": "Secret name: set it with \"Hurl: Set Secret\", or HURL_SECRET_<name> in CI"
+            }
+          },
+          "required": [
+            "secret"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "env": {
+              "type": "string",
+              "description": "Environment variable name"
+            }
+          },
+          "required": [
+            "env"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "authOverride": {
+      "description": "Auth laid over the levels above: key by key, or replacing them for another method. \"none\" turns auth off.",
+      "oneOf": [
+        {
+          "const": "none"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "enum": [
+                "none",
+                "basic",
+                "bearer",
+                "apiKey",
+                "oauth2",
+                "jwt",
+                "awsSigv4",
+                "digest",
+                "ntlm",
+                "negotiate",
+                "mtls"
+              ],
+              "description": "How requests authenticate. A nearer level or profile with another method replaces the whole block.",
+              "enumDescriptions": [
+                "No auth",
+                "HTTP Basic (Hurl --user)",
+                "Authorization: Bearer <token>",
+                "A key in a header or query parameter",
+                "OAuth 2: the binary gets, caches and refreshes tokens",
+                "A JWT signed for each run",
+                "AWS Signature V4 (Hurl --aws-sigv4)",
+                "HTTP Digest",
+                "NTLM",
+                "Negotiate (Kerberos/SPNEGO)",
+                "Client certificate only"
+              ]
+            },
+            "username": {
+              "$ref": "#/$defs/credential",
+              "description": "basic, digest, ntlm, oauth2 password: user name"
+            },
+            "password": {
+              "$ref": "#/$defs/credential",
+              "description": "basic, digest, ntlm, oauth2 password: password (use a secret)"
+            },
+            "token": {
+              "$ref": "#/$defs/credential",
+              "description": "bearer: the token (use a secret)"
+            },
+            "in": {
+              "enum": [
+                "header",
+                "query"
+              ],
+              "description": "apiKey: where the key goes (default header)"
+            },
+            "name": {
+              "type": "string",
+              "description": "apiKey: header name (default X-API-Key) or query parameter name (default api_key)"
+            },
+            "value": {
+              "$ref": "#/$defs/credential",
+              "description": "apiKey: the key (use a secret)"
+            },
+            "key": {
+              "$ref": "#/$defs/credential",
+              "description": "apiKey: alias of value"
+            },
+            "flow": {
+              "enum": [
+                "clientCredentials",
+                "password",
+                "authorizationCode",
+                "deviceCode",
+                "refreshToken"
+              ],
+              "description": "oauth2: the grant (default clientCredentials). authorizationCode and deviceCode need a sign-in (Hurl: Sign In, or hurl-tools auth login)."
+            },
+            "tokenUrl": {
+              "type": "string",
+              "description": "oauth2: token endpoint ({{variables}} allowed)"
+            },
+            "authorizationUrl": {
+              "type": "string",
+              "description": "oauth2 authorizationCode: where the browser signs in"
+            },
+            "authUrl": {
+              "type": "string",
+              "description": "Alias of authorizationUrl"
+            },
+            "deviceAuthorizationUrl": {
+              "type": "string",
+              "description": "oauth2 deviceCode: device authorization endpoint"
+            },
+            "clientId": {
+              "$ref": "#/$defs/credential",
+              "description": "oauth2: client ID"
+            },
+            "clientSecret": {
+              "$ref": "#/$defs/credential",
+              "description": "oauth2: client secret (use a secret); leave out for public clients"
+            },
+            "scopes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "oauth2: scopes to ask for"
+            },
+            "audience": {
+              "type": "string",
+              "description": "oauth2: audience parameter (Auth0 and others)"
+            },
+            "clientAuth": {
+              "enum": [
+                "basic",
+                "body"
+              ],
+              "description": "oauth2: send client ID and secret as HTTP Basic (default) or in the form body"
+            },
+            "redirectUri": {
+              "type": "string",
+              "description": "oauth2 authorizationCode: the registered redirect URI (default http://127.0.0.1:<redirectPort>/callback)"
+            },
+            "redirectPort": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535,
+              "description": "oauth2 authorizationCode: loopback port for the redirect (default: any free port)"
+            },
+            "pkce": {
+              "type": "boolean",
+              "default": true,
+              "description": "oauth2 authorizationCode: send a PKCE S256 challenge"
+            },
+            "refreshToken": {
+              "$ref": "#/$defs/credential",
+              "description": "oauth2: a refresh token to start from (CI: a secret); required for the refreshToken flow"
+            },
+            "tokenParams": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/credential"
+              },
+              "description": "oauth2: extra form parameters for token requests (e.g. resource)"
+            },
+            "authParams": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/credential"
+              },
+              "description": "oauth2 authorizationCode: extra query parameters for the sign-in URL (e.g. prompt)"
+            },
+            "algorithm": {
+              "enum": [
+                "HS256",
+                "HS384",
+                "HS512",
+                "RS256",
+                "RS384",
+                "RS512"
+              ],
+              "description": "jwt: signing algorithm (default HS256)"
+            },
+            "secret": {
+              "$ref": "#/$defs/credential",
+              "description": "jwt: HMAC secret, or RSA private key (PEM text or file path)"
+            },
+            "claims": {
+              "type": "object",
+              "description": "jwt: claims; string values may use {{variables}}. iat and exp are set for you."
+            },
+            "expiresIn": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "jwt: seconds until exp (default 300)"
+            },
+            "keyId": {
+              "type": "string",
+              "description": "jwt: kid header"
+            },
+            "region": {
+              "type": "string",
+              "description": "awsSigv4: region (default AWS_REGION)"
+            },
+            "service": {
+              "type": "string",
+              "description": "awsSigv4: service name, e.g. execute-api, s3"
+            },
+            "accessKeyId": {
+              "$ref": "#/$defs/credential",
+              "description": "awsSigv4: access key ID (default AWS_ACCESS_KEY_ID)"
+            },
+            "secretAccessKey": {
+              "$ref": "#/$defs/credential",
+              "description": "awsSigv4: secret access key (default AWS_SECRET_ACCESS_KEY)"
+            },
+            "sessionToken": {
+              "$ref": "#/$defs/credential",
+              "description": "awsSigv4: session token (default AWS_SESSION_TOKEN)"
+            },
+            "certificate": {
+              "type": "object",
+              "description": "Client certificate (mTLS), with any method",
+              "properties": {
+                "cert": {
+                  "$ref": "#/$defs/credential",
+                  "description": "PEM file path, or PEM text from a secret"
+                },
+                "key": {
+                  "$ref": "#/$defs/credential",
+                  "description": "Private key: PEM file path, or PEM text from a secret"
+                },
+                "password": {
+                  "$ref": "#/$defs/credential",
+                  "description": "Key password"
+                }
+              },
+              "required": [
+                "cert"
+              ],
+              "additionalProperties": false
+            },
+            "apply": {
+              "type": "object",
+              "description": "Where the token goes (bearer, oauth2, jwt) or the key's header format (apiKey)",
+              "properties": {
+                "header": {
+                  "type": "string",
+                  "description": "Header name (default Authorization)"
+                },
+                "format": {
+                  "type": "string",
+                  "description": "Header value; {token} stands for the token (default \"Bearer {token}\")"
+                },
+                "query": {
+                  "type": "string",
+                  "description": "Send as this query parameter instead"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "auth": {
+      "description": "Authentication for every request (see docs/AUTH.md). A request keeps its own Authorization header or [BasicAuth]; \"# @auth none\" above a request turns it off. \"none\" turns it off here.",
+      "oneOf": [
+        {
+          "const": "none"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "enum": [
+                "none",
+                "basic",
+                "bearer",
+                "apiKey",
+                "oauth2",
+                "jwt",
+                "awsSigv4",
+                "digest",
+                "ntlm",
+                "negotiate",
+                "mtls"
+              ],
+              "description": "How requests authenticate. A nearer level or profile with another method replaces the whole block.",
+              "enumDescriptions": [
+                "No auth",
+                "HTTP Basic (Hurl --user)",
+                "Authorization: Bearer <token>",
+                "A key in a header or query parameter",
+                "OAuth 2: the binary gets, caches and refreshes tokens",
+                "A JWT signed for each run",
+                "AWS Signature V4 (Hurl --aws-sigv4)",
+                "HTTP Digest",
+                "NTLM",
+                "Negotiate (Kerberos/SPNEGO)",
+                "Client certificate only"
+              ]
+            },
+            "username": {
+              "$ref": "#/$defs/credential",
+              "description": "basic, digest, ntlm, oauth2 password: user name"
+            },
+            "password": {
+              "$ref": "#/$defs/credential",
+              "description": "basic, digest, ntlm, oauth2 password: password (use a secret)"
+            },
+            "token": {
+              "$ref": "#/$defs/credential",
+              "description": "bearer: the token (use a secret)"
+            },
+            "in": {
+              "enum": [
+                "header",
+                "query"
+              ],
+              "description": "apiKey: where the key goes (default header)"
+            },
+            "name": {
+              "type": "string",
+              "description": "apiKey: header name (default X-API-Key) or query parameter name (default api_key)"
+            },
+            "value": {
+              "$ref": "#/$defs/credential",
+              "description": "apiKey: the key (use a secret)"
+            },
+            "key": {
+              "$ref": "#/$defs/credential",
+              "description": "apiKey: alias of value"
+            },
+            "flow": {
+              "enum": [
+                "clientCredentials",
+                "password",
+                "authorizationCode",
+                "deviceCode",
+                "refreshToken"
+              ],
+              "description": "oauth2: the grant (default clientCredentials). authorizationCode and deviceCode need a sign-in (Hurl: Sign In, or hurl-tools auth login)."
+            },
+            "tokenUrl": {
+              "type": "string",
+              "description": "oauth2: token endpoint ({{variables}} allowed)"
+            },
+            "authorizationUrl": {
+              "type": "string",
+              "description": "oauth2 authorizationCode: where the browser signs in"
+            },
+            "authUrl": {
+              "type": "string",
+              "description": "Alias of authorizationUrl"
+            },
+            "deviceAuthorizationUrl": {
+              "type": "string",
+              "description": "oauth2 deviceCode: device authorization endpoint"
+            },
+            "clientId": {
+              "$ref": "#/$defs/credential",
+              "description": "oauth2: client ID"
+            },
+            "clientSecret": {
+              "$ref": "#/$defs/credential",
+              "description": "oauth2: client secret (use a secret); leave out for public clients"
+            },
+            "scopes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "oauth2: scopes to ask for"
+            },
+            "audience": {
+              "type": "string",
+              "description": "oauth2: audience parameter (Auth0 and others)"
+            },
+            "clientAuth": {
+              "enum": [
+                "basic",
+                "body"
+              ],
+              "description": "oauth2: send client ID and secret as HTTP Basic (default) or in the form body"
+            },
+            "redirectUri": {
+              "type": "string",
+              "description": "oauth2 authorizationCode: the registered redirect URI (default http://127.0.0.1:<redirectPort>/callback)"
+            },
+            "redirectPort": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535,
+              "description": "oauth2 authorizationCode: loopback port for the redirect (default: any free port)"
+            },
+            "pkce": {
+              "type": "boolean",
+              "default": true,
+              "description": "oauth2 authorizationCode: send a PKCE S256 challenge"
+            },
+            "refreshToken": {
+              "$ref": "#/$defs/credential",
+              "description": "oauth2: a refresh token to start from (CI: a secret); required for the refreshToken flow"
+            },
+            "tokenParams": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/credential"
+              },
+              "description": "oauth2: extra form parameters for token requests (e.g. resource)"
+            },
+            "authParams": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/credential"
+              },
+              "description": "oauth2 authorizationCode: extra query parameters for the sign-in URL (e.g. prompt)"
+            },
+            "algorithm": {
+              "enum": [
+                "HS256",
+                "HS384",
+                "HS512",
+                "RS256",
+                "RS384",
+                "RS512"
+              ],
+              "description": "jwt: signing algorithm (default HS256)"
+            },
+            "secret": {
+              "$ref": "#/$defs/credential",
+              "description": "jwt: HMAC secret, or RSA private key (PEM text or file path)"
+            },
+            "claims": {
+              "type": "object",
+              "description": "jwt: claims; string values may use {{variables}}. iat and exp are set for you."
+            },
+            "expiresIn": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "jwt: seconds until exp (default 300)"
+            },
+            "keyId": {
+              "type": "string",
+              "description": "jwt: kid header"
+            },
+            "region": {
+              "type": "string",
+              "description": "awsSigv4: region (default AWS_REGION)"
+            },
+            "service": {
+              "type": "string",
+              "description": "awsSigv4: service name, e.g. execute-api, s3"
+            },
+            "accessKeyId": {
+              "$ref": "#/$defs/credential",
+              "description": "awsSigv4: access key ID (default AWS_ACCESS_KEY_ID)"
+            },
+            "secretAccessKey": {
+              "$ref": "#/$defs/credential",
+              "description": "awsSigv4: secret access key (default AWS_SECRET_ACCESS_KEY)"
+            },
+            "sessionToken": {
+              "$ref": "#/$defs/credential",
+              "description": "awsSigv4: session token (default AWS_SESSION_TOKEN)"
+            },
+            "certificate": {
+              "type": "object",
+              "description": "Client certificate (mTLS), with any method",
+              "properties": {
+                "cert": {
+                  "$ref": "#/$defs/credential",
+                  "description": "PEM file path, or PEM text from a secret"
+                },
+                "key": {
+                  "$ref": "#/$defs/credential",
+                  "description": "Private key: PEM file path, or PEM text from a secret"
+                },
+                "password": {
+                  "$ref": "#/$defs/credential",
+                  "description": "Key password"
+                }
+              },
+              "required": [
+                "cert"
+              ],
+              "additionalProperties": false
+            },
+            "apply": {
+              "type": "object",
+              "description": "Where the token goes (bearer, oauth2, jwt) or the key's header format (apiKey)",
+              "properties": {
+                "header": {
+                  "type": "string",
+                  "description": "Header name (default Authorization)"
+                },
+                "format": {
+                  "type": "string",
+                  "description": "Header value; {token} stands for the token (default \"Bearer {token}\")"
+                },
+                "query": {
+                  "type": "string",
+                  "description": "Send as this query parameter instead"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
 }
