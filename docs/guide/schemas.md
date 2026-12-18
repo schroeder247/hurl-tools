@@ -2,7 +2,7 @@
 
 Schemas tell the editor what a request should send. Put JSON Schemas in
 `.hurl/schemas/request/` (or let **Hurl: Pull from OpenAPI/Swagger…** write them to
-`.hurl/schemas/generated/`), and they drive every place you write a request body.
+`.hurl/schemas/generated/`, see [API sync](./api-sync.md)), and they drive every place you write a request body.
 
 ## Matching a schema to a request
 
@@ -38,7 +38,7 @@ Schemas tell the editor what a request should send. Put JSON Schemas in
 | `[Form]` / `[Multipart]` / `[Query]` | Completion for field names, and `file,` for uploads |
 | Problems panel | Missing required fields, wrong types, unknown fields, missing upload files |
 | Request form | Types, descriptions, required marks, drop-downs and "+ field" chips |
-| Request form, no body yet | **Insert JSON body**, the same snippet as typing `{` |
+| [Request form](./request-form.md), no body yet | **Insert JSON body**, the same snippet as typing `{` |
 
 ## Snippet defaults
 
