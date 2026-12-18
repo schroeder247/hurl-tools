@@ -101,6 +101,8 @@ export class HurlTestController implements vscode.Disposable {
         return this.discovered;
     }
 
+    private generation = 0;
+
     private rediscoverSoon(): void {
         if (!this.discovered) {
             return; // Not discovered yet: the first discovery will see the change.
@@ -110,9 +112,15 @@ export class HurlTestController implements vscode.Disposable {
     }
 
     private async discover(): Promise<void> {
+        // Settings can change while a search runs: only the newest discovery fills the tree,
+        // or an older search (an exclude just removed) can finish last and win.
+        const generation = ++this.generation;
         // Library files (`_x.hurl`, `# @library`) and helpers that hooks call with
         // `hurl.run(file, { vars })` are run by hooks, not as tests.
         const found = await findHurlFiles();
+        if (generation !== this.generation) {
+            return;
+        }
         this.helpers = calledHelpers(found.map((u) => u.fsPath), { rootOf: (f) => projectRoot(f), levelsOf: inheritedLevels });
         const uris = found.filter((u) => !isLibraryFile(u.fsPath) && !this.helpers.has(path.resolve(u.fsPath)));
         this.controller.items.replace([]);

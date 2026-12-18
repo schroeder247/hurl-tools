@@ -188,7 +188,7 @@ export class ScriptTypes implements vscode.Disposable {
         }
         const entries = parseEntries(doc.getText());
         const cursor = line1 !== undefined ? line1 - 1 : editor?.selection.active.line ?? 0;
-        const entry = entryAtLine(entries, cursor);
+        const entry = entryAtLine(entries, cursor, doc.getText());
         if (!entry) {
             void vscode.window.showWarningMessage('The cursor is not inside a Hurl request.');
             return;
