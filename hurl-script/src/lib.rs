@@ -15,8 +15,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 #[cfg(feature = "v8")]
-use anyhow::anyhow;
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, Context};
+use anyhow::{bail, Result};
 #[cfg(feature = "v8")]
 use deno_core::error::ModuleLoaderError;
 #[cfg(feature = "v8")]
@@ -405,6 +405,9 @@ impl std::fmt::Debug for Debugging {
 #[derive(Debug, Clone)]
 pub struct ScriptHost {
     scripts_dir: PathBuf,
+    /// Scripts folders of the workspace levels above, nearest first: a hook that is not
+    /// in `scripts_dir` is looked up there.
+    inherited: Vec<PathBuf>,
     timeout: Duration,
     debugging: Option<Debugging>,
 }
@@ -414,6 +417,7 @@ impl ScriptHost {
     pub fn new(scripts_dir: impl Into<PathBuf>) -> Self {
         Self {
             scripts_dir: scripts_dir.into(),
+            inherited: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             debugging: None,
         }
@@ -430,32 +434,56 @@ impl ScriptHost {
         self
     }
 
+    /// Also looks hooks up in these scripts folders of upper workspace levels, nearest
+    /// first, so a workspace can share hooks (auth, logging) with its projects.
+    pub fn with_inherited_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.inherited = dirs;
+        self
+    }
+
     pub fn scripts_dir(&self) -> &Path {
         &self.scripts_dir
     }
 
     /// Resolves a script named in a `.hurl` file or settings (`auth.js`, `scripts/auth.js`
-    /// or an absolute path) to a file inside the scripts folder.
+    /// or an absolute path) to a file inside the scripts folder, or else inside an
+    /// inherited one.
     pub fn resolve_script(&self, name: &str) -> Result<PathBuf> {
-        let root = self
-            .scripts_dir
-            .canonical()
-            .with_context(|| format!("scripts folder {} not found", self.scripts_dir.display()))?;
+        self.locate(name).map(|(_, p)| p)
+    }
+
+    /// The script and the scripts folder it is in (its imports must stay in that folder).
+    fn locate(&self, name: &str) -> Result<(PathBuf, PathBuf)> {
         let trimmed = name.trim().trim_start_matches("./");
-        let candidates = [
-            PathBuf::from(trimmed),
-            self.scripts_dir.join(trimmed),
-            self.scripts_dir
-                .join(trimmed.strip_prefix("scripts/").unwrap_or(trimmed)),
-        ];
-        for c in candidates {
-            if let Ok(p) = c.canonical() {
-                if p.starts_with(&root) && p.is_file() {
-                    return Ok(p);
+        let mut any_dir = false;
+        for dir in std::iter::once(&self.scripts_dir).chain(&self.inherited) {
+            let Ok(root) = dir.canonical() else {
+                continue;
+            };
+            any_dir = true;
+            let candidates = [
+                PathBuf::from(trimmed),
+                dir.join(trimmed),
+                dir.join(trimmed.strip_prefix("scripts/").unwrap_or(trimmed)),
+            ];
+            for c in candidates {
+                if let Ok(p) = c.canonical() {
+                    if p.starts_with(&root) && p.is_file() {
+                        return Ok((root, p));
+                    }
                 }
             }
         }
-        bail!("script {name} not found in {}", self.scripts_dir.display())
+        if !any_dir {
+            bail!("scripts folder {} not found", self.scripts_dir.display());
+        }
+        if self.inherited.is_empty() {
+            bail!("script {name} not found in {}", self.scripts_dir.display())
+        }
+        bail!(
+            "script {name} not found in {} or the workspace levels above",
+            self.scripts_dir.display()
+        )
     }
 
     /// Runs the `phase` function exported by `script` with `input`.
@@ -470,8 +498,7 @@ impl ScriptHost {
         input: &HookInput,
         runner: Option<RunFn>,
     ) -> Result<HookOutput> {
-        let script = self.resolve_script(&script.to_string_lossy())?;
-        let root = self.scripts_dir.canonical()?;
+        let (root, script) = self.locate(&script.to_string_lossy())?;
         #[cfg(feature = "v8")]
         {
             let rt = tokio::runtime::Builder::new_current_thread()

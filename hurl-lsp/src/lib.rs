@@ -1094,6 +1094,23 @@ struct VariableLocation {
     source: VariableSource,
     /// File name for display (cached to avoid repeated parsing)
     file_name: String,
+    /// The workspace level the value comes from, 1 for the outermost and higher for
+    /// nearer ones; 0 for values that belong to no level (system env, inactive env files).
+    level: usize,
+}
+
+impl VariableLocation {
+    /// Precedence, higher wins. The nearest workspace level wins over the ones above it,
+    /// whatever the kind of source, as in the runner; within a level, the kind decides
+    /// (settings over `.env`). Values in the `.hurl` files themselves win over all levels.
+    fn rank(&self) -> (u8, usize, u8) {
+        match self.source {
+            VariableSource::HurlOption | VariableSource::HurlCapture => {
+                (2, 0, self.source.priority())
+            }
+            _ => (1, self.level, self.source.priority()),
+        }
+    }
 }
 
 /// All known sources for a variable, sorted by priority (highest first).
@@ -1392,11 +1409,11 @@ impl VariableInfo {
         // Insert maintaining descending priority order. Among sources of the same kind
         // the one added last wins: levels load from the workspace down, so the nearest
         // level wins, as in the runner (and `.env.local` over `.env`).
-        let priority = loc.source.priority();
+        let rank = loc.rank();
         let pos = self
             .sources
             .iter()
-            .position(|s| s.source.priority() <= priority)
+            .position(|s| s.rank() <= rank)
             .unwrap_or(self.sources.len());
         self.sources.insert(pos, loc);
     }
@@ -1842,6 +1859,29 @@ struct SchemaCache {
 /// The `.hurl/` levels above project `root` whose variables it inherits, the workspace
 /// first: up to the repository root (`.git`), the home folder, or a level whose settings
 /// say `"inherit": false`. Empty when `root` itself says `"inherit": false`.
+/// `loc`'s display name with the level folder in front (`orders/.hurl/.env`), so hovers
+/// tell apart the same file name at different levels.
+fn level_label(loc: &VariableLocation, level: &Path) -> String {
+    let Ok(path) = loc.uri.to_file_path() else {
+        return loc.file_name.clone();
+    };
+    let base = level.parent().unwrap_or(level);
+    let (Ok(rel), Some(name)) = (path.strip_prefix(base), path.file_name()) else {
+        return loc.file_name.clone();
+    };
+    let rel = rel.display().to_string().replace('\\', "/");
+    loc.file_name.replacen(&*name.to_string_lossy(), &rel, 1)
+}
+
+/// An env file that a run does not read unless `HURL_ENV` names it: `.env.staging`,
+/// `.env.example`. Its values are still known (for completion), but they rank last.
+fn is_inactive_env_file(file_name: &str, hurl_env: Option<&str>) -> bool {
+    let Some(suffix) = file_name.strip_prefix(".env.") else {
+        return false;
+    };
+    !matches!(suffix, "local" | "cache") && Some(suffix) != hurl_env
+}
+
 fn inherited_levels(root: &Path) -> Vec<PathBuf> {
     let standalone = |dir: &Path| {
         fs::read_to_string(dir.join(".hurl/settings.json"))
@@ -3816,6 +3856,7 @@ impl HurlLanguageServer {
                     value,
                     source: VariableSource::System,
                     file_name: "system".to_string(),
+                    level: 0,
                 };
                 add_var(&mut vars, var_name, loc);
             }
@@ -3823,11 +3864,29 @@ impl HurlLanguageServer {
 
         // 1–2. Each level from the workspace down to this project: .env files, the
         // capture cache, then settings. Later levels win, so the nearest one does.
-        for level in inherited_levels(root)
-            .iter()
-            .chain(std::iter::once(&root.to_path_buf()))
-        {
-            self.load_level_into(level, &mut vars);
+        let levels: Vec<PathBuf> = inherited_levels(root)
+            .into_iter()
+            .chain(std::iter::once(root.to_path_buf()))
+            .collect();
+        let hurl_env = std::env::var("HURL_ENV").ok();
+        for (i, level) in levels.iter().enumerate() {
+            let mut level_vars = HashMap::new();
+            self.load_level_into(level, &mut level_vars);
+            for (name, info) in level_vars {
+                // Lowest first: among equals, the one added last wins.
+                for mut loc in info.sources.into_iter().rev() {
+                    loc.level = if is_inactive_env_file(&loc.file_name, hurl_env.as_deref()) {
+                        0
+                    } else {
+                        i + 1
+                    };
+                    if levels.len() > 1 {
+                        // Say which level it is from: `.env` alone is ambiguous.
+                        loc.file_name = level_label(&loc, level);
+                    }
+                    add_var(&mut vars, name.clone(), loc);
+                }
+            }
         }
 
         // 3. Extract from hurl files (captures, [Options] variable:)
@@ -3935,6 +3994,7 @@ impl HurlLanguageServer {
                     value: value.to_string(),
                     source: source.clone(),
                     file_name: file_name.to_string(),
+                    level: 0,
                 };
                 vars.entry(key.to_string())
                     .or_insert_with(VariableInfo::new)
@@ -4003,6 +4063,7 @@ impl HurlLanguageServer {
                 value: value_str,
                 source: VariableSource::HurlConfig,
                 file_name: "settings.json".to_string(),
+                level: 0,
             };
             vars.entry(key.clone())
                 .or_insert_with(VariableInfo::new)
@@ -4043,6 +4104,7 @@ impl HurlLanguageServer {
                 value: "<secret>".to_string(),
                 source: VariableSource::HurlConfigSecret,
                 file_name: "settings.json".to_string(),
+                level: 0,
             };
             vars.entry(key.clone())
                 .or_insert_with(VariableInfo::new)
@@ -4063,6 +4125,7 @@ impl HurlLanguageServer {
                 value: "<secret>".to_string(),
                 source: VariableSource::HurlConfigSecret,
                 file_name: "settings.json".to_string(),
+                level: 0,
             };
             vars.entry(name.clone())
                 .or_insert_with(VariableInfo::new)
@@ -4099,6 +4162,7 @@ impl HurlLanguageServer {
                                     value: "<secret>".to_string(),
                                     source: VariableSource::HurlConfigSecret,
                                     file_name: var_file_name.clone(),
+                                    level: 0,
                                 };
                                 vars.entry(name)
                                     .or_insert_with(VariableInfo::new)
@@ -4177,6 +4241,7 @@ impl HurlLanguageServer {
                     value: value_str,
                     source: VariableSource::HurlConfigProfile(profile_name.clone()),
                     file_name: format!("settings.json [profile: {}]", profile_name),
+                    level: 0,
                 };
                 vars.entry(key.clone())
                     .or_insert_with(VariableInfo::new)
@@ -4239,6 +4304,7 @@ impl HurlLanguageServer {
                                 value,
                                 source: VariableSource::HurlOption,
                                 file_name: file_name.to_string(),
+                                level: 0,
                             };
                             vars.entry(key)
                                 .or_insert_with(VariableInfo::new)
@@ -4259,6 +4325,7 @@ impl HurlLanguageServer {
                             value: "<captured>".to_string(),
                             source: VariableSource::HurlCapture,
                             file_name: file_name.to_string(),
+                            level: 0,
                         };
                         vars.entry(var_name.to_string())
                             .or_insert_with(VariableInfo::new)
@@ -5544,7 +5611,13 @@ impl HurlLanguageServer {
                     {
                         // Check if this looks like a header (not a URL or other content)
                         let before_colon = &trimmed[..colon_pos];
-                        if !before_colon.contains('/') && !before_colon.contains('{') {
+                        // A header name is one token: `GET http://host:8080` and
+                        // `"key":1` are not headers.
+                        let is_header_name = !before_colon.is_empty()
+                            && before_colon
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+                        if is_header_name && !after_colon.starts_with("//") {
                             let line_offset = line.find(trimmed).unwrap_or(0);
                             diagnostics.push(Diagnostic {
                                 range: Range {
@@ -9363,6 +9436,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_nearest_level_wins_over_settings_above_and_inactive_env_files_rank_last() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".hurl")).unwrap();
+        std::fs::write(
+            root.join(".hurl/settings.json"),
+            r#"{"variables": {"inline": {"user": "thomas", "region": "eu"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("orders/.hurl/scripts")).unwrap();
+        std::fs::write(
+            root.join("orders/.hurl/.env"),
+            "user=thomas o'neil
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("orders/.hurl/.env.zz-staging"),
+            "user=staging
+",
+        )
+        .unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        let vars = server.load_all_variables(&root.join("orders"));
+        let user = vars["user"].effective().unwrap();
+        assert_eq!(user.value, "thomas o'neil", "as in the runner");
+        assert_eq!(user.file_name, "orders/.hurl/.env", "hovers name the level");
+        assert_eq!(vars["region"].effective().unwrap().value, "eu");
+        assert_eq!(
+            vars["user"].all_sources().last().unwrap().value,
+            "staging",
+            "an env file HURL_ENV does not name ranks last"
+        );
+        // So an inline query parameter with the nearest value gets the encoding warning.
+        let uri = Url::from_file_path(root.join("orders/a.hurl")).unwrap();
+        let diags = server
+            .get_diagnostics(&uri, "GET http://localhost:8080/x?who={{user}}\nHTTP 200\n")
+            .await;
+        assert!(
+            diags.iter().any(|d| d.message.contains("can't carry")),
+            "{diags:?}"
+        );
+        assert!(
+            !diags
+                .iter()
+                .any(|d| d.message.contains("space after the colon")),
+            "a request line is not a header: {diags:?}"
+        );
+    }
+
+    #[test]
+    fn hooks_come_from_the_workspace_when_the_project_lacks_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".hurl/scripts")).unwrap();
+        std::fs::write(
+            root.join(".hurl/scripts/stamp.js"),
+            "export function before() {}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("orders/.hurl/scripts")).unwrap();
+        let scripts = root.join("orders/.hurl/scripts");
+        assert!(
+            script_hooks::diagnostics("# @before stamp.js\nGET http://x\n", &scripts).is_empty()
+        );
+        assert_eq!(script_hooks::list_scripts(&scripts), vec!["stamp.js"]);
+        let missing = script_hooks::diagnostics("# @before nope.js\nGET http://x\n", &scripts);
+        assert_eq!(missing.len(), 1);
+    }
+
+    #[tokio::test]
     async fn checks_form_fields_json_blocks_and_files_against_the_project() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -11379,6 +11526,7 @@ mod tests {
                 value: value.to_string(),
                 source: VariableSource::EnvFile,
                 file_name: ".env".to_string(),
+                level: 0,
             });
             vars.insert(name.to_string(), info);
         }

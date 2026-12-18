@@ -408,12 +408,18 @@ fn check_settings(project: &Path, file: &Path, doc: &Value, out: &mut Vec<Findin
             .enumerate()
         {
             if let Some(s) = s.as_str() {
-                if !project.join(".hurl/scripts").join(s).exists() && !project.join(s).exists() {
+                let inherited = hurl_runner::levels::inherited_script_dirs(project)
+                    .into_iter()
+                    .any(|d| d.join(s).exists());
+                if !project.join(".hurl/scripts").join(s).exists()
+                    && !project.join(s).exists()
+                    && !inherited
+                {
                     add(
                         &format!("/scripts/{when}/{i}"),
                         Severity::Error,
                         "missing-script",
-                        format!("Script \"{s}\" not found in .hurl/scripts/."),
+                        format!("Script \"{s}\" not found in .hurl/scripts/ (here or in a workspace level above)."),
                         None,
                     );
                 }
