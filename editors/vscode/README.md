@@ -1,32 +1,56 @@
 # Hurl for VS Code
 
-Language support for [Hurl](https://hurl.dev) HTTP testing files.
+Send, test and debug HTTP requests written as plain-text [Hurl](https://hurl.dev) files,
+and commit them with your code. An open-source, text-first alternative to Postman,
+with Hurl built in.
 
-**[Read the user guide](https://schroeder247.github.io/hurl-tools/)** for a tour of every feature, with examples.
+**[User guide](https://schroeder247.github.io/hurl-tools/)** · **Hurl: Get Started with Hurl** in the Command Palette for the in-editor tour
+
+## Quick start
+
+1. Run **Hurl: Create Hurl Project...** in a folder (or open a folder that has `.hurl` files).
+2. Open `example.hurl` and press **Ctrl+Enter** (**Cmd+Enter** on Mac) in a request,
+   or click **Send** above it. The response opens beside the file.
+3. Right-click a value in the response and choose **Add Assert for This Value**.
+4. Open the **Testing** view and run everything. Commit `.hurl/` and your `.hurl` files:
+   anyone with the extension can run them, and CI can too (**Hurl: Add CI Workflow...**).
+
+```hurl
+POST {{host}}/login
+{ "user": "ada", "password": "{{password}}" }
+HTTP 200
+[Captures]
+token: jsonpath "$.token"
+
+GET {{host}}/me
+Authorization: Bearer {{token}}
+HTTP 200
+[Asserts]
+jsonpath "$.name" == "Ada"
+```
 
 ## Features
 
-- **Syntax Highlighting** - Full syntax support for .hurl files
-- **IntelliSense** - Completions for HTTP methods, headers, sections, queries, predicates
-- **Hover Information** - Documentation for variables, status codes, queries
-- **Diagnostics** - Real-time error checking and undefined variable warnings
-- **Go to Definition** - Navigate to variable definitions in .env and config files
-- **Formatting** - Format .hurl files (hurlfmt built in)
-- **Debugging** - Step-through debugging with breakpoints
-- **Run Tasks** - Execute .hurl files directly from the editor
-- **CodeLens** - Send, Run to here, Debug and Copy as cURL above every request, with inline status and timing after a run
-- **Test Explorer** - Every file and request is a test; failures point at the failing assert line
-- **Response viewer** - A summary bar (method, URL, status, time, size) and tabs for Body (JSON and XML/HTML trees with a filter, raw, HTML and image preview, hex for binary, Open in Editor, Save Body), Headers, Cookies, a Timings waterfall, Asserts, Captures and cURL; pin a response to keep it open. See the [guide](https://github.com/schroeder247/hurl-tools/blob/main/docs/guide/responses.md)
-- **Request form** - **Edit as Form** shows a request's headers, query parameters and form or multipart body as rows that edit the `.hurl` text as you type (Undo works, comments stay). Schemas add types, required fields, drop-downs and missing-field chips, and **Insert JSON body** writes a schema snippet you Tab through. See the [guide](https://github.com/schroeder247/hurl-tools/blob/main/docs/guide/request-form.md)
-- **Right-click actions** - Add an assert or capture from any JSON value or XML/HTML node in the response, copy its JSONPath or XPath, run a folder from the Explorer
-- **Pipeline and data flow** - A graph of each file's requests and the data between them: captures, values set by script hooks, cookies, `hurl.run` calls, and inputs grouped in boxes by the workspace level and profile that define them. Hover to trace a value's lineage, click anything to open where it is defined, right-click to reveal it in the Explorer; export as Mermaid. See [How data flows](https://github.com/schroeder247/hurl-tools/blob/main/docs/DATA-FLOW.md)
-- **Notebooks** - Open a .hurl file as a notebook with each request as a runnable cell; it saves back as plain Hurl
-- **Profiles** - Pick a profile from `.hurl/settings.json` in the status bar; each project remembers its own
-- **Secrets** - Projects list the secret names they need; each person stores values in the OS keychain with **Hurl: Set Secret**, and Hurl redacts them in all output
-- **Projects anywhere** - **Hurl: New Project** sets up `.hurl/` at a repo's root or in a subfolder of an existing repo; multi-root workspaces and several projects per repo work
-- **Script hooks** - Run JavaScript before or after a request with `# @before sign.js` / `# @after check.js`; scripts get typed IntelliSense for your project's variables and secrets, and run sandboxed on V8
-- **API sync** - **Hurl: Pull from OpenAPI/Swagger...** turns an OpenAPI 3 or Swagger 2 file or URL into one request per endpoint, with body schemas; **Hurl: Sync API Schemas** refreshes them and keeps your edits
-- **Get Started** walkthrough - **Hurl: Get Started** tours the main workflows
+**Write**
+- IntelliSense for methods, headers, sections, asserts, filters and `{{variables}}`, plus JSONPath from your last response and fields from JSON schemas
+- Hover docs, go to definition for variables, diagnostics, formatting (hurlfmt built in)
+- **Edit as Form** for headers, query, form and multipart bodies, synced with the text ([guide](https://schroeder247.github.io/hurl-tools/guide/request-form))
+- **Pull from OpenAPI/Swagger** generates one request per operation, with schemas, and keeps them in sync
+
+**Run and inspect**
+- **Send**, **Run to Here** and **Debug** above every request, status and time inline after a run
+- Response viewer: JSON/XML trees with filter, HTML and image preview, hex, headers, cookies, timings, asserts, captures, cURL; right-click a value to assert or capture it
+- Run history with diffs between any two runs, pipeline graph of how data flows between requests, notebooks
+
+**Test and automate**
+- Every file and request is a test in the Testing view; failures land on the assert line and in Problems
+- Profiles (dev, staging, ...), secrets in the OS keychain, built-in auth (OAuth 2, API keys, JWT, AWS SigV4, Basic, Digest, NTLM, mTLS)
+- JavaScript script hooks (`# @before sign.js`) with IntelliSense and breakpoints, control flow with retries and skips
+- Same results in CI with `hurl-tools run`
+
+**The Hurl sidebar** lists requests, variables and profiles, scripts and responses. Its
+**+** button opens one menu for everything you can add: a request file, variable,
+profile, secret, auth, script hook, project or CI workflow (also **Hurl: Add...**).
 
 ## Requirements
 

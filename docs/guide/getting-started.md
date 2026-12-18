@@ -102,11 +102,22 @@ secret: see [Variables and secrets](./variables.md).
 
 ## Take the tour
 
-**Hurl: Get Started with Hurl** opens a short walkthrough inside VS Code: create a project,
-send, explore the response, run tests, switch profiles, keep secrets out of git, and see
-the pipeline.
+**Hurl: Get Started with Hurl** opens a short walkthrough inside VS Code: start a project,
+send a request, read the response, test it locally and in CI, variables, profiles and
+secrets, script hooks, forms and OpenAPI, and a one-page cheat sheet of keys and syntax.
 
 ![The Get Started walkthrough](../images/tour-01-walkthrough.jpg)
+
+## The Hurl sidebar
+
+The **Hurl** icon in the Activity Bar opens four views: **Requests**, **Variables &
+Profiles**, **Scripts** and **Responses**. The **+** at the top of the first three is one
+menu for everything you can add: a request file, a pull from OpenAPI/Swagger, a variable,
+profile, secret or auth, a script hook, a new project or a CI workflow. **Hurl: Add...** in
+the Command Palette offers the same list. Each one goes to the project of the file you have
+open, or asks which project when the workspace has several.
+
+![The sidebar's Add menu](../images/sidebar-add-menu.jpg)
 
 ## Where to next
 

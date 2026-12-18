@@ -36,6 +36,29 @@ export async function findProjects(): Promise<string[]> {
     return [...roots].sort();
 }
 
+/**
+ * The project a title-bar or palette command acts on: the active file's project, the only
+ * project, or the one the person picks when the workspace has several.
+ */
+export async function targetProject(title = 'Which Hurl project?'): Promise<string | undefined> {
+    const doc = vscode.window.activeTextEditor?.document;
+    if (doc?.uri.scheme === 'file') {
+        const root = projectRoot(doc.uri.fsPath);
+        if (fs.existsSync(path.join(root, '.hurl'))) {
+            return root;
+        }
+    }
+    const roots = await findProjects();
+    if (roots.length <= 1) {
+        return roots[0];
+    }
+    const pick = await vscode.window.showQuickPick(
+        roots.map((r) => ({ label: path.basename(r), description: vscode.workspace.asRelativePath(r, true), root: r })),
+        { title, placeHolder: 'Pick a project (a folder with .hurl/)' }
+    );
+    return pick?.root;
+}
+
 function projectItem(root: string): vscode.TreeItem {
     const item = new vscode.TreeItem(path.basename(root), vscode.TreeItemCollapsibleState.Expanded);
     item.description = vscode.workspace.asRelativePath(root, true);
@@ -472,7 +495,7 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
     }
 
     async addProfile(node?: VarNode): Promise<void> {
-        const root = node && 'root' in node ? node.root : node?.type === 'layer' ? node.layer.root : (await findProjects())[0];
+        const root = node && 'root' in node ? node.root : node?.type === 'layer' ? node.layer.root : await targetProject('Add a profile to which project?');
         if (!root) {
             return;
         }
@@ -517,9 +540,11 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
     }
 
     private async pickLayer(): Promise<Layer | undefined> {
-        const root = (await findProjects())[0];
+        const root = await targetProject('Add a variable to which project?');
         if (!root) {
-            void vscode.window.showInformationMessage('Create a Hurl project first.');
+            if (!(await findProjects()).length) {
+                void vscode.window.showInformationMessage('Create a Hurl project first.');
+            }
             return undefined;
         }
         const options: (vscode.QuickPickItem & { layer: Layer })[] = [
@@ -639,9 +664,11 @@ export class ScriptsView implements vscode.TreeDataProvider<ScriptNode>, vscode.
     }
 
     async create(node?: ScriptNode): Promise<void> {
-        const root = node && 'root' in node ? node.root : (await findProjects())[0];
+        const root = node && 'root' in node ? node.root : await targetProject('Add a script to which project?');
         if (!root) {
-            void vscode.window.showInformationMessage('Create a Hurl project first.');
+            if (!(await findProjects()).length) {
+                void vscode.window.showInformationMessage('Create a Hurl project first.');
+            }
             return;
         }
         const phase = (await vscode.window.showQuickPick([
@@ -856,7 +883,10 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
 
     async getChildren(node?: ResponseNode): Promise<ResponseNode[]> {
         if (!node) {
-            return [{ type: 'group', label: 'session' }, { type: 'group', label: 'cache' }, { type: 'group', label: 'history' }];
+            // Only the groups that hold something; with none, the view's welcome text shows.
+            const groups: ResponseNode[] = [{ type: 'group', label: 'session' }, { type: 'group', label: 'cache' }, { type: 'group', label: 'history' }];
+            const filled = await Promise.all(groups.map(async (g) => (await this.getChildren(g)).length > 0));
+            return groups.filter((_, i) => filled[i]);
         }
         if (node.type === 'group' && node.label === 'session') {
             return this.runs.map((run) => ({ type: 'run', run }));
