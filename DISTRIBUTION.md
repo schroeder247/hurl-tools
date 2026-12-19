@@ -57,7 +57,9 @@ stores list it under "Switch to Pre-Release Version".
    (updates `Cargo.lock`) and `npm install --package-lock-only` in `editors/vscode`.
 2. In `editors/vscode/CHANGELOG.md`, rename `[Unreleased]` to `[<version>] - <date>`. Its
    text becomes the release notes.
-3. Merge, then tag `main`: `git tag v<version> && git push origin v<version>`.
+3. Merge, then either tag `main` (`git tag v<version> && git push origin v<version>`) or
+   run Actions > Release > Run workflow on `main` with **release** ticked, which tags the
+   commit itself.
 
 `.github/workflows/release.yml` then checks the tag matches both versions, runs the whole
 extension pipeline (unit and integration tests on Linux, macOS and Windows, the Linux

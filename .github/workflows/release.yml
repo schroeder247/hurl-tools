@@ -14,6 +14,7 @@ name: Release
 #
 # Run it by hand (Actions > Release > Run workflow) for a dry run: everything is built and
 # checked, and the files the release would have are uploaded as the "release" artifact.
+# Tick "release" on main to tag the commit and publish, as a pushed tag would.
 #
 # Give it a release's tag instead (input "publish") to send that release's VSIXs to the
 # stores, for a release made before the stores were set up.
@@ -31,6 +32,10 @@ on:
         description: 'Publish an existing release (e.g. v0.1.0) to the stores, without building. Empty: dry run.'
         required: false
         default: ''
+      release:
+        description: 'Release for real: tag this commit v<version> and publish (main only). Off: dry run.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,13 +51,24 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       prerelease: ${{ steps.v.outputs.prerelease }}
+      # true: this run publishes (a pushed tag, or "release" ticked on main).
+      ship: ${{ steps.v.outputs.ship }}
+      tag: ${{ steps.v.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
       - id: v
         shell: bash
         env:
           PUBLISH: ${{ inputs.publish }}
+          RELEASE: ${{ inputs.release }}
         run: |
+          ship=false
+          if [ "$GITHUB_REF_TYPE" = tag ]; then ship=true; fi
+          if [ "$RELEASE" = true ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Release from main only"; exit 1; }
+            [ -z "$PUBLISH" ] || { echo "::error::Choose release or publish, not both"; exit 1; }
+            ship=true
+          fi
           if [ -n "$PUBLISH" ]; then
             # Publishing a release that exists: its tag gives the version.
             cargo="${PUBLISH#v}"
@@ -63,6 +79,11 @@ jobs:
             [ "$cargo" = "$ext" ] || { echo "::error::Cargo.toml ($cargo) and package.json ($ext) disagree"; exit 1; }
             if [ "$GITHUB_REF_TYPE" = tag ]; then
               [ "$GITHUB_REF_NAME" = "v$cargo" ] || { echo "::error::Tag $GITHUB_REF_NAME is not v$cargo"; exit 1; }
+            fi
+            if [ "$ship" = true ]; then
+              if [ "$GITHUB_REF_TYPE" != tag ] && git ls-remote --exit-code --tags origin "v$cargo" >/dev/null; then
+                echo "::error::v$cargo is already tagged: bump the version first"; exit 1
+              fi
               grep -q "^## \[$cargo\]" editors/vscode/CHANGELOG.md \
                 || { echo "::error::CHANGELOG.md has no [$cargo] section"; exit 1; }
             elif ! grep -q "^## \[$cargo\]" editors/vscode/CHANGELOG.md; then
@@ -72,8 +93,12 @@ jobs:
           # The Marketplace takes only major.minor.patch.
           [[ "$cargo" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$cargo is not major.minor.patch"; exit 1; }
           minor=$(echo "$cargo" | cut -d. -f2)
-          echo "version=$cargo" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$([ $((minor % 2)) = 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$cargo"
+            echo "ship=$ship"
+            echo "tag=v$cargo"
+            echo "prerelease=$([ $((minor % 2)) = 1 ] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
 
   build:
     name: Build and test
@@ -141,11 +166,11 @@ jobs:
           EOF
       # Signed SLSA build provenance for every file, and the SBOM bound to each binary.
       - uses: actions/attest-build-provenance@v4
-        if: github.ref_type == 'tag'
+        if: needs.version.outputs.ship == 'true'
         with:
           subject-path: 'release/*.vsix, release/*.tar.gz, release/*.zip'
       - uses: actions/attest-sbom@v4
-        if: github.ref_type == 'tag'
+        if: needs.version.outputs.ship == 'true'
         with:
           subject-path: 'release/hurl-tools-*.tar.gz, release/hurl-tools-*.zip'
           sbom-path: release/hurl-tools.cdx.json
@@ -158,7 +183,7 @@ jobs:
 
   github:
     name: GitHub release
-    if: github.ref_type == 'tag'
+    if: needs.version.outputs.ship == 'true'
     needs: [version, assets]
     runs-on: ubuntu-latest
     permissions:
@@ -172,10 +197,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           flags=()
           [ "$PRERELEASE" = true ] && flags+=(--prerelease) || flags+=(--latest)
-          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag \
+          # A pushed tag is used as is; from "Run workflow", the tag is made on this commit.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then flags+=(--verify-tag); else flags+=(--target "$GITHUB_SHA"); fi
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
             --title "Hurl Tools $VERSION$([ "$PRERELEASE" = true ] && echo ' (pre-release)')" \
             --notes-file notes.md "${flags[@]}" release/*
 
@@ -183,7 +211,7 @@ jobs:
     name: Visual Studio Marketplace
     if: >-
       !cancelled() && vars.PUBLISH_STORES == 'true' &&
-      ((github.ref_type == 'tag' && needs.github.result == 'success') || inputs.publish != '')
+      ((needs.version.outputs.ship == 'true' && needs.github.result == 'success') || inputs.publish != '')
     needs: [version, github]
     runs-on: ubuntu-latest
     environment: marketplace
@@ -225,7 +253,7 @@ jobs:
     name: Open VSX
     if: >-
       !cancelled() && vars.PUBLISH_STORES == 'true' &&
-      ((github.ref_type == 'tag' && needs.github.result == 'success') || inputs.publish != '')
+      ((needs.version.outputs.ship == 'true' && needs.github.result == 'success') || inputs.publish != '')
     needs: [version, github]
     runs-on: ubuntu-latest
     environment: open-vsx
