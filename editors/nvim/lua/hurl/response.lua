@@ -1097,7 +1097,7 @@ function M.add_assert()
         return
     end
     local choices = M.assert_choices(t.query, t.literal, t.kind, t.count, on_key())
-    vim.ui.select(choices, { prompt = "Hurl: add assert" }, function(choice)
+    require("hurl.pick").select(choices, { prompt = "Hurl: add assert" }, function(choice)
         if choice then
             insert_into_request("Asserts", choice)
         end
