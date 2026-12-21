@@ -1,7 +1,8 @@
 # Responses, history and diffs
 
 Every run is kept, so you can look at what came back, turn it into asserts, and compare it
-with any earlier run, all without leaving VS Code.
+with any earlier run, all without leaving VS Code. For Neovim, see
+[Responses, filters and history](../neovim/responses.md).
 
 ## The response viewer
 

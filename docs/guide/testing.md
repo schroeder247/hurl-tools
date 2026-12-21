@@ -2,7 +2,9 @@
 
 Every request with an `HTTP` status line and asserts is already a test. The extension puts
 them in VS Code's own testing surfaces, so running, filtering and re-running failures works
-the way it does for any other language.
+the way it does for any other language. Neovim shows failures as diagnostics and in the quickfix
+list: see [Running, moving and editing](../neovim/running.md#results) and
+[Debugging in Neovim](../neovim/debugging.md).
 
 ## Test Explorer
 

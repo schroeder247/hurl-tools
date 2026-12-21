@@ -73,6 +73,8 @@ way, `hurl-tools` is on `PATH` in the integrated terminal (`hurl.terminal.addToP
 
 | | |
 |---|---|
+| **[Learning path](https://schroeder247.github.io/hurl-tools/guide/learning-path)** | The guide from basic to advanced, in order |
+| **[Hurl from basic to advanced](https://schroeder247.github.io/hurl-tools/guide/hurl-language)** | Everything you can write in a `.hurl` file |
 | **[User guide](https://schroeder247.github.io/hurl-tools/)** | Every feature, command and setting, with search |
 | **[Tutorials and recipes](https://github.com/schroeder247/hurl-tools/wiki)** | Step-by-step learning against real public APIs, and short "how do I" answers |
 | **[FAQ](https://github.com/schroeder247/hurl-tools/wiki/FAQ)** | Quick answers |

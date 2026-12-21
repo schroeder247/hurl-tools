@@ -6,6 +6,18 @@ the same cache and history. A team can mix editors.
 
 ![A run in Neovim: marks on each request, a failed assert as a diagnostic, the response window](../images/nvim-run.jpg)
 
+## Where to start
+
+| | |
+|---|---|
+| New to Hurl or the plugin | [Your first request in Neovim](../neovim/first-request.md), or `:Tutor hurl` for the same steps inside Neovim |
+| Everyday use | [Running, moving and editing](../neovim/running.md), [Responses, filters and history](../neovim/responses.md), [Projects, profiles and secrets](../neovim/projects.md) |
+| Going further | [Debugging](../neovim/debugging.md), [Make it yours](../neovim/customize.md) |
+| Looking something up | [Neovim reference](../neovim/reference.md), or `:help hurl` |
+
+`:help hurl-tutorial` is a manual to read from start to finish, and `:help hurl-language` has
+every Hurl keyword, offline.
+
 ## Install
 
 Neovim 0.10 or newer. Install [hurl-tools.nvim](https://github.com/schroeder247/hurl-tools.nvim)
@@ -16,8 +28,8 @@ with your plugin manager; with lazy.nvim:
 ```
 
 Then `:Hurl install` downloads `hurl-tools` (Linux and macOS), or install it as in
-[CLI and CI](./cli-ci). `:checkhealth hurl` checks the setup. Other plugin managers are in the
-[plugin's README](https://github.com/schroeder247/hurl-tools.nvim). The plugin's code lives in
+[CLI and CI](./cli-ci.md). `:checkhealth hurl` checks the setup. Other plugin managers are in
+[Your first request](../neovim/first-request.md#install). The plugin's code lives in
 `editors/nvim` of this repository; hurl-tools.nvim is its read-only mirror, tagged with each
 release.
 

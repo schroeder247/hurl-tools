@@ -1,0 +1,74 @@
+# Responses, filters and history in Neovim
+
+The response opens after a run. `<LocalLeader>o` shows and hides it, and after a run of several
+requests it shows the first failure, or else the last request.
+
+## Views
+
+| Key | View | Shows |
+|---|---|---|
+| `1` | Body | Formatted JSON, XML, HTML or text |
+| `2` | Headers | Status, headers, cookies set, the TLS certificate |
+| `3` | Request | What was sent, each redirect, and the cURL command |
+| `4` | Asserts | Every assert and script test, with the actual value |
+| `5` | Captures | The captured values |
+| `6` | Timings | DNS, connect, TLS, first byte and total |
+
+`<Tab>` and `<S-Tab>` go through them. `]r` and `[r` show the next and previous request's result,
+and `<CR>` goes to the request in its file.
+
+## Write tests from what came back
+
+With the cursor on a value in the Body view:
+
+| Key | Does |
+|---|---|
+| `A` | Adds an assert for it: `==` for a value, `count ==` for an array, `exists` for an object |
+| `C` | Captures it as a variable |
+| `yp` | Copies its JSONPath |
+| `yv` | Copies the value |
+
+## Filter a large body
+
+Press `f` and type a JSONPath (the prompt starts one with `$.`), with the same syntax as Hurl's `jsonpath` query:
+
+| JSONPath | Finds |
+|---|---|
+| `$.items[0].name` | One value |
+| `$.items[-1]`, `$.items[0:2]` | The last one, the first two |
+| `$.items[*].id`, `$..id` | Every `id` of the list, or at any depth |
+| `$.items[?(@.price > 10)]` | The ones that match: `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `=~ /regex/` |
+
+![The body filtered with a JSONPath](../images/nvim-filter.jpg)
+
+With [jq](https://jqlang.org) installed, a jq program such as `.items | length` works too. The
+filter stays while you send the same request again, which is handy while you wait for something to
+change. `F` shows everything again.
+
+## Keep a body
+
+`S` saves it to a file, which is the way to keep images and other downloads. `E` opens it as an
+ordinary buffer, to search or edit.
+
+## Compare with an earlier run
+
+Every run of a file is kept in `.hurl/history/`, the last ten by default. Press `D` in the
+response window, or run `:Hurl compare`, and pick a run. The two responses open side by side in
+Neovim's diff mode, so `]c` goes to the next change. Headers that change on every call, such as
+`Date`, are left out.
+
+![Two runs of a request in diff mode](../images/nvim-compare.jpg)
+
+- `<LocalLeader>h` opens an earlier run of the file.
+- `:Hurl trace` opens everything the last run did, in order: requests, scripts, retries and
+  every variable that changed.
+- `:Hurl log` shows Hurl's own output, and what scripts printed with `console.log`.
+- `:Hurl clear-history` deletes the file's history, and `:Hurl clear-history all` the project's.
+
+How many runs are kept is a [project setting](../reference/settings-json).
+
+## Where the window goes
+
+It opens on the right when Neovim is at least 140 columns wide, else below. Set
+`response.position` to `right`, `below`, `tab` or `float`, or `response.open_on_run` to `false` to
+open it only when you ask: see [Make it yours](./customize).

@@ -1,0 +1,182 @@
+# Neovim reference
+
+Every command, key, option, highlight group and event of hurl-tools.nvim. In Neovim, the same is
+in `:help hurl`.
+
+## Commands
+
+`:Hurl` with no argument lists them all to pick from, and `<Tab>` completes names and arguments.
+
+### Run
+
+| Command | Does |
+|---|---|
+| `:[range]Hurl send` | Sends the request under the cursor, or every request the range touches |
+| `:[range]Hurl run [file]` | Runs the file, or the range |
+| `:Hurl run-to` | Runs from the top up to the request under the cursor |
+| `:Hurl run-from` | Runs the request under the cursor and all after it |
+| `:Hurl run-folder [dir]` | Runs every file in a folder and below, each with its own project |
+| `:Hurl run-all` | Runs the project's files (`files.patterns`) |
+| `:Hurl rerun` | Runs the last run again |
+| `:Hurl cancel` | Stops running requests |
+| `:Hurl watch` | Runs the file each time it is saved. Again: stops |
+
+### Results
+
+| Command | Does |
+|---|---|
+| `:Hurl response [view]` | Shows the response of the request under the cursor: `body`, `headers`, `request`, `asserts`, `captures` or `timings` |
+| `:Hurl log` | Hurl's own output of the last run, and what scripts logged |
+| `:Hurl clear-results` | Removes the marks and diagnostics |
+| `:Hurl history` | Opens an earlier run of the file |
+| `:Hurl compare` | Diffs the response with an earlier run |
+| `:Hurl trace` | Opens the last run's trace |
+| `:Hurl clear-history [all]` | Deletes the file's history, or the project's. Asks first |
+
+### Write
+
+| Command | Does |
+|---|---|
+| `:Hurl find` | Goes to any request of the project |
+| `:Hurl new [name]` | Creates a file beside the current one, with a first request |
+| `:Hurl scratch` | Opens the project's scratch file, which is never committed |
+| `:Hurl hook [phase] [script]` | Adds an `after`, `before` or `onError` [script](../guide/scripts) to the request |
+| `:[range]Hurl paste-curl [register]` | Turns a cURL command into Hurl, from the clipboard, a register or the range |
+| `:Hurl copy-curl` | Copies the request as cURL |
+| `:Hurl export [json\|html]` | Shows Hurl's JSON model of the file, or saves it as highlighted HTML |
+| `:Hurl format` | Formats the file |
+
+### Project
+
+| Command | Does |
+|---|---|
+| `:Hurl init [dir]` | Creates a project. Asks for the base URL |
+| `:Hurl profile [name\|none]` | Picks the profile the project runs with |
+| `:Hurl secret set\|remove\|list [name]` | Secrets for this session |
+| `:Hurl var set\|remove\|list [name] [value]` | Variables for this session |
+| `:Hurl auth status\|login\|refresh\|logout\|claims` | The project's [auth](../guide/auth) |
+| `:Hurl sync [spec]` | Creates or refreshes requests from [OpenAPI](../guide/api-sync) |
+| `:Hurl check [dir]` | Checks the project's configuration, to the quickfix list |
+
+### Debug and set up
+
+| Command | Does |
+|---|---|
+| `:Hurl debug` | Debugs the file with nvim-dap |
+| `:Hurl debug-to` | Debugs up to the request under the cursor |
+| `:Hurl install [version]` | Downloads `hurl-tools`, the newest release or the one you name |
+| `:Hurl health` | `:checkhealth hurl` |
+| `:Hurl restart-lsp` | Restarts the language server |
+
+## Keys
+
+Set in `.hurl` files only. Most are under `<LocalLeader>` (`\` unless you set `maplocalleader`),
+so your `<Leader>` keys keep working. The option name goes in
+[`mappings`](./customize#keys).
+
+| Key | Does | `.` | Option | `<Plug>` mapping |
+|---|---|---|---|---|
+| `<CR>`, `<LocalLeader>s` | Send the request; in Visual mode, the selected ones | yes | `send` | `<Plug>(hurl-send)` |
+| `<LocalLeader>r` | Run the file | yes | `run_file` | `<Plug>(hurl-run-file)` |
+| `<LocalLeader>t` | Run up to here | yes | `run_to` | `<Plug>(hurl-run-to)` |
+| `<LocalLeader>e` | Run from here | yes | `run_from` | `<Plug>(hurl-run-from)` |
+| `<LocalLeader>a` | Run the project | | `run_all` | `<Plug>(hurl-run-all)` |
+| `<LocalLeader>l` | The last run again | yes | `rerun` | `<Plug>(hurl-rerun)` |
+| `<LocalLeader>x` | Stop | | `cancel` | `<Plug>(hurl-cancel)` |
+| `<LocalLeader>w` | Watch, on and off | | `watch` | `<Plug>(hurl-watch)` |
+| `<LocalLeader>o` | Response, show and hide | | `response` | `<Plug>(hurl-response)` |
+| `<LocalLeader>p` | Pick a profile | | `profile` | `<Plug>(hurl-profile)` |
+| `<LocalLeader>g` | Find a request | | `find` | `<Plug>(hurl-find)` |
+| `<LocalLeader>c` | Copy as cURL | | `copy_curl` | `<Plug>(hurl-copy-curl)` |
+| `<LocalLeader>d` | Debug up to here | | `debug` | `<Plug>(hurl-debug)` |
+| `<LocalLeader>h` | Open an earlier run | | `history` | `<Plug>(hurl-history)` |
+| `<LocalLeader>f` | Format | | `format` | `<Plug>(hurl-format)` |
+| `gO` | The file's requests | | `outline` | `<Plug>(hurl-outline)` |
+| `]r`, `[r` | Next and previous request | | `next_request`, `prev_request` | `<Plug>(hurl-next-request)`, `<Plug>(hurl-prev-request)` |
+| `ir`, `ar` | Text objects | | `inner_request`, `around_request` | `<Plug>(hurl-inner-request)`, `<Plug>(hurl-around-request)` |
+
+### In the response window
+
+These are fixed.
+
+| Key | Does |
+|---|---|
+| `1` to `6` | Body, Headers, Request, Asserts, Captures, Timings |
+| `<Tab>`, `<S-Tab>` | Next and previous view |
+| `]r`, `[r` | The next and previous request's result |
+| `<CR>`, `gd` | Go to the request in its file |
+| `yp`, `yv` | Copy the JSONPath, or the value |
+| `A`, `C` | Add an assert for the value, or capture it |
+| `f`, `F` | Filter the body, clear the filter |
+| `R` | Send again |
+| `D` | Compare with an earlier run |
+| `S`, `E` | Save the body, open it in a tab |
+| `q`, `g?` | Close, list the keys |
+
+## Options
+
+| Option | Default | Does |
+|---|---|---|
+| `cmd` | `nil` | Path to `hurl-tools`. `nil` looks on `PATH`, in `:Hurl install`'s folder, then in a VS Code extension that bundles it |
+| `lsp` | `true` | Starts the language server |
+| `lsp_opts` | `{}` | Merged into the client's configuration |
+| `dap` | `true` | Registers with nvim-dap when it is installed |
+| `format_on_save` | `false` | Formats on `:w` |
+| `treesitter` | `true` | Uses tree-sitter highlighting when a Hurl parser is installed |
+| `mappings` | [above](#keys) | Keys by action, or `false` |
+| `folds` | `true` | A fold per request, and per section inside it |
+| `codelens` | `false` | Shows Run and Debug above requests |
+| `completion` | `true` | Suggestions as you type, on 0.11 and newer |
+| `results.virtual_text` | `true` | Marks at the end of request lines |
+| `results.diagnostics` | `true` | Failed asserts as diagnostics |
+| `results.from_cache` | `true` | Shows results of runs outside Neovim |
+| `response.position` | `"auto"` | `"right"`, `"below"`, `"tab"`, `"float"`, or `"auto"`: right from 140 columns, else below |
+| `response.open_on_run` | `true` | Opens the window after a run |
+| `response.stay` | `true` | Keeps the cursor in the `.hurl` file |
+| `response.format_limit` | `2097152` | Largest body to format, in bytes |
+| `prompt_secrets` | `true` | Asks for required secrets before a run |
+
+## Highlight groups
+
+| Group | Marks | Links to |
+|---|---|---|
+| `HurlPass` | Passed requests and asserts | `DiagnosticOk` |
+| `HurlFail` | Failed ones, errors | `DiagnosticError` |
+| `HurlSkipped` | Skipped requests | `DiagnosticHint` |
+| `HurlRunning` | Running requests | `DiagnosticInfo` |
+| `HurlWarn` | Not sent, filter notes | `DiagnosticWarn` |
+| `HurlSection` | Headings in the response | `Title` |
+| `HurlMuted` | Notes and timings | `Comment` |
+| `HurlView`, `HurlViewActive` | The view names in the window bar | `TabLine`, `TabLineSel` |
+
+## Events
+
+`User` autocommands, with their facts in `ev.data`:
+
+| Event | Fields |
+|---|---|
+| `HurlRunPre` | `file` or `files`, `root`, `profile`, `label` |
+| `HurlRunPost` | `file`, `files`, `root`, `profile`, `exit_code`, `requests`, `failed`, `skipped`, `results` (per request: `line`, `status`, `asserts`, `captures`), `cancelled` |
+
+## Lua functions
+
+| Function | Does |
+|---|---|
+| `require("hurl").setup(opts)` | Sets options |
+| `require("hurl").statusline()` | Text for a statusline |
+| `require("hurl").select_profile(name)` | Uses a profile, `"none"` for none, or asks |
+| `require("hurl.run").send()`, `run_to()`, `run_from()`, `run_file(file)`, `run_folder(dir)`, `run_project(root)`, `rerun()`, `cancel()` | What the commands do |
+| `require("hurl.run").run_range(first, last)` | Runs the requests those lines touch |
+| `require("hurl.run").execute(request, on_done)` | Runs requests [from your own code](./customize#run-requests-from-your-own-lua) |
+| `require("hurl.response").toggle()`, `close()`, `set_view(view)` | The response window |
+| `require("hurl.project").root(file)`, `current_root()`, `profiles(root)` | The project's folder and profile names |
+
+## Help files
+
+| `:help` | Holds |
+|---|---|
+| `hurl-tutorial` | The manual, step by step, from a first request to CI |
+| `hurl` | The plugin: commands, keys, options, Lua, recipes, troubleshooting |
+| `hurl-project` | Projects, variables, secrets, auth, cookies, scripts, sync, CI |
+| `hurl-language` | Every section, query, filter, predicate and option, such as `:help hurl-filter-regex` |
+| `hurl-settings` | Every key of `.hurl/settings.json` |

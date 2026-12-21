@@ -34,11 +34,17 @@ From lowest to highest; a later source overrides an earlier one:
 2. Each [level](./workspaces.md), from the workspace down to the file's project. In each
    level: `.env`, then `.env.local`, then `.env.<HURL_ENV>`, then `settings.json`.
 3. The active profile.
-4. Secrets.
-5. Captures and `vars.set()` from earlier requests in the same run.
+4. `--variable name=value` on the command line, a debug configuration's `variables`, and
+   `:Hurl var set` in Neovim.
+5. Secrets.
+6. Captures and `vars.set()` from earlier requests in the same run.
 
 So the nearest level wins: a project's `.env` overrides a value the workspace's
 `settings.json` sets.
+
+Captures kept from an earlier run in `.hurl/.env.cache`
+([below](#captured-values-between-runs)) win over the project's `.env` files, and lose to its
+`settings.json`.
 
 Hover any `{{name}}` to see its value and where it came from. The **Variables & Profiles**
 view in the sidebar lists every value by level, and you can add, edit, rename or delete
@@ -88,6 +94,13 @@ set, VS Code offers **Set Secrets** right away.
 Don't put a secret in `.env` or `settings.json`, even temporarily: both are committed. Use
 `.env.local` only for values that are private to you but not sensitive, since it is a
 plain file on disk.
+:::
+
+::: tip In Neovim
+`K` on a `{{variable}}` shows its value and source, and `:Hurl var set host http://localhost:3000`
+changes one for this session. The first run asks for secrets that aren't set, and keeps them until
+you quit; `HURL_SECRET_<name>` in your environment sets one for good. More in
+[Projects, profiles and secrets](../neovim/projects.md).
 :::
 
 ## Values a script saves

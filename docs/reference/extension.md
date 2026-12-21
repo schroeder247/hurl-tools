@@ -1,4 +1,4 @@
-# Commands, settings and keys
+# VS Code: commands, settings and keys
 
 Every feature has a **Hurl:** command in the Command Palette
 (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>
@@ -32,6 +32,7 @@ Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
 | Run Folder... | Runs every file in a folder |
 | Run All Requests in Workspace | Runs every project |
 | Rerun Last Request | Runs whatever you ran last again |
+| Run Again | From a response, a file or a run in the Responses view |
 | Copy Request as cURL | Copies the request as a `curl` command |
 | Paste cURL as Hurl | Turns the `curl` command on the clipboard into a request |
 | Export File as JSON / Export File as HTML | Opens the file as Hurl's JSON model, or as highlighted HTML to share, in a new editor |
@@ -42,6 +43,9 @@ Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
 | Command | Does |
 |---|---|
 | Show Last Response | Opens the response viewer |
+| Show Response | From a request in Test Explorer: opens its last response |
+| Open Response in Editor | From the Responses view: the body as a read-only document |
+| Open Hurl File | From the Responses view: the file a response or run came from |
 | Show Request Log | Opens the Hurl output channel |
 | Add Assert for This Value / Capture as Variable... | From a value in the response tree |
 | Copy JSONPath / Copy XPath / Copy Value | From a value in the response tree |
@@ -55,11 +59,14 @@ Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
 
 | Command | Does |
 |---|---|
+| Add... | One menu for everything you can add: a request file, variable, profile, secret, auth, script hook, project, OpenAPI pull or CI workflow (also the **+** in the sidebar) |
 | Create Hurl Project... | Sets up `.hurl/` in a folder |
 | New Request File... | Creates a `.hurl` file |
 | Select Profile... | Picks the active profile (also in the status bar) |
+| Use Profile | From the Variables & Profiles view: makes a profile the active one |
 | Add Profile... / Rename Profile... / Delete Profile | Edit profiles in `settings.json` |
 | Add Variable... / Edit Value... / Rename Variable... / Delete Variable | Edit variables where they're defined |
+| Copy {{name}} | From the Variables & Profiles view: copies a reference to paste into a request |
 | Set Secret... / Remove Secret... | Keychain secrets for this project |
 | Clear Captured Values | Forgets cached captures |
 | Show Workspace Levels | Lists the `.hurl/` levels a file sees |
@@ -84,9 +91,11 @@ Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
 | Sync API Schemas | Refreshes every sync source |
 | Show Request Pipeline and Data Flow | Opens the [graph](../guide/graph.md) |
 | Copy Request Pipeline as Mermaid | The graph as a Mermaid diagram |
+| Open in Editor / Reveal in Explorer | From an item in the graph: goes to its line, or to its file in the Explorer |
 | Open File as Notebook | Each request as a runnable cell |
 | Format File | Formats with Hurl's formatter |
 | Get Started with Hurl | Opens the walkthrough |
+| Refresh Requests / Refresh Variables | The ⟳ button of the Requests and Variables & Profiles views |
 | Restart Language Server | Restarts completion and diagnostics |
 
 ## Settings
@@ -118,9 +127,9 @@ instead.
 
 ## Snippets
 
-| Prefix | Inserts |
-|---|---|
-| `get`, `post`, `put`, `delete` | A request (JSON body for `post` and `put`) |
-| `bearer`, `basic` | A request with Bearer or Basic auth |
-| `captures`, `asserts` | The section |
-| `jsonpath` | A JSONPath assert |
+Type a prefix such as `get`, `post`, `crud`, `graphql` or `retry` in a `.hurl` file and press
+<kbd>Tab</kbd>. The [snippets page](./snippets.md) lists every one.
+
+## In Neovim
+
+The [Neovim reference](../neovim/reference.md) is this page for hurl-tools.nvim.

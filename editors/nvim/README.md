@@ -42,7 +42,19 @@ scripts, auth) and gives the same result.
   configuration, sign in (OAuth 2 and more), paste cURL as Hurl, export as JSON or HTML.
 - **Script hooks**: `:Hurl hook` adds a JavaScript hook to a request and writes the script
   API's types, so ts_ls or vtsls complete `request`, `response`, `vars`, `expect`, ….
-- `:checkhealth hurl`, `:help hurl`, and the VS Code extension's snippets for LuaSnip.
+- `:checkhealth hurl`, and the VS Code extension's snippets for LuaSnip.
+
+## Learn it
+
+| | |
+| --- | --- |
+| `:Tutor hurl` | Ten hands-on minutes, inside Neovim |
+| `:help hurl-tutorial` | The manual, from a first request to script hooks and CI |
+| `:help hurl` | The reference: commands, keys, options, Lua, recipes, troubleshooting |
+| `:help hurl-project` | Projects, variables, secrets, auth, scripts, OpenAPI |
+| `:help hurl-language` | Every section, query, filter, predicate and option of Hurl, such as `:help hurl-filter-regex` |
+| `:help hurl-settings` | Every key of `.hurl/settings.json` |
+| [The guide](https://schroeder247.github.io/hurl-tools/neovim/first-request) | The same with pictures, on the web |
 
 ## Install
 
@@ -81,8 +93,8 @@ what was found.
 
 Optional: [nvim-dap](https://github.com/mfussenegger/nvim-dap) for debugging,
 [LuaSnip](https://github.com/L3MON4D3/LuaSnip) for snippets, and a tree-sitter parser
-(`:TSInstall hurl` with nvim-treesitter). Without a parser, the language server's semantic
-highlighting colors `.hurl` files.
+(`:TSInstall hurl` with nvim-treesitter). Without a parser, the plugin's own syntax file colors
+`.hurl` files.
 
 ## Sixty seconds
 
@@ -161,7 +173,7 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 | `:Hurl export json\|html` | Hurl's JSON model of the file, or highlighted HTML |
 | `:Hurl install [version]`, `health`, `format`, `restart-lsp` | Setup |
 
-Everything else is in `:help hurl`.
+Each one is described in `:help hurl-commands`.
 
 ## Configuration
 
