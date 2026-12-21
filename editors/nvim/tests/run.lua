@@ -871,6 +871,25 @@ test("lsp: starts, completes and hovers", function()
     local res = vim.lsp.buf_request_sync(0, "textDocument/hover", params, 10000)
     local text = vim.inspect(res)
     ok(text:match("127%.0%.0%.1"), text)
+    -- Folding ranges, and quick fixes for a misspelled variable.
+    local folds = vim.lsp.buf_request_sync(0, "textDocument/foldingRange", { textDocument = { uri = vim.uri_from_bufnr(0) } }, 10000)
+    local _, fres = next(folds or {})
+    ok(fres and fres.result and #fres.result > 0, vim.inspect(folds))
+    if vim.lsp.foldexpr then
+        eq("expr", vim.wo.foldmethod, "folds from the server")
+    end
+    vim.api.nvim_buf_set_lines(0, 1, 2, false, { "GET {{hots}}/users/{{who}}" })
+    local diag = {
+        range = { start = { line = 1, character = 4 }, ["end"] = { line = 1, character = 12 } },
+        message = "Variable `hots` is used but not defined.",
+    }
+    local actions = vim.lsp.buf_request_sync(0, "textDocument/codeAction", {
+        textDocument = { uri = vim.uri_from_bufnr(0) },
+        range = diag.range,
+        context = { diagnostics = { diag } },
+    }, 10000)
+    ok(vim.inspect(actions):match("Change to {{host}}"), vim.inspect(actions))
+    vim.cmd("edit! " .. root .. "/api.hurl")
     -- The .env file gets the server too.
     vim.cmd("edit " .. root .. "/.hurl/.env")
     wait(function()

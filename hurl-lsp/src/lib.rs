@@ -1091,6 +1091,191 @@ fn dotenv_pair(line: &str) -> Option<(&str, &str)> {
 }
 
 /// Characters a variable's value can't carry inside a URL's query string as-is.
+/// Folding: each request (with its response), each section (`[Asserts]`, …) and each
+/// response, for editors without their own (Neovim's `vim.lsp.foldexpr`).
+fn folding_ranges(content: &str) -> Vec<FoldingRange> {
+    let lines: Vec<&str> = content.lines().collect();
+    // Requests: from their method line to the line before the next request's comments.
+    let starts: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| is_http_method_line(l.trim_start()))
+        .map(|(i, _)| i)
+        .collect();
+    let last_content = |from: usize, to: usize| -> usize {
+        // The last line before `to` that isn't blank or a comment, not before `from`.
+        let mut e = to;
+        while e > from {
+            let t = lines[e - 1].trim();
+            if t.is_empty() || t.starts_with('#') {
+                e -= 1;
+            } else {
+                break;
+            }
+        }
+        e.saturating_sub(1).max(from)
+    };
+    let fold = |start: usize, end: usize| FoldingRange {
+        start_line: start as u32,
+        end_line: end as u32,
+        kind: Some(FoldingRangeKind::Region),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    for (k, &start) in starts.iter().enumerate() {
+        let limit = starts.get(k + 1).copied().unwrap_or(lines.len());
+        let end = last_content(start, limit);
+        if end > start {
+            out.push(fold(start, end));
+        }
+        // Sections and the response inside the request.
+        let mut marks: Vec<usize> = (start + 1..=end)
+            .filter(|&i| {
+                let t = lines[i].trim();
+                (t.starts_with('[') && t.ends_with(']') && t.len() > 2)
+                    || t.starts_with("HTTP ")
+                    || t.starts_with("HTTP/")
+            })
+            .collect();
+        marks.push(end + 1);
+        for w in marks.windows(2) {
+            let (s, e) = (w[0], last_content(w[0], w[1]));
+            if e > s {
+                out.push(fold(s, e));
+            }
+        }
+        if let Some(&response) = marks
+            .iter()
+            .find(|&&i| i <= end && lines[i].trim_start().starts_with("HTTP"))
+        {
+            if end > response {
+                out.push(fold(response, end));
+            }
+        }
+    }
+    out
+}
+
+/// Names that `[Captures]` sections of `content` define.
+fn captured_names(content: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_captures = false;
+    for l in content.lines() {
+        let t = l.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            in_captures = t == "[Captures]";
+        } else if is_http_method_line(t) || t.starts_with("HTTP") {
+            in_captures = false;
+        } else if in_captures {
+            if let Some((name, _)) = t.split_once(':') {
+                let name = name.trim();
+                if !name.is_empty() && !name.starts_with('#') {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Edit distance, for "did you mean" fixes.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = usize::from(!a[i - 1].eq_ignore_ascii_case(&b[j - 1]));
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+static UNDEFINED_VAR: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^Variable `([^`]+)` is used but not defined").unwrap());
+static OLDER_NAME: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^`(\w+)` is an older name of the `(\w+)`").unwrap());
+
+/// Quick fixes for the server's own diagnostics: a misspelled variable ("Change to
+/// {{host}}") and an older filter or predicate name.
+fn quick_fixes(
+    uri: &Url,
+    lines: &[&str],
+    diagnostics: &[Diagnostic],
+    known: &[String],
+) -> Vec<CodeActionOrCommand> {
+    let mut out = Vec::new();
+    let edit = |range: Range, text: String| WorkspaceEdit {
+        changes: Some(HashMap::from([(
+            uri.clone(),
+            vec![TextEdit {
+                range,
+                new_text: text,
+            }],
+        )])),
+        ..Default::default()
+    };
+    for d in diagnostics {
+        if let Some(c) = UNDEFINED_VAR.captures(&d.message) {
+            let name = &c[1];
+            let mut close: Vec<(usize, &String)> = known
+                .iter()
+                .filter(|k| k.as_str() != name)
+                .map(|k| (edit_distance(name, k), k))
+                .filter(|(dist, k)| *dist <= 2.max(k.len() / 4))
+                .collect();
+            close.sort();
+            close.dedup_by(|a, b| a.1 == b.1);
+            let line = lines.get(d.range.start.line as usize).copied().unwrap_or("");
+            // The name inside the diagnostic's range (it may cover `{{name}}`).
+            let from = d.range.start.character as usize;
+            let Some(at) = line
+                .char_indices()
+                .map(|(i, _)| i)
+                .skip_while(|&i| line[..i].chars().count() < from)
+                .find(|&i| line[i..].starts_with(name))
+            else {
+                continue;
+            };
+            let col = line[..at].chars().count() as u32;
+            let range = Range {
+                start: Position {
+                    line: d.range.start.line,
+                    character: col,
+                },
+                end: Position {
+                    line: d.range.start.line,
+                    character: col + name.chars().count() as u32,
+                },
+            };
+            for (i, (_, to)) in close.into_iter().take(3).enumerate() {
+                out.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: format!("Change to {{{{{to}}}}}"),
+                    kind: Some(CodeActionKind::QUICKFIX),
+                    diagnostics: Some(vec![d.clone()]),
+                    edit: Some(edit(range, to.clone())),
+                    is_preferred: Some(i == 0),
+                    ..Default::default()
+                }));
+            }
+        } else if let Some(c) = OLDER_NAME.captures(&d.message) {
+            let to = c[2].to_string();
+            out.push(CodeActionOrCommand::CodeAction(CodeAction {
+                title: format!("Change to {to}"),
+                kind: Some(CodeActionKind::QUICKFIX),
+                diagnostics: Some(vec![d.clone()]),
+                edit: Some(edit(d.range, to)),
+                is_preferred: Some(true),
+                ..Default::default()
+            }));
+        }
+    }
+    out
+}
+
 /// Whether the comment lines right above the request line `request_line` (0-based) bind a
 /// `# @<phase>` hook.
 fn hook_comment_above(lines: &[&str], request_line: usize, phase: &str) -> bool {
@@ -5631,6 +5816,12 @@ impl LanguageServer for HurlLanguageServer {
             self.cache_diagnostics
                 .store(false, std::sync::atomic::Ordering::Relaxed);
         }
+        let client_code_actions = params
+            .initialization_options
+            .as_ref()
+            .and_then(|o| o.get("clientCodeActions"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         if let Some(active) = params
             .initialization_options
             .as_ref()
@@ -5764,6 +5955,16 @@ impl LanguageServer for HurlLanguageServer {
                 references_provider: Some(OneOf::Left(true)),
                 document_symbol_provider: Some(OneOf::Left(true)),
                 document_formatting_provider: Some(OneOf::Left(true)),
+                // Editors without their own (the VS Code extension has richer ones and
+                // says so with `clientCodeActions`) get folding and quick fixes here.
+                folding_range_provider: (!client_code_actions)
+                    .then_some(FoldingRangeProviderCapability::Simple(true)),
+                code_action_provider: (!client_code_actions).then(|| {
+                    CodeActionProviderCapability::Options(CodeActionOptions {
+                        code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                        ..Default::default()
+                    })
+                }),
                 code_lens_provider: Some(CodeLensOptions {
                     resolve_provider: Some(false),
                 }),
@@ -6417,6 +6618,27 @@ impl LanguageServer for HurlLanguageServer {
 
         let symbols = self.get_document_symbols(&content);
         Ok(Some(DocumentSymbolResponse::Nested(symbols)))
+    }
+
+    async fn folding_range(&self, params: FoldingRangeParams) -> Result<Option<Vec<FoldingRange>>> {
+        let uri = params.text_document.uri.to_string();
+        let Some(content) = self.documents.get(&uri).map(|c| c.clone()) else {
+            return Ok(None);
+        };
+        Ok(Some(folding_ranges(&content)))
+    }
+
+    async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
+        let uri = params.text_document.uri.clone();
+        let Some(content) = self.documents.get(&uri.to_string()).map(|c| c.clone()) else {
+            return Ok(None);
+        };
+        let vars = self.get_variables(&uri).await;
+        let mut known: Vec<String> = vars.keys().cloned().collect();
+        known.extend(captured_names(&content));
+        let lines: Vec<&str> = content.lines().collect();
+        let actions = quick_fixes(&uri, &lines, &params.context.diagnostics, &known);
+        Ok((!actions.is_empty()).then_some(actions))
     }
 
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
@@ -8673,8 +8895,8 @@ where
                 };
                 log("hurl-lsp exiting (exit notification)");
                 // A moment for any response still being written.
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
                     std::process::exit(code);
                 });
             }
@@ -11514,6 +11736,60 @@ mod tests {
         assert_eq!(d[0].range.start, pos(0, 20));
         assert_eq!(d[0].range.end, pos(0, 28));
         assert!(d[0].message.contains("[Query]"));
+    }
+
+    #[test]
+    fn folds_requests_sections_and_responses() {
+        let content = "# @name a\nGET {{host}}/a\nAccept: x\nHTTP 200\n[Asserts]\nstatus == 200\njsonpath \"$.a\" == 1\n\n# @name b\nPOST {{host}}/b\n{\n  \"x\": 1\n}\nHTTP 201\n";
+        let f: Vec<(u32, u32)> = folding_ranges(content)
+            .iter()
+            .map(|r| (r.start_line, r.end_line))
+            .collect();
+        assert!(f.contains(&(1, 6)), "request a: {f:?}");
+        assert!(f.contains(&(4, 6)), "[Asserts]: {f:?}");
+        assert!(f.contains(&(3, 6)), "response: {f:?}");
+        assert!(f.contains(&(9, 13)), "request b without the next comments: {f:?}");
+    }
+
+    #[test]
+    fn quick_fixes_change_a_misspelled_variable_and_an_older_name() {
+        let uri = Url::parse("file:///p/a.hurl").unwrap();
+        let lines = ["GET {{hots}}/a", "jsonpath \"$.a\" decode \"utf-8\""];
+        let diags = vec![
+            Diagnostic {
+                range: Range {
+                    start: pos(0, 4),
+                    end: pos(0, 12),
+                },
+                message: "Variable `hots` is used but not defined.".into(),
+                ..Default::default()
+            },
+            Diagnostic {
+                range: Range {
+                    start: pos(1, 15),
+                    end: pos(1, 21),
+                },
+                message: "`decode` is an older name of the `charsetDecode` filter.".into(),
+                ..Default::default()
+            },
+        ];
+        let known = vec!["host".to_string(), "token".to_string()];
+        let actions = quick_fixes(&uri, &lines, &diags, &known);
+        let titles: Vec<String> = actions
+            .iter()
+            .map(|a| match a {
+                CodeActionOrCommand::CodeAction(c) => c.title.clone(),
+                CodeActionOrCommand::Command(c) => c.title.clone(),
+            })
+            .collect();
+        assert_eq!(titles, vec!["Change to {{host}}", "Change to charsetDecode"]);
+        let CodeActionOrCommand::CodeAction(fix) = &actions[0] else {
+            panic!()
+        };
+        let edits = &fix.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri];
+        assert_eq!(edits[0].range.start, pos(0, 6));
+        assert_eq!(edits[0].range.end, pos(0, 10));
+        assert_eq!(edits[0].new_text, "host");
     }
 
     #[test]
