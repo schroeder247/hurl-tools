@@ -101,7 +101,9 @@ function M.results(list)
         local status = results.summary(r)
         local call = r.calls and r.calls[#r.calls]
         local req = call and call.request or {}
-        local what = r.name or ((req.method or "") .. " " .. (req.url or ""))
+        -- The `# @name` as the response bar shows it, else the method and URL.
+        local ok, name = pcall(require("hurl.response").request_name, r)
+        local what = (ok and name) or ((req.method or "") .. " " .. (req.url or ""))
         table.insert(lines, string.format("   %s  %s  (line %d)", status, vim.trim(what), r.line or 0))
         for _, a in ipairs(r.asserts or {}) do
             if not a.success then
