@@ -2,10 +2,15 @@
 --- (editors/vscode/snippets/hurl.json), so both editors offer the same ones.
 local M = {}
 
---- The snippets file, next to this plugin in the hurl-tools repository.
+--- The snippets file: snippets/hurl.json in the hurl.nvim mirror, or the VS Code
+--- extension's copy next to this plugin in the hurl-tools repository.
 function M.path()
     local here = debug.getinfo(1, "S").source:sub(2)
     local nvim_dir = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(here)))
+    local own = vim.fs.normalize(vim.fs.joinpath(nvim_dir, "snippets", "hurl.json"))
+    if vim.uv.fs_stat(own) then
+        return own
+    end
     return vim.fs.normalize(vim.fs.joinpath(nvim_dir, "..", "vscode", "snippets", "hurl.json"))
 end
 
