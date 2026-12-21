@@ -1433,8 +1433,23 @@ impl LoadedSchema {
             return self.value_to_snippet(example, idx, indent);
         }
 
-        // Check for enum - use first value
+        // An enum: a choice of its values (one value: that value).
         if let Some(enum_values) = schema.get("enum").and_then(|v| v.as_array()) {
+            let choices: Vec<String> = enum_values
+                .iter()
+                .filter(|v| !v.is_object() && !v.is_array())
+                .map(|v| {
+                    v.to_string()
+                        .replace('\\', "\\\\")
+                        .replace(',', "\\,")
+                        .replace('|', "\\|")
+                })
+                .collect();
+            if choices.len() > 1 {
+                let i = *idx;
+                *idx += 1;
+                return format!("${{{}|{}|}}", i, choices.join(","));
+            }
             if let Some(first) = enum_values.first() {
                 return self.value_to_snippet(first, idx, indent);
             }
@@ -2363,6 +2378,29 @@ fn find_defined_json_keys(lines: &[&str], current_line: usize) -> Vec<String> {
                     keys.push(m.as_str().to_string());
                 }
             }
+        }
+    }
+    // And after the cursor, to the object's closing brace (keys written further down).
+    let mut depth: i32 = 0;
+    for line in lines.iter().skip(current_line + 1) {
+        let trimmed = line.trim();
+        if trimmed == "```" || is_http_method_line(trimmed) || trimmed.starts_with("HTTP") {
+            break;
+        }
+        if depth == 0 {
+            if let Some(m) = KEY_RE.captures(trimmed).and_then(|c| c.get(1)) {
+                keys.push(m.as_str().to_string());
+            }
+        }
+        for ch in trimmed.chars() {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if depth < 0 {
+            break;
         }
     }
     keys
@@ -8159,15 +8197,9 @@ impl HurlLanguageServer {
                                         .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
                                         .unwrap_or_default();
 
-                                    let is_array_type = |ps: &serde_json::Value| {
-                                        ps.get("type").and_then(|v| v.as_str()) == Some("array")
-                                    };
-
                                     for (prop_name, prop_schema) in props {
-                                        // Skip already-defined properties (unless array type allows multiples)
-                                        if defined_keys.iter().any(|k| k == prop_name)
-                                            && !is_array_type(prop_schema)
-                                        {
+                                        // A key is written once, whatever its type.
+                                        if defined_keys.iter().any(|k| k == prop_name) {
                                             continue;
                                         }
 
@@ -10862,6 +10894,43 @@ mod tests {
         let s = make_schema(json!({"type": "string", "example": "hello"}));
         let result = s.generate_snippet(None);
         assert!(result.contains("hello"));
+    }
+
+    #[test]
+    fn keys_written_after_the_cursor_and_arrays_count_as_defined() {
+        let lines = vec![
+            "POST http://x/pet",
+            "{",
+            "  \"name\": \"rex\",",
+            "  ",
+            "  \"photoUrls\": [",
+            "    \"a\"",
+            "  ],",
+            "  \"category\": {\"id\": 1},",
+            "  \"tags\": [{\"name\": \"x\"}]",
+            "}",
+            "HTTP 200",
+        ];
+        let mut keys = find_defined_json_keys(&lines, 3);
+        keys.sort();
+        assert_eq!(keys, vec!["category", "name", "photoUrls", "tags"]);
+    }
+
+    #[test]
+    fn snippet_enum_is_a_choice_of_its_values() {
+        let s = make_schema(json!({"type": "object", "properties": {
+            "status": {"type": "string", "enum": ["available", "pending", "a,b"]},
+            "one": {"type": "string", "enum": ["only"]}
+        }}));
+        let result = s.generate_snippet(None);
+        assert!(
+            result.contains(r#""status": ${2|"available","pending","a\,b"|}"#),
+            "{result}"
+        );
+        assert!(
+            result.contains(r#""one": "${1:only}""#) || result.contains(r#""one": "only""#),
+            "{result}"
+        );
     }
 
     #[test]
