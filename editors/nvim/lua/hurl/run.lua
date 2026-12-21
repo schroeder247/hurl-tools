@@ -381,6 +381,7 @@ function M.finish(req, root, profile, res, on_done)
         end
     end
     local code = doc and doc.exitCode or res.code
+    local log_note
     local auth = stderr:match("auth: (not signed in[^\n]-)%. Sign in")
     if not doc then
         local first = vim.trim(stderr):match("[^\n]+") or ("hurl-tools exited with " .. tostring(res.code))
@@ -422,13 +423,16 @@ function M.finish(req, root, profile, res, on_done)
             msg = msg .. " · profile " .. profile
         end
         notify(msg, failed > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
-        require("hurl.log").note(msg)
+        log_note = msg
     end
     if auth then
         notify("Hurl: " .. auth .. ". Sign in with :Hurl auth login", vim.log.levels.WARN)
     end
 
     require("hurl.log").results(all)
+    if log_note then
+        require("hurl.log").note(log_note)
+    end
 
     -- Quickfix: for runs of more than one file, or when asked.
     if not req.file then

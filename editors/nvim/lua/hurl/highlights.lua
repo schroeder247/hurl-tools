@@ -15,6 +15,14 @@ M.groups = {
     HurlViewActive = "TabLineSel", -- the current view
     HurlHeaderUrl = "Normal", -- the request's path in the response window's header
     HurlHeaderName = "Title", -- the request's # @name there
+    HurlLogRule = "FloatBorder", -- the run log's "──" before each run
+    HurlLogTitle = "Title", -- what ran (file, request)
+    HurlLogTime = "Number", -- durations
+    HurlLogLink = "Underlined", -- `line N` and `--> file:line` (<CR> opens them)
+    HurlLogError = "DiagnosticError", -- Hurl's `error:` lines, `^^^` markers, hook errors
+    HurlLogNote = "DiagnosticInfo", -- `note:` lines
+    HurlLogScript = "Special", -- a hook's `[script level]` prefix
+    HurlLogGutter = "LineNr", -- the ` 6 |` gutter of Hurl's error snippets
 }
 
 --- The language server's semantic tokens (on top of syntax/hurl.vim or tree-sitter).
