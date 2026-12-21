@@ -68,7 +68,7 @@ Next: the 10-minute tutorial [Your first API tests](https://github.com/schroeder
 |---|---|
 | Learn step by step, or find a recipe | The [wiki](https://github.com/schroeder247/hurl-tools/wiki): learning paths, tutorials, recipes, FAQ |
 | Look up a feature, command or setting | The [user guide](https://schroeder247.github.io/hurl-tools/) |
-| Use Neovim, Zed, the CLI or an AI agent | [Other editors](https://github.com/schroeder247/hurl-tools/wiki/Other-editors) |
+| Use Neovim, the CLI or an AI agent | [Other editors](https://github.com/schroeder247/hurl-tools/wiki/Other-editors) |
 | See working examples against real APIs | [`examples/public-apis`](examples/public-apis) |
 | Contribute | [CONTRIBUTING.md](CONTRIBUTING.md), and [Architecture](https://github.com/schroeder247/hurl-tools/wiki/Architecture) and [Building from source](https://github.com/schroeder247/hurl-tools/wiki/Building-from-source) in the wiki |
 
@@ -78,7 +78,7 @@ Next: the 10-minute tutorial [Your first API tests](https://github.com/schroeder
 |---|---|
 | `hurl-tools-cli/` | The `hurl-tools` binary: `run`, `lsp`, `dap`, `mcp`, `init`, `sync`, `check`, `auth`, `hurl`... |
 | `hurl-runner/`, `hurl-lsp/`, `hurl-dap/`, `hurl-script/`, `hurl-mcp/` | The runner, language server, debug adapter, script engine and MCP server it's built from |
-| `editors/vscode/`, `editors/nvim/`, `editors/agent-plugin/` | Editor and agent integrations ([Zed](https://github.com/schroeder247/zed-hurl-tools) is its own repository) |
+| `editors/vscode/`, `editors/nvim/`, `editors/agent-plugin/` | Editor and agent integrations |
 | `docs/`, `wiki/` | The user guide and the wiki's source |
 
 ## Contributing

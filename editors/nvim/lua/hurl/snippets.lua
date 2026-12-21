@@ -2,7 +2,7 @@
 --- (editors/vscode/snippets/hurl.json), so both editors offer the same ones.
 local M = {}
 
---- The snippets file: snippets/hurl.json in the hurl.nvim mirror, or the VS Code
+--- The snippets file: snippets/hurl.json in the hurl-tools.nvim mirror, or the VS Code
 --- extension's copy next to this plugin in the hurl-tools repository.
 function M.path()
     local here = debug.getinfo(1, "S").source:sub(2)

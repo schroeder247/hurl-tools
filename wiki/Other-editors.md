@@ -65,12 +65,6 @@ dap.configurations.hurl = {
 }
 ```
 
-## Zed
-
-The [Hurl Tools for Zed](https://github.com/schroeder247/zed-hurl-tools) extension adds
-highlighting, the language server, debugging, tasks and run buttons. It finds the binaries
-on your `PATH`.
-
 ## Any other editor
 
 Any editor with LSP support can run `hurl-tools lsp` (stdio) for `.hurl` files, and any DAP

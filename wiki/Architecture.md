@@ -9,13 +9,11 @@ flowchart LR
   subgraph Editors
     VS[VS Code extension]
     NV[Neovim]
-    ZD[Zed]
   end
   AG[AI agents] -- MCP --> BIN
   CI[Terminal and CI] --> BIN
   VS -- "LSP, DAP, run --json" --> BIN
   NV -- LSP, DAP --> BIN
-  ZD -- LSP, DAP --> BIN
   BIN[hurl-tools] --> H[Hurl 8.1, embedded]
   BIN --> JS[V8 script sandbox]
   H --> API[(Your API)]
@@ -53,8 +51,8 @@ That's why a pass in the editor is a pass in CI: both run the same code.
 | `examples/` | Hurl | Example workspaces, run in CI against public APIs |
 | `packaging/`, `scripts/` | | Homebrew, Arch, install and packaging scripts |
 
-The Zed extension is a separate repository,
-[zed-hurl-tools](https://github.com/schroeder247/zed-hurl-tools).
+The Neovim plugin is also published on its own, as the read-only mirror
+[hurl-tools.nvim](https://github.com/schroeder247/hurl-tools.nvim), built from `editors/nvim/`.
 
 ## Inside the VS Code extension
 
