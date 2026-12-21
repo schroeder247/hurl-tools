@@ -253,6 +253,7 @@ end
 
 M.help = {
     { "<CR>", "go to where the value is set (on a folded group: show it)" },
+    { "<C-x> <C-v> <C-t>", "the same in a split, a vertical split, a tab" },
     { "c", "change the value where it is stored (.env, settings.json, profile)" },
     { "a", "add a variable: pick the file and level" },
     { "D", "delete the value from where it is stored" },
@@ -553,15 +554,7 @@ local function row()
     return M.s.rows[vim.api.nvim_win_get_cursor(0)[1]] or {}
 end
 
-local function in_prev_window(fn)
-    vim.cmd("wincmd p")
-    if vim.bo.buftype ~= "" and vim.api.nvim_get_current_buf() == M.s.buf then
-        vim.cmd("leftabove vsplit")
-    end
-    fn()
-end
-
-function M.goto_row()
+function M.goto_row(how)
     local r = row()
     local src = r.src
     if r.kind == "group" and r.key == "files" then
@@ -569,7 +562,7 @@ function M.goto_row()
         return M.render()
     end
     if r.kind == "group" and r.dir then
-        return M.edit_level(r.dir)
+        return M.edit_level(r.dir, how)
     end
     if not (src and src.file) then
         if r.item and r.item.session then
@@ -577,20 +570,14 @@ function M.goto_row()
         end
         return
     end
-    in_prev_window(function()
-        vim.cmd("edit " .. vim.fn.fnameescape(src.file))
-        pcall(vim.api.nvim_win_set_cursor, 0, { (src.line or 0) + 1, 0 })
-        vim.cmd("normal! zv")
-    end)
+    project.open_file(src.file, (src.line or 0) + 1, how)
 end
 
-function M.edit_level(dir)
+function M.edit_level(dir, how)
     local settings = dir .. "/.hurl/settings.json"
     local env = dir .. "/.hurl/.env"
     local target = vim.fn.filereadable(settings) == 1 and settings or env
-    in_prev_window(function()
-        vim.cmd("edit " .. vim.fn.fnameescape(target))
-    end)
+    project.open_file(target, nil, how)
 end
 
 local function name_at()
@@ -736,7 +723,16 @@ function M.open(root)
         vim.api.nvim_buf_set_name(buf, "hurl://variables")
         vim.bo[buf].bufhidden = "hide"
         vim.bo[buf].filetype = "hurl-variables"
-        map(buf, "<CR>", M.goto_row, "go to definition")
+        vim.b[buf].hurl_panel = "variables"
+        require("hurl.icons").register()
+        map(buf, "<CR>", function()
+            M.goto_row()
+        end, "go to definition")
+        for key, how in pairs({ ["<C-x>"] = "split", ["<C-v>"] = "vsplit", ["<C-t>"] = "tab" }) do
+            map(buf, key, function()
+                M.goto_row(how)
+            end, "go to definition in a " .. how)
+        end
         map(buf, "c", M.change, "change the value where it is stored")
         map(buf, "a", function()
             M.add(M.s.root, M.s.data and M.s.data.levels)
@@ -751,10 +747,7 @@ function M.open(root)
         map(buf, "e", function()
             local r = row()
             if r.src and r.src.file then
-                return in_prev_window(function()
-                    vim.cmd("edit " .. vim.fn.fnameescape(r.src.file))
-                    pcall(vim.api.nvim_win_set_cursor, 0, { (r.src.line or 0) + 1, 0 })
-                end)
+                return project.open_file(r.src.file, (r.src.line or 0) + 1)
             end
             M.edit_level(r.dir or M.s.root)
         end, "open the level")
@@ -775,7 +768,7 @@ function M.open(root)
         map(buf, "g?", function()
             local out = {}
             for _, h in ipairs(M.help) do
-                table.insert(out, string.format("  %-6s %s", h[1], h[2]))
+                table.insert(out, string.format("  %-17s %s", h[1], h[2]))
             end
             vim.api.nvim_echo({ { table.concat(out, "\n") } }, false, {})
         end, "help")

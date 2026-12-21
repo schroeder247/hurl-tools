@@ -229,7 +229,7 @@ local function row()
 end
 
 --- Opens the file of the row under the cursor (at its request) in the previous window.
-function M.open_row()
+function M.open_row(how)
     local r = row()
     if r.project then
         -- A project in the workspace tree: show only its files.
@@ -239,15 +239,7 @@ function M.open_row()
     if not r.file then
         return
     end
-    vim.cmd("wincmd p")
-    if vim.api.nvim_get_current_buf() == M.s.buf then
-        vim.cmd("vsplit")
-    end
-    vim.cmd("edit " .. vim.fn.fnameescape(r.file))
-    if r.line then
-        vim.api.nvim_win_set_cursor(0, { r.line, 0 })
-        vim.cmd("normal! zv")
-    end
+    project.open_file(r.file, r.line, how)
 end
 
 --- Runs the request, the file or (on the first line) the project under the cursor.
@@ -271,6 +263,7 @@ end
 
 M.help = {
     { "<CR>", "open the file at the request (on a project: show only it)" },
+    { "<C-x> <C-v> <C-t>", "open it in a split, a vertical split, a tab" },
     { "r", "run the request, the file, or (top line) the project" },
     { "a", "run the whole project" },
     { "w", "the whole workspace, by project / this project" },
@@ -359,8 +352,17 @@ function M.open(root)
         vim.api.nvim_buf_set_name(buf, "hurl://tests")
         vim.bo[buf].bufhidden = "hide"
         vim.bo[buf].filetype = "hurl-tests"
+        vim.b[buf].hurl_panel = "tests"
+        require("hurl.icons").register()
         vim.bo[buf].shiftwidth = 2
-        map(buf, "<CR>", M.open_row, "open")
+        map(buf, "<CR>", function()
+            M.open_row()
+        end, "open")
+        for key, how in pairs({ ["<C-x>"] = "split", ["<C-v>"] = "vsplit", ["<C-t>"] = "tab" }) do
+            map(buf, key, function()
+                M.open_row(how)
+            end, "open in a " .. how)
+        end
         map(buf, "r", M.run_row, "run")
         map(buf, "a", function()
             require("hurl.run").run_project(M.s.root)
@@ -387,7 +389,7 @@ function M.open(root)
         map(buf, "g?", function()
             local out = {}
             for _, h in ipairs(M.help) do
-                table.insert(out, string.format("  %-10s %s", h[1], h[2]))
+                table.insert(out, string.format("  %-17s %s", h[1], h[2]))
             end
             vim.api.nvim_echo({ { table.concat(out, "\n") } }, false, {})
         end, "help")
