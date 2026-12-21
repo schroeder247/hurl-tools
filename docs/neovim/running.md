@@ -42,13 +42,17 @@ its last result. It updates after each run.
 | Key | In the panel |
 |---|---|
 | `<CR>` | Opens the file at the request |
-| `r` | Runs the request; on a file's line the file, on the top line the project |
+| `r` | Runs the request; on a file's line the file, on the top line or a project's line the project |
 | `a` | Runs the project |
 | `x` | Shows only failures, or everything again |
+| `w` | Shows every project of the workspace, or only this one again |
 | `]f`, `[f` | Next and previous failure, or error status that nothing checks |
 | `P` | Every problem in the quickfix list |
 | `zc`, `zo` | Folds and unfolds a file |
 | `R`, `q`, `g?` | Refreshes, closes, lists the keys |
+
+In a repository with several projects, `w` lists each one under its own heading with its tally.
+`<CR>` on a heading shows only that project.
 
 `:Hurl problems` puts every failure and error of the last results in the quickfix list, in files
 that aren't open too.

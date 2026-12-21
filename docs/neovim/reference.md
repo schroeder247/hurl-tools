@@ -126,9 +126,10 @@ These are fixed.
 | Key | Does |
 |---|---|
 | `<CR>` | Opens the file at the request |
-| `r` | Runs the request, the file, or on the top line the project |
+| `r` | Runs the request, the file, or on the top line or a project's line the project |
 | `a` | Runs the project |
 | `x` | Shows only failures, or everything again |
+| `w` | Shows every project of the workspace, or only this one again |
 | `]f`, `[f` | Next and previous failure, or error status that nothing checks |
 | `P` | Puts every problem in the quickfix list |
 | `R` | Refreshes |
@@ -173,6 +174,7 @@ These are fixed.
 | `response.stay` | `true` | Keeps the cursor in the `.hurl` file |
 | `response.format_limit` | `2097152` | Largest body to format, in bytes |
 | `prompt_secrets` | `true` | Asks for required secrets before a run |
+| `ui` | `"float"` | Choices and prompts open in small popups at the cursor. `"vim"` uses `vim.ui`, the command line |
 
 ## Highlight groups
 

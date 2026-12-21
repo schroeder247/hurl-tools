@@ -159,10 +159,12 @@ The whole project                                              *:Hurl-tests*
                         (|hurl-scripts-run|) are left out. (<LocalLeader>T)
 
     <CR>        open the file at the request
-    r           run the request; on a file's line the file, on the top line
-                the project
+    r           run the request; on a file's line the file, on the top line or
+                a project's line the project
     a           run the project
     x           show only failures, or everything again
+    w           show every project of the workspace, or only this one again;
+                <CR> on a project's line shows only that one
     ]f  [f      next and previous failure, or error status nothing checks (`●`)
     zc  zo      fold and unfold a file
     P           every problem in the quickfix list: |:Hurl-problems|
@@ -637,6 +639,7 @@ defaults: >lua
         format_limit = 2 * 1024 * 1024,
       },
       prompt_secrets = true,
+      ui = "float",
     }
 <
 cmd                                                          *hurl-config-cmd*
@@ -695,6 +698,15 @@ response.format_limit                              *hurl-config-format_limit*
 prompt_secrets                                    *hurl-config-prompt_secrets*
     Ask for required secrets that aren't set before a run. false: the run
     goes on without them.
+
+ui                                                            *hurl-config-ui*
+    "float" opens every choice and prompt in a small popup at the cursor. In
+    a prompt, <CR> takes the text, <C-c> or <Esc><Esc> cancels, and <Tab>
+    completes a path. A secret shows as dots. In a list, a number or <CR>
+    picks and `/` searches.
+    "vim" leaves them to |vim.ui.select()| and |vim.ui.input()|. A plugin that
+    replaces those, such as telescope-ui-select, dressing.nvim, snacks.nvim,
+    fzf-lua or mini.pick, is used either way.
 
 Options are about Neovim. What a run does (timeouts, proxies, retries,
 variables) belongs to the project, in |hurl-settings|, so that it is the same

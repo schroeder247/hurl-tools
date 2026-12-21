@@ -202,6 +202,7 @@ vim.g.hurl = {
   results = { virtual_text = true, diagnostics = true, from_cache = true },
   response = { position = "auto", open_on_run = true, stay = true },
   prompt_secrets = true,
+  ui = "float", -- choices and prompts in popups at the cursor; "vim" uses vim.ui instead
 }
 ```
 
