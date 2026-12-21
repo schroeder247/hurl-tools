@@ -342,7 +342,7 @@ fn is_file_host(origin: &str) -> bool {
 
 /// Downloads a description with libcurl (already linked for Hurl), honouring proxy
 /// environment variables.
-fn fetch(url: &str, headers: &[String]) -> Result<String> {
+pub(crate) fn fetch(url: &str, headers: &[String]) -> Result<String> {
     // Header values can hold credentials: log only their names.
     let names: Vec<&str> = headers
         .iter()

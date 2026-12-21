@@ -41,7 +41,28 @@ local cached
 
 --- The hurl-tools command, and where it was found; nil when there is none.
 ---@return string|nil path, string|nil source
+--- Puts the folder of a hurl-tools found off PATH on this Neovim's PATH, so `:terminal`
+--- and `:!` run the same `hurl-tools` (and `hurl-lsp`, `hurl-runner`) as the plugin.
+local function share(p)
+    if not p or vim.fn.exepath(exe) == p then
+        return
+    end
+    local dir = vim.fs.dirname(p)
+    local sep = vim.fn.has("win32") == 1 and ";" or ":"
+    if not (sep .. (vim.env.PATH or "") .. sep):find(sep .. dir .. sep, 1, true) then
+        vim.env.PATH = dir .. sep .. (vim.env.PATH or "")
+    end
+end
+
 function M.path()
+    local p, source = M.find()
+    if p and source ~= "PATH" then
+        pcall(share, p)
+    end
+    return p, source
+end
+
+function M.find()
     local configured = config.options.cmd
     if configured and configured ~= "" then
         local p = vim.fn.expand(configured)
