@@ -1229,7 +1229,10 @@ fn quick_fixes(
                 .collect();
             close.sort();
             close.dedup_by(|a, b| a.1 == b.1);
-            let line = lines.get(d.range.start.line as usize).copied().unwrap_or("");
+            let line = lines
+                .get(d.range.start.line as usize)
+                .copied()
+                .unwrap_or("");
             // The name inside the diagnostic's range (it may cover `{{name}}`).
             let from = d.range.start.character as usize;
             let Some(at) = line
@@ -5372,7 +5375,7 @@ impl HurlLanguageServer {
                 // and no `# @after` script (whose `test()` calls are checks). `HTTP 200`
                 // is itself an assertion, so it gets no hint.
                 let any_status = matches!(response.status.value, hurl_core::ast::StatusValue::Any);
-                let after_hook = hook_comment_above(&lines, entry_line as usize, "after");
+                let after_hook = hook_comment_above(lines, entry_line as usize, "after");
                 if response.asserts().is_empty()
                     && any_status
                     && !after_hook
@@ -11748,7 +11751,10 @@ mod tests {
         assert!(f.contains(&(1, 6)), "request a: {f:?}");
         assert!(f.contains(&(4, 6)), "[Asserts]: {f:?}");
         assert!(f.contains(&(3, 6)), "response: {f:?}");
-        assert!(f.contains(&(9, 13)), "request b without the next comments: {f:?}");
+        assert!(
+            f.contains(&(9, 13)),
+            "request b without the next comments: {f:?}"
+        );
     }
 
     #[test]
@@ -11782,7 +11788,10 @@ mod tests {
                 CodeActionOrCommand::Command(c) => c.title.clone(),
             })
             .collect();
-        assert_eq!(titles, vec!["Change to {{host}}", "Change to charsetDecode"]);
+        assert_eq!(
+            titles,
+            vec!["Change to {{host}}", "Change to charsetDecode"]
+        );
         let CodeActionOrCommand::CodeAction(fix) = &actions[0] else {
             panic!()
         };
