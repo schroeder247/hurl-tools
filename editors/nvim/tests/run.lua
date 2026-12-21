@@ -674,6 +674,28 @@ test("response: the winbar's hint goes when the window is narrow", function()
     response.s.result = saved
 end)
 
+test("tests view: files and requests with their results", function()
+    setup_project()
+    run_and_wait({ file = root .. "/api.hurl", show = false })
+    local tests = require("hurl.tests")
+    tests.open(root)
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local text = table.concat(lines, "\n")
+    ok(lines[1]:match("passed"), text)
+    ok(text:match("api%.hurl"), text)
+    ok(text:find("\n  ✓ ", 1, true) or text:find("\n  ✗ ", 1, true), text)
+    -- <CR> on a request opens its file at it.
+    for i, l in ipairs(lines) do
+        if l:match("^  ") then
+            vim.api.nvim_win_set_cursor(0, { i, 0 })
+            break
+        end
+    end
+    tests.open_row()
+    ok(vim.api.nvim_buf_get_name(0):match("api%.hurl$"), vim.api.nvim_buf_get_name(0))
+    vim.cmd("only")
+end)
+
 test("events and highlight groups", function()
     setup_project()
     local seen = {}
