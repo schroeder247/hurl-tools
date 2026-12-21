@@ -20,7 +20,7 @@ function M.select(items, opts, on_choice)
     local lines = {}
     local width = vim.fn.strdisplaywidth(opts.prompt or "")
     for i, item in ipairs(items) do
-        local l = string.format(" %d  %s ", i, item)
+        local l = string.format(" %d  %s ", i, (opts.format_item or tostring)(item))
         table.insert(lines, l)
         width = math.max(width, vim.fn.strdisplaywidth(l))
     end

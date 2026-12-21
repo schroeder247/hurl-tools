@@ -948,6 +948,17 @@ test("pick: Neovim's own select gets a menu where <CR> takes the first item", fu
     end)
     vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "x", false)
     eq(nil, got)
+    -- Items that are tables show through format_item (where a new variable goes).
+    local mbuf = pick.select({ { label = ".hurl/.env" } }, {
+        format_item = function(t)
+            return t.label
+        end,
+    }, function(item)
+        got = item
+    end)
+    eq({ " 1  .hurl/.env " }, vim.api.nvim_buf_get_lines(mbuf, 0, -1, false))
+    vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+    eq(".hurl/.env", got.label)
 end)
 
 test("events and highlight groups", function()
