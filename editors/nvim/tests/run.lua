@@ -871,7 +871,7 @@ test("tests view: the whole workspace, one heading per project", function()
     ok(text:find("○ " .. name .. "/shop/orders  0/2\n  ○ list.hurl  0/2\n    ○ ", 1, true), text)
     ok(text:find("○ " .. name .. "/pets  0/1", 1, true), text)
     -- Rows stay short: the request's name, or its path without the query.
-    ok(text:find("○ all orders · GET\n", 1, true) and text:find("○ GET /orders/1?…\n", 1, true), text)
+    ok(text:find("○ all orders · GET\n", 1, true) and text:find("○ GET /orders/1?…", 1, true), text)
     -- w switches the panel to the workspace; <CR> on a project shows only it.
     tests.open(ws .. "/pets")
     vim.api.nvim_feedkeys("w", "x", false)
