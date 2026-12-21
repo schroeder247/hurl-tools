@@ -1187,6 +1187,7 @@ test("log: every run's output and results, as it happens", function()
     local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
     ok(text:match("── %d+:%d+:%d+  api%.hurl"), text)
     ok(text:find("\n   ✓ 200", 1, true) and text:find("\n   ✗ 500", 1, true), "a line per request: " .. text)
+    ok(text:match("✓ 200 · %d+ ms  first  %(line"), "a named request shows its name: " .. text)
     -- :Hurl log shows it at the bottom, and again hides it.
     log.toggle()
     eq(buf, vim.api.nvim_get_current_buf())
