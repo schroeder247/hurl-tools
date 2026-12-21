@@ -771,6 +771,18 @@ impl ModuleLoader for SandboxLoader {
         referrer: &str,
         kind: ResolutionKind,
     ) -> ModuleResolveResponse {
+        let bare = !(specifier.starts_with("./")
+            || specifier.starts_with("../")
+            || specifier.starts_with('/')
+            || specifier.contains(':'));
+        if bare {
+            // `import x from "lodash"`: there are no packages, only files.
+            return Err(ModuleLoaderError::generic(format!(
+                "can't import \"{specifier}\": hook scripts can import other files in \
+                 .hurl/scripts (\"./{specifier}.js\"), not npm packages. Hashing, HMAC, \
+                 UUIDs and base64 are built in (hurl.hash, hurl.hmac, crypto, btoa)"
+            )));
+        }
         let url = resolve_import(specifier, referrer)
             .map_err(|e| ModuleLoaderError::generic(e.to_string()))?;
         let allowed = url.scheme() == "file"

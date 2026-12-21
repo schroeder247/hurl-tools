@@ -1290,7 +1290,12 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
     }
 
     // Override color from CLI
-    if args.no_color {
+    // Like Hurl: no color when asked (`--no-color`, `NO_COLOR`) or when standard error
+    // isn't a terminal (a pipe, a file, an editor reading the output).
+    if args.no_color
+        || std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+        || !std::io::IsTerminal::is_terminal(&std::io::stderr())
+    {
         config.output.color = false;
     }
 
@@ -2177,10 +2182,30 @@ fn run_hurl_with_report(
                 );
             }
 
-            // Collect captures
+            // Collect captures, and the variables hooks set (`vars.set`), so a request sent
+            // on its own later sees them too, as it sees captures.
             for entry in &file_results.entries {
                 for capture in &entry.captures {
                     all_captures.push(capture.clone());
+                }
+                for hook in &entry.hooks {
+                    let Some(vars) = hook["vars"].as_object() else {
+                        continue;
+                    };
+                    for (name, value) in vars {
+                        // Secrets come redacted and stay out of the cache.
+                        if value.as_str() == Some("***") || value.is_null() {
+                            continue;
+                        }
+                        all_captures.push(CaptureResult {
+                            name: name.clone(),
+                            value: match value {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            },
+                            literal: value.is_number() || value.is_boolean(),
+                        });
+                    }
                 }
             }
         }

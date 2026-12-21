@@ -33,6 +33,15 @@
     return ka.length === kb.length && ka.every((k) => deepEqual(a[k], b[k]));
   };
 
+  const matchesObject = (a, e) => {
+    if (e === null || typeof e !== "object") return deepEqual(a, e);
+    if (a === null || typeof a !== "object") return false;
+    if (Array.isArray(e)) {
+      return Array.isArray(a) && a.length === e.length && e.every((v, i) => matchesObject(a[i], v));
+    }
+    return Object.keys(e).every((k) => k in a && matchesObject(a[k], e[k]));
+  };
+
   const makeExpect = (actual, negate = false) => {
     const check = (ok, what) => {
       if (ok === negate) {
@@ -54,7 +63,26 @@
       toContain: (v) => check(actual != null && actual.includes(v), `to contain ${show(v)}`),
       toMatch: (re) => check(new RegExp(re).test(String(actual)), `to match ${String(re)}`),
       toHaveLength: (n) => check(actual != null && actual.length === n, `to have length ${n}`),
-      toHaveProperty: (k) => check(actual != null && Object.prototype.hasOwnProperty.call(actual, k), `to have property ${show(k)}`),
+      // A key, a dotted path ("data.items.0.id") or an array of keys, as in Jest; with a
+      // second argument, the value there must equal it.
+      toHaveProperty: (path, ...value) => {
+        const keys = Array.isArray(path) ? path : String(path).split(".");
+        let at = actual;
+        let found = true;
+        for (const k of keys) {
+          if (at == null || !Object.prototype.hasOwnProperty.call(Object(at), k)) {
+            found = false;
+            break;
+          }
+          at = at[k];
+        }
+        const ok = found && (value.length === 0 || deepEqual(at, value[0]));
+        check(ok, `to have property ${show(path)}${value.length ? ` equal to ${show(value[0])}` : ""}`);
+      },
+      // Every property of `expected` is in the value (deeply); others may be there too.
+      toMatchObject: (expected) => check(matchesObject(actual, expected), `to match object ${show(expected)}`),
+      toBeCloseTo: (v, digits = 2) => check(Math.abs(actual - v) < 10 ** -digits / 2, `to be close to ${show(v)}`),
+      toBeNaN: () => check(Number.isNaN(actual), "to be NaN"),
     };
     if (!negate) {
       Object.defineProperty(api, "not", { get: () => makeExpect(actual, true) });

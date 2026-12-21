@@ -136,6 +136,59 @@ fn hooks_cannot_import_outside_the_scripts_folder() {
 }
 
 #[test]
+fn importing_a_package_says_there_are_none() {
+    let tmp = project(&[(
+        "pkg.js",
+        r#"import _ from "lodash"; export function before() {}"#,
+    )]);
+    let err = host(&tmp)
+        .run(Path::new("pkg.js"), &input(Phase::Before))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not npm packages"), "{err}");
+}
+
+#[test]
+fn expect_matches_paths_objects_and_close_numbers() {
+    let tmp = project(&[(
+        "m.js",
+        r#"
+        export async function after({ test, expect }) {
+            const o = { data: { items: [{ id: 3, tags: ["a"] }] }, n: 0.1 + 0.2 };
+            await test("path", () => expect(o).toHaveProperty("data.items.0.id"));
+            await test("path value", () => expect(o).toHaveProperty(["data", "items", "0", "id"], 3));
+            await test("path wrong value", () => expect(o).toHaveProperty("data.items.0.id", 4));
+            await test("missing path", () => expect(o).not.toHaveProperty("data.nope"));
+            await test("partial", () => expect(o).toMatchObject({ data: { items: [{ id: 3 }] } }));
+            await test("partial mismatch", () => expect(o).toMatchObject({ data: { items: [{ id: 4 }] } }));
+            await test("close", () => expect(o.n).toBeCloseTo(0.3, 5));
+            await test("nan", () => expect(Number("x")).toBeNaN());
+        }"#,
+    )]);
+    let out = host(&tmp)
+        .run(Path::new("m.js"), &input(Phase::After))
+        .unwrap();
+    let results: Vec<_> = out
+        .tests
+        .iter()
+        .map(|t| (t.name.as_str(), t.passed))
+        .collect();
+    assert_eq!(
+        results,
+        vec![
+            ("path", true),
+            ("path value", true),
+            ("path wrong value", false),
+            ("missing path", true),
+            ("partial", true),
+            ("partial mismatch", false),
+            ("close", true),
+            ("nan", true)
+        ]
+    );
+}
+
+#[test]
 fn hooks_have_no_file_or_network_access() {
     let tmp = project(&[(
         "probe.js",

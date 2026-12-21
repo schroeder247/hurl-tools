@@ -1091,6 +1091,17 @@ fn dotenv_pair(line: &str) -> Option<(&str, &str)> {
 }
 
 /// Characters a variable's value can't carry inside a URL's query string as-is.
+/// Whether the comment lines right above the request line `request_line` (0-based) bind a
+/// `# @<phase>` hook.
+fn hook_comment_above(lines: &[&str], request_line: usize, phase: &str) -> bool {
+    lines[..request_line.min(lines.len())]
+        .iter()
+        .rev()
+        .take_while(|l| l.trim_start().starts_with('#'))
+        .filter_map(|l| script_hooks::parse_directive(l))
+        .any(|d| d.phase == phase)
+}
+
 fn needs_query_encoding(value: &str) -> bool {
     value
         .chars()
@@ -1120,7 +1131,8 @@ fn inline_query_diagnostics(
             else {
                 continue;
             };
-            if !needs_query_encoding(value) {
+            // A capture's value is known only at run time.
+            if value == "<captured>" || !needs_query_encoding(value) {
                 continue;
             }
             let m = cap.get(0).expect("whole match");
@@ -5171,8 +5183,16 @@ impl HurlLanguageServer {
                     defined_variables.insert(capture.name.to_string());
                 }
 
-                // Warn if no assertions in response (info level)
-                if response.asserts().is_empty() && entry_idx < hurl_file.entries.len() - 1 {
+                // Hint when nothing checks the response: no asserts, any status (`HTTP *`)
+                // and no `# @after` script (whose `test()` calls are checks). `HTTP 200`
+                // is itself an assertion, so it gets no hint.
+                let any_status = matches!(response.status.value, hurl_core::ast::StatusValue::Any);
+                let after_hook = hook_comment_above(&lines, entry_line as usize, "after");
+                if response.asserts().is_empty()
+                    && any_status
+                    && !after_hook
+                    && entry_idx < hurl_file.entries.len() - 1
+                {
                     let response_line = response.source_info.start.line.saturating_sub(1) as u32;
                     diagnostics.push(Diagnostic {
                         range: Range {
@@ -11414,7 +11434,11 @@ mod tests {
     #[test]
     fn an_inline_query_value_that_needs_encoding_is_flagged() {
         let mut vars = HashMap::new();
-        for (name, value) in [("user", "o'brien x"), ("limit", "10")] {
+        for (name, value) in [
+            ("user", "o'brien x"),
+            ("limit", "10"),
+            ("cuid", "<captured>"),
+        ] {
             let mut info = VariableInfo::new();
             info.add_source(VariableLocation {
                 uri: Url::parse("file:///p/.hurl/.env").unwrap(),
@@ -11431,12 +11455,30 @@ mod tests {
             "GET {{host}}/pets?b={{user}}&limit={{limit}}",
             "b: {{user}}",
             "GET {{user}}/x",
+            // A capture's value is unknown until the run.
+            "GET {{host}}/x?u={{cuid}}",
         ];
         let d = inline_query_diagnostics(&lines, &vars);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].range.start, pos(0, 20));
         assert_eq!(d[0].range.end, pos(0, 28));
         assert!(d[0].message.contains("[Query]"));
+    }
+
+    #[test]
+    fn finds_hook_comments_right_above_a_request() {
+        let lines = [
+            "GET {{host}}/a",
+            "HTTP 200",
+            "",
+            "# @name b",
+            "# @after check.js",
+            "GET {{host}}/b",
+            "HTTP *",
+        ];
+        assert!(hook_comment_above(&lines, 5, "after"));
+        assert!(!hook_comment_above(&lines, 5, "before"));
+        assert!(!hook_comment_above(&lines, 0, "after"));
     }
 
     #[test]
