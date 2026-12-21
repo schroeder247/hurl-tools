@@ -390,8 +390,10 @@ function M.target_of(src, name, root)
     local path
     if src.kind == "settings" then
         path = { "variables", "inline", name }
-    elseif src.kind == "secret" then
-        path = { "variables", "secrets", name }
+    elseif src.kind == "secret" or src.secret then
+        -- Never written to a file from here: a secret named in requiredSecrets, a
+        -- secrets file or settings would land in plain text in a committed file.
+        return nil
     elseif src.kind == "selected-profile" or src.kind == "profile" then
         local p = (src.source or ""):match("^profile: ([^%s]+)")
         if p then
@@ -504,6 +506,26 @@ function M.set_stored(root, name, value)
             if v.name == name then
                 found = v
             end
+        end
+        local first = found and found.sources and found.sources[1]
+        if first and (first.secret or first.kind == "secret") then
+            -- A secret is set for this session only, never written to a file.
+            local function put(v)
+                if v and v ~= "" then
+                    state.set_secret(root, name, v)
+                    notify("Secret " .. name .. " is set for this Neovim session.")
+                    if M.s.buf and vim.api.nvim_buf_is_valid(M.s.buf) then
+                        M.render()
+                    end
+                end
+            end
+            if value then
+                return put(value)
+            end
+            return require("hurl.pick").input(
+                { prompt = "Secret " .. name .. " (this session only): ", secret = true },
+                put
+            )
         end
         local session = state.variables(root)[name] ~= nil
         local target = session and { session = true, root = root, label = "this Neovim session only" }

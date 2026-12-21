@@ -5,48 +5,69 @@ local M = {}
 
 --- A dotenv value, quoted when it would not survive unquoted.
 function M.dotenv_value(value)
-    if value:match("^[%w_./:@+%-]*$") then
+    -- Runs read a value as written: no escapes, surrounding quotes make it a string, and a
+    -- bare value is typed (007 would be the number 7). So: bare when it reads back the same,
+    -- else in double quotes, as is. A value can't span lines.
+    if value:find("[\r\n]") then
+        return nil, "a .env value can't span lines"
+    end
+    if value:match("^[%w_./:@+%-]*$") and not value:match("^[%-+]?0%d") and not value:match("^%+") then
         return value
     end
-    return vim.json.encode(value)
+    return '"' .. value .. '"'
 end
 
-local function dotenv_index(lines, name)
+--- The lines of `name` in dotenv lines (`export name=` too), skipping comments.
+local function dotenv_lines(lines, name)
+    local found = {}
     for i, l in ipairs(lines) do
         local t = vim.trim(l):gsub("^export%s+", "")
         if t:sub(1, 1) ~= "#" then
             local k = t:match("^([^=]-)%s*=")
             if k and vim.trim(k) == name then
-                return i
+                table.insert(found, i)
             end
         end
     end
+    return found
 end
 
---- Sets `name` in dotenv text: replaces its line, or appends one.
-function M.dotenv_set(text, name, value)
+local function split(text)
+    local eol = text:find("\r\n", 1, true) and "\r\n" or "\n"
     local lines = text == "" and {} or vim.split(text:gsub("\r?\n$", ""), "\r?\n")
-    local line = name .. "=" .. M.dotenv_value(value)
-    local i = dotenv_index(lines, name)
-    if i then
-        lines[i] = line
-    else
-        table.insert(lines, line)
-    end
-    return table.concat(lines, "\n") .. "\n"
+    return lines, eol
 end
 
---- Removes `name`'s line from dotenv text.
-function M.dotenv_remove(text, name)
-    local lines = vim.split(text:gsub("\r?\n$", ""), "\r?\n")
-    local i = dotenv_index(lines, name)
+--- Sets `name` in dotenv text: replaces the line that counts (the last, as in a run),
+--- keeping its `export`, or appends one. Line endings stay as they were.
+function M.dotenv_set(text, name, value)
+    local v, err = M.dotenv_value(value)
+    if not v then
+        return nil, err
+    end
+    local lines, eol = split(text)
+    local found = dotenv_lines(lines, name)
+    local i = found[#found]
     if i then
-        table.remove(lines, i)
+        local export = lines[i]:match("^%s*export%s+") or ""
+        lines[i] = export .. name .. "=" .. v
+    else
+        table.insert(lines, name .. "=" .. v)
+    end
+    return table.concat(lines, eol) .. eol
+end
+
+--- Removes `name` from dotenv text (every line of it, so no earlier one comes back).
+function M.dotenv_remove(text, name)
+    local lines, eol = split(text)
+    local found = dotenv_lines(lines, name)
+    for k = #found, 1, -1 do
+        table.remove(lines, found[k])
     end
     if #lines == 0 or (#lines == 1 and lines[1] == "") then
         return ""
     end
-    return table.concat(lines, "\n") .. "\n"
+    return table.concat(lines, eol) .. eol
 end
 
 --- A typed value: JSON numbers, booleans and null stay typed, anything else is a string.
@@ -312,7 +333,11 @@ end
 
 --- Sets a variable in a dotenv file.
 function M.set_env(file, name, value)
-    return write(file, M.dotenv_set(read(file), name, value))
+    local out, err = M.dotenv_set(read(file), name, value)
+    if not out then
+        return nil, err
+    end
+    return write(file, out)
 end
 
 function M.remove_env(file, name)
