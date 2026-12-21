@@ -54,6 +54,26 @@ vim.g.hurl = {
 }
 ```
 
+## Layouts and icons
+
+The plugin opens plain windows and leaves the layout to you. Each one sets `b:hurl_panel` to
+`"response"`, `"tests"` or `"variables"`, for edgy.nvim or a statusline condition:
+
+```lua
+require("edgy").setup({
+  left = {
+    {
+      title = "Hurl tests",
+      ft = "hurl-tests",
+      filter = function(buf) return vim.b[buf].hurl_panel == "tests" end,
+    },
+  },
+})
+```
+
+Files opened from a panel follow `switchbuf`. The panels have icons in nvim-web-devicons and
+mini.icons, unless you set your own.
+
 ## Popups
 
 Choices and prompts, such as the asserts for a value or a missing secret, open in a small popup at
@@ -107,7 +127,9 @@ predicates. `:Inspect` names the groups under the cursor.
 
 ## Language server
 
-`lsp_opts` is merged into the client's configuration:
+The server gets what you set for every server with `vim.lsp.config("*")`, or for this one with
+`vim.lsp.config("hurl")`, on Neovim 0.11 and newer. The capabilities of blink.cmp and nvim-cmp are
+added by themselves. `lsp_opts` is merged in last:
 
 ```lua
 {
@@ -115,7 +137,6 @@ predicates. `:Inspect` names the groups under the cursor.
   ft = "hurl",
   opts = {
     lsp_opts = {
-      capabilities = require("blink.cmp").get_lsp_capabilities(),
       on_attach = function(client, buf)
         -- your own LSP keys
       end,

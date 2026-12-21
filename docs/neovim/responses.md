@@ -8,7 +8,6 @@ profile comes last, when the project runs with one.
 
 The full URL and the views are on the lines below the bar. Once you scroll past them, the bar names
 the current view. In a window under 60 columns the view names are short, such as `Hdrs` and `Asrt`.
-Opening a file in this window with `:e` makes it a normal window again.
 
 ## Views
 
