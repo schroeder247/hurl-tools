@@ -24,10 +24,19 @@ Above every request, CodeLens offers:
 - **Debug**: the same, but stops at breakpoints. See [Debugging](./testing.md#debugging).
 - **Copy as cURL**: the request as a `curl` command, with variables filled in.
 
+After a run, each request line gets a ✓ or ✗. A run of the whole file (or up to a request)
+that stops at a failure clears the marks of the requests it didn't reach, so an old ✓ never
+reads as part of this run. The outcome shows in the status bar until the next run. A run
+in a terminal (`hurl-tools run`, **Run File in Terminal**) updates the marks, the response
+viewer and Test Explorer too.
+
 The other way round, **Hurl: Paste cURL as Hurl** turns the cURL command on the clipboard
 (a browser's "Copy as cURL", a snippet from API docs) into a Hurl request at the cursor. It
 uses Hurl's own converter (`hurlfmt --in curl`), also on the command line as
-`hurl-tools import curl`.
+`hurl-tools import curl`, then fits the request to your project: a URL that starts with a
+base URL variable's value uses the variable (`GET {{host}}/users`), `location: true` is left
+out when your settings already follow redirects, and each request gets a response line
+(`HTTP 200` for reads, `HTTP *` for writes, to tighten once you know the status).
 
 **Hurl: Export File as JSON** opens Hurl's JSON model of the file (`hurlfmt --out json`),
 for scripts and other tools to read; **Export File as HTML** opens it as a highlighted HTML

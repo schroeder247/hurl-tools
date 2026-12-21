@@ -44,6 +44,18 @@ Helper files (`_*.hurl`, `# @library`) are left out. When the files belong to se
 projects, each project's files run with that project's own settings, and reports and
 `--trace` cover them all.
 
+With more than one file, `run` prints a line per file and the totals instead of response
+bodies, so a CI log reads as a test report:
+
+```text
+  ✓ users.hurl: passed (3 requests, 120 ms)
+  ✗ orders.hurl: failed (2 requests, 80 ms, line 14)
+2 files, 5 requests: 1 passed, 1 failed (210 ms)
+```
+
+Hurl's own error report for each failure comes before it. With one file, `run` prints the
+last response body, like `hurl`.
+
 The exit code is `0` when everything passed, and non-zero when a request or assert failed,
 so a pipeline fails on a broken API.
 
@@ -80,7 +92,8 @@ in.
 **Hurl: Add CI Workflow...** (Command Palette, or the Requests view's menu) writes one for
 the project you pick:
 
-- **GitHub Actions**: `.github/workflows/api-tests-<project>.yml`
+- **GitHub Actions**: `.github/workflows/api-tests-<project>.yml` (or `<project>.yml` when
+  the project's own name already starts with `api-tests`)
 - **GitLab CI**: a job appended to `.gitlab-ci.yml`
 - **npm**: a `test:api` script in the nearest `package.json`
 
@@ -115,7 +128,7 @@ Add `--profile ci` and `--format junit --output results.xml` to taste.
 
 | Step | Command | Fails when |
 |---|---|---|
-| Configuration | `hurl-tools check` | `.hurl/` files have errors (unknown settings, bad schemas) |
+| Configuration and syntax | `hurl-tools check` | `.hurl/` files have errors (unknown settings, bad schemas), or a `.hurl` file doesn't parse |
 | API drift | `hurl-tools sync --check` | The OpenAPI description changed since the last sync |
 | Tests | `hurl-tools run` | A request or assert fails |
 
@@ -126,7 +139,7 @@ Add `--profile ci` and `--format junit --output results.xml` to taste.
 | `hurl-tools init [PATH] [-u URL] [--examples]` | Creates a project: `.hurl/settings.json`, `.env`, `.gitignore` |
 | `hurl-tools run [FILES]` | Runs requests with settings, profiles, `.env`, secrets and scripts |
 | `hurl-tools sync` | Generates and refreshes requests from OpenAPI or Swagger. See [API sync](./api-sync.md) |
-| `hurl-tools check [--root DIR] [--json]` | Checks every project's `.hurl/` configuration |
+| `hurl-tools check [--root DIR] [--json]` | Checks every project's `.hurl/` configuration and parses its `.hurl` files, without sending anything |
 | `hurl-tools auth status\|login\|refresh\|logout\|claims` | Auth state and tokens. See [Auth](./auth.md#in-a-terminal-and-ci) |
 | `hurl-tools profiles` | Lists profiles |
 | `hurl-tools schemas pull --from FILE` / `schemas list` | Writes or lists body schemas |
