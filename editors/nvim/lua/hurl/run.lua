@@ -374,6 +374,27 @@ function M.finish(req, root, profile, res, on_done)
         if skipped > 0 then
             msg = msg .. string.format(" (%d skipped)", skipped)
         end
+        -- A file stops at its first failure (unless "continueOnError"): say what didn't run.
+        local not_run = 0
+        if req.file and not req.at_line and failed > 0 then
+            local ok_read, lines = pcall(vim.fn.readfile, req.file)
+            local total = 0
+            for _, e in ipairs(ok_read and project.entries(lines) or {}) do
+                local after_from = not req.from_line or e.end_line >= req.from_line
+                local before_to = not req.to_line or e.line <= req.to_line
+                if after_from and before_to then
+                    total = total + 1
+                end
+            end
+            not_run = math.max(total - n, 0)
+        end
+        if not_run > 0 then
+            msg = msg
+                .. string.format(
+                    "; %d after the failure didn't run (\"continueOnError\" runs them)",
+                    not_run
+                )
+        end
         if profile then
             msg = msg .. " · profile " .. profile
         end
@@ -634,8 +655,17 @@ function M.copy_curl()
     if r and r.curl then
         return copy(r)
     end
-    M.execute({ file = file, at_line = e.line, show = false, label = project.label(e) }, function()
-        copy(results.get(file, e.line))
+    -- Hurl makes the cURL command as it sends the request: don't send one by surprise
+    -- (a DELETE, a POST that creates something).
+    vim.ui.select({ "Send it and copy", "Cancel" }, {
+        prompt = project.label(e) .. " hasn't been sent yet; its cURL command comes from sending it",
+    }, function(choice)
+        if choice ~= "Send it and copy" then
+            return
+        end
+        M.execute({ file = file, at_line = e.line, show = false, label = project.label(e) }, function()
+            copy(results.get(file, e.line))
+        end)
     end)
 end
 

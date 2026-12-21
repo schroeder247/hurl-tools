@@ -559,6 +559,62 @@ test("run: parse errors are left to the language server", function()
     ok(last_note():match("Parsing"), last_note())
 end, { tool = true })
 
+test("results: failed asserts say what they got and expected", function()
+    local results = require("hurl.results")
+    local msg = table.concat({
+        "Assert failure",
+        "  --> api.hurl:5:0",
+        "   |",
+        ' 5 | jsonpath "$.id" == 7',
+        "   |   actual:   int <8>",
+        "   |   expected: int <7>",
+        "   |",
+    }, "\n")
+    eq("Assert failure: actual int <8>, expected int <7>", results.short_message(msg))
+    eq(
+        "Assert status code: actual value is <500>",
+        results.short_message("Assert status code\n  --> a.hurl:2:6\n   |\n 2 | HTTP 200\n   |      ^^^ actual value is <500>\n   |")
+    )
+end)
+
+test("events and highlight groups", function()
+    setup_project()
+    local seen = {}
+    local id = vim.api.nvim_create_autocmd("User", {
+        pattern = { "HurlRunPre", "HurlRunPost" },
+        callback = function(ev)
+            table.insert(seen, { ev.match, ev.data })
+        end,
+    })
+    run_and_wait({ file = root .. "/api.hurl", show = false })
+    vim.api.nvim_del_autocmd(id)
+    eq("HurlRunPre", seen[1][1])
+    eq("HurlRunPost", seen[#seen][1])
+    eq(2, seen[#seen][2].requests, "the file stops at its failure")
+    eq(1, seen[#seen][2].failed)
+    local hl = vim.api.nvim_get_hl(0, { name = "HurlPass" })
+    eq("DiagnosticOk", hl.link, "linked by default")
+end)
+
+test("scripts: :Hurl hook adds a hook, its script and the types", function()
+    setup_project()
+    vim.cmd("edit! " .. root .. "/api.hurl")
+    vim.api.nvim_win_set_cursor(0, { 9, 0 })
+    vim.cmd("Hurl hook after check.js")
+    eq(root .. "/.hurl/scripts/check.js", vim.api.nvim_buf_get_name(0), "opens the script")
+    ok(vim.api.nvim_buf_get_lines(0, 0, 1, false)[1]:match("^// Runs after"), "from the template")
+    vim.cmd("wincmd p")
+    eq("# @after check.js", vim.api.nvim_buf_get_lines(0, 8, 9, false)[1], "above the request")
+    eq(1, vim.fn.filereadable(root .. "/.hurl/jsconfig.json"))
+    eq(1, vim.fn.filereadable(root .. "/.hurl/types/hurl.d.ts"))
+    ok(table.concat(vim.fn.readfile(root .. "/.hurl/.gitignore"), "\n"):match("types/"), "types are ignored")
+    -- The hook runs.
+    run_and_wait({ file = root .. "/api.hurl", at_line = 10, show = false })
+    local r = require("hurl.results").get(root .. "/api.hurl", 10)
+    ok(r ~= nil, "a result for the request")
+    vim.cmd("edit! " .. root .. "/api.hurl")
+end)
+
 test("jsonpath: the subset the body filter takes", function()
     local jp = require("hurl.jsonpath")
     local d = vim.json.decode(
@@ -625,6 +681,20 @@ test("nav: next/previous request, text objects, project requests", function()
     local around = vim.split(vim.fn.getreg("a"), "\n")
     eq("# @name first", around[1], "ar takes the comments above")
     eq("", around[#around - 1], "and the blank line after")
+    -- `dar` leaves the next request's comments (its # @name) alone.
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+        "GET {{host}}/a",
+        "HTTP 200",
+        "",
+        "# @name second",
+        "# @before b.js",
+        "GET {{host}}/b",
+        "HTTP 200",
+    })
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.cmd("normal dar")
+    eq({ "# @name second", "# @before b.js", "GET {{host}}/b", "HTTP 200" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+    vim.cmd("edit! " .. root .. "/api.hurl")
     vim.fn.writefile({ "GET {{host}}/other", "HTTP 200" }, root .. "/sub-other.hurl")
     local items = nav.project_requests(root)
     eq(4, #items)
@@ -731,6 +801,11 @@ test("cli: the scratch file", function()
     eq("hurl", vim.bo.filetype)
     eq(root, require("hurl.project").root(vim.api.nvim_buf_get_name(0)), "uses the project")
     ok(vim.tbl_contains(vim.api.nvim_buf_get_lines(0, 0, -1, false), "GET {{host}}"), "base URL variable")
+    -- A send from the scratch file caches its result under .hurl/cache/.hurl/cache/: the
+    -- scratch file still belongs to the project (its profile, variables and secrets).
+    run_and_wait({ file = root .. "/.hurl/cache/scratch.hurl", at_line = 4, show = false })
+    eq(1, vim.fn.isdirectory(root .. "/.hurl/cache/.hurl"), "the run left .hurl/cache/.hurl")
+    eq(root, require("hurl.project").root(vim.api.nvim_buf_get_name(0)), "still the project")
 end)
 
 test("history: earlier runs, compare text", function()

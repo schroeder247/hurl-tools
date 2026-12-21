@@ -379,7 +379,9 @@ struct RunConfig {
     retry: i32,
     #[serde(default = "default_retry_interval", alias = "retry_interval")]
     retry_interval: u64,
-    #[serde(default = "default_true")]
+    /// Hurl's `--test` mode. Off unless asked for, also when other `run` options are set
+    /// (it used to switch on with any of them).
+    #[serde(default)]
     test: bool,
     #[serde(alias = "to_entry")]
     to_entry: Option<u32>,

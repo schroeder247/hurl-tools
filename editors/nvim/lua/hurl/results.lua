@@ -114,12 +114,18 @@ function M.short_message(msg)
     end
     local lines = vim.split(msg, "\n", { plain = true })
     local title = vim.trim((lines[1] or ""):gsub("^error:%s*", ""))
-    local detail
+    local detail, actual, expected
     for _, l in ipairs(lines) do
         local d = l:match("^%s*|%s*%^+%s*(.+)$") or l:match("^%s*|%s+%^+%s*(.+)$")
         if d then
             detail = vim.trim(d)
         end
+        -- An assert's two sides: `|   actual:   int <500>` / `|   expected: int <200>`.
+        actual = actual or l:match("^%s*|%s+actual:%s+(.+)$")
+        expected = expected or l:match("^%s*|%s+expected:%s+(.+)$")
+    end
+    if actual and expected then
+        return title .. ": actual " .. vim.trim(actual) .. ", expected " .. vim.trim(expected)
     end
     if detail and detail ~= "" then
         return title .. ": " .. detail

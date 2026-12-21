@@ -765,7 +765,7 @@ impl HurlDebugSession {
                 }
             }
         }
-        if outcome.stops_file() {
+        if outcome.stops_file(true) {
             events.push(Event::output(
                 "stderr",
                 format!(
@@ -790,7 +790,7 @@ impl HurlDebugSession {
                 .collect();
         }
 
-        let stop = outcome.stops_file();
+        let stop = outcome.stops_file(true);
         self.last_response = outcome.response.map(|r| {
             let body = r.body.unwrap_or_default();
             ResponseInfo {

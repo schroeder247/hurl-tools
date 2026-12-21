@@ -85,7 +85,7 @@ there's no response, or a hook throws. The script reads `event` and decides:
 | `retry()` or `retry({ vars })` | Runs the request again, optionally with changed variables |
 | `skip(reason)` | Marks it skipped and goes on |
 | `abort(reason)` | Stops the file |
-| nothing | The failure stands, and the run continues |
+| nothing | The failure stands: the file stops there, as Hurl does (with `"run": {"continueOnError": true}` its other requests still run) |
 
 ```hurl
 # @onError retry-503.js
