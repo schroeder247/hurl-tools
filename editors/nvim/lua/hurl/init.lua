@@ -202,6 +202,18 @@ M.actions = {
         end,
         "Previous request",
     },
+    tests = {
+        function()
+            require("hurl.tests").open()
+        end,
+        "Every file and request of the project with its last result",
+    },
+    definition = {
+        function()
+            vim.lsp.buf.definition()
+        end,
+        "Where a {{variable}} is set (.env, settings, a capture), or a hook's script",
+    },
 }
 
 --- Text objects and the visual-mode send, which need their own modes.
