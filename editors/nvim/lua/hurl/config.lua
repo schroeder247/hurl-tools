@@ -12,6 +12,7 @@ local M = {}
 ---@field mappings? table<string, string|string[]|false>|false
 ---@field folds? boolean
 ---@field codelens? boolean
+---@field completion? boolean
 ---@field results? { virtual_text?: boolean, diagnostics?: boolean, from_cache?: boolean }
 ---@field response? { position?: "auto"|"right"|"below"|"tab"|"float", open_on_run?: boolean, stay?: boolean, format_limit?: integer }
 ---@field prompt_secrets? boolean
@@ -65,6 +66,9 @@ M.defaults = {
     folds = true,
     --- Show the language server's code lenses (Run, Debug) above each request.
     codelens = false,
+    --- Suggestions as you type with Neovim's own completion (0.11+), unless a completion
+    --- plugin (nvim-cmp, blink.cmp, ...) is loaded. false leaves completion to you.
+    completion = true,
     --- Results after a run: a mark at the end of each request line, and failed asserts as
     --- diagnostics.
     results = {

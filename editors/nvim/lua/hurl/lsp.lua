@@ -87,6 +87,7 @@ function M.attach(buf)
         if config.options.codelens then
             M.codelens(bufnr)
         end
+        M.completion(client, bufnr)
         if on_attach then
             on_attach(client, bufnr)
         end
@@ -155,6 +156,33 @@ end
 --- Formats the current buffer through the server.
 function M.format()
     vim.lsp.buf.format({ name = M.name, timeout_ms = 5000 })
+end
+
+--- Completion plugins that bring their own popup; with one loaded, the plugin stays out.
+local COMPLETION_PLUGINS = { "cmp", "blink.cmp", "coq", "mini.completion", "care" }
+
+--- Suggestions as you type with Neovim's own completion, unless a completion plugin is
+--- loaded or `completion = false`: Neovim 0.12+ ('autocomplete' from the server), else 0.11
+--- (after the server's trigger characters). Older versions keep <C-x><C-o>.
+function M.completion(client, bufnr)
+    if config.options.completion == false or not vim.lsp.completion then
+        return
+    end
+    for _, name in ipairs(COMPLETION_PLUGINS) do
+        if package.loaded[name] then
+            return
+        end
+    end
+    local auto = vim.fn.exists("+autocomplete") == 1
+    vim.lsp.completion.enable(true, client.id, bufnr, { autotrigger = not auto })
+    vim.bo[bufnr].complete = "o"
+    if auto then
+        vim.bo[bufnr].autocomplete = true
+    end
+    -- A menu that doesn't take over typing; buffer-local where Neovim allows it.
+    pcall(function()
+        vim.bo[bufnr].completeopt = "menuone,noselect,popup,fuzzy"
+    end)
 end
 
 return M

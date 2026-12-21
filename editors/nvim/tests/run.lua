@@ -974,6 +974,13 @@ test("lsp: starts, completes and hovers", function()
     end, "the language server")
     local c = lsp.clients({ bufnr = 0 })[1]
     eq(vim.fs.normalize(root), c.config.root_dir)
+    -- Suggestions pop up as you type, with no completion plugin.
+    if vim.lsp.completion then
+        eq("o", vim.bo.complete)
+        if vim.fn.exists("+autocomplete") == 1 then
+            eq(true, vim.bo.autocomplete)
+        end
+    end
     -- Hover on {{host}} shows where it comes from.
     local params = { textDocument = { uri = vim.uri_from_bufnr(0) }, position = { line = 1, character = 7 } }
     local res = vim.lsp.buf_request_sync(0, "textDocument/hover", params, 10000)

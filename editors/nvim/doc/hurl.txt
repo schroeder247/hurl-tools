@@ -342,6 +342,8 @@ win. These are the defaults: >lua
       mappings = { send = { "<CR>", "<LocalLeader>s" }, ... },  -- or false
       folds = true,           -- a fold per request
       codelens = false,       -- the server's Run / Debug lenses
+      completion = true,      -- suggestions as you type (Neovim 0.11+), unless a
+                              -- completion plugin (nvim-cmp, blink.cmp) is loaded
       results = {
         virtual_text = true,  -- marks at the end of request lines
         diagnostics = true,   -- failed asserts as diagnostics
