@@ -180,10 +180,11 @@ each part off. |:Hurl-clear-results| removes the marks.
 
 Opens after a run, or with |:Hurl-response| (<LocalLeader>o shows and hides
 it). After a run of several requests it shows the first failure, or else the
-last request. Its bar has the method and the status as colored blocks, the
-URL, `✓`, `✗ 1 failed` or `● unchecked` (an error status that no `HTTP` line
-checks), the time and the size, with the views on the line below. A narrow
-window shortens the URL first.
+last request. Its bar has the method, the request's `# @name` (or its path),
+the status, the outcome, the time and the size. The outcome is `✓`,
+`✗ 1 failed`, or `● unchecked` for an error status that no `HTTP` line checks.
+The full URL and the views are on the lines below. Once you scroll past them,
+the bar names the current view. |:edit| in this window makes it a normal one.
 
     Key   View       Shows ~
     `1`     Body       formatted JSON, XML, HTML or text
@@ -712,15 +713,15 @@ Each group follows a standard one, so colorschemes work as they are.
     `HurlMuted`         notes and timings                Comment
     `HurlView`          a view's name in the window bar  TabLine
     `HurlViewActive`    the current view                 TabLineSel
-    `HurlHeaderUrl`     the path in the window's bar     Directory
-    `HurlHeaderHost`    the scheme and host there        Comment
+    `HurlHeaderName`    the `# @name` in the window's bar  Title
+    `HurlHeaderUrl`     the path, without a name         Normal
 
 The method and the status in the bar are colored blocks. Each takes its
 background from the color of a standard group:
 
     `HurlBadgeGet`      GET and HEAD                     DiagnosticOk
     `HurlBadgePost`     POST                             DiagnosticWarn
-    `HurlBadgePut`      PUT                              DiagnosticInfo
+    `HurlBadgePut`      PUT                              DiagnosticHint
     `HurlBadgePatch`    PATCH                            Constant
     `HurlBadgeDelete`   DELETE                           DiagnosticError
     `HurlBadgeOther`    OPTIONS and other methods        Comment
@@ -728,6 +729,8 @@ background from the color of a standard group:
     `HurlBadge3xx`      a 3xx status                     DiagnosticInfo
     `HurlBadge4xx`      a 4xx status                     DiagnosticWarn
     `HurlBadge5xx`      a 5xx status                     DiagnosticError
+
+`HurlBadgePatch` is purple where `Constant` has the color of plain text.
 
 Define any group yourself to change it:
 >lua
