@@ -196,7 +196,8 @@ function M.execute(req, on_done)
         local ended = results.own_run_started(root)
         local log_title = req.label or (file and "" or "Hurl run")
         if file then
-            log_title = vim.trim(vim.fn.fnamemodify(file, ":t") .. "  " .. log_title)
+            local tail = vim.fn.fnamemodify(file, ":t")
+            log_title = log_title == tail and tail or vim.trim(tail .. "  " .. log_title)
         end
         local feed, log_done = require("hurl.log").start(log_title, profile and ("profile " .. profile) or nil)
         local started = uv.hrtime()
@@ -421,6 +422,7 @@ function M.finish(req, root, profile, res, on_done)
             msg = msg .. " · profile " .. profile
         end
         notify(msg, failed > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
+        require("hurl.log").note(msg)
     end
     if auth then
         notify("Hurl: " .. auth .. ". Sign in with :Hurl auth login", vim.log.levels.WARN)

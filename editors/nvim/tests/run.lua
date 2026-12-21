@@ -406,18 +406,41 @@ test("run: profiles and secrets reach the run", function()
     }, root .. "/.hurl/settings.json")
     vim.fn.writefile({ "GET {{host}}/users/{{who}}", "Authorization: Bearer {{token}}", "HTTP 200" }, root .. "/s.hurl")
     vim.cmd("edit " .. root .. "/s.hurl")
+    -- A plugin's vim.ui.input (snacks, dressing) can't hide what is typed: a secret is
+    -- asked in the plugin's own popup, drawn as dots, even with one installed.
     local orig = vim.ui.input
-    local masked
-    vim.ui.input = function(o, cb)
-        masked = o.secret
-        cb("s3cret")
+    local used_plugin = false
+    vim.ui.input = function(_, cb)
+        used_plugin = true
+        cb("plain")
     end
+    local masked
+    local timer = vim.uv.new_timer()
+    timer:start(
+        50,
+        50,
+        vim.schedule_wrap(function()
+            local w = vim.api.nvim_get_current_win()
+            if vim.api.nvim_win_get_config(w).relative ~= "" then
+                timer:stop()
+                local b = vim.api.nvim_win_get_buf(w)
+                vim.api.nvim_buf_set_lines(b, 0, -1, false, { "s3cret" })
+                vim.api.nvim_exec_autocmds("TextChanged", { buffer = b })
+                local m = vim.api.nvim_buf_get_extmarks(b, -1, 0, -1, { details = true })[1]
+                masked = m and m[4].virt_text and m[4].virt_text[1][1]
+                vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+            end
+        end)
+    )
     require("hurl").select_profile("alt")
     eq("alt", require("hurl.state").profile(root))
     ok(require("hurl").statusline():match("Hurl: alt"), require("hurl").statusline())
     run_and_wait({ file = root .. "/s.hurl" })
+    timer:stop()
+    timer:close()
     vim.ui.input = orig
-    ok(masked, "a secret is asked for hidden")
+    eq("••••••", masked)
+    ok(not used_plugin, "a secret never goes through vim.ui.input")
     local q = server.requests[#server.requests]
     eq("/users/alt-profile", q.path)
     eq("Bearer s3cret", q.headers.authorization)
