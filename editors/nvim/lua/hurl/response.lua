@@ -11,6 +11,14 @@ local M = {}
 local ns = vim.api.nvim_create_namespace("hurl.response")
 
 M.views = { "body", "headers", "request", "asserts", "captures", "timings" }
+local short_titles = {
+    body = "Body",
+    headers = "Hdrs",
+    request = "Req",
+    asserts = "Asrt",
+    captures = "Capt",
+    timings = "Time",
+}
 local titles = {
     body = "Body",
     headers = "Headers",
@@ -559,6 +567,7 @@ function M.header()
             table.insert(parts, M.fmt_size(size))
         end
         h.outcome = { table.concat(parts, " · "), hl }
+        h.outcome_parts = parts
     end
     if r.source == "history" or r.source == "cache" then
         h.when = { "(" .. (r.at and require("hurl.history").local_time(r.at) or "earlier") .. ")", "HurlMuted" }
@@ -570,8 +579,9 @@ end
 function M.tabs()
     local r = M.s.result
     local chunks = { { " " } }
+    local short = M.is_open() and vim.api.nvim_win_get_width(M.s.win) < 60
     for _, v in ipairs(M.views) do
-        local t = titles[v]
+        local t = short and short_titles[v] or titles[v]
         if r and v == "asserts" and failed_count(r) > 0 then
             t = t .. " ✗" .. failed_count(r)
         elseif r and v == "captures" and #r.captures > 0 then
@@ -627,6 +637,12 @@ function M.winbar()
     if w(path) + 2 + w(hint) <= room then
         right = (view ~= "" and (view .. "  ") or "") .. hint
     else
+        -- Then the size and the time.
+        while w(path) > room and h.outcome_parts and #h.outcome_parts > 1 do
+            table.remove(h.outcome_parts)
+            h.outcome = { table.concat(h.outcome_parts, " · "), h.outcome[2] }
+            room = width - fixed()
+        end
         if w(path) > room and h.status then
             h.status = { h.status[1]:match("^ %S+") .. " ", h.status[2] }
             room = width - fixed()
