@@ -117,6 +117,11 @@ function M.results(list)
     end
 end
 
+--- A line under the run (its summary).
+function M.note(text)
+    append({ "   " .. text })
+end
+
 function M.clear()
     local b = ensure()
     vim.bo[b].modifiable = true
