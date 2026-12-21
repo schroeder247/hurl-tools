@@ -1,7 +1,16 @@
 import * as assert from 'assert';
-import { describeAuth, freeSecretName, setAuth, timeLeft } from '../authModel';
+import { describeAuth, freeSecretName, loopbackOrigin, setAuth, timeLeft } from '../authModel';
 
 describe('auth model', () => {
+    it('finds the loopback redirect to forward over Remote SSH', () => {
+        assert.strictEqual(loopbackOrigin('http://127.0.0.1:53111/callback'), 'http://127.0.0.1:53111');
+        assert.strictEqual(loopbackOrigin('http://localhost:8400/cb?x=1'), 'http://localhost:8400');
+        assert.strictEqual(loopbackOrigin('http://[::1]:9000/cb'), 'http://[::1]:9000');
+        assert.strictEqual(loopbackOrigin('https://app.example.com/cb'), undefined);
+        assert.strictEqual(loopbackOrigin('http://127.0.0.1/cb'), undefined);
+        assert.strictEqual(loopbackOrigin('not a url'), undefined);
+    });
+
     it('says how long a token has left', () => {
         assert.strictEqual(timeLeft(100, 70), '30s');
         assert.strictEqual(timeLeft(4000, 0), '1h');

@@ -42,6 +42,21 @@ The folder is in Restricted Mode. Trust it with **Workspaces: Manage Workspace T
 
 Run **Hurl: Set Secret...** for each name. In CI, set `HURL_SECRET_<name>`.
 
+Secrets are not in the repository, so every fresh clone asks once: they are stored per
+machine and per project folder (a second clone or worktree of the same repository asks
+again). A secret that `auth` reads with `{ "secret": "name" }` counts as needed even when
+`variables.requiredSecrets` doesn't list it, and **Add CI Workflow** passes it to the job.
+
+### Browser sign-in never finishes over Remote SSH, WSL or a container
+
+The browser opens on your computer, but `hurl-tools` waits for the redirect on
+`127.0.0.1` of the remote machine. The extension forwards that port for you; if VS Code
+can only forward it to a different local port, the sign-in can't finish and Hurl says so.
+Set `redirectPort` in the auth settings to a fixed free port (and register
+`http://127.0.0.1:<port>/callback` with your identity provider), or use
+`"flow": "deviceCode"`, which needs no redirect. In Codespaces in the browser, use the
+device code flow.
+
 ### Set Secret says "An OS keyring couldn't be identified"
 
 Secrets go to the OS keychain through VS Code, and on Linux that needs a keyring service

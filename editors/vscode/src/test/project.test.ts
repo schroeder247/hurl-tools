@@ -16,6 +16,18 @@ describe('project settings', () => {
         assert.deepStrictEqual(s.requiredSecrets, ['TOKEN']);
     });
 
+    it('counts secrets that auth reads as required, at the top and in profiles', () => {
+        const s = parseSettings(JSON.stringify({
+            auth: { method: 'apiKey', in: 'header', name: 'X-Key', value: { secret: 'demo_key' } },
+            profiles: {
+                prod: { auth: { method: 'jwt', secret: { secret: 'jwt_key' }, claims: { sub: 'me' } } },
+                dev: {}
+            },
+            variables: { requiredSecrets: ['demo_key', 'other'] }
+        }));
+        assert.deepStrictEqual(s.requiredSecrets.sort(), ['demo_key', 'jwt_key', 'other']);
+    });
+
     it('tolerates invalid JSON', () => {
         assert.deepStrictEqual(parseSettings('{ nope'), { profiles: [], requiredSecrets: [] });
     });

@@ -8,6 +8,12 @@ across minor versions. Release tags are `v<version>`; an odd minor version (0.1.
 
 ## [Unreleased]
 
+### Fixed
+- **Debugging over Remote SSH, WSL, Dev Containers and Codespaces.** Pausing on a request opened the `.hurl` file's path on your own computer ("The editor could not be opened") instead of the remote one. The debug adapter's replies now carry their `command`, which VS Code needs to map paths to the remote machine.
+- **Browser sign-in over Remote SSH and WSL.** The authorization-code redirect goes to `127.0.0.1` on the machine that runs hurl-tools; the extension now forwards that port to your computer before opening the browser, and warns when it can't.
+- **Fresh clones ask for the secrets auth needs.** A secret read by `auth` (`{ "secret": "name" }`) counts as required, so opening a clone asks for it instead of the first run failing, and **Add CI Workflow** passes it to the job. A run that fails on a missing secret offers **Set Secret** next to **Show Log**.
+- **Quieter Restricted Mode.** Opening a `.hurl` file in an untrusted folder (a fresh clone) no longer warns that requests can't run, or shows "unknown: error" in the status bar; the auth status appears once the folder is trusted.
+
 ## [0.1.0] - 2026-12-18
 
 The first pre-release: the VS Code extension for every platform (Linux x64/arm64, Alpine,
