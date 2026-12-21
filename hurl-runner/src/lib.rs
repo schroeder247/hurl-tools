@@ -127,6 +127,11 @@ struct RunArgs {
     #[arg(long, conflicts_with = "at_line", value_parser = clap::value_parser!(u32).range(1..))]
     to_line: Option<u32>,
 
+    /// Run every entry from the one containing this line (1-indexed) to the end, or to
+    /// --to-line's entry when both are given (a range of entries)
+    #[arg(long, conflicts_with = "at_line", value_parser = clap::value_parser!(u32).range(1..))]
+    from_line: Option<u32>,
+
     /// Cache captured variables to .env.cache for use in subsequent runs
     #[arg(long)]
     cache_captures: bool,
@@ -1167,6 +1172,7 @@ where
         verbose: false,
         at_line: None,
         to_line: None,
+        from_line: None,
         cache_captures: false,
         cache_file: None,
         no_color: false,
@@ -1404,6 +1410,21 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
             if let Some(entry_num) = find_entry_at_line(&content, line_number) {
                 config.run.from_entry = None;
                 config.run.to_entry = Some(entry_num);
+            }
+        }
+    }
+
+    // Handle --from-line: run from the entry at the given line to the end (or to --to-line)
+    if let Some(line_number) = args.from_line {
+        if let Some(file) = args.files.first() {
+            let content = fs::read_to_string(file).with_context(|| {
+                format!("Failed to read file for line detection: {}", file.display())
+            })?;
+            if let Some(entry_num) = find_entry_at_line(&content, line_number) {
+                config.run.from_entry = Some(entry_num);
+                if args.to_line.is_none() {
+                    config.run.to_entry = None;
+                }
             }
         }
     }

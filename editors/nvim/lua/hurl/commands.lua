@@ -65,19 +65,126 @@ local function secret(args)
     end
 end
 
+--- :Hurl var set NAME VALUE | :Hurl var remove NAME | :Hurl var [list]
+local function variable(args)
+    local project = require("hurl.project")
+    local state = require("hurl.state")
+    local root = project.current_root()
+    local action = args[1]
+    if action == "set" then
+        local name, value = args[2], args[3] and table.concat({ unpack(args, 3) }, " ") or nil
+        local function set(n, v)
+            if n and n ~= "" and v then
+                state.set_variable(root, n, v)
+                notify(n .. " = " .. v .. " (this session; :Hurl var remove " .. n .. " undoes it)")
+            end
+        end
+        if name and value then
+            return set(name, value)
+        end
+        local function ask_value(n)
+            if not n or n == "" then
+                return
+            end
+            vim.ui.input({ prompt = n .. " = ", default = state.variables(root)[n] }, function(v)
+                set(n, v)
+            end)
+        end
+        if name then
+            return ask_value(name)
+        end
+        return vim.ui.input({ prompt = "Variable name: " }, ask_value)
+    elseif action == "remove" then
+        local name = args[2]
+        local function remove(n)
+            if n then
+                state.remove_variable(root, n)
+                notify("Removed " .. n)
+            end
+        end
+        if name then
+            return remove(name)
+        end
+        local names = vim.tbl_keys(state.variables(root))
+        if #names == 0 then
+            return notify("No session variables.")
+        end
+        table.sort(names)
+        return vim.ui.select(names, { prompt = "Variable to remove" }, remove)
+    else
+        local vars = state.variables(root)
+        local names = vim.tbl_keys(vars)
+        table.sort(names)
+        if #names == 0 then
+            return notify("No session variables. :Hurl var set NAME VALUE sets one for this session.")
+        end
+        local lines = {}
+        for _, n in ipairs(names) do
+            table.insert(lines, n .. " = " .. vars[n])
+        end
+        notify(table.concat(lines, "\n"))
+    end
+end
+
 ---@type table<string, { fn: fun(args: string[], opts: table), desc: string, complete?: fun(arg: string, args: string[]): string[] }>
 M.subcommands = {
     send = {
-        fn = function()
+        fn = function(_, opts)
+            if opts.range and opts.range > 0 and opts.line1 ~= opts.line2 then
+                return run().run_range(opts.line1, opts.line2)
+            end
             run().send()
         end,
-        desc = "Send the request under the cursor",
+        desc = "Send the request under the cursor (with a range: every request in it)",
     },
     run = {
-        fn = function(a)
+        fn = function(a, opts)
+            if not a[1] and opts.range and opts.range > 0 then
+                return run().run_range(opts.line1, opts.line2)
+            end
             run().run_file(a[1] and vim.fn.fnamemodify(a[1], ":p") or nil)
         end,
-        desc = "Run every request in the file",
+        desc = "Run every request in the file (with a range: the requests in it)",
+    },
+    ["run-from"] = {
+        fn = function()
+            run().run_from()
+        end,
+        desc = "Run every request from the one under the cursor to the end",
+    },
+    find = {
+        fn = function()
+            require("hurl.nav").find()
+        end,
+        desc = "Find a request anywhere in the project and go to it",
+    },
+    scratch = {
+        fn = function()
+            require("hurl.cli").scratch()
+        end,
+        desc = "Open the project's scratch file for trying requests",
+    },
+    watch = {
+        fn = function()
+            run().watch()
+        end,
+        desc = "Run the file every time it is saved (again: stop)",
+    },
+    var = {
+        fn = function(a)
+            variable(a)
+        end,
+        desc = "Set, list or remove variables for this session (win over .env and settings)",
+        complete = function(_, rest)
+            if #rest <= 1 then
+                return { "set", "remove", "list" }
+            end
+            if rest[1] == "remove" then
+                local state = require("hurl.state")
+                return vim.tbl_keys(state.variables(require("hurl.project").current_root()))
+            end
+            return {}
+        end,
     },
     ["run-to"] = {
         fn = function()
