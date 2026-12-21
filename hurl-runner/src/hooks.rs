@@ -19,6 +19,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+pub use hurl_embedded::inspect::{Edit, Event};
+pub use hurl_script::JarCookie;
 use hurl_script::{
     Header, HookInput, ParamEdit, Phase, ProjectInfo, RequestEdits, RequestInfo, ResponseInfo,
     RunInfo, ScriptHost, StepInfo,
@@ -174,6 +176,37 @@ pub fn entry_hooks(content: &str, settings: &ScriptsConfig) -> Option<Vec<EntryH
     Some(out)
 }
 
+/// The first and last line (1-based) of what each request checks in its response: from its
+/// `HTTP` line to its last capture or assert.
+pub fn response_lines(content: &str) -> Vec<Option<(u32, u32)>> {
+    use hurl_core::ast::SectionValue;
+    let Ok(file) = hurl_core::parser::parse_hurl_file(content) else {
+        return Vec::new();
+    };
+    file.entries
+        .iter()
+        .map(|entry| {
+            let r = entry.response.as_ref()?;
+            let first = r.version.source_info.start.line;
+            let headers = r.headers.iter().map(|h| h.value.source_info.end.line);
+            let sections = r.sections.iter().flat_map(|s| match &s.value {
+                SectionValue::Captures(c) => c
+                    .iter()
+                    .map(|c| c.name.source_info.start.line)
+                    .collect::<Vec<_>>(),
+                SectionValue::Asserts(a) => a
+                    .iter()
+                    .map(|a| a.predicate.predicate_func.source_info.end.line)
+                    .collect(),
+                _ => Vec::new(),
+            });
+            let body = r.body.as_ref().map(|b| b.space0.source_info.start.line);
+            let last = headers.chain(sections).chain(body).max().unwrap_or(first);
+            Some((first as u32, last.max(first) as u32))
+        })
+        .collect()
+}
+
 /// True if any request in the file has a hook.
 pub fn has_hooks(entries: &[EntryHooks]) -> bool {
     entries
@@ -280,6 +313,201 @@ impl EntryOutcome {
     }
 }
 
+/// A step inside a request, for a debugger that follows it (see [`EntryRunner::follow`]).
+#[derive(Debug, Clone)]
+pub enum Stage {
+    /// A hook is about to run.
+    Hook {
+        phase: Phase,
+        script: String,
+        line: u32,
+    },
+    /// A hook ran and set these variables.
+    HookDone {
+        script: String,
+        set: Vec<(String, Value)>,
+        /// `set` with secrets redacted, for display.
+        shown: Vec<(String, Value)>,
+    },
+    /// An `onError` handler has the request run again.
+    Retry { script: String, attempt: u32 },
+    /// The engine's own steps, with lines of the real file.
+    Engine(Event),
+}
+
+/// What the debugger changed while a request was paused at a [`Stage`].
+#[derive(Debug, Clone, Default)]
+pub struct StageReply {
+    /// Changes to the request, at [`Event::Request`].
+    pub edits: Vec<Edit>,
+    /// Variables that were set.
+    pub vars: BTreeMap<String, Value>,
+    /// The cookie jar before and after requests that ran meanwhile.
+    pub cookies: Option<(Vec<JarCookie>, Vec<JarCookie>)>,
+}
+
+/// Called at each [`Stage`]; the request goes on when it returns, and is given up when it
+/// fails.
+pub type Follow = Box<dyn FnMut(Stage) -> Result<StageReply> + Send>;
+
+/// What it takes to run a request typed in the debugger with the state of a paused run.
+#[derive(Debug, Clone)]
+pub struct Scratch {
+    run: ScriptedRun,
+    file: PathBuf,
+    jar: PathBuf,
+    pub vars: BTreeMap<String, Value>,
+    pub dynamic: BTreeMap<String, Value>,
+}
+
+/// What a [`Scratch`] run did.
+#[derive(Debug, Clone)]
+pub struct ScratchOutcome {
+    pub outcomes: Vec<EntryOutcome>,
+    /// The engine's events of all its requests.
+    pub events: Vec<Event>,
+    /// Variables that captures and hooks set.
+    pub set: BTreeMap<String, Value>,
+    /// The cookie jar before and after.
+    pub cookies: (Vec<JarCookie>, Vec<JarCookie>),
+}
+
+/// What a JavaScript expression gave.
+#[derive(Debug, Clone)]
+pub struct JsOutcome {
+    /// `None` for `undefined`.
+    pub value: Option<Value>,
+    pub logs: Vec<String>,
+    /// Variables it set.
+    pub set: BTreeMap<String, Value>,
+}
+
+impl Scratch {
+    /// Secrets of the session, by name.
+    pub fn secrets(&self) -> &BTreeMap<String, String> {
+        &self.run.secrets
+    }
+
+    /// Hooks run without waiting for a JavaScript debugger.
+    pub fn without_debugging(&mut self) {
+        self.run.host = self.run.host.clone().without_debugging();
+    }
+
+    /// Evaluates a JavaScript expression with what a hook has in scope (`vars`, `response`,
+    /// `steps`, ...).
+    pub fn eval_js(&self, expression: &str, response: Option<ResponseInfo>) -> Result<JsOutcome> {
+        const RESULT: &str = "hurl-console-result:";
+        let dir = self.run.report_dir.join("console-js");
+        fs::create_dir_all(&dir)?;
+        let expression = expression.trim().trim_end_matches(';');
+        fs::write(
+            dir.join("console.js"),
+            format!(
+                "const __value = await ({expression}\n);\nconsole.log('{RESULT}' + (__value === undefined ? '' : JSON.stringify(__value)));\n"
+            ),
+        )?;
+        let mut run = self.run.clone();
+        let mut dirs = vec![run.host.scripts_dir().to_path_buf()];
+        dirs.extend(crate::levels::inherited_script_dirs(&project_root(
+            &self.file,
+        )));
+        run.host = ScriptHost::new(dir).with_inherited_dirs(dirs);
+        run.vars = self.vars.clone();
+        run.base_args
+            .extend(["--cookie-jar".into(), self.jar.display().to_string()]);
+        let runner = EntryRunner::new(run, &self.file, Vec::new());
+        let binding = Binding {
+            script: "console.js".into(),
+            line: 0,
+        };
+        let phase = if response.is_some() {
+            Phase::After
+        } else {
+            Phase::Before
+        };
+        let mut logs = Vec::new();
+        let request = RequestInfo::default();
+        let out = runner.call(&binding, phase, &request, response, &[], &mut logs)?;
+        let mut value = None;
+        let mut shown = Vec::new();
+        for (_, _, line) in logs {
+            match line.strip_prefix(RESULT) {
+                Some(json) => value = serde_json::from_str(json).ok(),
+                None => shown.push(line),
+            }
+        }
+        Ok(JsOutcome {
+            value,
+            logs: shown,
+            set: out.vars,
+        })
+    }
+
+    /// Runs `text` (one or more requests) with the session's variables, cookies, auth and
+    /// options. Stops at the first request that fails.
+    pub fn run(&self, text: &str) -> Result<ScratchOutcome> {
+        // Nothing is bound to it but its own comments: hooks from settings do apply.
+        let entries = entry_hooks(text, &self.run.scripts).with_context(|| {
+            format!(
+                "not a Hurl request: {}",
+                parse_error(text).unwrap_or_default()
+            )
+        })?;
+        let n = NESTED_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut run = self.run.clone();
+        run.report_dir = run.report_dir.join(format!("console-{n}"));
+        fs::create_dir_all(&run.report_dir)?;
+        let before = cookie_jar::read(&self.jar);
+        run.base_args
+            .extend(["--cookie-jar".into(), self.jar.display().to_string()]);
+        if !run.base_args.iter().any(|a| a == "--file-root") {
+            let dir = self.file.parent().filter(|d| !d.as_os_str().is_empty());
+            let dir = dir.unwrap_or(Path::new("."));
+            run.base_args
+                .extend(["--file-root".into(), dir.display().to_string()]);
+        }
+        run.vars = self.vars.clone();
+        run.quiet = true;
+        let file = run.report_dir.join("console.hurl");
+        fs::write(&file, text)?;
+        let mut runner = EntryRunner::new(run, &file, entries.clone());
+        runner.set_project_root(&project_root(&self.file));
+        runner.dynamic = self.dynamic.clone();
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = events.clone();
+        runner.follow(Some(Box::new(move |stage| {
+            if let (Stage::Engine(e), Ok(mut seen)) = (stage, seen.lock()) {
+                seen.push(e);
+            }
+            Ok(StageReply::default())
+        })));
+        let mut outcomes = Vec::new();
+        for e in &entries {
+            let outcome = runner.run_entry(e.index, false)?;
+            let stop = outcome.stops_file(false);
+            outcomes.push(outcome);
+            if stop {
+                break;
+            }
+        }
+        let set = runner
+            .dynamic
+            .iter()
+            .filter(|(k, v)| self.dynamic.get(*k) != Some(v))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let after = cookie_jar::read(&self.jar);
+        runner.follow(None);
+        let events = events.lock().map(|e| e.clone()).unwrap_or_default();
+        Ok(ScratchOutcome {
+            outcomes,
+            events,
+            set,
+            cookies: (before, after),
+        })
+    }
+}
+
 /// Identifies this process's run in `ctx.run.id`.
 static RUN: once_cell::sync::Lazy<(String, String)> = once_cell::sync::Lazy::new(|| {
     let now = chrono::Utc::now();
@@ -314,6 +542,8 @@ pub struct EntryRunner {
     has_file_root: bool,
     /// What each request says about auth (own credentials, `# @auth none`), by index - 1.
     auth_requests: Vec<crate::auth::RequestAuth>,
+    /// Follows each request step by step, for the debugger.
+    follower: Option<Follow>,
 }
 
 /// What hooks see as `workspace`: the levels above project `root`, with the variables
@@ -451,6 +681,60 @@ impl EntryRunner {
             workspace,
             run_info,
             has_file_root,
+            follower: None,
+        }
+    }
+
+    /// Has `follow` called at each step inside the requests that run from now on. The
+    /// engine's own steps are followed only in an `isolated` run.
+    pub fn follow(&mut self, follow: Option<Follow>) {
+        self.follower = follow;
+    }
+
+    /// A copy of this run's state, to run other requests with while one is paused.
+    pub fn scratch(&self) -> Scratch {
+        Scratch {
+            run: self.run.clone(),
+            file: self.file.clone(),
+            jar: self.jar.clone(),
+            vars: self.vars.clone(),
+            dynamic: self.dynamic.clone(),
+        }
+    }
+
+    /// Takes in a change of the file: `entries` are its requests now.
+    pub fn reload(&mut self, content: &str, entries: Vec<EntryHooks>) {
+        self.content = content.to_string();
+        if self.run.auth.is_some() {
+            self.auth_requests = crate::auth::requests(content);
+        }
+        self.entries = entries;
+    }
+
+    /// Sets a variable for the requests that follow.
+    pub fn set_variable(&mut self, name: &str, value: Value) {
+        self.vars.insert(name.to_string(), value.clone());
+        self.dynamic.insert(name.to_string(), value);
+    }
+
+    /// The project hooks see, when the file itself is not in it.
+    fn set_project_root(&mut self, root: &Path) {
+        self.project.root = root.display().to_string().replace('\\', "/");
+        self.workspace = workspace_info(root);
+    }
+
+    /// Tells the follower about `stage` and takes in the variables it set.
+    fn stage(&mut self, stage: Stage) -> Result<()> {
+        if let Some(follow) = self.follower.as_mut() {
+            let reply = follow(stage)?;
+            self.take_reply(&reply);
+        }
+        Ok(())
+    }
+
+    fn take_reply(&mut self, reply: &StageReply) {
+        for (k, v) in &reply.vars {
+            self.set_variable(k, v.clone());
         }
     }
 
@@ -702,6 +986,61 @@ impl EntryRunner {
         }
     }
 
+    fn hook_done(&mut self, b: &Binding, out: &hurl_script::HookOutput) -> Result<()> {
+        if self.follower.is_none() {
+            return Ok(());
+        }
+        let shown = out
+            .vars
+            .iter()
+            .map(|(k, v)| (k.clone(), redact_value(v, &self.run.secrets)))
+            .collect();
+        self.stage(Stage::HookDone {
+            script: b.script.clone(),
+            set: out.vars.clone().into_iter().collect(),
+            shown,
+        })
+    }
+
+    /// Runs Hurl in a child process and tells the follower about each step of the engine.
+    fn run_followed(
+        &mut self,
+        cmd: std::process::Command,
+        edited: Option<&request_edit::EditedFile>,
+        cookies: &mut Vec<(Vec<JarCookie>, Vec<JarCookie>)>,
+    ) -> Result<(i32, String)> {
+        let Some(mut follow) = self.follower.take() else {
+            anyhow::bail!("nothing follows this run");
+        };
+        let mut replies = Vec::new();
+        let mut failed = None;
+        let result = hurl_embedded::inspect::run_inspected(cmd, &mut |mut event| {
+            if let Some(e) = edited {
+                event.map_lines(|line| e.original_line(line));
+            }
+            match follow(Stage::Engine(event)) {
+                Ok(mut reply) => {
+                    let edits = std::mem::take(&mut reply.edits);
+                    cookies.extend(reply.cookies.take());
+                    replies.push(reply);
+                    Ok(edits)
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    Err(std::io::Error::other("the debugger ended"))
+                }
+            }
+        });
+        self.follower = Some(follow);
+        for reply in &replies {
+            self.take_reply(reply);
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        result.context("running Hurl")
+    }
+
     /// The request as written, with known variables filled in.
     fn written(&self, entry: &EntryHooks) -> (RequestInfo, Option<request_edit::WrittenRequest>) {
         let written = request_edit::written_request(&self.content, entry.index, &self.vars);
@@ -782,6 +1121,11 @@ impl EntryRunner {
             let mut logs = Vec::new();
             let mut records = Vec::new();
             for b in &entry.on_error {
+                self.stage(Stage::Hook {
+                    phase: Phase::Error,
+                    script: b.script.clone(),
+                    line: b.line,
+                })?;
                 let steps: Vec<StepInfo> = self.steps.values().cloned().collect();
                 match self.call_with(
                     b,
@@ -795,6 +1139,7 @@ impl EntryRunner {
                     Ok(out) => {
                         records.push(hook_record(Phase::Error, b, Ok(&out), &self.run.secrets));
                         self.absorb(&step, b, &out, &mut logs);
+                        self.hook_done(b, &out)?;
                         let d = out
                             .decision
                             .clone()
@@ -864,6 +1209,10 @@ impl EntryRunner {
                     // The failed attempt's result gives way to the next one.
                     drop_last_file_result(&self.report)?;
                     attempt += 1;
+                    self.stage(Stage::Retry {
+                        script: b.script.clone(),
+                        attempt,
+                    })?;
                     tracing::info!(file = %self.file.display(), index, attempt, script = %b.script, "retrying a request");
                     trace::event(
                         "retry",
@@ -936,10 +1285,16 @@ impl EntryRunner {
         let mut skip: Option<String> = None;
 
         for b in &entry.before {
+            self.stage(Stage::Hook {
+                phase: Phase::Before,
+                script: b.script.clone(),
+                line: b.line,
+            })?;
             match self.call(b, Phase::Before, &request, None, &steps, &mut logs) {
                 Ok(out) => {
                     hooks.push(hook_record(Phase::Before, b, Ok(&out), &self.run.secrets));
                     self.absorb(&step, b, &out, &mut logs);
+                    self.hook_done(b, &out)?;
                     if let Some(s) = &out.stop {
                         stop = Some(s.clone());
                     }
@@ -1191,7 +1546,22 @@ impl EntryRunner {
                 )
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null());
-            if hold {
+            if self.follower.is_some() {
+                let mut cookies = Vec::new();
+                let (code, text) = self.run_followed(cmd, edited.as_ref(), &mut cookies)?;
+                held = text;
+                // Hurl wrote the jar it had read before; what the debugger's own requests
+                // changed meanwhile goes on top.
+                if !cookies.is_empty() {
+                    let mut jar = cookie_jar::read(&self.jar);
+                    for (before, after) in &cookies {
+                        jar = cookie_jar::merge_run(&jar, before, after);
+                    }
+                    fs::write(&self.jar, cookie_jar::serialize(&jar))
+                        .context("writing the cookie jar")?;
+                }
+                code
+            } else if hold {
                 let out = cmd
                     .stderr(std::process::Stdio::piped())
                     .output()
@@ -1282,6 +1652,11 @@ impl EntryRunner {
         }
         if entry_code == 0 || entry_code == 4 {
             for b in &entry.after {
+                self.stage(Stage::Hook {
+                    phase: Phase::After,
+                    script: b.script.clone(),
+                    line: b.line,
+                })?;
                 match self.call(
                     b,
                     Phase::After,
@@ -1293,6 +1668,7 @@ impl EntryRunner {
                     Ok(out) => {
                         hooks.push(hook_record(Phase::After, b, Ok(&out), &self.run.secrets));
                         self.absorb(&step, b, &out, &mut logs);
+                        self.hook_done(b, &out)?;
                         if let Some(s) = &out.stop {
                             stop = Some(s.clone());
                         }
