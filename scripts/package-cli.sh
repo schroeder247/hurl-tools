@@ -8,7 +8,7 @@
 # Each archive unpacks to hurl-tools-<version>-<platform>/ with:
 #   hurl-tools                        everything: run, hurl, lsp, dap, mcp, check, ...
 #   hurl-lsp, hurl-dap, hurl-runner   small launchers for editors that look these up on
-#                                     PATH (Zed, Neovim): they run hurl-tools lsp/dap/run
+#                                     PATH (Helix, other LSP/DAP clients): they run hurl-tools lsp/dap/run
 #   LICENSE, NOTICE, README.md
 # Output: <out-dir>/hurl-tools-<version>-<platform>.tar.gz (.zip for win32-*)
 set -euo pipefail

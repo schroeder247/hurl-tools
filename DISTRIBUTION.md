@@ -11,7 +11,7 @@ language server, debug adapter, MCP server), built once per platform by
 | File | What it is |
 |---|---|
 | `hurl-<platform>-<version>.vsix` | The VS Code extension with `hurl-tools` bundled |
-| `hurl-tools-<version>-<platform>.tar.gz` (`.zip` on Windows) | The CLI: `hurl-tools`, plus `hurl-lsp`, `hurl-dap` and `hurl-runner` launchers for editors that look those up on PATH (Zed, Neovim) |
+| `hurl-tools-<version>-<platform>.tar.gz` (`.zip` on Windows) | The CLI: `hurl-tools`, plus `hurl-lsp`, `hurl-dap` and `hurl-runner` launchers for editors that look those up on PATH (Helix and other LSP/DAP clients) |
 | `hurl-tools.cdx.json`, `vscode-extension.cdx.json` | CycloneDX SBOMs of the binary and the extension |
 | `SHA256SUMS` | Checksums of all of the above |
 

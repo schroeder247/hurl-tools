@@ -1,242 +1,228 @@
--- Hurl plugin for Neovim
--- Provides LSP, DAP, and runner integration for Hurl HTTP testing files
+--- hurl.nvim: Hurl HTTP requests in Neovim, on the hurl-tools binary (the same language
+--- server, debugger and runner the VS Code extension uses).
+---
+--- Works without setup(); call it to change options (see :help hurl-config).
+local config = require("hurl.config")
 
 local M = {}
 
----@class HurlConfig
----@field lsp_path string|nil Path to hurl-lsp binary
----@field dap_path string|nil Path to hurl-dap binary
----@field runner_path string|nil Path to hurl-runner binary
----@field auto_attach boolean Auto-attach LSP to .hurl files
----@field format_on_save boolean Format on save
+M._setup_done = false
 
----@type HurlConfig
-local defaults = {
-    lsp_path = nil, -- Uses PATH lookup
-    dap_path = nil,
-    runner_path = nil,
-    auto_attach = true,
-    format_on_save = false,
-}
-
----@type HurlConfig
-M.config = {}
-
---- Find binary in PATH or use configured path
----@param name string
----@param config_path string|nil
----@return string|nil
-local function find_binary(name, config_path)
-    if config_path and config_path ~= "" then
-        if vim.fn.executable(config_path) == 1 then
-            return config_path
-        end
-        vim.notify("Hurl: " .. name .. " not found at " .. config_path, vim.log.levels.WARN)
-        return nil
-    end
-    if vim.fn.executable(name) == 1 then
-        return name
-    end
-    return nil
+--- The plugin's folder (editors/nvim).
+function M.plugin_dir()
+    local here = debug.getinfo(1, "S").source:sub(2)
+    return vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(here))))
 end
 
---- Setup the Hurl plugin
----@param opts HurlConfig|nil
+---@param opts hurl.Config|nil
 function M.setup(opts)
-    M.config = vim.tbl_deep_extend("force", defaults, opts or {})
-
-    -- Register filetype
-    vim.filetype.add({
-        extension = {
-            hurl = "hurl",
-        },
-        filename = {
-            [".env"] = "dotenv",
-            [".env.local"] = "dotenv",
-            [".env.development"] = "dotenv",
-            [".env.production"] = "dotenv",
-            [".env.test"] = "dotenv",
-        },
-        pattern = {
-            ["%.env%..*"] = "dotenv",
-        },
-    })
-
-    -- Setup LSP
-    M.setup_lsp()
-
-    -- Setup DAP
-    M.setup_dap()
-
-    -- Setup snippets (LuaSnip)
-    M.setup_snippets()
-
-    -- Setup commands
-    M.setup_commands()
+    config.set(opts)
+    M._setup_done = true
+    -- Plugin managers that add editors/nvim to 'runtimepath' after startup (lazy.nvim's
+    -- config, vim.pack) never source plugin/hurl.lua: do it here (:Hurl, autocommands).
+    if not vim.g.loaded_hurl then
+        local file = vim.fs.joinpath(M.plugin_dir(), "plugin", "hurl.lua")
+        if vim.fn.filereadable(file) == 1 then
+            vim.cmd.source(vim.fn.fnameescape(file))
+        end
+    end
+    -- :help hurl, where the plugin manager only indexes the repository's own doc/.
+    local doc = vim.fs.joinpath(M.plugin_dir(), "doc")
+    if vim.fn.filereadable(vim.fs.joinpath(doc, "tags")) == 0 and vim.fn.filewritable(doc) == 2 then
+        pcall(vim.cmd.helptags, vim.fn.fnameescape(doc))
+    end
+    if config.options.dap then
+        require("hurl.dap").setup()
+    end
+    require("hurl.snippets").setup()
+    -- Buffers opened before setup() get the new options.
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.api.nvim_buf_is_loaded(b) and vim.bo[b].filetype == "hurl" then
+            M.attach(b)
+        end
+    end
 end
 
---- Setup LSP configuration
-function M.setup_lsp()
-    local lsp_path = find_binary("hurl-lsp", M.config.lsp_path)
-    if not lsp_path then
-        vim.notify(
-            "hurl-lsp not found. Install from: https://github.com/schroeder247/hurl-tools",
-            vim.log.levels.WARN
-        )
-        return
+--- Lazy default setup on first use, for users who never call setup().
+function M.ensure()
+    if not M._setup_done then
+        M.setup({})
     end
+end
 
-    -- Check if lspconfig is available
-    local ok, lspconfig = pcall(require, "lspconfig")
-    if not ok then
-        vim.notify("nvim-lspconfig not found. LSP will not be configured.", vim.log.levels.WARN)
-        return
+local attached = {}
+
+--- Everything a .hurl buffer gets: language server, tree-sitter, keymaps, results.
+function M.attach(buf)
+    M.ensure()
+    local opts = config.options
+    require("hurl.lsp").attach(buf)
+    if opts.treesitter then
+        -- Fails quietly when no hurl parser is installed (the server's semantic
+        -- highlighting still colors the file).
+        pcall(vim.treesitter.start, buf, "hurl")
     end
-
-    local configs = require("lspconfig.configs")
-
-    -- Register hurl-lsp if not already registered
-    if not configs.hurl_lsp then
-        configs.hurl_lsp = {
-            default_config = {
-                cmd = { lsp_path },
-                filetypes = { "hurl", "dotenv" },
-                root_dir = lspconfig.util.root_pattern(
-                    ".hurl",
-                    ".hurl/settings.json",
-                    ".git"
-                ),
-                settings = {},
-            },
-        }
-    end
-
-    -- Auto-attach if configured
-    if M.config.auto_attach then
-        lspconfig.hurl_lsp.setup({
-            on_attach = function(client, bufnr)
-                -- Format on save if configured
-                if M.config.format_on_save then
-                    vim.api.nvim_create_autocmd("BufWritePre", {
-                        buffer = bufnr,
-                        callback = function()
-                            vim.lsp.buf.format({ async = false })
-                        end,
-                    })
-                end
+    if not attached[buf] then
+        attached[buf] = true
+        M.keymaps(buf)
+        vim.api.nvim_create_autocmd("BufWipeout", {
+            buffer = buf,
+            once = true,
+            callback = function()
+                attached[buf] = nil
             end,
         })
     end
-end
-
---- Setup DAP configuration
-function M.setup_dap()
-    local dap_path = find_binary("hurl-dap", M.config.dap_path)
-    if not dap_path then
-        return -- DAP is optional
-    end
-
-    local ok, dap = pcall(require, "dap")
-    if not ok then
-        return -- nvim-dap not installed
-    end
-
-    dap.adapters.hurl = {
-        type = "executable",
-        command = dap_path,
-        args = {},
-    }
-
-    dap.configurations.hurl = {
-        {
-            type = "hurl",
-            request = "launch",
-            name = "Debug Hurl File",
-            program = "${file}",
-        },
-        {
-            type = "hurl",
-            request = "launch",
-            name = "Debug Hurl with Profile",
-            program = "${file}",
-            profile = function()
-                return vim.fn.input("Profile: ")
-            end,
-        },
-    }
-end
-
---- Setup snippets if LuaSnip is available
-function M.setup_snippets()
-    local ok = pcall(require, "luasnip")
-    if ok then
-        require("hurl.snippets").setup()
-    end
-end
-
---- Setup user commands
-function M.setup_commands()
-    local runner_path = find_binary("hurl-runner", M.config.runner_path) or "hurl-runner"
-
-    vim.api.nvim_create_user_command("HurlRun", function(opts)
-        local file = vim.fn.expand("%:p")
-        local args = opts.args ~= "" and opts.args or ""
-        local cmd = string.format("%s %s %s", runner_path, args, vim.fn.shellescape(file))
-
-        -- Open terminal with result
-        vim.cmd("botright split | terminal " .. cmd)
-    end, {
-        nargs = "*",
-        desc = "Run current Hurl file",
-    })
-
-    vim.api.nvim_create_user_command("HurlRunVerbose", function()
-        local file = vim.fn.expand("%:p")
-        local cmd = string.format("%s --verbose %s", runner_path, vim.fn.shellescape(file))
-        vim.cmd("botright split | terminal " .. cmd)
-    end, {
-        desc = "Run current Hurl file with verbose output",
-    })
-
-    vim.api.nvim_create_user_command("HurlRunProfile", function(opts)
-        local file = vim.fn.expand("%:p")
-        local profile = opts.args
-        if profile == "" then
-            profile = vim.fn.input("Profile: ")
+    -- After the buffer is fully open: setting diagnostics while :edit runs its FileType
+    -- autocommands can crash Neovim 0.12 (a redraw of a window that isn't ready).
+    vim.schedule(function()
+        if not vim.api.nvim_buf_is_valid(buf) then
+            return
         end
-        local cmd = string.format("%s --profile %s %s", runner_path, profile, vim.fn.shellescape(file))
-        vim.cmd("botright split | terminal " .. cmd)
-    end, {
-        nargs = "?",
-        desc = "Run current Hurl file with a profile",
-    })
-
-    vim.api.nvim_create_user_command("HurlFormat", function()
-        vim.lsp.buf.format({ async = false })
-    end, {
-        desc = "Format current Hurl file",
-    })
+        local name = vim.api.nvim_buf_get_name(buf)
+        if name ~= "" then
+            require("hurl.results").load_cache(name)
+            require("hurl.results").render(buf)
+        end
+    end)
 end
 
---- Run the current file
----@param verbose boolean|nil
-function M.run(verbose)
-    local runner_path = find_binary("hurl-runner", M.config.runner_path) or "hurl-runner"
-    local file = vim.fn.expand("%:p")
-    local cmd = verbose
-        and string.format("%s --verbose %s", runner_path, vim.fn.shellescape(file))
-        or string.format("%s %s", runner_path, vim.fn.shellescape(file))
+--- What each mapping does.
+M.actions = {
+    send = {
+        function()
+            require("hurl.run").send()
+        end,
+        "Send request",
+    },
+    run_file = {
+        function()
+            require("hurl.run").run_file()
+        end,
+        "Run all requests in file",
+    },
+    run_to = {
+        function()
+            require("hurl.run").run_to()
+        end,
+        "Run requests up to here",
+    },
+    run_all = {
+        function()
+            require("hurl.run").run_project()
+        end,
+        "Run all requests in project",
+    },
+    rerun = {
+        function()
+            require("hurl.run").rerun()
+        end,
+        "Rerun last",
+    },
+    profile = {
+        function()
+            M.select_profile()
+        end,
+        "Select profile",
+    },
+    response = {
+        function()
+            require("hurl.response").open_at_cursor()
+        end,
+        "Show response",
+    },
+    copy_curl = {
+        function()
+            require("hurl.run").copy_curl()
+        end,
+        "Copy request as cURL",
+    },
+    debug = {
+        function()
+            require("hurl.dap").debug_to_cursor()
+        end,
+        "Debug requests up to here",
+    },
+    history = {
+        function()
+            require("hurl.history").pick()
+        end,
+        "Open an earlier run",
+    },
+    format = {
+        function()
+            require("hurl.lsp").format()
+        end,
+        "Format file",
+    },
+}
 
-    vim.cmd("botright split | terminal " .. cmd)
+function M.keymaps(buf)
+    -- <Plug> mappings, for your own keys: <Plug>(hurl-send) and so on.
+    for name, a in pairs(M.actions) do
+        vim.keymap.set(
+            "n",
+            "<Plug>(hurl-" .. name:gsub("_", "-") .. ")",
+            a[1],
+            { buffer = buf, desc = "Hurl: " .. a[2] }
+        )
+    end
+    local maps = config.options.mappings
+    if not maps then
+        return
+    end
+    for name, lhs in pairs(maps) do
+        local a = M.actions[name]
+        if a and lhs then
+            vim.keymap.set("n", lhs, a[1], { buffer = buf, silent = true, desc = "Hurl: " .. a[2] })
+        end
+    end
 end
 
---- Run with a specific profile
----@param profile string
-function M.run_profile(profile)
-    local runner_path = find_binary("hurl-runner", M.config.runner_path) or "hurl-runner"
-    local file = vim.fn.expand("%:p")
-    local cmd = string.format("%s --profile %s %s", runner_path, profile, vim.fn.shellescape(file))
-    vim.cmd("botright split | terminal " .. cmd)
+--- Picks the profile the current project runs with (or none).
+---@param name string|nil set it directly
+function M.select_profile(name)
+    local project = require("hurl.project")
+    local state = require("hurl.state")
+    local root = project.current_root()
+    local function set(p)
+        state.set_profile(root, p)
+        vim.notify(p and ("Profile: " .. p) or "No profile", vim.log.levels.INFO, { title = "Hurl" })
+        pcall(vim.cmd, "redrawstatus")
+    end
+    if name and name ~= "" then
+        if name == "none" then
+            return set(nil)
+        end
+        return set(name)
+    end
+    local profiles = project.profiles(root)
+    if #profiles == 0 then
+        vim.notify(
+            'This project has no profiles (add them under "profiles" in .hurl/settings.json).',
+            vim.log.levels.WARN,
+            { title = "Hurl" }
+        )
+        return
+    end
+    local current = state.profile(root)
+    local items = { "(none)" }
+    vim.list_extend(items, profiles)
+    vim.ui.select(items, {
+        prompt = "Hurl profile",
+        format_item = function(i)
+            return (i == current or (i == "(none)" and not current)) and (i .. "  ✓") or i
+        end,
+    }, function(choice)
+        if choice then
+            set(choice ~= "(none)" and choice or nil)
+        end
+    end)
+end
+
+--- Statusline text: "Hurl: dev" and a spinner while requests run.
+function M.statusline()
+    return require("hurl.run").status()
 end
 
 return M

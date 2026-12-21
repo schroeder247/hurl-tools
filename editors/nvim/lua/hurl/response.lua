@@ -1,0 +1,795 @@
+--- The response window: one result at a time, in views you switch with <Tab>
+--- (Body, Headers, Request, Asserts, Captures, Timings), with actions on the JSON value
+--- under the cursor.
+local config = require("hurl.config")
+local json = require("hurl.json")
+local project = require("hurl.project")
+local results = require("hurl.results")
+
+local M = {}
+
+local ns = vim.api.nvim_create_namespace("hurl.response")
+
+M.views = { "body", "headers", "request", "asserts", "captures", "timings" }
+local titles = {
+    body = "Body",
+    headers = "Headers",
+    request = "Request",
+    asserts = "Asserts",
+    captures = "Captures",
+    timings = "Timings",
+}
+
+---@type { buf: integer|nil, win: integer|nil, result: hurl.Result|nil, view: string, meta: table, body: string|nil }
+M.s = { view = "body", meta = {} }
+
+local function notify(msg, level)
+    vim.notify(msg, level or vim.log.levels.INFO, { title = "Hurl" })
+end
+
+function M.is_open()
+    return M.s.win ~= nil and vim.api.nvim_win_is_valid(M.s.win)
+end
+
+local function header(headers, name)
+    name = name:lower()
+    for _, h in ipairs(headers or {}) do
+        if h.name:lower() == name then
+            return h.value
+        end
+    end
+end
+
+--- The body text of a response, and how to show it (a filetype).
+function M.body_of(resp)
+    if not resp then
+        return nil, nil
+    end
+    local ct = (resp.content_type or header(resp.headers, "content-type") or ""):lower()
+    if resp.bodyText then
+        local ft = "text"
+        if ct:find("json") then
+            ft = "json"
+        elseif ct:find("html") then
+            ft = "html"
+        elseif ct:find("xml") then
+            ft = "xml"
+        elseif ct:find("javascript") then
+            ft = "javascript"
+        elseif ct:find("css") then
+            ft = "css"
+        elseif ct:find("yaml") then
+            ft = "yaml"
+        elseif json.looks_like(resp.bodyText) then
+            ft = "json"
+        end
+        return resp.bodyText, ft
+    end
+    if resp.bodyBase64 then
+        return nil, "binary"
+    end
+    return "", "text"
+end
+
+local function base64_len(b64)
+    local pad = select(2, b64:gsub("=", ""))
+    return math.floor(#b64 * 3 / 4) - pad
+end
+
+-- ---------------------------------------------------------------------------
+-- Views
+-- ---------------------------------------------------------------------------
+
+local function add(lines, hls, text, hl, from, to)
+    table.insert(lines, text)
+    if hl then
+        table.insert(hls, { #lines - 1, from or 0, to or -1, hl })
+    end
+end
+
+local function render_headers(lines, hls, headers)
+    for _, h in ipairs(headers or {}) do
+        local text = h.name .. ": " .. h.value
+        add(lines, hls, text, "@property", 0, #h.name)
+    end
+    if #(headers or {}) == 0 then
+        add(lines, hls, "(none)", "Comment")
+    end
+end
+
+local view_builders = {}
+
+function view_builders.body(r, lines, hls, meta)
+    local resp = results.response(r)
+    if not resp then
+        add(lines, hls, r.skipped and ("Skipped: " .. r.skipped) or "Not sent: there is no response.", "DiagnosticWarn")
+        local errs = results.errors[r.file] or {}
+        for _, e in ipairs(errs) do
+            add(lines, hls, "")
+            add(lines, hls, e.message, "DiagnosticError")
+        end
+        return "text"
+    end
+    local text, ft = M.body_of(resp)
+    if ft == "binary" then
+        local size = base64_len(resp.bodyBase64)
+        add(
+            lines,
+            hls,
+            string.format(
+                "Binary body, %d bytes (%s).",
+                size,
+                header(resp.headers, "content-type") or "no content type"
+            ),
+            "Comment"
+        )
+        add(lines, hls, "S saves it to a file.", "Comment")
+        return "text"
+    end
+    if resp.bodyTruncated then
+        table.insert(meta.notes, string.format("cut to %d of %d bytes", #text, resp.bodyTruncated))
+    end
+    if text == "" then
+        add(lines, hls, "(empty body)", "Comment")
+        return "text"
+    end
+    if ft == "json" and #text <= config.options.response.format_limit then
+        local out, m = json.format(text)
+        if out then
+            for i, l in ipairs(out) do
+                table.insert(lines, l)
+                meta.json[#lines] = m[i]
+            end
+            return "json"
+        end
+    end
+    for _, l in ipairs(vim.split(text, "\r?\n")) do
+        table.insert(lines, l)
+    end
+    return ft
+end
+
+function view_builders.headers(r, lines, hls)
+    local resp = results.response(r)
+    if not resp then
+        add(lines, hls, "Not sent: there is no response.", "DiagnosticWarn")
+        return
+    end
+    add(
+        lines,
+        hls,
+        string.format("%s %s", resp.http_version ~= "" and resp.http_version or "HTTP", tostring(resp.status)),
+        "Title"
+    )
+    render_headers(lines, hls, resp.headers)
+    local cookies = resp.cookies or {}
+    if #cookies > 0 then
+        add(lines, hls, "")
+        add(lines, hls, "Cookies set", "Title")
+        for _, c in ipairs(cookies) do
+            add(lines, hls, string.format("%s = %s", c.name or "?", c.value or ""), "@property", 0, #(c.name or "?"))
+        end
+    end
+    local cert = resp.certificate
+    if cert then
+        add(lines, hls, "")
+        add(lines, hls, "TLS certificate", "Title")
+        for _, k in ipairs({ "subject", "issuer", "start_date", "expire_date", "serial_number", "subject_alt_name" }) do
+            if cert[k] then
+                add(lines, hls, k .. ": " .. tostring(cert[k]), "@property", 0, #k)
+            end
+        end
+    end
+end
+
+function view_builders.request(r, lines, hls)
+    if #r.calls == 0 then
+        add(lines, hls, "Not sent.", "DiagnosticWarn")
+    end
+    for i, call in ipairs(r.calls) do
+        if #r.calls > 1 then
+            add(
+                lines,
+                hls,
+                string.format("Call %d of %d%s", i, #r.calls, i < #r.calls and " (redirected)" or ""),
+                "Title"
+            )
+        end
+        local q = call.request
+        add(lines, hls, q.method .. " " .. q.url, "Title")
+        render_headers(lines, hls, q.headers)
+        if q.query_string and #q.query_string > 0 then
+            add(lines, hls, "")
+            add(lines, hls, "Query", "Title")
+            render_headers(lines, hls, q.query_string)
+        end
+        if call.response then
+            add(lines, hls, "")
+            add(
+                lines,
+                hls,
+                "→ "
+                    .. tostring(call.response.status)
+                    .. (
+                        header(call.response.headers, "location")
+                            and (" Location: " .. header(call.response.headers, "location"))
+                        or ""
+                    ),
+                "Comment"
+            )
+        end
+        add(lines, hls, "")
+    end
+    if r.curl and r.curl ~= "" then
+        add(lines, hls, "cURL", "Title")
+        add(lines, hls, r.curl)
+    end
+end
+
+function view_builders.asserts(r, lines, hls)
+    if #r.asserts == 0 then
+        add(lines, hls, "No asserts.", "Comment")
+        return
+    end
+    local src = {}
+    local b = vim.fn.bufnr(r.file)
+    if b > 0 and vim.api.nvim_buf_is_loaded(b) then
+        src = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+    elseif vim.fn.filereadable(r.file) == 1 then
+        src = vim.fn.readfile(r.file)
+    end
+    -- One row per line: a line with an implicit and an explicit check counts once.
+    local rows, by_line = {}, {}
+    for _, a in ipairs(r.asserts) do
+        local key = a.test and ("test:" .. a.test) or a.line
+        local row = by_line[key]
+        if not row then
+            row = { line = a.line, success = true, test = a.test }
+            by_line[key] = row
+            table.insert(rows, row)
+        end
+        if not a.success then
+            row.success = false
+            row.message = row.message or a.message
+        end
+    end
+    for _, row in ipairs(rows) do
+        local mark = row.success and "✓" or "✗"
+        local what = row.test and ("test " .. row.test) or vim.trim(src[row.line] or "")
+        local text = string.format("%s %4d  %s", mark, row.line, what)
+        add(lines, hls, text, row.success and "DiagnosticOk" or "DiagnosticError", 0, #mark)
+        if not row.success then
+            add(lines, hls, "         " .. results.short_message(row.message), "DiagnosticError")
+        end
+    end
+end
+
+function view_builders.captures(r, lines, hls)
+    if #r.captures == 0 then
+        add(lines, hls, "No captures.", "Comment")
+        return
+    end
+    for _, c in ipairs(r.captures) do
+        local v = c.value
+        if type(v) ~= "string" then
+            v = vim.json.encode(v)
+        end
+        add(lines, hls, c.name .. " = " .. v, "@variable", 0, #c.name)
+    end
+end
+
+function view_builders.timings(r, lines, hls)
+    local call = r.calls[#r.calls]
+    if not call or not call.timings or vim.tbl_isempty(call.timings) then
+        add(lines, hls, r.time and ("Total: " .. results.fmt_ms(r.time)) or "No timings.", "Comment")
+        return
+    end
+    local t = call.timings
+    local order = { "name_lookup", "connect", "app_connect", "pre_transfer", "start_transfer", "total" }
+    local names = {
+        name_lookup = "DNS lookup",
+        connect = "TCP connect",
+        app_connect = "TLS handshake",
+        pre_transfer = "Ready to send",
+        start_transfer = "First byte",
+        total = "Total",
+    }
+    local total = tonumber(t.total) or 0
+    for _, k in ipairs(order) do
+        local us = tonumber(t[k])
+        if us then
+            local width = total > 0 and math.floor(30 * us / total + 0.5) or 0
+            local text = string.format("%-14s %10.2f ms  %s", names[k], us / 1000, string.rep("█", width))
+            add(lines, hls, text, "@property", 0, 14)
+        end
+    end
+    if t.begin_call then
+        add(lines, hls, "")
+        add(lines, hls, "Started " .. tostring(t.begin_call), "Comment")
+    end
+    if #r.calls > 1 then
+        add(lines, hls, string.format("%d calls (redirects); timings are the last call's.", #r.calls), "Comment")
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Window
+-- ---------------------------------------------------------------------------
+
+local function failed_count(r)
+    local n = 0
+    for _, a in ipairs(r.asserts) do
+        if not a.success then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+function M.winbar()
+    local r = M.s.result
+    if not r then
+        return ""
+    end
+    -- Short status first (the Asserts tab counts failures), then the views; on a narrow
+    -- window the right part is cut first.
+    local resp = results.response(r)
+    local status
+    if r.skipped then
+        status = "%#DiagnosticHint#⊘ skipped%*"
+    elseif not resp then
+        status = "%#DiagnosticError#✗ not sent%*"
+    else
+        local bad = results.failed(r)
+        status = string.format(
+            "%%#%s#%s %s · %s%%*",
+            bad and "DiagnosticError" or "DiagnosticOk",
+            bad and "✗" or "✓",
+            tostring(resp.status),
+            results.fmt_ms(r.time)
+        )
+    end
+    if r.source == "history" or r.source == "cache" then
+        status = status .. " %#Comment#(" .. (r.at or "earlier"):gsub("%%", "%%%%") .. ")%*"
+    end
+    local tabs = {}
+    for _, v in ipairs(M.views) do
+        local t = titles[v]
+        if v == "asserts" and failed_count(r) > 0 then
+            t = t .. " ✗" .. failed_count(r)
+        elseif v == "captures" and #r.captures > 0 then
+            t = t .. " " .. #r.captures
+        end
+        table.insert(tabs, (v == M.s.view and "%#TabLineSel# " or "%#TabLine# ") .. t .. " %*")
+    end
+    return " " .. status .. "  " .. table.concat(tabs, "") .. "%<%=%#Comment#<Tab> views  g? help %*"
+end
+
+local function ensure_buf()
+    if M.s.buf and vim.api.nvim_buf_is_valid(M.s.buf) then
+        return M.s.buf
+    end
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_name(buf, "hurl://response")
+    vim.bo[buf].buftype = "nofile"
+    vim.bo[buf].bufhidden = "hide"
+    vim.bo[buf].swapfile = false
+    M.s.buf = buf
+    M.keymaps(buf)
+    return buf
+end
+
+local function open_win(buf)
+    if M.is_open() then
+        vim.api.nvim_win_set_buf(M.s.win, buf)
+        return M.s.win
+    end
+    -- Reuse a window that already shows it.
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if vim.api.nvim_win_get_buf(w) == buf then
+            M.s.win = w
+            return w
+        end
+    end
+    local pos = config.options.response.position
+    if pos == "auto" then
+        pos = vim.o.columns >= 140 and "right" or "below"
+    end
+    local prev = vim.api.nvim_get_current_win()
+    if pos == "float" then
+        local w = math.floor(vim.o.columns * 0.8)
+        local h = math.floor(vim.o.lines * 0.7)
+        M.s.win = vim.api.nvim_open_win(buf, true, {
+            relative = "editor",
+            width = w,
+            height = h,
+            row = math.floor((vim.o.lines - h) / 2) - 1,
+            col = math.floor((vim.o.columns - w) / 2),
+            border = "rounded",
+            title = " Hurl response ",
+        })
+    elseif pos == "tab" then
+        vim.cmd("tab sbuffer " .. buf)
+        M.s.win = vim.api.nvim_get_current_win()
+    else
+        vim.cmd((pos == "right" and "botright vertical sbuffer " or "botright sbuffer ") .. buf)
+        M.s.win = vim.api.nvim_get_current_win()
+        if pos == "right" then
+            vim.api.nvim_win_set_width(M.s.win, math.max(60, math.floor(vim.o.columns * 0.45)))
+        else
+            vim.api.nvim_win_set_height(M.s.win, math.max(12, math.floor(vim.o.lines * 0.4)))
+        end
+    end
+    local w = M.s.win
+    vim.wo[w].number = false
+    vim.wo[w].relativenumber = false
+    vim.wo[w].signcolumn = "no"
+    vim.wo[w].foldcolumn = "0"
+    vim.wo[w].wrap = false
+    vim.wo[w].list = false
+    vim.wo[w].winfixwidth = pos == "right"
+    vim.wo[w].winfixheight = pos == "below"
+    vim.wo[w].winbar = "%{%v:lua.require'hurl.response'.winbar()%}"
+    if config.options.response.stay and pos ~= "tab" and vim.api.nvim_win_is_valid(prev) then
+        vim.api.nvim_set_current_win(prev)
+    end
+    return w
+end
+
+--- Draws the current view of the current result.
+function M.draw()
+    local r = M.s.result
+    local buf = ensure_buf()
+    local lines, hls = {}, {}
+    local meta = { json = {}, notes = {} }
+    local ft = view_builders[M.s.view](r, lines, hls, meta) or "hurlresponse"
+    M.s.meta = meta
+    vim.bo[buf].modifiable = true
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable = false
+    vim.bo[buf].modified = false
+    vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+    for _, h in ipairs(hls) do
+        local line_text = lines[h[1] + 1] or ""
+        local to = h[3] == -1 and #line_text or h[3]
+        pcall(vim.api.nvim_buf_set_extmark, buf, ns, h[1], h[2], { end_col = to, hl_group = h[4] })
+    end
+    if #meta.notes > 0 then
+        pcall(vim.api.nvim_buf_set_extmark, buf, ns, 0, 0, {
+            virt_lines = { { { "Note: " .. table.concat(meta.notes, "; "), "Comment" } } },
+            virt_lines_above = true,
+        })
+    end
+    if vim.bo[buf].filetype ~= ft then
+        vim.bo[buf].filetype = ft
+    end
+    if M.is_open() then
+        pcall(vim.api.nvim_win_set_cursor, M.s.win, { 1, 0 })
+        pcall(vim.cmd, "redrawstatus!")
+    end
+end
+
+--- Shows a result in the response window.
+---@param r hurl.Result
+---@param view string|nil
+function M.show(r, view)
+    if not r then
+        return
+    end
+    M.s.result = r
+    if view then
+        M.s.view = view
+    elseif results.failed(r) and results.response(r) then
+        M.s.view = "asserts"
+    elseif M.s.view == "asserts" and not results.failed(r) then
+        M.s.view = "body"
+    end
+    local buf = ensure_buf()
+    open_win(buf)
+    M.draw()
+end
+
+--- Shows the latest result again (after a run of another request).
+function M.refresh()
+    local r = M.s.result
+    if r then
+        local latest = results.get(r.file, r.line)
+        if latest then
+            M.s.result = latest
+        end
+        M.draw()
+    end
+end
+
+function M.close()
+    if M.is_open() then
+        pcall(vim.api.nvim_win_close, M.s.win, true)
+    end
+    M.s.win = nil
+end
+
+--- Shows the result of the request under the cursor; runs it when there's none.
+function M.open_at_cursor()
+    local file, e = require("hurl.run").request_at_cursor()
+    if not e then
+        if M.s.result then
+            return M.show(M.s.result)
+        end
+        return
+    end
+    results.load_cache(file)
+    local r = results.get(file, e.line)
+    if r then
+        M.show(r)
+    else
+        require("hurl.run").send()
+    end
+end
+
+function M.cycle(step)
+    local i = 1
+    for k, v in ipairs(M.views) do
+        if v == M.s.view then
+            i = k
+        end
+    end
+    M.s.view = M.views[(i - 1 + step) % #M.views + 1]
+    M.draw()
+end
+
+function M.set_view(v)
+    if not vim.tbl_contains(M.views, v) then
+        notify("Views: " .. table.concat(M.views, ", "), vim.log.levels.WARN)
+        return
+    end
+    M.s.view = v
+    if M.s.result then
+        if not M.is_open() then
+            open_win(ensure_buf())
+        end
+        M.draw()
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Actions on the value under the cursor
+-- ---------------------------------------------------------------------------
+
+--- The JSON value under the cursor in the Body view.
+function M.value_at_cursor()
+    if M.s.view ~= "body" or not M.is_open() then
+        return nil
+    end
+    local line = vim.api.nvim_win_get_cursor(M.s.win)[1]
+    if vim.api.nvim_get_current_buf() == M.s.buf then
+        line = vim.api.nvim_win_get_cursor(0)[1]
+    end
+    return M.s.meta.json and M.s.meta.json[line]
+end
+
+--- The Hurl query and assert for a body value.
+function M.assert_for(m)
+    local query = "jsonpath " .. vim.json.encode(m.path)
+    if m.kind == "array" then
+        return query .. " count == " .. m.count, query
+    elseif m.kind == "object" then
+        return query .. " exists", query
+    end
+    local ok, v = pcall(vim.json.decode, m.raw)
+    if not ok then
+        v = m.raw
+    end
+    if m.raw and m.raw:match("^%-?%d") then
+        -- Keep the server's spelling of numbers (1.50 stays 1.50).
+        return query .. " == " .. m.raw, query
+    end
+    return query .. " == " .. project.literal(v), query
+end
+
+--- A variable name for capturing a value: its last key.
+function M.capture_name(path)
+    local last
+    for part in path:gmatch("[%w_]+") do
+        if not part:match("^%d+$") then
+            last = part
+        end
+    end
+    last = last or "value"
+    if last:match("^%d") then
+        last = "value_" .. last
+    end
+    return last
+end
+
+local function need_value()
+    local m = M.value_at_cursor()
+    if not m then
+        notify("Put the cursor on a value in the Body view of a JSON response.", vim.log.levels.WARN)
+    end
+    return m
+end
+
+function M.copy_path()
+    local m = need_value()
+    if m then
+        require("hurl.project").copy(m.path)
+        notify("Copied " .. m.path)
+    end
+end
+
+function M.copy_value()
+    local m = need_value()
+    if not m then
+        return
+    end
+    local v = m.raw
+    if not v then
+        notify("Put the cursor on a single value.", vim.log.levels.WARN)
+        return
+    end
+    local ok, decoded = pcall(vim.json.decode, v)
+    if ok and type(decoded) == "string" then
+        v = decoded
+    end
+    require("hurl.project").copy(v)
+    notify("Copied " .. v:sub(1, 80))
+end
+
+--- Inserts a line into the shown request's [Asserts] or [Captures].
+local function insert_into_request(section, text)
+    local r = M.s.result
+    if not r then
+        return
+    end
+    local buf = vim.fn.bufadd(r.file)
+    vim.fn.bufload(buf)
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    local e
+    for _, x in ipairs(project.entries(lines)) do
+        if x.line == r.line then
+            e = x
+        end
+    end
+    if not e then
+        notify("The request moved since it ran; run it again first.", vim.log.levels.WARN)
+        return
+    end
+    local resp = results.response(r)
+    local at, insert = project.section_insertion(lines, e, section, text, resp and resp.status)
+    vim.api.nvim_buf_set_lines(buf, at, at, false, insert)
+    -- Show where it went.
+    for _, w in ipairs(vim.api.nvim_list_wins()) do
+        if vim.api.nvim_win_get_buf(w) == buf then
+            vim.api.nvim_win_set_cursor(w, { at + #insert, 0 })
+        end
+    end
+    notify("Added to [" .. section .. "]: " .. text)
+end
+
+function M.add_assert()
+    local m = need_value()
+    if m then
+        insert_into_request("Asserts", (M.assert_for(m)))
+    end
+end
+
+function M.capture()
+    local m = need_value()
+    if not m then
+        return
+    end
+    local _, query = M.assert_for(m)
+    vim.ui.input({ prompt = "Capture as: ", default = M.capture_name(m.path) }, function(name)
+        if name and name ~= "" then
+            insert_into_request("Captures", name .. ": " .. query)
+        end
+    end)
+end
+
+local function b64decode(s)
+    if vim.base64 then
+        return vim.base64.decode(s)
+    end
+    return vim.fn.system({ "base64", "-d" }, s)
+end
+
+function M.save_body()
+    local r = M.s.result
+    local resp = r and results.response(r)
+    if not resp then
+        notify("There's no response body.", vim.log.levels.WARN)
+        return
+    end
+    vim.ui.input({ prompt = "Save body as: ", completion = "file" }, function(path)
+        if not path or path == "" then
+            return
+        end
+        path = vim.fn.expand(path)
+        local data = resp.bodyBase64 and b64decode(resp.bodyBase64) or (resp.bodyText or "")
+        local f, err = io.open(path, "wb")
+        if not f then
+            notify("Couldn't save: " .. tostring(err), vim.log.levels.ERROR)
+            return
+        end
+        f:write(data)
+        f:close()
+        notify("Saved " .. #data .. " bytes to " .. path)
+    end)
+end
+
+--- Opens the body in a new scratch buffer you can edit and save.
+function M.open_in_editor()
+    local r = M.s.result
+    local resp = r and results.response(r)
+    if not resp or not resp.bodyText then
+        notify("There's no text body to open.", vim.log.levels.WARN)
+        return
+    end
+    local text, ft = M.body_of(resp)
+    local lines = vim.split(text, "\r?\n")
+    if ft == "json" then
+        lines = json.format(text) or lines
+    end
+    vim.cmd("tabnew")
+    local buf = vim.api.nvim_get_current_buf()
+    vim.bo[buf].buftype = "nofile"
+    vim.bo[buf].bufhidden = "wipe"
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].filetype = ft
+    pcall(vim.api.nvim_buf_set_name, buf, string.format("hurl://body/%s:%d", vim.fn.fnamemodify(r.file, ":t"), r.line))
+end
+
+--- Runs the shown request again.
+function M.rerun()
+    local r = M.s.result
+    if r then
+        require("hurl.run").execute({ file = r.file, at_line = r.line, label = "request at line " .. r.line })
+    end
+end
+
+M.help = {
+    { "<Tab> / <S-Tab>", "next / previous view" },
+    { "yp", "copy the JSONPath of the value under the cursor" },
+    { "yv", "copy the value under the cursor" },
+    { "A", "add an assert for the value to the request" },
+    { "C", "capture the value as a variable" },
+    { "S", "save the body to a file" },
+    { "E", "open the body in an editable buffer" },
+    { "R", "send the request again" },
+    { "D", "compare with an earlier run" },
+    { "q", "close" },
+}
+
+function M.show_help()
+    local lines = {}
+    for _, h in ipairs(M.help) do
+        table.insert(lines, string.format("  %-16s %s", h[1], h[2]))
+    end
+    vim.api.nvim_echo({ { table.concat(lines, "\n") } }, false, {})
+end
+
+function M.keymaps(buf)
+    local function map(lhs, fn, desc)
+        vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true, silent = true, desc = "Hurl: " .. desc })
+    end
+    map("<Tab>", function()
+        M.cycle(1)
+    end, "next view")
+    map("<S-Tab>", function()
+        M.cycle(-1)
+    end, "previous view")
+    map("yp", M.copy_path, "copy JSONPath")
+    map("yv", M.copy_value, "copy value")
+    map("A", M.add_assert, "add assert")
+    map("C", M.capture, "capture value")
+    map("S", M.save_body, "save body")
+    map("E", M.open_in_editor, "open body in editor")
+    map("R", M.rerun, "send again")
+    map("D", function()
+        require("hurl.history").compare(M.s.result)
+    end, "compare with an earlier run")
+    map("q", M.close, "close")
+    map("g?", M.show_help, "help")
+end
+
+return M

@@ -69,6 +69,7 @@ export default defineConfig({
             { text: 'The pipeline graph', link: '/guide/graph' },
             { text: 'CLI and CI', link: '/guide/cli-ci' },
             { text: 'AI agents (MCP)', link: '/guide/agents' },
+            { text: 'Neovim', link: '/guide/neovim' },
           ],
         },
         {

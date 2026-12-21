@@ -1,0 +1,139 @@
+--- The Hurl language server (`hurl-tools lsp`): completion, hover, diagnostics, go to
+--- definition, references, symbols, formatting and semantic highlighting, for .hurl
+--- files and a project's .hurl/.env files. Needs no nvim-lspconfig.
+local config = require("hurl.config")
+local project = require("hurl.project")
+local state = require("hurl.state")
+local tool = require("hurl.tool")
+
+local M = {}
+
+M.name = "hurl"
+
+local function clients(opts)
+    opts = vim.tbl_extend("force", { name = M.name }, opts or {})
+    if vim.lsp.get_clients then
+        return vim.lsp.get_clients(opts)
+    end
+    return vim.lsp.get_active_clients(opts)
+end
+M.clients = clients
+
+--- Commands the server's code lenses name, so `vim.lsp.codelens.run()` works.
+local function register_commands()
+    local commands = vim.lsp.commands
+    commands["hurl.runEntry"] = function(cmd)
+        local args = cmd.arguments or {}
+        local file, line = args[1], args[3]
+        if file and line then
+            require("hurl.run").execute({ file = file, at_line = line, label = "request at line " .. line })
+        end
+    end
+    commands["hurl.runFile"] = function(cmd)
+        local file = (cmd.arguments or {})[1]
+        require("hurl.run").run_file(file)
+    end
+    commands["hurl.debugEntry"] = function(cmd)
+        local args = cmd.arguments or {}
+        require("hurl.dap").debug({ file = args[1], stop_at_line = args[3] })
+    end
+    commands["hurl.debugFile"] = function(cmd)
+        require("hurl.dap").debug({ file = (cmd.arguments or {})[1] })
+    end
+end
+
+local registered = false
+
+--- Starts (or reuses) the language server for a buffer.
+function M.attach(buf)
+    if not config.options.lsp then
+        return
+    end
+    local name = vim.api.nvim_buf_get_name(buf)
+    if name == "" or name:match("^%a+://") then
+        return
+    end
+    local path = tool.path()
+    if not path then
+        tool.missing()
+        return
+    end
+    if not registered then
+        registered = true
+        register_commands()
+    end
+    local root = project.root(name)
+    local user = config.options.lsp_opts or {}
+    local on_attach = user.on_attach
+    local client_config = vim.tbl_deep_extend("force", {
+        name = M.name,
+        cmd = { path, "lsp" },
+        root_dir = root,
+        workspace_folders = { { uri = vim.uri_from_fname(root), name = vim.fs.basename(root) } },
+        -- Run results come from this plugin (they are fresher than .hurl/cache), so the
+        -- server leaves them out; hovers use the profile each project runs with.
+        init_options = { runDiagnostics = false, activeProfiles = state.profiles() },
+    }, user)
+    client_config.on_attach = function(client, bufnr)
+        if config.options.format_on_save then
+            vim.api.nvim_create_autocmd("BufWritePre", {
+                buffer = bufnr,
+                group = vim.api.nvim_create_augroup("hurl.format." .. bufnr, { clear = true }),
+                callback = function()
+                    vim.lsp.buf.format({ bufnr = bufnr, id = client.id, timeout_ms = 3000 })
+                end,
+            })
+        end
+        if on_attach then
+            on_attach(client, bufnr)
+        end
+    end
+    vim.lsp.start(client_config, {
+        bufnr = buf,
+        reuse_client = function(client, conf)
+            return client.name == conf.name and client.config.root_dir == conf.root_dir
+        end,
+    })
+end
+
+--- Tells running servers which profile a project now uses (hovers show its values).
+state.on_profile(function(root, profile)
+    for _, c in ipairs(clients()) do
+        pcall(function()
+            local params = { root = root, profile = profile or vim.NIL }
+            if vim.fn.has("nvim-0.11") == 1 then
+                c:notify("hurl/activeProfile", params)
+            else
+                c.notify("hurl/activeProfile", params)
+            end
+        end)
+    end
+end)
+
+function M.restart()
+    local bufs = {}
+    for _, c in ipairs(clients()) do
+        for b in pairs(c.attached_buffers or {}) do
+            table.insert(bufs, b)
+        end
+        if vim.fn.has("nvim-0.11") == 1 then
+            c:stop()
+        else
+            c.stop()
+        end
+    end
+    vim.defer_fn(function()
+        for _, b in ipairs(bufs) do
+            if vim.api.nvim_buf_is_valid(b) then
+                M.attach(b)
+            end
+        end
+    end, 500)
+end
+
+--- Formats the current buffer through the server.
+function M.format()
+    vim.lsp.buf.format({ name = M.name, timeout_ms = 5000 })
+end
+
+return M

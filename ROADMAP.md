@@ -153,4 +153,3 @@ workspace that CI runs and that every Mac round uses as its benchmark. It has:
 
 - One-time import from Postman, Insomnia, `.http` files and HAR (phase F; OpenAPI
   and Swagger are covered by API sync).
-- Zed extension parity.

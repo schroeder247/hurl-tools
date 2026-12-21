@@ -57,7 +57,7 @@ path below, follow a tutorial end to end, or grab a recipe for the job in front 
 
 - [Recipes](Recipes): short, tested answers to "how do I...".
 - [FAQ](FAQ): quick answers, with a link to the details.
-- [Other editors](Other-editors): Neovim, Zed, and the CLI on its own.
+- [Other editors](Other-editors): Neovim, other editors, and the CLI on its own.
 
 > This wiki is kept in the repository's [`wiki/`](https://github.com/schroeder247/hurl-tools/tree/main/wiki)
 > folder and published on every merge to `main`. To fix a page, open a pull request there:

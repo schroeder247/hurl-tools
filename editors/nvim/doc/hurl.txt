@@ -1,0 +1,284 @@
+*hurl.txt*  Hurl HTTP requests in Neovim, on hurl-tools
+
+==============================================================================
+CONTENTS                                                       *hurl-contents*
+
+  1. Introduction ............................................ |hurl-intro|
+  2. Install ............................................... |hurl-install|
+  3. Running requests ......................................... |hurl-run|
+  4. The response window ................................. |hurl-response|
+  5. Profiles and secrets ................................. |hurl-profiles|
+  6. History and comparisons ............................... |hurl-history|
+  7. Language server .......................................... |hurl-lsp|
+  8. Debugging ................................................ |hurl-dap|
+  9. Project commands ...................................... |hurl-project|
+ 10. Commands ............................................ |hurl-commands|
+ 11. Mappings ............................................ |hurl-mappings|
+ 12. Configuration .......................................... |hurl-config|
+ 13. Statusline ......................................... |hurl-statusline|
+
+==============================================================================
+1. Introduction                                                   *hurl-intro*
+
+hurl.nvim writes, sends and tests HTTP requests in Hurl files (.hurl). It runs
+on `hurl-tools`, the same binary the VS Code extension uses: Hurl 8 is built
+in, along with the language server, the debug adapter and the runner that
+reads a project's `.hurl/` folder (settings, profiles, .env files, secrets,
+scripts, auth). A run in Neovim, in VS Code, in a terminal and in CI is the
+same run.
+
+Requirements: Neovim 0.10 or newer, and `hurl-tools` (|:Hurl-install|).
+Optional: nvim-dap (debugging), LuaSnip (snippets), a tree-sitter hurl parser
+(nvim-treesitter's `:TSInstall hurl`). nvim-lspconfig is not needed.
+
+==============================================================================
+2. Install                                                      *hurl-install*
+
+The plugin lives in `editors/nvim/` of the hurl-tools repository, so add that
+folder to 'runtimepath'. With lazy.nvim: >lua
+
+    {
+      "schroeder247/hurl-tools",
+      ft = "hurl",
+      config = function(plugin)
+        vim.opt.rtp:append(plugin.dir .. "/editors/nvim")
+        require("hurl").setup({})
+      end,
+    }
+<
+With vim.pack (Neovim 0.12): >lua
+
+    vim.pack.add({ "https://github.com/schroeder247/hurl-tools" })
+    vim.opt.rtp:append(vim.fn.stdpath("data") .. "/site/pack/core/opt/hurl-tools/editors/nvim")
+    require("hurl").setup({})
+<
+Then get hurl-tools, if it isn't on your PATH yet:
+
+    :Hurl install                                              *:Hurl-install*
+        Downloads the newest release into Neovim's data folder (Linux and
+        macOS; the download is checked against the release's SHA256SUMS).
+        On Windows, download it from the releases page and put it on PATH.
+
+hurl.nvim looks for hurl-tools in this order: `setup({ cmd = ... })`, PATH,
+the folder `:Hurl install` uses, then a VS Code extension that bundles it
+(~/.vscode/extensions/schroeder247.hurl-*). |:checkhealth| `hurl` says which
+one it uses.
+
+==============================================================================
+3. Running requests                                                 *hurl-run*
+
+Runs start in the request's project folder: the nearest folder above the file
+with a `.hurl/` folder (else the repository root), so its settings, .env
+files and the profile you picked apply. Unsaved changes are saved first.
+
+After a run, each request line gets a mark at its end:
+
+    `✓ 200 · 12 ms`                        passed
+    `✗ 500 · 3 ms · 1 assert failed`       an assert failed
+    `✗ not sent`                           connection, TLS or other error
+    `⊘ skipped: <reason>`                  a script hook skipped it
+
+Failed asserts and errors become diagnostics on their lines (|vim.diagnostic|,
+namespace `hurl.asserts`), so `]d`, `:lua vim.diagnostic.setqflist()` and
+your diagnostic plugins work. Runs of a folder or project also fill the
+|quickfix| list. Results follow their request when you edit the file.
+
+Results that a run outside Neovim leaves in `.hurl/cache/` (a terminal, a
+script) show too, with the time they ran.
+
+==============================================================================
+4. The response window                                         *hurl-response*
+
+Shows one result in views; <Tab> and <S-Tab> switch between them:
+
+    Body       formatted JSON (key order kept), XML, HTML or text
+    Headers    status line, headers, cookies set, the TLS certificate
+    Request    each call (redirects too): method, URL, headers, cURL
+    Asserts    every assert line, failures with Hurl's message
+    Captures   captured values
+    Timings    DNS, connect, TLS, first byte and total, with bars
+
+The window bar shows the status and duration. Keys in the window:
+
+    yp        copy the JSONPath of the value under the cursor
+    yv        copy the value
+    A         add an assert for the value to the request: >
+              jsonpath "$.user.name" == "Ann"
+<    C         capture the value as a variable (asks for the name)
+    S         save the body to a file (binary bodies too)
+    E         open the body in a buffer you can edit and save
+    R         send the request again
+    D         compare with an earlier run (|hurl-history|)
+    q         close
+    g?        list these keys
+
+==============================================================================
+5. Profiles and secrets                                         *hurl-profiles*
+
+A project's profiles (`profiles` in .hurl/settings.json, also from a
+workspace level above) are environments such as dev or staging.
+|:Hurl-profile| picks the one the project runs with; Neovim remembers it per
+project. Hovers in the language server use its values.
+
+Secrets never go in files: |:Hurl-secret| sets one for this Neovim session.
+Runs pass them as `HURL_SECRET_<name>`, which Hurl redacts in its output. A
+run asks for the secrets the project lists under `variables.requiredSecrets`
+that aren't set yet. Secrets a script sets (`secrets.set()`) are kept for the
+session too. `HURL_SECRET_<name>` in Neovim's own environment works as well.
+
+==============================================================================
+6. History and comparisons                                      *hurl-history*
+
+hurl-tools keeps the last runs of every file in `.hurl/history/`.
+
+    :Hurl history       pick an earlier run and show its result
+    :Hurl compare       diff the response under the cursor with an earlier
+                        run, in |diff-mode| (status, headers and body; headers
+                        that change on every call, such as Date, left out)
+    :Hurl trace         open the last run's trace (every step, hook, variable
+                        and error, in order)
+
+==============================================================================
+7. Language server                                                  *hurl-lsp*
+
+`hurl-tools lsp` starts for .hurl files and the project's `.hurl/.env*`
+files, one per project, without nvim-lspconfig. It gives completion (methods,
+headers, sections, queries, predicates, filters, variables, JSONPath from
+cached responses, schema-based bodies), hover (where a variable comes from,
+docs for queries and predicates), diagnostics, go to definition, references,
+document symbols, formatting and semantic highlighting. Use your usual LSP
+keys; |:Hurl-format| formats.
+
+Its code lenses name commands hurl.nvim handles, so
+`vim.lsp.codelens.run()` runs or debugs the request under the cursor if you
+turn code lenses on.
+
+==============================================================================
+8. Debugging                                                        *hurl-dap*
+
+With nvim-dap installed, hurl.nvim registers the `hurl` adapter
+(`hurl-tools dap`) and two configurations. Set breakpoints on request lines
+and step request by request; the Variables pane shows captures and the
+response (JSON as a tree), and watches take JSONPath (`$.data[0].id`) or a
+captured variable's name.
+
+    :Hurl debug         debug the file
+    :Hurl debug-to      debug up to the request under the cursor and stop
+                        there
+
+Breakpoints in JavaScript hooks (`.hurl/scripts/`) need a `pwa-node` adapter
+(vscode-js-debug); without one, requests still debug.
+
+==============================================================================
+9. Project commands                                             *hurl-project*
+
+    :Hurl init [dir]    create a project: .hurl/ with settings and .env
+    :Hurl new [name]    create a .hurl file with a first request
+    :Hurl sync [spec]   generate requests and schemas from OpenAPI or
+                        Swagger (a file or URL, or the project's sources);
+                        shows the plan first and asks before writing
+    :Hurl check         check the project's .hurl/ configuration; problems
+                        go to the quickfix list and diagnostics
+    :Hurl auth {action} status, login (in a terminal: browser or device
+                        code), refresh, logout, claims
+    :[range]Hurl paste-curl [reg]
+                        turn cURL commands (the clipboard, a register, or
+                        the lines in range) into Hurl, with the project's
+                        base URL written as its variable
+    :Hurl copy-curl     copy the request under the cursor as cURL
+    :Hurl export {json|html}
+                        Hurl's JSON model of the file, or highlighted HTML
+
+==============================================================================
+10. Commands                                                   *hurl-commands*
+
+*:Hurl* with no argument lists every subcommand to pick from.
+
+    :Hurl send          send the request under the cursor     *:Hurl-send*
+    :Hurl run [file]    run every request in the file          *:Hurl-run*
+    :Hurl run-to        run every request up to the cursor     *:Hurl-run-to*
+    :Hurl run-folder [dir]
+                        run every .hurl file in a folder
+    :Hurl run-all       run the project's files (`files.patterns`)
+    :Hurl rerun         run the last run again
+    :Hurl cancel        stop running requests
+    :Hurl response [view]
+                        show the response of the request under the
+                        cursor (sending it if it has none), or switch view
+    :Hurl log           Hurl's own output of the last run
+    :Hurl profile [name|none]                              *:Hurl-profile*
+    :Hurl secret {set|remove|list} [name]                   *:Hurl-secret*
+    :Hurl history / compare / trace / clear-history [all]
+    :Hurl clear-results clear marks and diagnostics of runs
+    :Hurl debug / debug-to
+    :Hurl init / new / sync / check / auth / paste-curl / copy-curl / export
+    :Hurl format                                            *:Hurl-format*
+    :Hurl restart-lsp
+    :Hurl install [version]
+    :Hurl health        same as `:checkhealth hurl`
+
+==============================================================================
+11. Mappings                                                   *hurl-mappings*
+
+Buffer-local, in .hurl files (change or turn off with `mappings`):
+
+    <leader>hs    send the request under the cursor     <Plug>(hurl-send)
+    <leader>hr    run the file                          <Plug>(hurl-run-file)
+    <leader>ht    run up to here                        <Plug>(hurl-run-to)
+    <leader>ha    run the project                       <Plug>(hurl-run-all)
+    <leader>hl    rerun the last run                    <Plug>(hurl-rerun)
+    <leader>hp    pick a profile                        <Plug>(hurl-profile)
+    <leader>ho    show the response                     <Plug>(hurl-response)
+    <leader>hc    copy as cURL                          <Plug>(hurl-copy-curl)
+    <leader>hd    debug up to here                      <Plug>(hurl-debug)
+    <leader>hh    open an earlier run                   <Plug>(hurl-history)
+    <leader>hf    format                                <Plug>(hurl-format)
+
+Your own keys: >lua
+
+    require("hurl").setup({ mappings = false })
+    vim.api.nvim_create_autocmd("FileType", {
+      pattern = "hurl",
+      callback = function(ev)
+        vim.keymap.set("n", "<CR>", "<Plug>(hurl-send)", { buffer = ev.buf })
+      end,
+    })
+<
+==============================================================================
+12. Configuration                                                *hurl-config*
+
+Everything is optional; these are the defaults: >lua
+
+    require("hurl").setup({
+      cmd = nil,              -- path to hurl-tools (nil: look it up)
+      lsp = true,             -- start the language server
+      lsp_opts = {},          -- merged into vim.lsp.start's config
+      dap = true,             -- register with nvim-dap when installed
+      format_on_save = false,
+      treesitter = true,      -- start tree-sitter when a parser is installed
+      mappings = { send = "<leader>hs", ... },  -- or false
+      results = {
+        virtual_text = true,  -- marks at the end of request lines
+        diagnostics = true,   -- failed asserts as diagnostics
+        from_cache = true,    -- show runs from outside Neovim
+      },
+      response = {
+        position = "auto",    -- "auto", "right", "below", "tab", "float"
+        open_on_run = true,
+        stay = true,          -- keep the cursor in the .hurl file
+        format_limit = 2097152, -- bytes; bigger bodies show as they are
+      },
+      prompt_secrets = true,  -- ask for missing required secrets
+    })
+<
+Without setup(), the defaults apply.
+
+==============================================================================
+13. Statusline                                                *hurl-statusline*
+
+`require("hurl").statusline()` gives `Hurl: dev` (the project's profile) and a
+spinner while requests run. For example: >lua
+
+    vim.o.statusline = "%f %m%=%{v:lua.require'hurl'.statusline()} %l:%c"
+<
+ vim:tw=78:ts=8:ft=help:norl:

@@ -18,7 +18,7 @@ Yes. It runs where your files are, with the binary for that machine. Linux needs
 or later (Ubuntu 20.04, Debian 11, RHEL 8 and newer); Alpine has its own build.
 
 **Can I use it outside VS Code?**
-Yes: in a terminal, in CI, in Neovim and Zed, and from AI agents. See
+Yes: in a terminal, in CI, in Neovim, and from AI agents. See
 [Other editors](Other-editors).
 
 ## Files and projects

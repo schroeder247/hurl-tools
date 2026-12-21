@@ -1,0 +1,555 @@
+--- Running requests: `hurl-tools run --json` in the project folder, with the project's
+--- profile and this session's secrets, and the results shown where they belong.
+local config = require("hurl.config")
+local project = require("hurl.project")
+local results = require("hurl.results")
+local state = require("hurl.state")
+local tool = require("hurl.tool")
+
+local M = {}
+
+local uv = vim.uv or vim.loop
+
+--- Runs going on now: { obj, label, file }.
+M.active = {}
+--- The last run's request, for :Hurl rerun.
+M.last = nil
+--- The last run's stderr (Hurl's own report), for :Hurl log.
+M.last_log = ""
+
+local function notify(msg, level)
+    vim.notify(msg, level or vim.log.levels.INFO, { title = "Hurl" })
+end
+
+--- Asks for the project's required secrets that aren't set yet, one after another, then
+--- calls `done(ok)`.
+function M.ensure_secrets(root, done)
+    if not config.options.prompt_secrets then
+        return done(true)
+    end
+    local missing = {}
+    for _, name in ipairs(project.required_secrets(root)) do
+        if not state.has_secret(root, name) then
+            table.insert(missing, name)
+        end
+    end
+    local function ask(i)
+        if i > #missing then
+            return done(true)
+        end
+        local ok, value = pcall(vim.fn.inputsecret, "Hurl secret " .. missing[i] .. " (this session only): ")
+        if not ok or value == nil or value == "" then
+            notify(
+                "Run cancelled: secret " .. missing[i] .. " isn't set (:Hurl secret set " .. missing[i] .. ").",
+                vim.log.levels.WARN
+            )
+            return done(false)
+        end
+        state.set_secret(root, missing[i], value)
+        ask(i + 1)
+    end
+    ask(1)
+end
+
+--- Saves secrets a hook set (`secrets.set()`) for this session.
+local function take_hook_secrets(root, path)
+    local f = io.open(path, "r")
+    if not f then
+        return
+    end
+    local text = f:read("*a")
+    f:close()
+    os.remove(path)
+    for _, l in ipairs(vim.split(text, "\n", { trimempty = true })) do
+        local ok, rec = pcall(vim.json.decode, l)
+        if ok and type(rec) == "table" and rec.name and rec.value then
+            state.set_secret(root, rec.name, rec.value)
+        end
+    end
+end
+
+--- The JSON document on the last line of stdout (anything before it isn't ours).
+function M.parse_output(stdout)
+    local last
+    for l in stdout:gmatch("[^\n]+") do
+        if vim.trim(l) ~= "" then
+            last = l
+        end
+    end
+    if not last then
+        return nil
+    end
+    local ok, doc = pcall(vim.json.decode, last, { luanil = { object = true, array = true } })
+    if ok and type(doc) == "table" then
+        return doc
+    end
+end
+
+--- Saves a buffer showing `file`, if it has changes, so the run sees what is on screen.
+local function save(file)
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+        if
+            vim.api.nvim_buf_is_loaded(b)
+            and vim.bo[b].modified
+            and results.norm(vim.api.nvim_buf_get_name(b)) == results.norm(file)
+        then
+            vim.api.nvim_buf_call(b, function()
+                vim.cmd("silent noautocmd update")
+            end)
+        end
+    end
+end
+
+local spinner_timer
+local function redraw_status()
+    pcall(vim.cmd, "redrawstatus")
+end
+
+---@class hurl.RunRequest
+---@field file string|nil one .hurl file
+---@field files string[]|nil several files (a folder)
+---@field root string|nil project folder (a workspace run without files)
+---@field at_line integer|nil run only the request at this line
+---@field to_line integer|nil run every request up to this line
+---@field profile string|nil defaults to the project's profile
+---@field label string|nil what the notification calls it
+---@field show integer|false|nil request line to open in the response window
+
+--- Runs requests and records the results.
+---@param req hurl.RunRequest
+---@param on_done fun(doc: table|nil, code: integer)|nil
+function M.execute(req, on_done)
+    local file = req.file and results.norm(req.file)
+    local root = req.root or project.root(file or req.files[1])
+    local profile = req.profile
+    if profile == nil then
+        profile = state.profile(root)
+    end
+    if file then
+        save(file)
+    end
+    for _, f in ipairs(req.files or {}) do
+        save(f)
+    end
+    M.ensure_secrets(root, function(ok)
+        if not ok then
+            return
+        end
+        local args = { "run", "--json", "--cache-captures", "--no-color" }
+        if profile and profile ~= "" then
+            vim.list_extend(args, { "--profile", profile })
+        end
+        if req.at_line then
+            vim.list_extend(args, { "--at-line", tostring(req.at_line) })
+        elseif req.to_line then
+            vim.list_extend(args, { "--to-line", tostring(req.to_line) })
+        end
+        if file then
+            table.insert(args, file)
+        end
+        for _, f in ipairs(req.files or {}) do
+            table.insert(args, results.norm(f))
+        end
+
+        local secrets_out = vim.fs.joinpath(
+            vim.fn.stdpath("run") or uv.os_tmpdir(),
+            string.format("hurl-secrets-%d-%d.jsonl", vim.fn.getpid(), uv.hrtime())
+        )
+        local env = state.env(root)
+        env.HURL_TOOLS_SECRETS_OUT = secrets_out
+
+        -- Marks: "running" on the requests this run sends.
+        if file then
+            if req.at_line then
+                results.running[file] = { [req.at_line] = true }
+            elseif req.to_line then
+                results.running[file] = { to = req.to_line }
+            else
+                results.running[file] = { all = true }
+            end
+            results.render_file(file)
+        end
+
+        local run = { label = req.label or "Hurl run", file = file, root = root }
+        local ended = results.own_run_started(root)
+        run.obj = tool.run(args, { cwd = root, env = env }, function(res)
+            ended()
+            for i, r in ipairs(M.active) do
+                if r == run then
+                    table.remove(M.active, i)
+                    break
+                end
+            end
+            if file then
+                results.running[file] = nil
+            end
+            if #M.active == 0 and spinner_timer then
+                spinner_timer:stop()
+                spinner_timer:close()
+                spinner_timer = nil
+            end
+            redraw_status()
+            take_hook_secrets(root, secrets_out)
+            if run.cancelled then
+                if file then
+                    results.render_file(file)
+                end
+                return
+            end
+            M.finish(req, root, profile, res, on_done)
+        end)
+        if not run.obj then
+            ended()
+            if file then
+                results.running[file] = nil
+                results.render_file(file)
+            end
+            return
+        end
+        table.insert(M.active, run)
+        if not spinner_timer then
+            spinner_timer = uv.new_timer()
+            spinner_timer:start(100, 100, vim.schedule_wrap(redraw_status))
+        end
+        M.last = vim.deepcopy(req)
+        M.last.profile = nil
+    end)
+end
+
+--- Stops every run that is going on.
+function M.cancel()
+    if #M.active == 0 then
+        notify("Nothing is running.")
+        return
+    end
+    for _, r in ipairs(M.active) do
+        r.cancelled = true
+        pcall(function()
+            r.obj:kill(15)
+        end)
+    end
+    notify("Stopped " .. #M.active .. (#M.active == 1 and " run." or " runs."))
+end
+
+--- Turns a finished run into results, marks, diagnostics, a quickfix list and the
+--- response window.
+function M.finish(req, root, profile, res, on_done)
+    M.last_log = res.stderr
+    local doc = M.parse_output(res.stdout)
+    local stderr = res.stderr or ""
+
+    -- Hurl's own errors (parse errors, connection errors) as diagnostics, per file.
+    local errors = results.parse_stderr(stderr)
+    local touched = {}
+    if req.file then
+        touched[results.norm(req.file)] = true
+    end
+    for _, f in ipairs(req.files or {}) do
+        touched[results.norm(f)] = true
+    end
+    for f in pairs(touched) do
+        results.errors[f] = {}
+    end
+    local by_file_errors = {}
+    for _, err in ipairs(errors) do
+        -- Syntax errors are the language server's to show, as you type.
+        if err.message:match("^Parsing") and require("hurl.config").options.lsp then
+            goto next_error
+        end
+        local path = err.file
+        if not path:match("^/") and not path:match("^%a:[/\\]") then
+            path = vim.fs.joinpath(root, path)
+        end
+        path = results.norm(path)
+        by_file_errors[path] = by_file_errors[path] or {}
+        table.insert(by_file_errors[path], err)
+        ::next_error::
+    end
+
+    local qf = {}
+    local all = {}
+    for _, fdoc in ipairs(doc and doc.files or {}) do
+        local path = fdoc.filename
+        if not path:match("^/") and not path:match("^%a:[/\\]") then
+            path = vim.fs.joinpath(root, path)
+        end
+        path = results.norm(path)
+        touched[path] = true
+        results.errors[path] = {}
+        local rs = results.from_run(fdoc)
+        for _, r in ipairs(rs) do
+            r.profile = profile
+        end
+        results.record(path, rs, { at_line = req.at_line, to_line = req.to_line })
+        for _, r in ipairs(rs) do
+            table.insert(all, r)
+            if results.failed(r) then
+                local msg
+                for _, a in ipairs(r.asserts) do
+                    if not a.success then
+                        table.insert(qf, {
+                            filename = path,
+                            lnum = a.line,
+                            text = results.short_message(a.message),
+                            type = "E",
+                        })
+                        msg = true
+                    end
+                end
+                if not msg then
+                    table.insert(qf, { filename = path, lnum = r.line, text = "request not sent", type = "E" })
+                end
+            end
+        end
+    end
+    -- Errors that aren't a failed assert (asserts are in the results already).
+    for path, errs in pairs(by_file_errors) do
+        local keep = {}
+        for _, err in ipairs(errs) do
+            local is_assert = false
+            local rs = results.by_file[path] or {}
+            for _, r in pairs(rs) do
+                for _, a in ipairs(r.asserts) do
+                    if not a.success and a.line == err.line then
+                        is_assert = true
+                    end
+                end
+            end
+            if not is_assert then
+                table.insert(keep, err)
+                table.insert(qf, { filename = path, lnum = err.line, col = err.col, text = err.message, type = "E" })
+            end
+        end
+        results.errors[path] = keep
+        touched[path] = true
+    end
+    for f in pairs(touched) do
+        results.render_file(f)
+    end
+
+    -- Tell the user how it went.
+    local n, failed, skipped = #all, 0, 0
+    for _, r in ipairs(all) do
+        if r.skipped then
+            skipped = skipped + 1
+        elseif results.failed(r) then
+            failed = failed + 1
+        end
+    end
+    local code = doc and doc.exitCode or res.code
+    local auth = stderr:match("auth: (not signed in[^\n]-)%. Sign in")
+    if not doc then
+        local first = vim.trim(stderr):match("[^\n]+") or ("hurl-tools exited with " .. tostring(res.code))
+        notify(first .. "\n(:Hurl log shows the whole output)", vim.log.levels.ERROR)
+    elseif n == 0 then
+        local first = (errors[1] and errors[1].message) or vim.trim(stderr):match("[^\n]+") or "No requests ran."
+        notify(first, code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR)
+    else
+        local what = n == 1 and "1 request" or (n .. " requests")
+        local msg
+        if failed > 0 then
+            msg = string.format("%s: %d failed", what, failed)
+        else
+            msg = what .. ", all passed"
+        end
+        if skipped > 0 then
+            msg = msg .. string.format(" (%d skipped)", skipped)
+        end
+        if profile then
+            msg = msg .. " · profile " .. profile
+        end
+        notify(msg, failed > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
+    end
+    if auth then
+        notify("Hurl: " .. auth .. ". Sign in with :Hurl auth login", vim.log.levels.WARN)
+    end
+
+    -- Quickfix: for runs of more than one file, or when asked.
+    if not req.file then
+        vim.fn.setqflist({}, " ", { title = "Hurl: " .. (req.label or "run"), items = qf })
+        if #qf > 0 then
+            vim.cmd("botright copen")
+            vim.cmd("wincmd p")
+        end
+    end
+
+    -- The response window.
+    if req.file and config.options.response.open_on_run and req.show ~= false and #all > 0 then
+        local pick
+        if req.at_line then
+            pick = all[#all]
+        else
+            for _, r in ipairs(all) do
+                if results.failed(r) then
+                    pick = r
+                    break
+                end
+            end
+            pick = pick or all[#all]
+        end
+        require("hurl.response").show(pick)
+    elseif require("hurl.response").is_open() and #all > 0 then
+        require("hurl.response").refresh()
+    end
+    if on_done then
+        on_done(doc, code)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- What the commands run
+-- ---------------------------------------------------------------------------
+
+local function current()
+    local buf = vim.api.nvim_get_current_buf()
+    local file = vim.api.nvim_buf_get_name(buf)
+    if vim.bo[buf].filetype ~= "hurl" or file == "" then
+        notify("Open a .hurl file first.", vim.log.levels.WARN)
+        return nil
+    end
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    return buf, file, lines
+end
+
+--- The request under the cursor (line 1-based), or nil with a message.
+function M.request_at_cursor()
+    local buf, file, lines = current()
+    if not buf then
+        return nil
+    end
+    local line = vim.api.nvim_win_get_cursor(0)[1]
+    local entries = project.entries(lines)
+    local e = project.entry_at(entries, lines, line)
+    if not e then
+        notify("There's no request at the cursor.", vim.log.levels.WARN)
+        return nil
+    end
+    return file, e
+end
+
+function M.send(line)
+    local file, e
+    if line then
+        file = vim.api.nvim_buf_get_name(0)
+        local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+        e = project.entry_at(project.entries(lines), lines, line)
+    else
+        file, e = M.request_at_cursor()
+    end
+    if not e then
+        return
+    end
+    M.execute({ file = file, at_line = e.line, label = project.label(e) })
+end
+
+function M.run_to()
+    local file, e = M.request_at_cursor()
+    if not e then
+        return
+    end
+    M.execute({ file = file, to_line = e.line, label = "up to " .. project.label(e) })
+end
+
+function M.run_file(file, profile)
+    if not file then
+        local buf
+        buf, file = current()
+        if not buf then
+            return
+        end
+    end
+    M.execute({ file = file, profile = profile, label = vim.fn.fnamemodify(file, ":t") })
+end
+
+--- Every .hurl file in a folder (and below), each with its own project.
+function M.run_folder(dir)
+    dir = vim.fs.normalize(vim.fn.fnamemodify(dir ~= nil and dir ~= "" and dir or vim.fn.getcwd(), ":p"))
+    local files = vim.fs.find(function(name)
+        return name:match("%.hurl$") ~= nil
+    end, { path = dir, type = "file", limit = math.huge })
+    files = vim.tbl_filter(function(f)
+        return not f:find("/%.hurl/") and not f:find("/node_modules/")
+    end, files)
+    if #files == 0 then
+        notify("No .hurl files in " .. dir, vim.log.levels.WARN)
+        return
+    end
+    table.sort(files)
+    -- One run per project, so each uses its own settings.
+    local by_root, order = {}, {}
+    for _, f in ipairs(files) do
+        local r = project.root(f)
+        if not by_root[r] then
+            by_root[r] = {}
+            table.insert(order, r)
+        end
+        table.insert(by_root[r], f)
+    end
+    for _, r in ipairs(order) do
+        M.execute({ files = by_root[r], root = r, label = vim.fn.fnamemodify(dir, ":~") })
+    end
+end
+
+--- Every file the project's `files.patterns` names (as `hurl-tools run` in a terminal).
+function M.run_project(root)
+    if not root then
+        root = project.current_root()
+    end
+    if not project.has_project(root) then
+        return M.run_folder(root)
+    end
+    M.execute({ root = root, label = vim.fn.fnamemodify(root, ":~") })
+end
+
+function M.rerun()
+    if not M.last then
+        notify("Nothing has run yet.", vim.log.levels.WARN)
+        return
+    end
+    M.execute(vim.deepcopy(M.last))
+end
+
+--- Copies the request under the cursor as a cURL command line (running it if there is
+--- no result yet, as Hurl writes the command when it sends the request).
+function M.copy_curl()
+    local file, e = M.request_at_cursor()
+    if not e then
+        return
+    end
+    local function copy(r)
+        if r and r.curl and r.curl ~= "" then
+            require("hurl.project").copy(r.curl)
+            notify("Copied: " .. r.curl:sub(1, 120))
+        else
+            notify("No cURL command for this request (it wasn't sent).", vim.log.levels.WARN)
+        end
+    end
+    local r = results.get(file, e.line)
+    if r and r.curl then
+        return copy(r)
+    end
+    M.execute({ file = file, at_line = e.line, show = false, label = project.label(e) }, function()
+        copy(results.get(file, e.line))
+    end)
+end
+
+--- Status text for a statusline: the profile, and a spinner while something runs.
+local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+local status_roots = {}
+function M.status()
+    local key = project.current_file() or vim.fn.getcwd()
+    local root = status_roots[key]
+    if not root then
+        root = project.current_root()
+        status_roots[key] = root
+    end
+    local p = state.profile(root)
+    local s = "Hurl" .. (p and (": " .. p) or "")
+    if #M.active > 0 then
+        local i = math.floor(uv.hrtime() / 1e8) % #frames + 1
+        s = frames[i] .. " " .. s
+    end
+    return s
+end
+
+return M
