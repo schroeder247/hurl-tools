@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import type { HurlExtensionApi } from '../extension';
 import type { HurlEntryResult, RunResult } from '../run';
 import { eventually, eventuallyAsync, within } from './helpers';
+import { resolveTool } from '../server';
 import { startMockApi } from './mockApi';
 import { Prompts } from './prompts';
 
@@ -237,10 +238,15 @@ describe('Regression: realistic workflows', function () {
         // The same file run in a terminal: the editor shows that run's results.
         await setStatus('200');
         const before = api.lastRun();
-        const cli = vscode.workspace.getConfiguration('hurl.server').get<string>('path') || process.env.HURL_TOOLS_PATH || 'hurl-tools';
+        // The CLI the extension runs: the setting, the binary bundled in the VSIX, or PATH.
+        const ext = vscode.extensions.getExtension<HurlExtensionApi>('schroeder247.hurl')!;
+        const cli = resolveTool('run', ext.extensionPath, vscode.workspace.getConfiguration('hurl'));
         // Not spawnSync: the mock API answers from this process.
-        const code = await new Promise<number | null>((resolve) => spawn(cli, ['run', 'failing.hurl'], { cwd: ws(), stdio: 'ignore' }).on('close', resolve));
-        assert.ok(typeof code === 'number' && code > 0, `the terminal run fails on its first request (exit ${code}, ${cli})`);
+        const code = await new Promise<number | string>((resolve) =>
+            spawn(cli.command, [...cli.args, 'failing.hurl'], { cwd: ws(), stdio: 'ignore' })
+                .on('error', (e) => resolve(e.message))
+                .on('close', (c) => resolve(c ?? 'killed')));
+        assert.ok(typeof code === 'number' && code > 0, `the terminal run fails on its first request (exit ${code}, ${cli.command})`);
         await eventually('the terminal run in the gutter', () => (api.results(file)[2] === true ? true : undefined), 15000);
         assert.deepStrictEqual(api.results(file), { 2: true, 6: false });
         assert.strictEqual(api.lastRun(), before, 'a terminal run is not an editor run');
