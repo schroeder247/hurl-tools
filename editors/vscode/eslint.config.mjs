@@ -3,7 +3,7 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-    { ignores: ['out/**', 'out-test/**', 'node_modules/**', 'media/**', 'types/**', 'src/test/fixtures/**', '**/*.js'] },
+    { ignores: ['out/**', 'out-test/**', 'node_modules/**', 'media/**', 'types/**', 'src/test/fixtures/**', '**/.hurl/types/**', '**/*.js'] },
     js.configs.recommended,
     ...tseslint.configs.recommended,
     {

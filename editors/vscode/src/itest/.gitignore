@@ -1,0 +1,6 @@
+# What test runs write into the fixtures: never part of them.
+**/.hurl/cache/
+**/.hurl/history/
+**/.hurl/types/
+**/.hurl/jsconfig.json
+**/.hurl/.env.cache

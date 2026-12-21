@@ -613,8 +613,11 @@ impl HurlDebugSession {
             ));
             fs::create_dir_all(&report_dir).context("Failed to create report directory")?;
 
+            // Hurl reads `.env` files strictly: give it copies that read the way runs and
+            // the editor read them (`export`, single quotes), as `hurl-tools run` does.
+            let env_copies = hurl_runner::dotenv::hurl_copies(&self.env_files, &report_dir)?;
             let mut base_args = Vec::new();
-            for env_file in &self.env_files {
+            for env_file in &env_copies {
                 base_args.push("--variables-file".to_string());
                 base_args.push(env_file.display().to_string());
             }
@@ -736,6 +739,15 @@ impl HurlDebugSession {
             }
         };
 
+        // Hurl's own errors (an undefined variable, a connection error): the adapter's
+        // standard error is not shown anywhere, so they go to the Debug Console.
+        if !outcome.stderr.trim().is_empty() {
+            let mut text = outcome.stderr.clone();
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            events.push(Event::output("stderr", text));
+        }
         for (script, level, message) in &outcome.logs {
             let category = if level == "error" || level == "warn" {
                 "stderr"
@@ -757,7 +769,7 @@ impl HurlDebugSession {
             events.push(Event::output(
                 "stderr",
                 format!(
-                    "Request {} failed (exit code {}); see the Hurl output above.\n",
+                    "Request {} failed (exit code {}); see Hurl's output above.\n",
                     entry_index + 1,
                     outcome.exit_code
                 ),

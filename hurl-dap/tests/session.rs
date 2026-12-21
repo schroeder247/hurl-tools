@@ -421,3 +421,78 @@ fn runs_to_a_breakpoint_on_a_hooked_request_without_stopping_on_entry() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// `.env` files read as runs read them (`export NAME=`), and Hurl's errors reach the Debug
+/// Console: the adapter's own standard error is shown nowhere.
+#[test]
+fn env_files_read_like_runs_and_hurl_errors_reach_the_console() {
+    let port = serve();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".hurl")).unwrap();
+    std::fs::write(
+        root.join(".hurl/.env"),
+        format!("export host=http://127.0.0.1:{port}\nname='Ada L'\n"),
+    )
+    .unwrap();
+    let file = root.join("env.hurl");
+    std::fs::write(
+        &file,
+        "GET {{host}}/a\nx-name: {{name}}\nHTTP 200\n\nGET {{host}}/b\nx-u: {{undefined_here}}\nHTTP 200\n",
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hurl-dap"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = Client {
+        stdin: child.stdin.take().unwrap(),
+        stdout: BufReader::new(child.stdout.take().unwrap()),
+        seq: 0,
+    };
+    let mut events = Vec::new();
+    c.request("initialize", json!({"adapterID": "hurl"}), &mut events);
+    let r = c.request(
+        "launch",
+        json!({"program": file, "cwd": root, "stopOnEntry": true}),
+        &mut events,
+    );
+    assert_eq!(r["success"], true, "{r}");
+    c.request("configurationDone", json!({}), &mut events);
+
+    // The first request runs with `export host=` and the single-quoted value.
+    c.request("next", json!({"threadId": 1}), &mut events);
+    let body = c.variables(4, &mut events);
+    let request = body
+        .iter()
+        .find(|v| v["name"] == "request")
+        .and_then(|v| v["value"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(request.contains("x-name: ada l"), "{request}");
+
+    // The second fails on an undefined variable: Hurl's message is in the console.
+    events.clear();
+    c.request("next", json!({"threadId": 1}), &mut events);
+    loop {
+        if events
+            .iter()
+            .any(|e| e["event"] == "terminated" || e["event"] == "stopped")
+        {
+            break;
+        }
+        events.push(c.read());
+    }
+    let output: String = events
+        .iter()
+        .filter(|e| e["event"] == "output")
+        .map(|e| e["body"]["output"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert!(output.contains("undefined_here"), "{output}");
+
+    drop(c);
+    let _ = child.wait();
+}
