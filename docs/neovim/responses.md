@@ -28,9 +28,11 @@ With the cursor on a value:
 | `yp` | Copies its JSONPath |
 | `yv` | Copies the value |
 
+![The asserts that fit a value, in a menu at the cursor](../images/nvim-assert.jpg)
+
 `A` puts the likeliest assert first: `==` on a value, `exists` on a key or an object, `count ==` on
 an array. After it come `not exists`, `contains`, `matches`, type checks, bounds for numbers and
-more.
+more. So `A<CR>` adds the likeliest one, and `1` to `9` pick another. A picker plugin shows its own list instead.
 
 `A` and `C` work on JSON values, on the elements of an XML body, and on the status, headers and
 cookies in the Headers view. `yp` and `yv` are for JSON bodies.

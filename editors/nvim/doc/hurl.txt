@@ -207,7 +207,8 @@ last request.
 `A` lists the asserts that fit what is under the cursor, the likeliest first:
 `==` on a value, `exists` on a key or an object, `count ==` on an array. Then
 come the others, such as `not exists`, `contains`, `matches`, type checks and
-bounds for numbers.
+bounds for numbers. `A<CR>` takes the first, `1` to `9` pick another, and `q`
+cancels. A plugin that replaces |vim.ui.select()| shows its own list instead.
 
 `A` and `C` work on the values of a JSON body, the elements of an XML body
 (as xpath), and the status, headers and cookies in the Headers view. `yp` and
