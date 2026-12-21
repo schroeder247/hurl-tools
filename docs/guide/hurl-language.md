@@ -385,7 +385,7 @@ standard:
 
 | Comment | Does |
 |---|---|
-| `# @name login` | Names the request, in one word, for Test Explorer, `:Hurl find`, the graph and scripts |
+| `# @name login` | Names the request, for Test Explorer, `:Hurl find`, the graph and scripts |
 | `# @before sign.js` | Runs a [script](./scripts) before sending |
 | `# @after check.js` | Runs one on the response |
 | `# @onError retry-503.js` | Runs one when the request fails |
