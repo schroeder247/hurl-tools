@@ -125,6 +125,8 @@ with `.`.
 | `<LocalLeader>o` | Show the response of the request under the cursor (again: hide it) |
 | `<LocalLeader>p` | Pick the project's profile |
 | `<LocalLeader>g` | Find a request in the project |
+| `<LocalLeader>T` | The tests panel: every request of the project with its last result |
+| `gd` | Go to where a `{{variable}}` is set, or to a hook's script |
 | `<LocalLeader>c` | Copy the request as cURL |
 | `<LocalLeader>d` | Debug up to the request under the cursor |
 | `<LocalLeader>h` | Open an earlier run |
@@ -157,6 +159,7 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 | --- | --- |
 | `:[range]Hurl send`, `run [file]`, `run-to`, `run-from`, `run-folder [dir]`, `run-all`, `rerun`, `cancel` | Run requests |
 | `:Hurl watch` | Run the file on every save (again: stop) |
+| `:Hurl tests` | Every file and request of the project with its last result, to run from |
 | `:Hurl find`, `scratch` | Jump to any request of the project; the project's scratch file |
 | `:Hurl hook [after\|before\|onError] [script]` | Add a script hook to the request under the cursor (and the script's types for ts_ls/vtsls) |
 | `:Hurl var set\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |
@@ -214,7 +217,7 @@ sections = { lualine_x = { { function() return require("hurl").statusline() end,
 
 Both run the same language server, debugger and runner, read the same project files and
 write the same cache and history, so a team can mix editors. VS Code adds things that need a
-GUI: the Test Explorer, the sidebar, the request form, notebooks and the pipeline graph.
+GUI: the sidebar, the request form, notebooks and the pipeline graph.
 Secrets in VS Code live in the OS keychain; in Neovim they last for the session (or come from
 `HURL_SECRET_<name>` in your environment).
 

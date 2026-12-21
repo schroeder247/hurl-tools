@@ -60,7 +60,7 @@ newest [release](https://github.com/schroeder247/hurl-tools/releases) and instal
 
 **2. Create a project.** **Hurl: Create Hurl Project...** in any folder, a repo of its own or
 a subfolder of your app. It writes `.hurl/`, with your API's
-base URL as `host` and two profiles to start from.
+base URL as `host`, and `dev` and `staging` profiles to point at your own servers.
 
 **3. Write and send.** In `users.hurl`, press <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
 (<kbd>Cmd</kbd>+<kbd>Enter</kbd>) on a request:

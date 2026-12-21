@@ -222,6 +222,9 @@ DELETE {{host}}/orders/{{order_id}}
 HTTP 204
 ```
 
+A capture that finds no value fails its request, so a missing `id` shows up here and not three
+requests later.
+
 Create, read, delete: this is the shape of most API tests. Add `redact` after a capture that is
 sensitive, and its value shows as `***` everywhere:
 
@@ -382,7 +385,7 @@ standard:
 
 | Comment | Does |
 |---|---|
-| `# @name login` | Names the request, for Test Explorer, `:Hurl find`, the graph and scripts |
+| `# @name login` | Names the request, in one word, for Test Explorer, `:Hurl find`, the graph and scripts |
 | `# @before sign.js` | Runs a [script](./scripts) before sending |
 | `# @after check.js` | Runs one on the response |
 | `# @onError retry-503.js` | Runs one when the request fails |
@@ -408,7 +411,7 @@ HTTP 200
 [Captures]
 token: jsonpath "$.token" redact
 
-# @name create order
+# @name create-order
 POST {{host}}/orders
 Authorization: Bearer {{token}}
 Idempotency-Key: {{newUuid}}
@@ -419,7 +422,7 @@ order_id: jsonpath "$.id"
 [Asserts]
 header "Location" endsWith "/orders/{{order_id}}"
 
-# @name wait until it is paid
+# @name wait-until-paid
 GET {{host}}/orders/{{order_id}}
 Authorization: Bearer {{token}}
 [Options]
@@ -430,7 +433,7 @@ HTTP 200
 jsonpath "$.state" == "paid"
 jsonpath "$.total" toFloat > 0
 
-# @name clean up
+# @name clean-up
 DELETE {{host}}/orders/{{order_id}}
 Authorization: Bearer {{token}}
 HTTP 204

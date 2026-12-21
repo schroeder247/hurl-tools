@@ -12,7 +12,7 @@ and the quickfix list all know about them.
 | From the top up to here | `<LocalLeader>t` | `:Hurl run-to` |
 | From here to the end | `<LocalLeader>e` | `:Hurl run-from` |
 | The file | `<LocalLeader>r` | `:Hurl run` |
-| A folder | | `:Hurl run-folder {dir}` |
+| A folder, without its [helper files](../guide/control-flow#run-another-file-hurl-run) | | `:Hurl run-folder {dir}` |
 | The project | `<LocalLeader>a` | `:Hurl run-all` |
 | The last run again, from any buffer | `<LocalLeader>l` | `:Hurl rerun` |
 | The file, each time you save it | `<LocalLeader>w` | `:Hurl watch` |
@@ -30,6 +30,23 @@ Each request line gets a mark: `✓ 200 · 12 ms`, `✗ 500 · 3 ms · 1 assert 
 or `⊘ skipped`. Failed asserts are diagnostics on their own lines, so `]d`, Trouble and your
 statusline's counters work with them. Folder and project runs also fill the quickfix list, and
 open it when something failed: `:cnext` walks through the failures.
+
+### The whole project at a glance
+
+`<LocalLeader>T`, or `:Hurl tests`, opens a panel with every file and request of the project and
+its last result. It updates after each run.
+
+![The tests panel beside a file](../images/nvim-tests.jpg)
+
+| Key | In the panel |
+|---|---|
+| `<CR>` | Opens the file at the request |
+| `r` | Runs the request; on a file's line the file, on the top line the project |
+| `a` | Runs the project |
+| `x` | Shows only failures, or everything again |
+| `]f`, `[f` | Next and previous failure |
+| `zc`, `zo` | Folds and unfolds a file |
+| `R`, `q`, `g?` | Refreshes, closes, lists the keys |
 
 Runs outside Neovim count too. After `hurl-tools run` in a terminal, the marks refresh when you
 come back to the file.
@@ -64,7 +81,7 @@ The rest are Neovim's own LSP keys:
 | Key | On a `.hurl` file |
 |---|---|
 | `K` | A variable's value and where it comes from; the docs of any keyword |
-| `<C-]>` | Where a variable is defined |
+| `gd`, `<C-]>` | Where a variable is defined; `gd` on `# @before x.js` opens the script |
 | `grr` | References |
 | `gra` | Quick fixes: a misspelled variable, an older filter name |
 | `]d`, `[d` | Next and previous problem |

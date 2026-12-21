@@ -41,7 +41,8 @@ release.
 | Run a selection of requests, from here to the end, on every save | Test Explorer | `<CR>` in Visual mode, `<LocalLeader>e`, `:Hurl watch` |
 | Go to any request of the project | Requests view | `:Hurl find` (`<LocalLeader>g`), `]r`/`[r`, text objects `ir`/`ar`, `gO`, a fold per request |
 | Filter a JSON body | Response filter | `f` in the response window: JSONPath, or jq when installed |
-| Results on each request | Gutter and Test Explorer | Marks at the end of request lines |
+| Results on each request | Gutter | Marks at the end of request lines |
+| Every request of the project with its result | Test Explorer | `:Hurl tests` (`<LocalLeader>T`) |
 | Failed asserts | Problems | Diagnostics, quickfix for folder runs |
 | Response viewer | Tabs: Body, Headers, Request, Asserts, Captures, Timings, Redirects, TLS | The same views in one window (`<Tab>`) |
 | Add assert, capture, copy JSONPath from a value | Context menu | `A`, `C`, `yp` in the response window |
@@ -54,7 +55,7 @@ release.
 | Add a script hook, completion in scripts | Add Script Hook, built-in JavaScript service | `:Hurl hook`; ts_ls or vtsls read the generated `.hurl/types/` |
 | Colors, events | Themes | Highlight groups `HurlPass`, `HurlFail`, …; `User HurlRunPre` / `HurlRunPost` |
 | Sync from OpenAPI, check config, auth, paste cURL, export | Commands | `:Hurl sync`, `check`, `auth`, `paste-curl`, `export` |
-| Test Explorer, sidebar, request form, notebooks, pipeline graph | Yes | No (they need a GUI) |
+| Sidebar, request form, notebooks, pipeline graph | Yes | No (they need a GUI) |
 
 Keys are buffer-local under `<LocalLeader>` (`\` by default), so they leave your `<Leader>`
 keys alone. Every command, key and option is in `:help hurl`.
