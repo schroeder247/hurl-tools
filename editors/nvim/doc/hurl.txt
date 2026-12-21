@@ -445,9 +445,10 @@ Results ~
                         comes. `clear` empties it. (<LocalLeader>L)
 
                         The log follows new output while the cursor is on its
-                        last line. Its keys: `]]` and `[[` go to the next and
-                        previous run, `C` clears it, `q` closes it, and `g?`
-                        lists these.
+                        last line. Its keys: <CR> on a result, a failed
+                        assert or an error's `--> file:line` opens it, `]]`
+                        and `[[` go to the next and previous run, `C` clears
+                        the log, `q` closes it, and `g?` lists these.
 
                                                          *:Hurl-clear-results*
 :Hurl clear-results     Remove the marks and diagnostics of runs.
@@ -720,11 +721,12 @@ prompt_secrets                                    *hurl-config-prompt_secrets*
 ui                                                            *hurl-config-ui*
     "float" opens every choice and prompt in a small popup at the cursor. In
     a prompt, <CR> takes the text, <Esc> or <C-c> cancels, and <Tab>
-    completes a path. A secret shows as dots. In a list, a number or <CR>
+    completes a path. In a list, a number or <CR>
     picks and `/` searches.
     "vim" leaves them to |vim.ui.select()| and |vim.ui.input()|. A plugin that
     replaces those, such as telescope-ui-select, dressing.nvim, snacks.nvim,
-    fzf-lua or mini.pick, is used either way.
+    fzf-lua or mini.pick, is used either way. Secrets are the exception:
+    the plugin always asks for them itself, so that they stay hidden.
 
 Options are about Neovim. What a run does (timeouts, proxies, retries,
 variables) belongs to the project, in |hurl-settings|, so that it is the same
@@ -762,8 +764,19 @@ Each group follows a standard one, so colorschemes work as they are.
     `HurlHeaderName`    the `# @name` in the window's bar  Title
     `HurlHeaderUrl`     the path, without a name         Normal
 
-The method and the status in the bar are colored blocks. Each takes its
-background from the color of a standard group:
+The run log (|:Hurl-log|):
+
+    `HurlLogRule`       the rule before each run         FloatBorder
+    `HurlLogTitle`      what ran                         Title
+    `HurlLogTime`       durations                        Number
+    `HurlLogLink`       places <CR> opens                Underlined
+    `HurlLogError`      Hurl's and scripts' errors       DiagnosticError
+    `HurlLogNote`       notes                            DiagnosticInfo
+    `HurlLogScript`     a script's name before its lines Special
+    `HurlLogGutter`     line numbers in Hurl's errors    LineNr
+
+The method and the status in the bar and the log are colored blocks. Each
+takes its background from the color of a standard group:
 
     `HurlBadgeGet`      GET and HEAD                     DiagnosticOk
     `HurlBadgePost`     POST                             DiagnosticWarn

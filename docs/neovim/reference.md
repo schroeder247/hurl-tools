@@ -193,8 +193,21 @@ These are fixed.
 | `HurlView`, `HurlViewActive` | The view names in the window bar | `TabLine`, `TabLineSel` |
 | `HurlHeaderName`, `HurlHeaderUrl` | The request's `# @name` in the window bar, or its path | `Title`, `Normal` |
 
-The method and the status in the bar are colored blocks. Each takes its background from the color of
-a standard group:
+These color the [run log](./responses#the-run-log):
+
+| Group | Colors | Links to |
+|---|---|---|
+| `HurlLogRule` | The rule before each run | `FloatBorder` |
+| `HurlLogTitle` | What ran | `Title` |
+| `HurlLogTime` | Durations | `Number` |
+| `HurlLogLink` | Places `<CR>` opens | `Underlined` |
+| `HurlLogError` | Hurl's and scripts' errors | `DiagnosticError` |
+| `HurlLogNote` | Notes | `DiagnosticInfo` |
+| `HurlLogScript` | A script's name before its lines | `Special` |
+| `HurlLogGutter` | Line numbers in Hurl's errors | `LineNr` |
+
+The method and the status in the bar and the log are colored blocks. Each takes its background from
+the color of a standard group:
 
 | Group | Block | Color from |
 |---|---|---|
