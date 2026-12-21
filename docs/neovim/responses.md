@@ -6,7 +6,8 @@ request's `# @name` (or its path), the status, the outcome, the time and the siz
 `✓`, `✗ 1 failed`, or `● unchecked` for an error status that no `HTTP` line checks.
 
 The full URL and the views are on the lines below the bar. Once you scroll past them, the bar names
-the current view. Opening a file in this window with `:e` makes it a normal window again.
+the current view. In a window under 60 columns the view names are short, such as `Hdrs` and `Asrt`.
+Opening a file in this window with `:e` makes it a normal window again.
 
 ## Views
 

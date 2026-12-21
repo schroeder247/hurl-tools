@@ -184,7 +184,9 @@ last request. Its bar has the method, the request's `# @name` (or its path),
 the status, the outcome, the time and the size. The outcome is `✓`,
 `✗ 1 failed`, or `● unchecked` for an error status that no `HTTP` line checks.
 The full URL and the views are on the lines below. Once you scroll past them,
-the bar names the current view. |:edit| in this window makes it a normal one.
+the bar names the current view. In a window under 60 columns the view names
+are short: Hdrs, Req, Asrt, Capt, Time. |:edit| in this window makes it a
+normal one.
 
     Key   View       Shows ~
     `1`     Body       formatted JSON, XML, HTML or text
