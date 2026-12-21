@@ -37,10 +37,10 @@ syn match hurlFilePath "\<file,[^;]*;"
 
 hi def link hurlComment Comment
 hi def link hurlHook PreProc
-hi def link hurlMethod Keyword
+hi def link hurlMethod Function
 hi def link hurlUrl Underlined
-hi def link hurlVersion Keyword
-hi def link hurlStatus Number
+hi def link hurlVersion Function
+hi def link hurlStatus Special
 hi def link hurlSectionHeader Title
 hi def link hurlKey Identifier
 hi def link hurlColon Delimiter

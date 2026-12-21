@@ -20,8 +20,8 @@ M.tokens = {
     ["@lsp.type.hurlQuery.hurl"] = "@function",
     ["@lsp.type.hurlFilter.hurl"] = "@function.method",
     ["@lsp.type.hurlPredicate.hurl"] = "@keyword.operator",
-    ["@lsp.type.hurlVariable.hurl"] = "@variable.parameter",
-    ["@lsp.type.hurlFunction.hurl"] = "@function.builtin",
+    ["@lsp.type.hurlVariable.hurl"] = "Special",
+    ["@lsp.type.hurlFunction.hurl"] = "Special",
 }
 
 function M.setup()

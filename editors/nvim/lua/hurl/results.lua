@@ -422,6 +422,7 @@ function M.from_stored(e, source, at, body_of)
         source = source,
         at = at or e.finished_at,
         name = e.name,
+        skipped = type(e.skipped) == "string" and e.skipped or nil,
     }
 end
 
