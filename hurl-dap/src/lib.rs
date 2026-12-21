@@ -44,7 +44,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 
 // ============================================================================
 // Constants and Pre-computed Data
@@ -113,6 +114,11 @@ static SCOPES_JSON: Lazy<Value> = Lazy::new(|| {
                 "name": "Captured Variables",
                 "presentationHint": "locals",
                 "variablesReference": 1,
+                "expensive": false
+            },
+            {
+                "name": "Project Variables",
+                "variablesReference": PROJECT_VAR_REF,
                 "expensive": false
             },
             {
@@ -275,8 +281,19 @@ impl Event {
 // ============================================================================
 
 /// Starting reference ID for dynamic JSON tree expansion.
-/// 1-3 are reserved for static scopes, 4 is response body root.
+/// 1-3 and 5 are reserved for static scopes, 4 is response body root.
 const JSON_VAR_REF_START: i64 = 100;
+
+/// Reference ID of the Project Variables scope.
+const PROJECT_VAR_REF: i64 = 5;
+
+/// Shown in place of a secret's value.
+const SECRET_MASK: &str = "••••••";
+
+const NO_RESPONSE: &str = "No response yet: step over a request first";
+
+const EVALUATE_HELP: &str =
+    "Use a variable (host or {{host}}), status, or JSONPath for the response body ($.data.name).";
 
 /// The key a source file's breakpoints are kept under: its canonical path, so the
 /// program and a breakpoint's source match however each was spelled.
@@ -308,14 +325,14 @@ struct HurlDebugSession {
     /// A request failed (Hurl stops the file there): the session is paused on it so
     /// its error and response can be read, and the next step or continue ends it.
     failed: bool,
-    /// `"run": { "continueOnError": true }` in settings: failed asserts don't stop the file.
-    continue_on_error: bool,
     /// Hurl's error text for the request that failed, for exceptionInfo.
     last_error: String,
+    /// One line on why the session paused on its last request.
+    stop_reason: String,
     /// Dynamic variable reference counter for nested JSON expansion.
     next_var_ref: i64,
     /// Maps variable reference IDs to JSON paths for expansion.
-    var_ref_paths: HashMap<i64, String>,
+    var_ref_paths: HashMap<i64, VarRef>,
     /// Discovered .env files and variable files from settings.json.
     env_files: SmallVec<[PathBuf; 4]>,
     /// Inline variables from settings.json, profile, and launch config.
@@ -329,7 +346,6 @@ struct HurlDebugSession {
     entry_hooks: Option<Vec<EntryHooks>>,
     /// Runs requests one at a time, carrying captures, cookies and hook variables.
     runner: Option<EntryRunner>,
-    report_dir: Option<PathBuf>,
     /// The client can start child debug sessions (startDebugging), for hook breakpoints.
     client_starts_debugging: bool,
     /// Launch option `debugScripts` (default true): let a JavaScript debugger attach to hooks.
@@ -338,6 +354,51 @@ struct HurlDebugSession {
     /// event for the client to attach a JavaScript debugger itself (VS Code starts child
     /// sessions with the parent's adapter type, so `startDebugging` cannot name js-debug).
     script_debug_events: bool,
+    /// Launch option `insecure`: don't verify TLS certificates.
+    insecure: bool,
+    /// Options, secrets and cookies from settings and the profile, read on first use.
+    settings: Option<hurl_runner::SessionSettings>,
+    /// What the thread that reads the client's messages shares with this one.
+    control: Arc<Control>,
+}
+
+/// What a variable reference expands to.
+#[derive(Debug, Clone)]
+enum VarRef {
+    /// The value at a JSONPath of the response body.
+    Path(String),
+    /// The values at these JSONPaths: an expression with several matches.
+    Matches(Vec<String>),
+}
+
+/// Shared with the thread that reads the client's messages, so Stop, Restart and Pause work
+/// while requests run or a hook is paused in the JavaScript debugger.
+#[derive(Debug, Default)]
+struct Control {
+    /// Commands that run requests, read but not finished.
+    running: AtomicI64,
+    /// Pause before the next request.
+    pause: AtomicBool,
+    /// The session's report folder, removed when the adapter exits.
+    report_dir: Mutex<Option<PathBuf>>,
+}
+
+impl Control {
+    fn remove_report_dir(&self) {
+        let dir = self.report_dir.lock().ok().and_then(|mut d| d.take());
+        if let Some(dir) = dir {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Whether a command runs requests, which can take as long as the server (or someone
+/// stepping through a hook) does.
+fn runs_requests(command: &str) -> bool {
+    matches!(
+        command,
+        "configurationDone" | "continue" | "next" | "stepIn" | "stepOut"
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -364,8 +425,8 @@ impl HurlDebugSession {
             launched: false,
             terminated: false,
             failed: false,
-            continue_on_error: false,
             last_error: String::new(),
+            stop_reason: String::new(),
             next_var_ref: JSON_VAR_REF_START,
             var_ref_paths: HashMap::new(),
             env_files: SmallVec::new(),
@@ -375,10 +436,12 @@ impl HurlDebugSession {
             scripts: ScriptsConfig::default(),
             entry_hooks: None,
             runner: None,
-            report_dir: None,
             client_starts_debugging: false,
             debug_scripts: true,
             script_debug_events: false,
+            insecure: false,
+            settings: None,
+            control: Arc::default(),
         }
     }
 
@@ -388,11 +451,11 @@ impl HurlDebugSession {
         self.var_ref_paths.clear();
     }
 
-    /// Allocates a new variable reference ID for a JSON path.
-    fn alloc_var_ref(&mut self, path: String) -> i64 {
+    /// Allocates a new variable reference ID.
+    fn alloc_var_ref(&mut self, target: VarRef) -> i64 {
         let ref_id = self.next_var_ref;
         self.next_var_ref += 1;
-        self.var_ref_paths.insert(ref_id, path);
+        self.var_ref_paths.insert(ref_id, target);
         ref_id
     }
 
@@ -438,6 +501,7 @@ impl HurlDebugSession {
         workspace_root: Option<&str>,
         profile: Option<&str>,
         launch_variables: Option<&serde_json::Map<String, Value>>,
+        launch_env_file: Option<&Path>,
     ) {
         // Determine workspace root: explicit cwd > file parent > current dir
         let root = if let Some(ws) = workspace_root {
@@ -459,6 +523,7 @@ impl HurlDebugSession {
         self.profile = profile.map(str::to_string);
         self.scripts = ScriptsConfig::default();
         self.runner = None;
+        self.settings = None;
 
         self.env_files.clear();
         self.inline_variables.clear();
@@ -508,10 +573,6 @@ impl HurlDebugSession {
         {
             {
                 if let Some(settings) = settings {
-                    self.continue_on_error = ["/run/continueOnError", "/run/continue_on_error"]
-                        .iter()
-                        .find_map(|p| settings.pointer(p).and_then(Value::as_bool))
-                        .unwrap_or(false);
                     if let Some(scripts) = settings.get("scripts") {
                         match serde_json::from_value::<ScriptsConfig>(scripts.clone()) {
                             Ok(cfg) => self.scripts = cfg,
@@ -594,6 +655,11 @@ impl HurlDebugSession {
             self.env_files.push(cache_path);
         }
 
+        // The launch configuration's own file wins over the project's.
+        if let Some(file) = launch_env_file {
+            self.env_files.push(file.to_path_buf());
+        }
+
         // 4. Apply launch config variables (highest priority, overrides everything)
         if let Some(vars) = launch_variables {
             for (key, val) in vars {
@@ -621,48 +687,116 @@ impl HurlDebugSession {
         }
     }
 
+    /// The session's private report folder, created on first use (responses can hold tokens).
+    fn report_dir(&mut self) -> Result<PathBuf> {
+        let mut shared = self
+            .control
+            .report_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(dir) = shared.as_ref() {
+            return Ok(dir.clone());
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "hurl-dap-{}-{}",
+            std::process::id(),
+            next_event_seq()
+        ));
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(&dir)
+            .context("Failed to create report directory")?;
+        *shared = Some(dir.clone());
+        Ok(dir)
+    }
+
+    /// Settings and profile options a run of this file uses, read on first use.
+    fn settings(&mut self) -> Result<&hurl_runner::SessionSettings> {
+        if self.settings.is_none() {
+            let scratch = self.report_dir()?;
+            // Settings are read from the project folder, which becomes the current one.
+            let cwd = std::env::current_dir().unwrap_or_default();
+            self.root = cwd.join(&self.root);
+            self.file_path = self.file_path.take().map(|f| cwd.join(f));
+            for f in &mut self.env_files {
+                *f = cwd.join(&*f);
+            }
+            self.settings = Some(hurl_runner::session_settings(
+                &self.root,
+                self.profile.as_deref(),
+                self.insecure,
+                &scratch,
+            )?);
+        }
+        Ok(self.settings.as_ref().expect("settings were just read"))
+    }
+
+    /// Variables the file starts with, lowest precedence first: the environment, `.env`
+    /// files, then settings, the profile and the launch configuration.
+    fn project_variables(&self) -> BTreeMap<String, Value> {
+        let mut vars = hooks::env_variables();
+        vars.extend(hooks::read_dotenv_files(&self.env_files));
+        vars.extend(
+            self.inline_variables
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::String(v.clone()))),
+        );
+        vars
+    }
+
+    /// What `{{name}}` stands for in the next request: a value a capture or hook set, else
+    /// the project's. Secrets show as dots.
+    fn variable(&mut self, name: &str) -> Option<String> {
+        if let Some(v) = self.variables.get(name) {
+            return Some(v.clone());
+        }
+        if self.is_secret(name) {
+            return Some(SECRET_MASK.to_string());
+        }
+        self.project_variables().get(name).map(plain_text)
+    }
+
+    fn is_secret(&mut self, name: &str) -> bool {
+        self.settings().is_ok_and(|s| {
+            s.secrets.contains_key(name) || s.secrets_file_names.iter().any(|n| n == name)
+        })
+    }
+
     /// Builds the request runner on first use.
     fn runner(&mut self) -> Result<&mut EntryRunner> {
         if self.runner.is_none() {
-            let file = self.file_path.clone().context("No file loaded")?;
+            let shown = self.file_path.clone().context("No file loaded")?;
             let entries = match self.entry_hooks.clone() {
                 Some(e) => e,
                 None => anyhow::bail!(
                     "{} does not parse: {}",
-                    file.display(),
+                    shown.display(),
                     hooks::parse_error(&self.content).unwrap_or_else(|| "unknown error".into())
                 ),
             };
-            let report_dir = std::env::temp_dir().join(format!(
-                "hurl-dap-{}-{}",
-                std::process::id(),
-                next_event_seq()
-            ));
-            fs::create_dir_all(&report_dir).context("Failed to create report directory")?;
+            let settings = self.settings()?;
+            let mut base_args = settings.args.clone();
+            let mut secrets = settings.secrets.clone();
+            let http = settings.http.clone();
+            let file = self.file_path.clone().context("No file loaded")?;
+            let report_dir = self.report_dir()?;
 
             // Hurl reads `.env` files strictly: give it copies that read the way runs and
             // the editor read them (`export`, single quotes), as `hurl-tools run` does.
             let env_copies = hurl_runner::dotenv::hurl_copies(&self.env_files, &report_dir)?;
-            let mut base_args = Vec::new();
             for env_file in &env_copies {
                 base_args.push("--variables-file".to_string());
                 base_args.push(env_file.display().to_string());
             }
             for (name, value) in &self.inline_variables {
                 base_args.push("--variable".to_string());
-                base_args.push(format!("{name}={value}"));
+                base_args.push(hurl_runner::dotenv::variable_arg(name, value));
             }
 
-            let mut vars = hooks::env_variables();
-            vars.extend(hooks::read_dotenv_files(&self.env_files));
-            vars.extend(
-                self.inline_variables
-                    .iter()
-                    .map(|(k, v)| (k.clone(), Value::String(v.clone()))),
-            );
-            let mut secrets: BTreeMap<String, String> = std::env::vars()
-                .filter_map(|(k, v)| k.strip_prefix("HURL_SECRET_").map(|n| (n.to_string(), v)))
-                .collect();
+            let vars = self.project_variables();
 
             // Auth from settings, as a run has it. Sign-in that needs a person happens
             // before debugging (Hurl: Sign In), never in the middle of a session.
@@ -683,7 +817,7 @@ impl HurlDebugSession {
                         let cx = hurl_runner::auth::AuthContext {
                             resolver: hurl_runner::auth::Resolver::new(text, secrets.clone()),
                             cache_root: hurl_runner::auth::cache_root(&self.root),
-                            http: Default::default(),
+                            http,
                             interaction: hurl_runner::auth::Interaction::Never,
                             profile: self.profile.clone(),
                             force_refresh: false,
@@ -727,7 +861,6 @@ impl HurlDebugSession {
                 depth: 0,
                 auth,
             };
-            self.report_dir = Some(report_dir);
             self.runner = Some(EntryRunner::new(run, &file, entries));
         }
         Ok(self.runner.as_mut().expect("runner was just built"))
@@ -736,9 +869,7 @@ impl HurlDebugSession {
     /// Removes the session's report directory.
     fn cleanup(&mut self) {
         self.runner = None;
-        if let Some(dir) = self.report_dir.take() {
-            let _ = fs::remove_dir_all(dir);
-        }
+        self.control.remove_report_dir();
     }
 
     /// Runs the request at `entry_index` (0-based) with its hooks. Captures, cookies and
@@ -762,6 +893,7 @@ impl HurlDebugSession {
             Ok(o) => o,
             Err(e) => {
                 self.last_error = format!("{e:#}");
+                self.stop_reason = format!("Request {} failed: {e:#}", entry_index + 1);
                 events.push(Event::output("stderr", format!("{e:#}\n")));
                 return true;
             }
@@ -784,49 +916,58 @@ impl HurlDebugSession {
             };
             events.push(Event::output(category, format!("[{script}] {message}\n")));
         }
-        // Failed asserts, when Hurl's own output didn't already show them.
-        if let Some(entry) = outcome
-            .report_entry
-            .as_ref()
-            .filter(|_| outcome.stderr.trim().is_empty())
-        {
+        if let Some(entry) = &outcome.report_entry {
             for a in entry["asserts"].as_array().into_iter().flatten() {
                 if a["success"] == Value::Bool(false) {
                     let line = a["line"].as_u64().unwrap_or(0);
+                    // Hurl's own text above already has it, with the values.
+                    if outcome.stderr.contains(&format!(":{line}:")) {
+                        continue;
+                    }
                     let message = a["message"].as_str().unwrap_or("assert failed");
                     events.push(Event::output("stderr", format!("line {line}: {message}\n")));
                 }
             }
         }
-        let stop = outcome.stops_file(self.continue_on_error);
+        // As in a run: a failed assert or hook stops the file, unless settings say otherwise.
+        let continue_on_error = self.settings.as_ref().is_some_and(|s| s.continue_on_error);
+        let stop = outcome.stops_file(continue_on_error);
         if stop {
-            events.push(Event::output(
-                "stderr",
-                format!(
-                    "Request {} failed (exit code {}); see Hurl's output above.\n",
-                    entry_index + 1,
-                    outcome.exit_code
-                ),
-            ));
+            let number = entry_index + 1;
+            self.last_error = outcome.stderr.trim().to_string();
+            if self.last_error.is_empty() {
+                let failures = outcome.failures.iter().map(|(_, m)| m.as_str());
+                self.last_error = failures.collect::<Vec<_>>().join("\n");
+            }
+            if let Some(reason) = &outcome.stop {
+                self.stop_reason = format!("Request {number} stopped the file: {reason}");
+                events.push(Event::output("console", format!("{}\n", self.stop_reason)));
+            } else {
+                self.stop_reason = match first_error_line(&self.last_error) {
+                    Some(r) => format!("Request {number} failed: {r}"),
+                    None => format!("Request {number} failed: the run stops here"),
+                };
+                let left = self.entries.len() - number;
+                let rest = match left {
+                    0 => String::new(),
+                    1 => ", so the request after it doesn't run".to_string(),
+                    n => format!(", so the {n} requests after it don't run"),
+                };
+                events.push(Event::output(
+                    "stderr",
+                    format!("Request {number} failed{rest}.\n"),
+                ));
+            }
         }
 
         if let Some(runner) = &self.runner {
             self.variables = runner
                 .dynamic_variables()
                 .iter()
-                .map(|(k, v)| {
-                    let text = match v {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    };
-                    (k.clone(), text)
-                })
+                .map(|(k, v)| (k.clone(), plain_text(v)))
                 .collect();
         }
 
-        if stop {
-            self.last_error = outcome.stderr.trim().to_string();
-        }
         self.last_response = outcome.response.map(|r| {
             let body = r.body.unwrap_or_default();
             ResponseInfo {
@@ -1039,10 +1180,34 @@ impl HurlDebugAdapter {
                     .and_then(Value::as_u64)
                     .map(|l| l as u32);
 
-                // Load workspace variables (.env files, settings.json, profile, launch vars)
-                self.session
-                    .load_workspace_variables(workspace_root, profile, launch_variables);
+                // The launch configuration's own env file, relative to the project.
+                let env_file = args
+                    .and_then(|a| a.get("envFile"))
+                    .and_then(Value::as_str)
+                    .filter(|f| !f.is_empty())
+                    .map(|f| match workspace_root {
+                        Some(ws) => Path::new(ws).join(f),
+                        None => PathBuf::from(f),
+                    });
+                if let Some(f) = env_file.as_deref().filter(|f| !f.is_file()) {
+                    return Response::error(
+                        request.seq,
+                        format!("envFile not found: {}", f.display()),
+                    );
+                }
 
+                // Load workspace variables (.env files, settings.json, profile, launch vars)
+                self.session.load_workspace_variables(
+                    workspace_root,
+                    profile,
+                    launch_variables,
+                    env_file.as_deref(),
+                );
+
+                self.session.insecure = args
+                    .and_then(|a| a.get("insecure"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 self.session.launched = true;
                 events.push(Event::initialized());
                 Response::success(request.seq, None)
@@ -1138,6 +1303,10 @@ impl HurlDebugAdapter {
                 events.push(Event::stopped("breakpoint", 1));
                 break;
             }
+            if self.session.control.pause.swap(false, Ordering::SeqCst) {
+                events.push(Event::stopped("pause", 1));
+                break;
+            }
             resume = false;
             let entry_idx = self.session.current_entry;
             if self.session.execute_entry(entry_idx, events) {
@@ -1153,14 +1322,7 @@ impl HurlDebugAdapter {
     fn pause_on_error(&mut self, entry_idx: usize, events: &mut SmallVec<[Event; 4]>) {
         self.session.current_entry = entry_idx;
         self.session.failed = true;
-        let reason = first_error_line(&self.session.last_error);
-        events.push(Event::stopped_on_error(
-            match reason {
-                Some(r) => format!("Request {} failed: {r}", entry_idx + 1),
-                None => format!("Request {} failed: the run stops here", entry_idx + 1),
-            },
-            1,
-        ));
+        events.push(Event::stopped_on_error(self.session.stop_reason.clone(), 1));
     }
 
     /// Handles the threads request.
@@ -1180,9 +1342,9 @@ impl HurlDebugAdapter {
             request.seq,
             Some(serde_json::json!({
                 "exceptionId": "Hurl",
-                "description": first_error_line(full).unwrap_or_else(|| "The request failed".to_string()),
+                "description": self.session.stop_reason,
                 "breakMode": "always",
-                "details": { "message": full, "stackTrace": full }
+                "details": { "message": self.session.stop_reason, "stackTrace": full }
             })),
         )
     }
@@ -1247,6 +1409,7 @@ impl HurlDebugAdapter {
     /// - 2: Response metadata (status, headers count)
     /// - 3: Headers (expanded)
     /// - 4: Response body root (JSON tree)
+    /// - 5: Project variables (environment, .env files, settings, profile), secrets masked
     /// - 100+: Dynamic JSON tree nodes
     fn handle_variables(&mut self, request: &Request) -> Response {
         let mut variables = Vec::new();
@@ -1266,12 +1429,50 @@ impl HurlDebugAdapter {
                         "name": name,
                         "value": value,
                         "type": "string",
+                        "evaluateName": name,
+                        "variablesReference": 0
+                    }));
+                }
+                variables.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+                if variables.is_empty() {
+                    variables.push(serde_json::json!({
+                        "name": "(no captures yet)",
+                        "value": "",
+                        "variablesReference": 0
+                    }));
+                }
+            }
+            PROJECT_VAR_REF => {
+                let secrets: Vec<String> = match self.session.settings() {
+                    Ok(s) => s
+                        .secrets
+                        .keys()
+                        .chain(&s.secrets_file_names)
+                        .cloned()
+                        .collect(),
+                    Err(_) => Vec::new(),
+                };
+                let mut known: BTreeMap<String, String> = self
+                    .session
+                    .project_variables()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), plain_text(v)))
+                    .collect();
+                known.extend(secrets.into_iter().map(|n| (n, SECRET_MASK.to_string())));
+                // A captured value takes the project's place, and shows with the captures.
+                known.retain(|k, _| !self.session.variables.contains_key(k));
+                for (name, value) in known {
+                    variables.push(serde_json::json!({
+                        "name": name,
+                        "value": value,
+                        "type": "string",
+                        "evaluateName": name,
                         "variablesReference": 0
                     }));
                 }
                 if variables.is_empty() {
                     variables.push(serde_json::json!({
-                        "name": "(no captures yet)",
+                        "name": "(no variables)",
                         "value": "",
                         "variablesReference": 0
                     }));
@@ -1284,6 +1485,7 @@ impl HurlDebugAdapter {
                         "name": "status",
                         "value": resp.status.to_string(),
                         "type": "number",
+                        "evaluateName": "status",
                         "variablesReference": 0
                     }));
 
@@ -1356,19 +1558,28 @@ impl HurlDebugAdapter {
             }
             ref_id if ref_id >= JSON_VAR_REF_START => {
                 // Dynamic JSON tree node
-                if let Some(path) = self.session.var_ref_paths.get(&ref_id).cloned() {
-                    if let Some(ref resp) = self.session.last_response {
-                        if let Some(ref root_json) = resp.body_json {
-                            if let Some(value) = root_json
-                                .query(&path)
-                                .ok()
-                                .and_then(|found| found.first().map(|v| (*v).clone()))
-                            {
-                                variables = self.json_to_variables(&value, &path);
-                            }
-                        }
-                    }
-                }
+                variables = match self.session.var_ref_paths.get(&ref_id).cloned() {
+                    Some(VarRef::Path(path)) => self
+                        .body_value(&path)
+                        .map(|v| self.json_to_variables(&v, &path))
+                        .unwrap_or_default(),
+                    Some(VarRef::Matches(paths)) => paths
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, path)| {
+                            let value = self.body_value(path)?;
+                            let (display, type_str, var_ref) = self.json_value_info(&value, path);
+                            Some(serde_json::json!({
+                                "name": format!("[{i}]"),
+                                "value": display,
+                                "type": type_str,
+                                "evaluateName": path,
+                                "variablesReference": var_ref
+                            }))
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                };
             }
             _ => {}
         }
@@ -1379,6 +1590,12 @@ impl HurlDebugAdapter {
                 "variables": variables
             })),
         )
+    }
+
+    /// The value at a JSONPath of the current response body.
+    fn body_value(&self, path: &str) -> Option<Value> {
+        let body = self.session.last_response.as_ref()?.body_json.as_ref()?;
+        body.query(path).ok()?.first().map(|v| (*v).clone())
     }
 
     /// Converts a JSON value to DAP variables.
@@ -1396,6 +1613,7 @@ impl HurlDebugAdapter {
                         "name": key,
                         "value": display,
                         "type": type_str,
+                        "evaluateName": child_path,
                         "variablesReference": var_ref
                     }));
                 }
@@ -1408,6 +1626,7 @@ impl HurlDebugAdapter {
                         "name": format!("[{}]", idx),
                         "value": display,
                         "type": type_str,
+                        "evaluateName": child_path,
                         "variablesReference": var_ref
                     }));
                 }
@@ -1435,95 +1654,119 @@ impl HurlDebugAdapter {
             Value::Number(n) => (n.to_string(), "number", 0),
             Value::String(s) => {
                 let display = if s.len() > 100 {
-                    format!("\"{}...\"", &s[..100])
+                    format!("\"{}...\"", prefix(s, 100))
                 } else {
                     format!("\"{}\"", s)
                 };
                 (display, "string", 0)
             }
             Value::Array(arr) => {
-                let ref_id = self.session.alloc_var_ref(path.to_string());
+                let ref_id = self.session.alloc_var_ref(VarRef::Path(path.to_string()));
                 (format!("Array[{}]", arr.len()), "array", ref_id)
             }
             Value::Object(map) => {
-                let ref_id = self.session.alloc_var_ref(path.to_string());
+                let ref_id = self.session.alloc_var_ref(VarRef::Path(path.to_string()));
                 (format!("Object{{{} keys}}", map.len()), "object", ref_id)
             }
         }
     }
 
-    /// Handles the evaluate request for JSONPath queries.
-    ///
-    /// Evaluates JSONPath expressions against the current response body.
-    /// Use in Watch expressions like: `$.data.users[0].name`
-    fn handle_evaluate(&self, request: &Request) -> Response {
+    /// Handles the evaluate request (Watch, hovers, the Debug Console): JSONPath against the
+    /// current response (`$.data.users[0].name`), a variable (`host` or `{{host}}`), `status`,
+    /// or text with templates (`{{host}}/users`), shown as the next request would send it.
+    fn handle_evaluate(&mut self, request: &Request) -> Response {
         let expression = request
             .arguments
             .as_ref()
             .and_then(|a| a.get("expression"))
             .and_then(|e| e.as_str())
-            .unwrap_or("");
+            .unwrap_or("")
+            .trim();
+        tracing::debug!("Evaluate '{}'", expression);
 
-        let context = request
-            .arguments
-            .as_ref()
-            .and_then(|a| a.get("context"))
-            .and_then(|c| c.as_str())
-            .unwrap_or("watch");
-
-        tracing::debug!("Evaluate '{}' in context '{}'", expression, context);
-
-        // Only evaluate JSONPath expressions (starting with $)
-        if !expression.starts_with('$') {
-            // Check if it's a captured variable name
-            if let Some(value) = self.session.variables.get(expression) {
-                return Response::success(
-                    request.seq,
-                    Some(serde_json::json!({
-                        "result": value,
-                        "variablesReference": 0
-                    })),
-                );
+        let result = if expression.is_empty() {
+            Err(EVALUATE_HELP.to_string())
+        } else if expression.starts_with('$') {
+            self.evaluate_jsonpath(expression)
+        } else if expression.contains("{{") {
+            self.fill_templates(expression).map(|text| (text, 0))
+        } else if let Some(value) = self.session.variable(expression) {
+            Ok((value, 0))
+        } else if expression == "status" {
+            match &self.session.last_response {
+                Some(r) => Ok((r.status.to_string(), 0)),
+                None => Err(NO_RESPONSE.to_string()),
             }
-            return Response::error(
+        } else {
+            Err(format!("No variable '{expression}' here. {EVALUATE_HELP}"))
+        };
+        match result {
+            Ok((text, reference)) => Response::success(
                 request.seq,
-                format!(
-                    "Unknown variable '{}'. Use $ prefix for JSONPath (e.g., $.data.name)",
-                    expression
-                ),
-            );
+                Some(serde_json::json!({ "result": text, "variablesReference": reference })),
+            ),
+            Err(message) => Response::error(request.seq, message),
         }
+    }
 
-        // Evaluate JSONPath against response body
-        let Some(ref resp) = self.session.last_response else {
-            return Response::error(request.seq, "No response available".to_string());
+    /// Evaluates a JSONPath: its display text, and a reference when it can be expanded.
+    fn evaluate_jsonpath(
+        &mut self,
+        expression: &str,
+    ) -> std::result::Result<(String, i64), String> {
+        let response = self.session.last_response.as_ref().ok_or(NO_RESPONSE)?;
+        let body = response
+            .body_json
+            .as_ref()
+            .ok_or("The response body is not JSON")?;
+        let found = body
+            .query_with_path(expression)
+            .map_err(|e| format!("JSONPath error: {e}"))?;
+        let expandable = |v: &Value| {
+            v.as_object().is_some_and(|o| !o.is_empty())
+                || v.as_array().is_some_and(|a| !a.is_empty())
         };
-
-        let Some(ref body_json) = resp.body_json else {
-            return Response::error(request.seq, "Response body is not JSON".to_string());
-        };
-
-        match body_json.query(expression) {
-            Ok(found) => {
-                let display = match found.as_slice() {
-                    // A single match shows as itself, several as a list.
-                    [one] => format_json_value(one),
-                    [] => "(no match)".to_string(),
-                    many => format_json_value(&Value::Array(
-                        many.iter().map(|v| (*v).clone()).collect(),
-                    )),
-                };
-
-                Response::success(
-                    request.seq,
-                    Some(serde_json::json!({
-                        "result": display,
-                        "variablesReference": 0
-                    })),
-                )
-            }
-            Err(e) => Response::error(request.seq, format!("JSONPath error: {}", e)),
+        let mut paths: Vec<String> = Vec::with_capacity(found.len());
+        let mut values: Vec<&Value> = Vec::with_capacity(found.len());
+        for f in found {
+            values.push(f.val);
+            paths.push(f.path);
         }
+        // A single match shows as itself, several as a list.
+        let (text, target) = match values.as_slice() {
+            [] => ("(no match)".to_string(), None),
+            [one] => (
+                format_json_value(one),
+                expandable(one).then(|| VarRef::Path(paths.remove(0))),
+            ),
+            many => (
+                format_json_value(&Value::Array(many.iter().map(|v| (*v).clone()).collect())),
+                Some(VarRef::Matches(paths)),
+            ),
+        };
+        let reference = target.map_or(0, |t| self.session.alloc_var_ref(t));
+        Ok((text, reference))
+    }
+
+    /// Fills the `{{name}}` templates of `text` with the values the next request would use.
+    fn fill_templates(&mut self, text: &str) -> std::result::Result<String, String> {
+        let mut filled = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find("{{") {
+            let Some(len) = rest[start..].find("}}") else {
+                break;
+            };
+            let name = rest[start + 2..start + len].trim();
+            let value = self
+                .session
+                .variable(name)
+                .ok_or_else(|| format!("No variable '{name}' here."))?;
+            filled.push_str(&rest[..start]);
+            filled.push_str(&value);
+            rest = &rest[start + len + 2..];
+        }
+        filled.push_str(rest);
+        Ok(filled)
     }
 
     /// Handles the continue request.
@@ -1648,6 +1891,14 @@ fn request_script_debugging(target: &hurl_script::DebugTarget, as_event: bool) {
     let mut buf = Vec::new();
     if let Err(e) = send_message(&mut out, &mut buf, &message) {
         tracing::warn!("Could not ask the client to debug {}: {e}", target.script);
+    }
+}
+
+/// A variable's value as a request sends it: strings without quotes.
+fn plain_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
     }
 }
 
@@ -1851,15 +2102,15 @@ fn bad(seq: i64, reason: &str) -> Incoming {
 
 /// Serves DAP messages from `reader` to `writer` until the stream ends or the session
 /// terminates. A malformed message gets an error response and the session goes on.
-fn serve<R: BufRead, W: Write>(
+fn serve<W: Write>(
     adapter: &mut HurlDebugAdapter,
-    reader: &mut R,
+    mut next_message: impl FnMut() -> std::io::Result<Incoming>,
     writer: &mut W,
 ) -> Result<()> {
     // Reusable message buffer
     let mut msg_buf = Vec::with_capacity(MSG_BUFFER_CAPACITY);
     loop {
-        let request = match read_message(reader)? {
+        let request = match next_message()? {
             Incoming::Eof => break,
             Incoming::Bad { seq, reason } => {
                 tracing::warn!("hurl-dap: {reason}");
@@ -1873,10 +2124,27 @@ fn serve<R: BufRead, W: Write>(
             continue;
         }
 
+        // Response first, then events. Running on is answered before it starts, so the client
+        // shows the session as running and isn't kept waiting while a hook is paused.
+        // A step is answered when its request is done, as it always runs just one.
+        let runs = runs_requests(&request.command);
+        let early = matches!(request.command.as_str(), "configurationDone" | "continue");
+        if early {
+            let body = (request.command == "continue")
+                .then(|| serde_json::json!({ "allThreadsContinued": true }));
+            let mut response = Response::success(request.seq, body);
+            response.command = request.command.clone();
+            send_message(writer, &mut msg_buf, &response)?;
+        }
         let (response, events) = adapter.handle_request(request);
-
-        // Send response first
-        send_message(writer, &mut msg_buf, &response)?;
+        if runs {
+            let control = &adapter.session.control;
+            control.pause.store(false, Ordering::SeqCst);
+            control.running.fetch_sub(1, Ordering::SeqCst);
+        }
+        if !early {
+            send_message(writer, &mut msg_buf, &response)?;
+        }
 
         // Then send any events
         for event in events {
@@ -1892,18 +2160,68 @@ fn serve<R: BufRead, W: Write>(
     Ok(())
 }
 
+/// Answers what can't wait for the requests that are running: Pause takes effect before the
+/// next request, and Stop (or the stop half of Restart) ends the adapter at once.
+fn answer_while_running(control: &Control, request: &Request) -> bool {
+    if control.running.load(Ordering::SeqCst) <= 0 {
+        return false;
+    }
+    let ends = matches!(request.command.as_str(), "disconnect" | "terminate");
+    if !ends && request.command != "pause" {
+        return false;
+    }
+    if !ends {
+        control.pause.store(true, Ordering::SeqCst);
+    }
+    let mut response = Response::success(request.seq, None);
+    response.command = request.command.clone();
+    let mut out = std::io::stdout();
+    let mut buf = Vec::new();
+    let _ = send_message(&mut out, &mut buf, &response);
+    if ends {
+        let _ = send_message(&mut out, &mut buf, &Event::terminated());
+        control.remove_report_dir();
+        std::process::exit(0);
+    }
+    true
+}
+
 /// Runs the debug adapter over stdio.
 pub fn main() -> Result<()> {
     tracing::debug!("hurl-dap: Starting Debug Adapter Protocol server");
 
     let mut adapter = HurlDebugAdapter::new();
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
+    let control = adapter.session.control.clone();
 
-    // Use larger buffers for better I/O performance
-    let mut reader = BufReader::with_capacity(IO_BUFFER_SIZE, stdin.lock());
-    let mut writer = stdout.lock();
-    serve(&mut adapter, &mut reader, &mut writer)?;
+    // Messages are read on their own thread, so the client can stop or pause the session
+    // while a request runs or a hook is paused in the JavaScript debugger.
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // Use larger buffers for better I/O performance
+        let mut reader = BufReader::with_capacity(IO_BUFFER_SIZE, std::io::stdin().lock());
+        loop {
+            let message = read_message(&mut reader);
+            let last = matches!(message, Err(_) | Ok(Incoming::Eof));
+            if let Ok(Incoming::Message(request)) = &message {
+                if answer_while_running(&control, request) {
+                    continue;
+                }
+                if request.msg_type == "request" && runs_requests(&request.command) {
+                    control.running.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            if tx.send(message).is_err() || last {
+                break;
+            }
+        }
+    });
+    // Not locked for the whole session: the reading thread answers too.
+    let mut writer = std::io::stdout();
+    serve(
+        &mut adapter,
+        || rx.recv().unwrap_or(Ok(Incoming::Eof)),
+        &mut writer,
+    )?;
 
     tracing::debug!("hurl-dap: Exiting");
     Ok(())
@@ -1947,7 +2265,7 @@ mod tests {
         let mut adapter = HurlDebugAdapter::new();
         let mut reader = std::io::Cursor::new(input.as_bytes().to_vec());
         let mut out = Vec::new();
-        serve(&mut adapter, &mut reader, &mut out).expect("serve");
+        serve(&mut adapter, || read_message(&mut reader), &mut out).expect("serve");
         let text = String::from_utf8(out).unwrap();
         text.split("Content-Length: ")
             .filter(|p| !p.is_empty())

@@ -44,6 +44,36 @@ Hover any `{{name}}` to see its value and where it came from. The **Variables & 
 view in the sidebar lists every value by level, and you can add, edit, rename or delete
 them there. **Copy {{name}}** copies a reference to paste into a request.
 
+## The variable editor
+
+**Hurl: Edit Variables** (also the pencil on the **Variables & Profiles** view) opens every
+variable a project sees in one tab. Each is under the place its value comes from, with the
+values it overrides, and the ones other profiles would give it, right below.
+
+![The variable editor with the staging profile active](../images/variable-editor.jpg)
+
+Change a value and press Enter, or leave the field: it saves **where that value is
+stored**. Only that value changes, so comments and formatting stay. Escape puts the old
+value back, and **Undo** at the top takes back your changes to files, newest first.
+
+| Value from | In the editor |
+|---|---|
+| `.env` files and `settings.json`, at any level | Edit, rename, delete |
+| Profiles | Edit, rename, delete, whether or not the profile is active |
+| Secrets | Type a new value to set or replace it. It goes to the keychain, or to `settings.json` or the secrets file if that is where the secret already is. Values are never shown |
+| Environment (`HURL_VARIABLE_*`, `HURL_SECRET_*`) | Read-only: change it in your OS or shell, then restart VS Code |
+| Captured values | Read-only, but you can delete them |
+| `[Options]` and `[Captures]` in `.hurl` files | Read-only: the file name opens the request |
+
+- **Add Variable** asks for a name, a value and where to save it: a level's `.env`,
+  `.env.local` or `settings.json`, a profile, or the keychain.
+- **+** on an inherited value or one from the environment gives this project its own value.
+- The file name beside a value opens the file at that line.
+- **Project** and **Profile** at the top switch what the page shows. The profile is the
+  one runs use, as in the status bar.
+- A file with unsaved changes in an editor, or a `settings.json` with a syntax error, is
+  not written to. The page says so.
+
 ## Captured values between runs
 
 **Send** on a single request reuses the captures from the last run of the requests above

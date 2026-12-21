@@ -983,7 +983,7 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
                 serde_json::Value::Bool(b) => b.to_string(),
                 _ => continue,
             };
-            builder.option_str("--variable", &format!("{}={}", name, value_str));
+            builder.option_str("--variable", &dotenv::variable_arg(name, &value_str));
         }
     }
     for (name, value) in &config.variables.secrets {
@@ -1637,6 +1637,92 @@ fn auth_http(config: &HurlConfig) -> auth::HttpOpts {
     }
 }
 
+/// Creates a folder for what runs leave behind (responses, cookies), kept out of git even in
+/// a project whose `.gitignore` doesn't name it: these files can hold tokens.
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        fs::write(ignore, "*\n")?;
+    }
+    Ok(())
+}
+
+/// What a run takes from a project's settings and profile besides its variables, for the
+/// debugger, which sends a file's requests itself.
+pub struct SessionSettings {
+    /// Hurl arguments: `http`, `netrc`, `files` and `run` options, secrets and cookies.
+    pub args: Vec<String>,
+    /// Secrets by name: the settings' own and `HURL_SECRET_<name>`.
+    pub secrets: BTreeMap<String, String>,
+    /// Names defined by `variables.secretsFile`, which Hurl reads itself.
+    pub secrets_file_names: Vec<String>,
+    /// How sign-in requests are sent (proxy, certificates).
+    pub http: auth::HttpOpts,
+    /// `run.continueOnError`: a failed assert doesn't stop the file.
+    pub continue_on_error: bool,
+}
+
+/// Reads [`SessionSettings`] for the project at `root`. Makes `root` the current folder, as
+/// runs do, because settings name files (certificates, a secrets file) relative to it.
+/// Cookies start from the project's jar and are kept in `scratch`, never written back.
+/// Options about output, reports and which requests run don't apply to a session.
+pub fn session_settings(
+    root: &Path,
+    profile: Option<&str>,
+    insecure: bool,
+    scratch: &Path,
+) -> Result<SessionSettings> {
+    std::env::set_current_dir(root)
+        .with_context(|| format!("entering the project {}", root.display()))?;
+    let mut config =
+        HurlConfig::load(None).context("loading the project settings (.hurl/settings.json)")?;
+    if let Some(p) = profile {
+        config.apply_profile(p)?;
+    }
+    config.http.insecure |= insecure;
+    config.output = OutputConfig {
+        color: false,
+        progress_bar: false,
+        ..OutputConfig::default()
+    };
+    config.reports = ReportsConfig::default();
+    config.run = RunConfig {
+        from_entry: None,
+        to_entry: None,
+        jobs: 1,
+        parallel: false,
+        repeat: 1,
+        test: false,
+        ..config.run
+    };
+    // The debugger has its own reading of these, with the launch configuration's on top.
+    config.variables.files.clear();
+    config.variables.inline.clear();
+    if config.cookies.uses_project_jar() {
+        let jar = scratch.join("cookies.txt");
+        let known = fs::read_to_string(COOKIE_JAR)
+            .unwrap_or_else(|_| "# Netscape HTTP Cookie File\n".to_string());
+        fs::write(&jar, known).context("copying the project's cookie jar")?;
+        config.cookies.run_jar = Some(jar);
+    } else {
+        config.cookies.output = None;
+    }
+    let secrets_file_names = config
+        .variables
+        .secrets_file
+        .iter()
+        .flat_map(|f| hooks::read_dotenv_files(std::slice::from_ref(f)).into_keys())
+        .collect();
+    Ok(SessionSettings {
+        args: build_hurl_args(&config, &[]),
+        secrets: secret_values(&config),
+        secrets_file_names,
+        http: auth_http(&config),
+        continue_on_error: config.run.continue_on_error,
+    })
+}
+
 /// Drops inline settings variables that a nearer level's env file also defines.
 ///
 /// Hurl lets `--variable` (settings) win over `--variables-file` (.env), which is right
@@ -1984,7 +2070,7 @@ fn run_hurl_with_report(
     // The project's cookie jar exists before the run, so every request (also when hooks run
     // them one by one) reads what the previous ones set, and Hurl can write it at the end.
     if config.cookies.uses_project_jar() && !Path::new(COOKIE_JAR).exists() {
-        let _ = fs::create_dir_all(Path::new(COOKIE_JAR).parent().unwrap_or(Path::new(".")));
+        let _ = create_private_dir(Path::new(".hurl/cache"));
         let _ = fs::write(COOKIE_JAR, "# Netscape HTTP Cookie File\n");
     }
     // Hurl writes the run's cookies to a copy; the changes go back into the project's jar
@@ -2119,7 +2205,7 @@ fn run_hurl_with_report(
     // Parse and cache results
     let workspace_root = std::env::current_dir().unwrap_or_default();
     let cache_dir = workspace_root.join(".hurl/cache");
-    let _ = fs::create_dir_all(&cache_dir);
+    let _ = create_private_dir(&cache_dir);
 
     // Process each hurl file's report
     let mut all_captures = Vec::new();
@@ -4589,5 +4675,17 @@ mod failed_capture_tests {
             .unwrap()
             .starts_with("Capture etag failed"));
         assert_eq!(doc[0]["entries"][0]["asserts"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn run_folders_ignore_themselves_and_keep_an_existing_gitignore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".hurl/cache");
+        create_private_dir(&dir).unwrap();
+        let ignore = dir.join(".gitignore");
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n");
+        fs::write(&ignore, "*.json\n").unwrap();
+        create_private_dir(&dir).unwrap();
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), "*.json\n");
     }
 }
