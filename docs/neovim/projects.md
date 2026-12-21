@@ -65,7 +65,7 @@ Name the secrets a project needs in `.hurl/settings.json`:
 { "variables": { "requiredSecrets": ["API_KEY"] } }
 ```
 
-The first run asks for the ones that aren't set. They are kept in memory until you quit Neovim,
+A run asks for the ones it uses that aren't set, from every level of the workspace. They are kept in memory until you quit Neovim,
 never written to disk, and shown as `***` in responses and logs. `:Hurl secret list` shows which
 are set, and `:Hurl secret remove API_KEY` forgets one.
 
