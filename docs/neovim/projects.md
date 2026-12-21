@@ -9,8 +9,8 @@ explain them once, for everyone; this page is the Neovim side of each.
 |---|---|---|
 | Create a project | `:Hurl init [dir]` | [Workspaces and projects](../guide/workspaces) |
 | Switch between dev, staging and prod | `<LocalLeader>p` or `:Hurl profile staging` | [Profiles](../guide/workspaces#profiles) |
-| See every variable and where it comes from | `<LocalLeader>v` or `:Hurl variables` | [Variables](../guide/variables) |
-| Try a value without editing a file | `:Hurl var set host http://localhost:3000` | [Variables](../guide/variables) |
+| See and edit every variable | `<LocalLeader>v` or `:Hurl variables` | [Variables](../guide/variables) |
+| Try a value without editing a file | `:Hurl var session host http://localhost:3000` | [Variables](../guide/variables) |
 | Set a secret | `:Hurl secret set API_KEY` | [Secrets](../guide/variables#secrets) |
 | Sign in | `:Hurl auth login` | [Auth](../guide/auth) |
 | Add a script to a request | `:Hurl hook after check.js` | [Scripts and hooks](../guide/scripts) |
@@ -28,9 +28,11 @@ accident.
 
 ## Values for this session
 
-`:Hurl var set host http://localhost:3000` changes a variable until you quit Neovim or run
+`:Hurl var session host http://localhost:3000` changes a variable until you quit Neovim or run
 `:Hurl var remove host`. It wins over `.env` files, settings and the profile, for runs and in the
 debugger. `:Hurl var list` shows what is set.
+
+`:Hurl var set` is the lasting one: it changes the value in the file that stores it.
 
 ## Every variable, and where it comes from
 
@@ -40,12 +42,17 @@ comes from: this session, the profile, the files, this project, each
 
 ![The variables panel: a session value, the dev profile, the project's own values and a missing secret](../images/nvim-variables.jpg)
 
-- The `↳ overrides` lines under a value show the other values it has elsewhere.
-- `<CR>` goes to the line that sets a value, and `e` opens the level's settings.
-- `s` tries another value for this session, and `x` removes it.
+- The `↳ overrides` lines under a value show the lower levels' values it hides. Values in profiles
+  you haven't picked are listed too, marked `in profile`.
+- `c` changes a value where it is stored: a line of a `.env` file, or an entry of `settings.json` or
+  its profile. The rest of the file stays as it is. `D` deletes it, after asking.
+- `a` adds a variable, and asks which level, file or profile it goes to.
+- `<CR>` goes to the line that sets a value, and `e` opens the file.
+- `s` tries another value for this session only, and `x` removes it.
 - The secrets your files use are at the end. `S` sets a missing one.
 
-The panel stays current as you save files, run requests and switch profiles.
+The panel stays current as you save files, run requests and switch profiles. Values
+set in `.hurl` files, such as captures, are folded; `<CR>` on their heading shows them.
 [All its keys](./reference#in-the-variables-panel).
 
 ## Secrets

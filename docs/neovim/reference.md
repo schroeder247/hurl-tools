@@ -55,7 +55,9 @@ in `:help hurl`.
 | `:Hurl init [dir]` | Creates a project. Asks for the base URL |
 | `:Hurl profile [name\|none]` | Picks the profile the project runs with |
 | `:Hurl secret set\|remove\|list [name]` | Secrets for this session |
-| `:Hurl var set\|remove\|list [name] [value]` | Variables for this session |
+| `:Hurl var set [name] [value]` | Changes a variable where it is stored; a new one asks where it goes |
+| `:Hurl var session [name] [value]` | Sets a variable for this session only |
+| `:Hurl var list`, `:Hurl var remove [name]` | Shows the session's variables, removes one |
 | `:Hurl variables` | Opens the [variables panel](./projects#every-variable-and-where-it-comes-from) |
 | `:Hurl auth status\|login\|refresh\|logout\|claims` | The project's [auth](../guide/auth) |
 | `:Hurl sync [spec]` | Creates or refreshes requests from [OpenAPI](../guide/api-sync) |
@@ -136,11 +138,14 @@ These are fixed.
 
 | Key | Does |
 |---|---|
-| `<CR>` | Goes to where the value is set, or opens the level on its heading |
-| `s`, `x` | Set a session value, remove it |
+| `<CR>` | Goes to where the value is set. On a heading, opens the level or unfolds the group |
+| `c` | Changes the value in the file that stores it |
+| `a` | Adds a variable to the file, profile or session you pick |
+| `D` | Deletes the value from its file, after asking |
+| `s`, `x` | Set a value for this session only, remove it |
 | `S` | Sets a secret for this session |
 | `p` | Picks the profile |
-| `e` | Opens the level's `settings.json`, or its `.env` |
+| `e` | Opens the file the value is in, or the level's settings |
 | `y` | Copies the value, unless it is a secret |
 | `o` | Shows or hides the overridden values |
 | `R` | Refreshes |

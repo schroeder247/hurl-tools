@@ -35,7 +35,7 @@ From lowest to highest; a later source overrides an earlier one:
    level: `.env`, then `.env.local`, then `.env.<HURL_ENV>`, then `settings.json`.
 3. The active profile.
 4. `--variable name=value` on the command line, a debug configuration's `variables`, and
-   `:Hurl var set` in Neovim.
+   `:Hurl var session` in Neovim.
 5. Secrets.
 6. Captures and `vars.set()` from earlier requests in the same run.
 
@@ -97,7 +97,7 @@ plain file on disk.
 :::
 
 ::: tip In Neovim
-`K` on a `{{variable}}` shows its value and source, and `:Hurl var set host http://localhost:3000`
+`K` on a `{{variable}}` shows its value and source, and `:Hurl var session host http://localhost:3000`
 changes one for this session. The first run asks for secrets that aren't set, and keeps them until
 you quit; `HURL_SECRET_<name>` in your environment sets one for good. More in
 [Projects, profiles and secrets](../neovim/projects.md).

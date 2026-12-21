@@ -48,7 +48,7 @@ release.
 | Add assert, capture, copy JSONPath from a value | Context menu | `A`, `C`, `yp` in the response window |
 | Profiles | Status bar | `<LocalLeader>p`, `require("hurl").statusline()` |
 | Secrets | OS keychain | This session only, or `HURL_SECRET_<name>` in your environment |
-| Override a variable for a while | Variables view | `:Hurl var set name value` (this session) |
+| Override a variable for a while | Variables view | `:Hurl var session name value` |
 | History and diffs | Responses view, diff editor | `:Hurl history`, `:Hurl compare` (diff mode) |
 | Language server (completion, hover, diagnostics, definitions, formatting) | Yes | Yes, without nvim-lspconfig |
 | Debugging | Yes | With nvim-dap; hook breakpoints with a `pwa-node` adapter |
