@@ -1,10 +1,12 @@
 # Responses, filters and history in Neovim
 
 The response opens after a run. `<LocalLeader>o` shows and hides it, and after a run of several
-requests it shows the first failure, or else the last request. The bar at the top has the method and
-the status as colored blocks, the URL, the outcome, the time and the size, with the views on the line
-below it. The outcome is `✓`, `✗ 1 failed`, or `● unchecked` for an error status that no `HTTP` line
-checks. A narrow window shortens the URL first.
+requests it shows the first failure, or else the last request. The bar at the top has the method, the
+request's `# @name` (or its path), the status, the outcome, the time and the size. The outcome is
+`✓`, `✗ 1 failed`, or `● unchecked` for an error status that no `HTTP` line checks.
+
+The full URL and the views are on the lines below the bar. Once you scroll past them, the bar names
+the current view. Opening a file in this window with `:e` makes it a normal window again.
 
 ## Views
 
