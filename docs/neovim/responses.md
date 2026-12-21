@@ -34,7 +34,7 @@ With the cursor on a value:
 an array. After it come `not exists`, `contains`, `matches`, type checks, bounds for numbers and
 more. So `A<CR>` adds the likeliest one, and `1` to `9` pick another. A picker plugin shows its own list instead.
 
-`A` and `C` work on JSON values, on the elements of an XML body, and on the status, headers and
+`A` and `C` work on JSON values, on the elements and attributes of an XML body, and on the status, headers and
 cookies in the Headers view. `yp` and `yv` are for JSON bodies.
 
 ## Filter a large body
