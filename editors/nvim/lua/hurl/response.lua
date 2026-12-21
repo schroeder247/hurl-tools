@@ -632,6 +632,86 @@ function M.open_at_cursor()
     end
 end
 
+--- Shows the response of the request under the cursor, or hides the window when it
+--- already shows that one.
+function M.toggle()
+    if M.is_open() and vim.api.nvim_get_current_win() == M.s.win then
+        return M.close()
+    end
+    if M.is_open() and M.s.result then
+        local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+        local project = require("hurl.project")
+        local e = project.entry_at(project.entries(lines), lines, vim.api.nvim_win_get_cursor(0)[1])
+        if
+            e
+            and e.line == M.s.result.line
+            and results.norm(vim.api.nvim_buf_get_name(0)) == results.norm(M.s.result.file)
+        then
+            return M.close()
+        end
+    end
+    M.open_at_cursor()
+end
+
+--- Shows the result of the next (step > 0) or previous request of the same file that has one.
+function M.step(step)
+    local r = M.s.result
+    if not r then
+        return
+    end
+    local lines = vim.tbl_keys(results.by_file[results.norm(r.file)] or {})
+    table.sort(lines)
+    local target
+    if step > 0 then
+        for _, l in ipairs(lines) do
+            if l > r.line then
+                target = l
+                break
+            end
+        end
+    else
+        for i = #lines, 1, -1 do
+            if lines[i] < r.line then
+                target = lines[i]
+                break
+            end
+        end
+    end
+    if not target then
+        notify(step > 0 and "This is the last result." or "This is the first result.")
+        return
+    end
+    M.s.result = results.get(r.file, target)
+    M.s.filter = nil
+    M.draw()
+end
+
+--- Goes to the request in its .hurl file (a window showing it, else the previous window).
+function M.goto_source()
+    local r = M.s.result
+    if not r then
+        return
+    end
+    local target
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        local b = vim.api.nvim_win_get_buf(w)
+        if results.norm(vim.api.nvim_buf_get_name(b)) == results.norm(r.file) then
+            target = w
+            break
+        end
+    end
+    if target then
+        vim.api.nvim_set_current_win(target)
+    else
+        vim.cmd("wincmd p")
+        if vim.api.nvim_get_current_win() == M.s.win then
+            vim.cmd("aboveleft split")
+        end
+        vim.cmd("edit " .. vim.fn.fnameescape(r.file))
+    end
+    pcall(vim.api.nvim_win_set_cursor, 0, { r.line, 0 })
+end
+
 function M.cycle(step)
     local i = 1
     for k, v in ipairs(M.views) do
@@ -855,6 +935,9 @@ end
 
 M.help = {
     { "<Tab> / <S-Tab>", "next / previous view" },
+    { "1 … 6", "Body, Headers, Request, Asserts, Captures, Timings" },
+    { "]r / [r", "the next / previous request's result" },
+    { "<CR> / gd", "go to the request in its file" },
     { "yp", "copy the JSONPath of the value under the cursor" },
     { "yv", "copy the value under the cursor" },
     { "A", "add an assert for the value to the request" },
@@ -885,6 +968,23 @@ function M.keymaps(buf)
     map("<S-Tab>", function()
         M.cycle(-1)
     end, "previous view")
+    for i, v in ipairs(M.views) do
+        map(tostring(i), function()
+            M.set_view(v)
+        end, titles[v] .. " view")
+    end
+    map("]r", function()
+        for _ = 1, vim.v.count1 do
+            M.step(1)
+        end
+    end, "next request's result")
+    map("[r", function()
+        for _ = 1, vim.v.count1 do
+            M.step(-1)
+        end
+    end, "previous request's result")
+    map("<CR>", M.goto_source, "go to the request")
+    map("gd", M.goto_source, "go to the request")
     map("yp", M.copy_path, "copy JSONPath")
     map("yv", M.copy_value, "copy value")
     map("A", M.add_assert, "add assert")

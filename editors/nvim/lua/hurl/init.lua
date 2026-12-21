@@ -62,6 +62,11 @@ function M.attach(buf)
         -- highlighting still colors the file).
         pcall(vim.treesitter.start, buf, "hurl")
     end
+    if opts.folds and vim.api.nvim_get_current_buf() == buf then
+        vim.opt_local.foldmethod = "expr"
+        vim.opt_local.foldexpr = "v:lua.require'hurl.nav'.foldexpr(v:lnum)"
+        vim.opt_local.foldlevel = 99
+    end
     if not attached[buf] then
         attached[buf] = true
         M.keymaps(buf)
@@ -127,9 +132,9 @@ M.actions = {
     },
     response = {
         function()
-            require("hurl.response").open_at_cursor()
+            require("hurl.response").toggle()
         end,
-        "Show response",
+        "Show / hide the response",
     },
     copy_curl = {
         function()
@@ -173,6 +178,18 @@ M.actions = {
         end,
         "Run the file on every save (toggle)",
     },
+    cancel = {
+        function()
+            require("hurl.run").cancel()
+        end,
+        "Stop running requests",
+    },
+    outline = {
+        function()
+            require("hurl.nav").outline()
+        end,
+        "Requests of the file (location list)",
+    },
     next_request = {
         function()
             require("hurl.nav").jump(vim.v.count1)
@@ -194,14 +211,52 @@ local textobjects = {
 }
 local send_selection = ":<C-u>lua require('hurl.run').run_range(vim.fn.line(\"'<\"), vim.fn.line(\"'>\"))<CR>"
 
+--- Actions `.` repeats: the last one runs again (with the cursor where `.` is pressed).
+local repeatable = { send = true, run_file = true, run_to = true, run_from = true, rerun = true }
+
+local pending
+--- 'operatorfunc' for dot-repeat: runs the action the mapping stored.
+function M._repeat()
+    if pending then
+        -- g@_ marks the line `.` was pressed on (or the first press's line, where the
+        -- column it was pressed at is kept).
+        local line = vim.fn.line("'[")
+        local col = pending.cursor[1] == line and pending.cursor[2] or 0
+        pcall(vim.api.nvim_win_set_cursor, 0, { line, col })
+        pending.cursor = { line, col }
+        pending.fn()
+    end
+end
+
+--- The mapping's right-hand side: a plain function, or (repeatable) an expr mapping
+--- that goes through g@ so `.` sends again.
+local function rhs(name, fn)
+    if not repeatable[name] then
+        return fn, {}
+    end
+    return function()
+        pending = { fn = fn, cursor = vim.api.nvim_win_get_cursor(0) }
+        vim.go.operatorfunc = "v:lua.require'hurl'._repeat"
+        return "g@_"
+    end, { expr = true }
+end
+
+local function keys(lhs)
+    if type(lhs) == "table" then
+        return lhs
+    end
+    return { lhs }
+end
+
 function M.keymaps(buf)
     -- <Plug> mappings, for your own keys: <Plug>(hurl-send) and so on.
     for name, a in pairs(M.actions) do
+        local fn, extra = rhs(name, a[1])
         vim.keymap.set(
             "n",
             "<Plug>(hurl-" .. name:gsub("_", "-") .. ")",
-            a[1],
-            { buffer = buf, desc = "Hurl: " .. a[2] }
+            fn,
+            vim.tbl_extend("force", { buffer = buf, desc = "Hurl: " .. a[2] }, extra)
         )
     end
     for name, t in pairs(textobjects) do
@@ -225,19 +280,32 @@ function M.keymaps(buf)
     for name, lhs in pairs(maps) do
         local a = M.actions[name]
         local t = textobjects[name]
-        if a and lhs then
-            vim.keymap.set("n", lhs, a[1], { buffer = buf, silent = true, desc = "Hurl: " .. a[2] })
-        elseif t and lhs then
-            vim.keymap.set({ "o", "x" }, lhs, t[1], { buffer = buf, silent = true, desc = "Hurl: " .. t[2] })
+        for _, key in ipairs(lhs and keys(lhs) or {}) do
+            if a then
+                local fn, extra = rhs(name, a[1])
+                vim.keymap.set(
+                    "n",
+                    key,
+                    fn,
+                    vim.tbl_extend("force", { buffer = buf, silent = true, desc = "Hurl: " .. a[2] }, extra)
+                )
+            elseif t then
+                vim.keymap.set({ "o", "x" }, key, t[1], { buffer = buf, silent = true, desc = "Hurl: " .. t[2] })
+            end
         end
     end
-    if maps.send then
+    for _, key in ipairs(maps.send and keys(maps.send) or {}) do
         vim.keymap.set(
             "x",
-            maps.send,
+            key,
             send_selection,
             { buffer = buf, silent = true, desc = "Hurl: Send the selected requests" }
         )
+    end
+    -- A "Hurl" group for the <LocalLeader> keys in which-key, when it is installed.
+    local ok, wk = pcall(require, "which-key")
+    if ok and type(wk.add) == "function" then
+        pcall(wk.add, { { "<LocalLeader>", group = "hurl", buffer = buf } })
     end
 end
 
