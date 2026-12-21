@@ -110,12 +110,14 @@ pub fn record(
             continue;
         };
         if let Some(body) = response.remove("body") {
+            // The hash is of the compact text (the same body, the same file); the file is
+            // pretty-printed for people who open it.
             let text = serde_json::to_string(&body).unwrap_or_default();
             let hash = format!("{:016x}", fnv1a64(text.as_bytes()));
             let path = bodies.join(format!("{hash}.json"));
             if !path.exists() {
                 fs::create_dir_all(&bodies)?;
-                fs::write(&path, &text)?;
+                fs::write(&path, serde_json::to_string_pretty(&body).unwrap_or(text))?;
             }
             response.insert("body_ref".into(), json!(hash));
         }

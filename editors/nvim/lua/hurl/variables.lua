@@ -10,7 +10,7 @@ local M = {}
 local ns = vim.api.nvim_create_namespace("hurl.variables")
 
 ---@type { buf: integer|nil, root: string|nil, data: table|nil, rows: table, overrides: boolean }
-M.s = { rows = {}, overrides = true }
+M.s = { rows = {}, overrides = true, show_files = false, width = 64 }
 
 local function notify(msg, level)
     vim.notify(msg, level or vim.log.levels.INFO, { title = "Hurl" })
@@ -96,10 +96,22 @@ function M.build(data, root, session)
         titles[key] = titles[key] or title
         table.insert(groups[key], item)
     end
-    local seen = {}
+    local seen, secret_names = {}, {}
     for _, v in ipairs(data.variables or {}) do
         seen[v.name] = true
-        local sources = v.sources or {}
+        local sources = {}
+        for _, src in ipairs(v.sources or {}) do
+            for k, x in pairs(src) do
+                if x == vim.NIL then
+                    src[k] = nil
+                end
+            end
+            if src.secret then
+                secret_names[v.name] = true
+            else
+                table.insert(sources, src)
+            end
+        end
         if session[v.name] ~= nil then
             put("session", "Session (:Hurl var, this Neovim only)", {
                 name = v.name,
@@ -108,7 +120,7 @@ function M.build(data, root, session)
                 session = true,
                 overridden = sources,
             })
-        elseif #sources > 0 then
+        elseif #sources > 0 and not secret_names[v.name] then
             local key, title = group_of(sources[1], root, levels)
             put(key, title, {
                 name = v.name,
@@ -143,12 +155,20 @@ function M.build(data, root, session)
                 return a.name:lower() < b.name:lower()
             end)
             local title = titles[key]
-            add(" " .. title, { kind = "group", dir = (key ~= "session" and key:sub(1, 1) == "/") and key or nil }, {
-                { 0, -1, "HurlSection" },
-            })
-            for _, it in ipairs(items) do
+            local folded = key == "files" and not M.s.show_files
+            if folded then
+                title = title .. " · " .. #items .. "  (<CR> shows them)"
+            end
+            add(
+                " " .. title,
+                { kind = "group", key = key, dir = (key ~= "session" and key:sub(1, 1) == "/") and key or nil },
+                {
+                    { 0, -1, "HurlSection" },
+                }
+            )
+            for _, it in ipairs(folded and {} or items) do
                 local name = it.name .. string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(it.name)))
-                local value = short(it.value)
+                local value = short(it.value, math.max(20, M.s.width - width - 8 - vim.fn.strdisplaywidth(it.where)))
                 local text = "   " .. name .. " = " .. value
                 local where = "  " .. it.where
                 local line = text .. where
@@ -161,7 +181,14 @@ function M.build(data, root, session)
                 if M.s.overrides then
                     for _, o in ipairs(it.overridden or {}) do
                         local from = o.file and rel(o.file, root) or (o.source or "")
-                        local t = "     ↳ overrides " .. short(o.value, 30) .. "  " .. from
+                        local t
+                        if o.kind == "profile" then
+                            -- Another profile's value: it would apply only with that profile.
+                            local p = (o.source or ""):match("^profile: (.-) %(") or "?"
+                            t = "     · in profile " .. p .. ": " .. short(o.value, 30)
+                        else
+                            t = "     ↳ overrides " .. short(o.value, 30) .. "  " .. from
+                        end
                         add(t, { kind = "source", src = o, item = it }, { { 0, -1, "HurlMuted" } })
                     end
                 end
@@ -174,6 +201,12 @@ function M.build(data, root, session)
     end
     -- Secrets the project's files use: set or missing in this session.
     local required = project.required_secrets(root)
+    for name in pairs(secret_names) do
+        if not vim.tbl_contains(required, name) then
+            table.insert(required, name)
+        end
+    end
+    table.sort(required)
     if #required > 0 then
         add(" Secrets (:Hurl secret, this Neovim only)", { kind = "group" }, { { 0, -1, "HurlSection" } })
         for _, name in ipairs(required) do
@@ -190,8 +223,11 @@ function M.build(data, root, session)
 end
 
 M.help = {
-    { "<CR>", "go to where the value is set" },
-    { "s", "set a session value (wins over every level)" },
+    { "<CR>", "go to where the value is set (on a folded group: show it)" },
+    { "c", "change the value where it is stored (.env, settings.json, profile)" },
+    { "a", "add a variable: pick the file and level" },
+    { "D", "delete the value from where it is stored" },
+    { "s", "set a session-only value (wins over every level)" },
     { "x", "remove the session value" },
     { "S", "set a secret for this session" },
     { "p", "pick the profile" },
@@ -225,6 +261,8 @@ function M.render()
     if not (buf and vim.api.nvim_buf_is_valid(buf) and M.s.data) then
         return
     end
+    local win = vim.fn.win_findbuf(buf)[1]
+    M.s.width = win and vim.api.nvim_win_get_width(win) or 64
     local lines, hls, rows = M.build(M.s.data, M.s.root, state.variables(M.s.root))
     M.s.rows = rows
     vim.bo[buf].modifiable = true
@@ -240,9 +278,8 @@ function M.render()
     end
 end
 
---- Asks the language server again and redraws.
-function M.refresh()
-    local root = M.s.root
+--- The language server's view of a project's variables (`hurl/variables`), to `cb`.
+function M.fetch(root, cb)
     local client = root and client_for(root)
     if not client then
         notify("The language server isn't running: open a .hurl file of the project first.", vim.log.levels.WARN)
@@ -254,9 +291,180 @@ function M.refresh()
                 notify("Variables: " .. (err.message or vim.inspect(err)), vim.log.levels.ERROR)
                 return
             end
-            M.s.data = result
-            M.render()
+            cb(result)
         end)
+    end)
+end
+
+--- Asks the language server again and redraws.
+function M.refresh()
+    M.fetch(M.s.root, function(result)
+        M.s.data = result
+        M.render()
+    end)
+end
+
+-- ---------------------------------------------------------------------------
+-- Writing values where they are stored
+-- ---------------------------------------------------------------------------
+
+local function clean(src)
+    for k, x in pairs(src or {}) do
+        if x == vim.NIL then
+            src[k] = nil
+        end
+    end
+    return src
+end
+
+--- Where a source's value is stored, as edit can write it: a dotenv file, or a path in
+--- a settings.json. nil for values no file holds (environment, captures).
+function M.target_of(src, name, root)
+    src = clean(src)
+    if not (src and src.file) then
+        return nil
+    end
+    local label = rel(src.file, root or M.s.root or src.file)
+    if src.kind == "env" or src.kind == "cache" or src.kind == "file" then
+        return { file = src.file, env = true, label = label }
+    end
+    local path
+    if src.kind == "settings" then
+        path = { "variables", "inline", name }
+    elseif src.kind == "secret" then
+        path = { "variables", "secrets", name }
+    elseif src.kind == "selected-profile" or src.kind == "profile" then
+        local p = (src.source or ""):match("^profile: ([^%s]+)")
+        if p then
+            path = { "profiles", p, "variables", name }
+            label = label .. " (profile " .. p .. ")"
+        end
+    end
+    return path and { file = src.file, path = path, label = label } or nil
+end
+
+--- Writes `name = value` to `target` (from target_of, or one picked for a new variable).
+function M.write(target, name, value)
+    local edit = require("hurl.edit")
+    local ok, err
+    if target.session then
+        state.set_variable(target.root, name, value)
+        ok = true
+    elseif target.env then
+        ok, err = edit.set_env(target.file, name, value)
+    else
+        ok, err = edit.set_settings(target.file, target.path, edit.typed(value))
+    end
+    if not ok then
+        notify("Couldn't write " .. name .. ": " .. tostring(err), vim.log.levels.ERROR)
+        return false
+    end
+    notify(name .. " = " .. (target.secret and "••••••" or value) .. "  (" .. target.label .. ")")
+    if M.s.buf and vim.api.nvim_buf_is_valid(M.s.buf) then
+        M.render()
+        vim.defer_fn(M.refresh, 200)
+    end
+    return true
+end
+
+--- Places a new variable can go: each level's .env, .env.local and settings.json (and
+--- its profiles), nearest first, then this session only.
+function M.targets(root, levels)
+    local out = {}
+    for i, dir in ipairs(levels or { root }) do
+        local where = i == 1 and "this project" or ("inherited level " .. rel(dir, root))
+        local hurl = dir .. "/.hurl/"
+        table.insert(out, { file = hurl .. ".env", env = true, label = rel(hurl .. ".env", root) .. " · " .. where })
+        table.insert(out, {
+            file = hurl .. ".env.local",
+            env = true,
+            label = rel(hurl .. ".env.local", root) .. " · " .. where .. ", not committed",
+        })
+        table.insert(out, {
+            file = hurl .. "settings.json",
+            path = { "variables", "inline" },
+            label = rel(hurl .. "settings.json", root) .. " · " .. where,
+        })
+        if i == 1 then
+            for _, p in ipairs(project.profiles(root)) do
+                table.insert(out, {
+                    file = hurl .. "settings.json",
+                    path = { "profiles", p, "variables" },
+                    label = rel(hurl .. "settings.json", root) .. " · profile " .. p,
+                })
+            end
+        end
+    end
+    table.insert(out, { session = true, root = root, label = "this Neovim session only" })
+    return out
+end
+
+--- Asks where a new variable goes, then writes it.
+function M.add(root, levels, name, value)
+    local pick = require("hurl.pick")
+    local function place(n, v)
+        pick.select(M.targets(root, levels), {
+            prompt = "Where does " .. n .. " go?",
+            format_item = function(t)
+                return t.label
+            end,
+        }, function(t)
+            if t then
+                if t.path then
+                    t = vim.tbl_extend("force", t, { path = vim.list_extend(vim.deepcopy(t.path), { n }) })
+                end
+                M.write(t, n, v)
+            end
+        end)
+    end
+    local function ask_value(n)
+        if not n or n == "" then
+            return
+        end
+        if value then
+            return place(n, value)
+        end
+        vim.ui.input({ prompt = n .. " = " }, function(v)
+            if v then
+                place(n, v)
+            end
+        end)
+    end
+    if name then
+        return ask_value(name)
+    end
+    vim.ui.input({ prompt = "New variable name: " }, ask_value)
+end
+
+--- Sets a variable where its value comes from now; a new one asks where it goes.
+--- `:Hurl var set`.
+function M.set_stored(root, name, value)
+    M.fetch(root, function(data)
+        local found
+        for _, v in ipairs(data.variables or {}) do
+            if v.name == name then
+                found = v
+            end
+        end
+        local session = state.variables(root)[name] ~= nil
+        local target = session and { session = true, root = root, label = "this Neovim session only" }
+            or (found and M.target_of(found.sources and found.sources[1], name, root))
+        if not target then
+            return M.add(root, data.levels, name, value)
+        end
+        local function go(v)
+            if v then
+                M.write(target, name, v)
+            end
+        end
+        if value then
+            return go(value)
+        end
+        local current = found and found.sources and found.sources[1] or {}
+        vim.ui.input({
+            prompt = name .. " (" .. target.label .. ") = ",
+            default = not current.secret and current.value or nil,
+        }, go)
     end)
 end
 
@@ -275,6 +483,10 @@ end
 function M.goto_row()
     local r = row()
     local src = r.src
+    if r.kind == "group" and r.key == "files" then
+        M.s.show_files = not M.s.show_files
+        return M.render()
+    end
     if r.kind == "group" and r.dir then
         return M.edit_level(r.dir)
     end
@@ -303,6 +515,68 @@ end
 local function name_at()
     local r = row()
     return r.item and r.item.name or r.name
+end
+
+--- Changes the value under the cursor where it is stored.
+function M.change()
+    local r = row()
+    local it = r.item
+    if not it then
+        return M.add(M.s.root, M.s.data and M.s.data.levels)
+    end
+    if it.session and r.kind ~= "source" then
+        return M.set_session()
+    end
+    local src = r.src or it.src
+    local target = M.target_of(src, it.name)
+    if not target then
+        notify(
+            it.name
+                .. " comes from "
+                .. ((src and src.source) or "outside the project's files")
+                .. ": s sets a session value instead.",
+            vim.log.levels.WARN
+        )
+        return
+    end
+    vim.ui.input({
+        prompt = it.name .. " (" .. target.label .. ") = ",
+        default = not (src and src.secret) and tostring(src and src.value or "") or nil,
+    }, function(v)
+        if v then
+            M.write(target, it.name, v)
+        end
+    end)
+end
+
+--- Deletes the value under the cursor from where it is stored.
+function M.delete()
+    local r = row()
+    local it = r.item
+    if not it then
+        return
+    end
+    if it.session and r.kind ~= "source" then
+        return M.remove_session()
+    end
+    local target = M.target_of(r.src or it.src, it.name)
+    if not target then
+        return
+    end
+    if vim.fn.confirm("Delete " .. it.name .. " from " .. target.label .. "?", "&Delete\n&Cancel", 2) ~= 1 then
+        return
+    end
+    local edit = require("hurl.edit")
+    local ok, err
+    if target.env then
+        ok, err = edit.remove_env(target.file, it.name)
+    else
+        ok, err = edit.remove_settings(target.file, target.path)
+    end
+    if not ok then
+        notify("Couldn't delete " .. it.name .. ": " .. tostring(err), vim.log.levels.ERROR)
+    end
+    vim.defer_fn(M.refresh, 200)
 end
 
 function M.set_session()
@@ -377,7 +651,12 @@ function M.open(root)
         vim.bo[buf].bufhidden = "hide"
         vim.bo[buf].filetype = "hurl-variables"
         map(buf, "<CR>", M.goto_row, "go to definition")
-        map(buf, "s", M.set_session, "set a session value")
+        map(buf, "c", M.change, "change the value where it is stored")
+        map(buf, "a", function()
+            M.add(M.s.root, M.s.data and M.s.data.levels)
+        end, "add a variable")
+        map(buf, "D", M.delete, "delete the value where it is stored")
+        map(buf, "s", M.set_session, "set a session-only value")
         map(buf, "x", M.remove_session, "remove the session value")
         map(buf, "S", M.set_secret, "set a secret")
         map(buf, "p", function()
@@ -385,8 +664,13 @@ function M.open(root)
         end, "pick the profile")
         map(buf, "e", function()
             local r = row()
-            local dir = r.dir or (r.src and r.src.dir) or M.s.root
-            M.edit_level(dir)
+            if r.src and r.src.file then
+                return in_prev_window(function()
+                    vim.cmd("edit " .. vim.fn.fnameescape(r.src.file))
+                    pcall(vim.api.nvim_win_set_cursor, 0, { (r.src.line or 0) + 1, 0 })
+                end)
+            end
+            M.edit_level(r.dir or M.s.root)
         end, "open the level")
         map(buf, "y", function()
             local r = row()
