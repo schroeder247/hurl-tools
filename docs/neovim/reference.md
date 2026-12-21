@@ -46,7 +46,7 @@ in `:help hurl`.
 | `:[range]Hurl paste-curl [register]` | Turns a cURL command into Hurl, from the clipboard, a register or the range |
 | `:Hurl copy-curl` | Copies the request as cURL |
 | `:Hurl export [json\|html]` | Shows Hurl's JSON model of the file, or saves it as highlighted HTML |
-| `:Hurl format` | Formats the file |
+| `:Hurl format` | Formats the file, with its JSON and XML bodies |
 
 ### Project
 

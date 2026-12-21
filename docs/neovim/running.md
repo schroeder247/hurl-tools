@@ -94,7 +94,8 @@ The rest are Neovim's own LSP keys:
 
 `grr` and `gra` are Neovim 0.11's defaults; on 0.10, use your own mappings for
 `vim.lsp.buf.references()` and `vim.lsp.buf.code_action()`. `<LocalLeader>f` formats the file
-with Hurl's formatter, and `format_on_save = true` does it on every `:w`.
+with Hurl's formatter and lays out its JSON and XML bodies, and `format_on_save = true` does it on
+every `:w`.
 
 ## cURL, scratch files and snippets
 

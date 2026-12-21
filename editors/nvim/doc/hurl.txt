@@ -315,8 +315,10 @@ loaded, the plugin leaves it to them; nvim-cmp needs its `nvim_lsp` source.
 `completion = false` turns it off, and |i_CTRL-X_CTRL-O| always works.
 
                                                                 *hurl-format*
-|:Hurl-format| formats the file with Hurl's own formatter. `format_on_save`
-does it on every |:w|.
+|:Hurl-format| formats the file with Hurl's own formatter, then lays out JSON
+bodies with two spaces and XML bodies with one tag per line. Key order and
+`{{variables}}` stay as they are, and so do bodies between lines of three
+backticks. `format_on_save` does it on every |:w|.
 
                                                               *hurl-codelens*
 `codelens = true` shows Run and Debug above each request.
