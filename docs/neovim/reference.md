@@ -39,7 +39,7 @@ in `:help hurl`.
 | Command | Does |
 |---|---|
 | `:Hurl find` | Goes to any request of the project |
-| `:Hurl new [name]` | Creates a file beside the current one, with a first request |
+| `:Hurl new [name]` | Creates a file beside the current one, with a first request, or opens the one that is there |
 | `:Hurl scratch` | Opens the project's scratch file, which is never committed |
 | `:Hurl hook [phase] [script]` | Adds an `after`, `before` or `onError` [script](../guide/scripts) to the request |
 | `:[range]Hurl paste-curl [register]` | Turns a cURL command into Hurl, from the clipboard, a register or the range |

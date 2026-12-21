@@ -94,7 +94,8 @@ https://github.com/schroeder247/hurl-tools/releases and put it on PATH.
 
 The plugin looks for hurl-tools in this order: the `cmd` option, PATH, the
 folder `:Hurl install` uses, then a VS Code (or Cursor, VSCodium, Windsurf)
-extension that bundles it. |:Hurl-health| says which one it found.
+extension that bundles it. |:Hurl-health| says which one it found. Its folder
+is added to Neovim's PATH, so |:terminal| has the same `hurl-tools`.
 
 ==============================================================================
 3. Quick start                                               *hurl-quickstart*
@@ -144,6 +145,7 @@ Each request line gets a mark at its end:
     `✗ 500 · 3 ms · 1 assert failed`       an assert failed
     `✗ not sent`                           connection, TLS or another error
     `⊘ skipped: <reason>`                  a script skipped it
+    `●` with a 4xx or 5xx status           an error that no `HTTP` line checks
 
 Failed asserts and errors are diagnostics (|vim.diagnostic|) on their own
 lines, so `]d`, |vim.diagnostic.setqflist()| and diagnostic plugins work with
@@ -210,9 +212,9 @@ come the others, such as `not exists`, `contains`, `matches`, type checks and
 bounds for numbers. `A<CR>` takes the first, `1` to `9` pick another, and `q`
 cancels. A plugin that replaces |vim.ui.select()| shows its own list instead.
 
-`A` and `C` work on the values of a JSON body, the elements of an XML body
-(as xpath), and the status, headers and cookies in the Headers view. `yp` and
-`yv` work on JSON bodies.
+`A` and `C` work on the values of a JSON body, the elements and
+attributes of an XML body (as xpath), and the status, headers and cookies in
+the Headers view. `yp` and `yv` work on JSON bodies.
 
                                                                 *hurl-filter*
 Filtering: `f` takes a JSONPath, with the syntax of Hurl's jsonpath query: >
@@ -444,7 +446,7 @@ Finding and writing ~
 
                                                                    *:Hurl-new*
 :Hurl new [name]        Create a .hurl file beside the current one, with a
-                        first request.
+                        first request. If the file is there, open it.
 
                                                                *:Hurl-scratch*
 :Hurl scratch           Open the project's scratch file,

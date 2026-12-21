@@ -42,6 +42,8 @@ requests (Hurl itself is inside it):
 [releases](https://github.com/schroeder247/hurl-tools/releases) and put it on your `PATH`. You
 are ready when the health check says OK for `hurl-tools`.
 
+The same `hurl-tools` is then on the `PATH` of `:terminal` too.
+
 ::: details Loading the plugin before a .hurl file is open
 With `ft = "hurl"`, lazy.nvim loads the plugin with the first `.hurl` file, so `:Hurl` doesn't
 exist before that. Add `cmd = "Hurl"` to have it everywhere, for example for `:Hurl init`.
