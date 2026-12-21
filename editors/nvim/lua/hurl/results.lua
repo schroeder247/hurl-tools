@@ -199,8 +199,7 @@ function M.summary(r)
         text = text .. " · " .. (r.at and r.at:match("%d+:%d+") or "earlier")
     end
     if failed > 0 then
-        return "✗ " .. text .. " · " .. failed .. (failed == 1 and " assert failed" or " asserts failed"),
-            "HurlFail"
+        return "✗ " .. text .. " · " .. failed .. (failed == 1 and " assert failed" or " asserts failed"), "HurlFail"
     end
     return "✓ " .. text, "HurlPass"
 end

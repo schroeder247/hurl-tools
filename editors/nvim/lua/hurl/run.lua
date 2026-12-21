@@ -212,7 +212,10 @@ function M.execute(req, on_done)
                 if file then
                     results.render_file(file)
                 end
-                emit("HurlRunPost", { file = file, files = req.files, root = root, profile = profile, cancelled = true })
+                emit(
+                    "HurlRunPost",
+                    { file = file, files = req.files, root = root, profile = profile, cancelled = true }
+                )
                 return
             end
             M.finish(req, root, profile, res, on_done)
@@ -389,11 +392,7 @@ function M.finish(req, root, profile, res, on_done)
             not_run = math.max(total - n, 0)
         end
         if not_run > 0 then
-            msg = msg
-                .. string.format(
-                    "; %d after the failure didn't run (\"continueOnError\" runs them)",
-                    not_run
-                )
+            msg = msg .. string.format('; %d after the failure didn\'t run ("continueOnError" runs them)', not_run)
         end
         if profile then
             msg = msg .. " · profile " .. profile

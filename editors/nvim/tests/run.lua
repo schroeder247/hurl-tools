@@ -573,7 +573,9 @@ test("results: failed asserts say what they got and expected", function()
     eq("Assert failure: actual int <8>, expected int <7>", results.short_message(msg))
     eq(
         "Assert status code: actual value is <500>",
-        results.short_message("Assert status code\n  --> a.hurl:2:6\n   |\n 2 | HTTP 200\n   |      ^^^ actual value is <500>\n   |")
+        results.short_message(
+            "Assert status code\n  --> a.hurl:2:6\n   |\n 2 | HTTP 200\n   |      ^^^ actual value is <500>\n   |"
+        )
     )
 end)
 
@@ -693,7 +695,10 @@ test("nav: next/previous request, text objects, project requests", function()
     })
     vim.api.nvim_win_set_cursor(0, { 1, 0 })
     vim.cmd("normal dar")
-    eq({ "# @name second", "# @before b.js", "GET {{host}}/b", "HTTP 200" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+    eq(
+        { "# @name second", "# @before b.js", "GET {{host}}/b", "HTTP 200" },
+        vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    )
     vim.cmd("edit! " .. root .. "/api.hurl")
     vim.fn.writefile({ "GET {{host}}/other", "HTTP 200" }, root .. "/sub-other.hurl")
     local items = nav.project_requests(root)
@@ -954,7 +959,12 @@ test("lsp: starts, completes and hovers", function()
     local text = vim.inspect(res)
     ok(text:match("127%.0%.0%.1"), text)
     -- Folding ranges, and quick fixes for a misspelled variable.
-    local folds = vim.lsp.buf_request_sync(0, "textDocument/foldingRange", { textDocument = { uri = vim.uri_from_bufnr(0) } }, 10000)
+    local folds = vim.lsp.buf_request_sync(
+        0,
+        "textDocument/foldingRange",
+        { textDocument = { uri = vim.uri_from_bufnr(0) } },
+        10000
+    )
     local _, fres = next(folds or {})
     ok(fres and fres.result and #fres.result > 0, vim.inspect(folds))
     if vim.lsp.foldexpr then
