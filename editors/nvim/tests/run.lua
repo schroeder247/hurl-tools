@@ -696,6 +696,11 @@ test("tests view: files and requests with their results", function()
     vim.cmd("only")
 end)
 
+test("project: a request's name keeps every word", function()
+    local entries = require("hurl.project").entries({ "# @name create order", "POST http://h/orders" })
+    eq("create order", entries[1].name)
+end)
+
 test("events and highlight groups", function()
     setup_project()
     local seen = {}
