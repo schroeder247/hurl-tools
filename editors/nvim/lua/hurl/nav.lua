@@ -155,4 +155,57 @@ function M.find()
     end)
 end
 
+--- The file's requests in the location list (gO, as in help and markdown files).
+function M.outline()
+    local buf = vim.api.nvim_get_current_buf()
+    local es = entries(buf)
+    if #es == 0 then
+        vim.notify("No requests in this file.", vim.log.levels.WARN, { title = "Hurl" })
+        return
+    end
+    local results = require("hurl.results")
+    local file = vim.api.nvim_buf_get_name(buf)
+    local items = {}
+    for _, e in ipairs(es) do
+        local r = file ~= "" and results.get(file, e.line) or nil
+        local mark = r and (results.failed(r) and "✗ " or "✓ ") or ""
+        table.insert(items, { bufnr = buf, lnum = e.line, col = 1, text = mark .. project.label(e) })
+    end
+    vim.fn.setloclist(0, {}, " ", { title = "Hurl requests", items = items })
+    vim.cmd("lopen")
+end
+
+-- Folds: one per request (from its comments to the next request) and one per section.
+local fold_cache = {}
+
+--- 'foldexpr' for .hurl files.
+function M.foldexpr(lnum)
+    local buf = vim.api.nvim_get_current_buf()
+    local tick = vim.api.nvim_buf_get_changedtick(buf)
+    local c = fold_cache[buf]
+    if not c or c.tick ~= tick then
+        local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+        local es = project.entries(lines)
+        local levels = {}
+        local first = es[1] and start_with_comments(es[1], lines) or math.huge
+        for i = 1, #lines do
+            levels[i] = i < first and "0" or "1"
+        end
+        for _, e in ipairs(es) do
+            levels[start_with_comments(e, lines)] = ">1"
+            for i = e.line + 1, e.end_line or e.line do
+                local l = lines[i]
+                if l:match("^%s*%[%a+%]%s*$") or l:match("^%s*HTTP/?[%d%.]*%s+[%d%*]+%s*$") then
+                    levels[i] = ">2"
+                elseif levels[i] == "1" and i > e.line then
+                    levels[i] = "="
+                end
+            end
+        end
+        c = { tick = tick, levels = levels }
+        fold_cache[buf] = c
+    end
+    return c.levels[lnum] or "="
+end
+
 return M
