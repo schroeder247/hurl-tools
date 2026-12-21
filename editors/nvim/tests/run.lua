@@ -621,6 +621,20 @@ test("syntax: colors with no parser and no language server", function()
     vim.cmd("bwipeout!")
 end)
 
+test("results: a skip read back from the cache stays a skip", function()
+    local results = require("hurl.results")
+    local r = results.from_stored({
+        index = 1,
+        line = 1,
+        status = 503,
+        asserts = { { line = 2, success = false, message = "Assert status code" } },
+        skipped = "server is down",
+    }, "cache")
+    eq("server is down", r.skipped)
+    eq(false, results.failed(r))
+    eq(nil, results.from_stored({ index = 1, line = 1, skipped = vim.NIL }, "cache").skipped)
+end)
+
 test("events and highlight groups", function()
     setup_project()
     local seen = {}
