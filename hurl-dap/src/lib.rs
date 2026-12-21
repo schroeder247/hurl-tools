@@ -1133,10 +1133,19 @@ impl HurlDebugAdapter {
                 "column": 1
             })
         } else {
+            // Past the last request: the file's last line, so editors can still show
+            // where it stopped (nvim-dap warns "Source missing" without a source).
             serde_json::json!({
                 "id": 1,
                 "name": "End of file",
-                "line": 1,
+                "source": {
+                    "name": self.session.file_path.as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string()),
+                    "path": self.session.file_path.as_ref()
+                        .map(|p| p.to_string_lossy().to_string())
+                },
+                "line": self.session.content.lines().count().max(1),
                 "column": 1
             })
         };
