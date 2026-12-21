@@ -11,7 +11,7 @@ const run = (over: Partial<LogRun> = {}): LogRun => ({
             line: 1,
             time: 12,
             captures: [{ name: 'id', value: 42 }],
-            asserts: [{ line: 3, success: true }, { line: 4, success: false, message: 'actual: 1' }],
+            asserts: [{ line: 3, success: true }, { line: 3, success: true }, { line: 4, success: false, message: 'actual: 1' }],
             calls: [{
                 request: { method: 'GET', url: 'http://x/users', headers: [{ name: 'Accept', value: '*/*' }] },
                 response: { http_version: 'HTTP/1.1', status: 200, headers: [{ name: 'Content-Type', value: 'application/json' }], bodyText: '{"a":1}' }
@@ -30,7 +30,8 @@ describe('request log', () => {
         assert.match(text, /^< HTTP\/1\.1 200$/m);
         assert.match(text, /^< Content-Type: application\/json$/m);
         assert.match(text, /\{\n {2}"a": 1\n\}/, 'JSON bodies are pretty-printed');
-        assert.match(text, /✓ assert, line 3/);
+        // Hurl checks `HTTP 200` twice (version, status): it is one assert in the log.
+        assert.strictEqual(text.match(/✓ assert, line 3/g)?.length, 1);
         assert.match(text, /✗ assert, line 4: actual: 1/);
         assert.match(text, /⇢ captured id = 42/);
         assert.match(text, /✗ 1 request, 1 failed, 12 ms/);

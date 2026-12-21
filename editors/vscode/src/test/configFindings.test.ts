@@ -15,6 +15,7 @@ describe('config findings', () => {
         assert.ok(shown(f('schema'), false));
         assert.ok(shown(f('check'), true));
         assert.ok(shown({ ...f('schema'), suggestion: 'http' }, true), 'a did-you-mean keeps its quick fix');
+        assert.ok(!shown({ ...f('check'), file: 'a.hurl', code: 'hurl-syntax' }, false), 'the language server shows parse errors');
     });
     it('keeps the quotes of a key when renaming it', () => {
         assert.strictEqual(replacement('"htpp"', 'http'), '"http"');

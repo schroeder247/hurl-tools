@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as path from 'path';
-import { hookScriptBase, hookTemplate, isOldJsconfig, scriptPhase, isValidSecretName, JSCONFIG, missingSecrets, parseDotenv, parseSettings, projectLocation, projectTypes, proxyEnvFrom, secretEnv } from '../project';
+import { hookScriptBase, hookTemplate, isOldJsconfig, scriptPhase, isValidSecretName, JSCONFIG, missingSecrets, parseDotenv, parseSettings, profileSummary, projectLocation, projectTypes, proxyEnvFrom, secretEnv } from '../project';
 
 describe('project settings', () => {
     it('reads profiles and required secrets', () => {
@@ -109,5 +109,16 @@ describe('hookScriptBase', () => {
         const text = 'GET https://x/basic-auth/alice/s3cret\nHTTP 200\n\n# @name login\nPOST https://x/login\n';
         assert.strictEqual(hookScriptBase(text, { index: 1, line: 0 }, 'auth-and-forms'), 'auth-and-forms-1');
         assert.strictEqual(hookScriptBase(text, { index: 2, line: 4 }, 'auth-and-forms'), 'login');
+    });
+});
+
+describe('profileSummary', () => {
+    it('says what a profile changes, with URL values only', () => {
+        assert.strictEqual(
+            profileSummary({ variables: { host: 'http://localhost:3000', token: 'abc' }, insecure: true, http: { proxy: 'http://p:8080', location: false } }),
+            'host → http://localhost:3000, token, insecure, http.proxy, no http.location'
+        );
+        assert.strictEqual(profileSummary({}), '');
+        assert.strictEqual(profileSummary(undefined), '');
     });
 });

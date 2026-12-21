@@ -8,6 +8,25 @@ across minor versions. Release tags are `v<version>`; an odd minor version (0.1.
 
 ## [Unreleased]
 
+### Changed
+- **`hurl-tools run` with several files prints a line per file and the totals** (`✓ users.hurl: passed (3 requests, 120 ms)`, then `2 files, 5 requests: 1 passed, 1 failed`), like `hurl --test`, instead of only the last response body, so a CI log reads as a test report. One file still prints its last response.
+- **`hurl-tools check` also parses every `.hurl` file** of a project and fails on a syntax error (code `hurl-syntax`), so CI catches one without running anything. In VS Code the language server already shows these, so Problems doesn't list them twice.
+- **The outcome of Run File stays in the status bar until the next run**, red with the failure count (click for Problems) or the reason a file didn't run (click for the log). It used to be a notification, which VS Code can't take back, so a failure stayed on screen beside the next run's success.
+- **Paste cURL as Hurl fits the request to your project**: a URL that starts with a base URL variable's value uses the variable (`GET {{host}}/users`), `location: true` is left out when settings already follow redirects, and each request gets a response line (`HTTP 200` for reads, `HTTP *` for writes).
+- **The profile picker says what each profile changes** (`host → http://localhost:3000, insecure`), has **Add Profile...**, and stays in the status bar while the response viewer has focus.
+- **Compare Runs... says how each run went** (`3 requests, all passed`, `1 of 3 failed`), and lists the current run once.
+- **`includes` is shown as the older name of `contains`**, like Hurl 8's run-time warning: struck through with a quick fix, at the bottom of completion, and marked `replacedBy` in `hurl_reference`.
+- **Agents' default host allowlist leaves out placeholder hosts** such as `staging.example.com` from a new project's `staging` profile. Reserved names (`example.com`, `.test`, `.invalid`, `.example`) name no real API. Name one in `mcp.hosts` to allow it.
+
+### Fixed
+- **Requests a run didn't reach lose their old marks.** When a run of a whole file (or up to a request) stops at a failure, the requests after it showed their ✓ from an earlier run. They now show no mark in the gutter, no stale problem, and "Not run" (skipped) in Test Explorer; the result cache drops them too.
+- **A run in a terminal shows in the editor.** `hurl-tools run` (or **Run File in Terminal**, or an agent's run) updates the gutter, the response viewer and Test Explorer from the results it caches, so a passing terminal run no longer sits beside the editor's older failure.
+- **`HTTP 200` counts as one assert.** Hurl checks a status line's version and status; with no version written, the Asserts tab, the log and notebooks counted that always-passing version check as a second passed assert.
+- **Add CI Workflow** names a project called `api-tests` `api-tests.yml`, not `api-tests-api-tests.yml` (same for the GitLab job).
+- **Warnings print once.** `hurl-tools` printed a warning such as unset required secrets twice: as a timestamped `WARN` log line and as `warning:`. It is logged too only when logs go to a file (`HURL_TOOLS_LOG_FILE`).
+- **Agents' guessed arguments work**: `hurl_send` with a `file` runs it as `hurl_run` does, and `hurl_reference` takes `topic` (a kind or a keyword) or `keyword`, instead of failing with "failed to deserialize parameters".
+- A file with JavaScript hooks in a run of several files failed with "the argument '--no-output' cannot be used multiple times".
+
 ## [0.1.0] - 2026-12-18
 
 The first pre-release: the VS Code extension for every platform (Linux x64/arm64, Alpine,

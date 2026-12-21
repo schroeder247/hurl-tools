@@ -399,6 +399,7 @@ export function renderResponseHtml(a: WebviewAssets, v: ResponseViewInput): stri
     const res = call?.response;
     const nonce = makeNonce();
     const failed = v.result.asserts.filter((x) => !x.success).length;
+    const assertCount = assertRows(v.result.asserts, v.source).length;
     const cookies = res?.cookies ?? [];
     const captures = v.result.captures.map((c) => [c.name, typeof c.value === 'string' ? c.value : JSON.stringify(c.value)] as [string, string]);
     const query = queryRows(call?.request);
@@ -449,7 +450,7 @@ ${v.pinned ? `<button class="icon-btn on" id="unpin" title="Pinned: let the next
 ${banner}
 <nav class="tabs" role="tablist">
 ${tab('body', 'Body')}${tab('headers', 'Headers', resHeaders.length)}${query.length ? tab('query', 'Query', query.length) : ''}${tab('cookies', 'Cookies', cookies.length)}
-${tab('timings', 'Timings')}${redirects > 0 ? tab('redirects', 'Redirects', redirects) : ''}${certificate ? tab('tls', 'TLS') : ''}${tab('asserts', 'Asserts', v.result.asserts.length, failed)}${tab('captures', 'Captures', captures.length)}${tab('curl', 'cURL')}
+${tab('timings', 'Timings')}${redirects > 0 ? tab('redirects', 'Redirects', redirects) : ''}${certificate ? tab('tls', 'TLS') : ''}${tab('asserts', 'Asserts', assertCount, failed)}${tab('captures', 'Captures', captures.length)}${tab('curl', 'cURL')}
 </nav></div>
 <section id="body"${startTab === 'body' ? ' class="on"' : ''}>${bodyHtml(v)}</section>
 <section id="headers">${kvCard('Response headers', resHeaders, 'No response headers.', 'h')}${kvCard('Request headers', reqHeaders, 'No request headers.', 'h')}</section>

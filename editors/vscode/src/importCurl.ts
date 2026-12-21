@@ -1,5 +1,8 @@
 import { execFile } from 'child_process';
 import * as vscode from 'vscode';
+import { tidyImportedCurl } from './curlTidy';
+import { curlImportContext } from './project';
+import { projectRoot } from './run';
 import { ToolCommand } from './server';
 
 /** Looks like one or more cURL command lines (after an optional `$ ` prompt). */
@@ -56,6 +59,11 @@ export function registerImportCurl(context: vscode.ExtensionContext, tool: () =>
             return;
         }
         const editor = vscode.window.activeTextEditor;
+        // In a project: its base URL as {{host}}, no option its settings already set.
+        const file = editor?.document.languageId === 'hurl' && editor.document.uri.scheme === 'file'
+            ? editor.document.uri.fsPath
+            : vscode.workspace.workspaceFolders?.[0] && vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, 'new.hurl').fsPath;
+        hurl = tidyImportedCurl(hurl, file ? curlImportContext(projectRoot(file)) : { urls: {}, followsRedirects: true });
         if (editor && editor.document.languageId === 'hurl') {
             const at = editor.selection.active;
             const lineText = editor.document.lineAt(at.line).text;
