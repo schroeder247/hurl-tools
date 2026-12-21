@@ -711,7 +711,7 @@ test("response: the header shows the request and what came back, the views under
         return (response.winbar():gsub("%%#[^#]*#", ""):gsub("%%%*", ""))
     end
     local bar = plain()
-    for _, want in ipairs({ " POST ", "http://x/p", " 201 Created ", "✗ 1 failed · 42 ms · 2.0 KB", "Body " }) do
+    for _, want in ipairs({ " POST ", " /p ", " 201 Created ", "✗ 1 failed · 42 ms · 2.0 KB", "Body " }) do
         ok(bar:find(want, 1, true), want .. " in " .. bar)
     end
     ok(response.winbar():find("%#HurlBadgePost# POST ", 1, true), "the method as a colored block")
@@ -725,10 +725,9 @@ test("response: the header shows the request and what came back, the views under
     vim.cmd("vertical resize 40")
     bar = plain()
     ok(
-        bar:find(" POST ", 1, true) and bar:find(" 201 Created ", 1, true) and bar:find("Body", 1, true),
+        bar:find(" POST ", 1, true) and bar:find(" 201 ", 1, true) and bar:find("✗ 1 failed", 1, true),
         "narrow: " .. bar
     )
-    ok(not bar:find("http://x", 1, true), "narrow: the host goes: " .. bar)
     vim.cmd("only")
     -- An error status that nothing checks isn't a pass.
     response.s.result = {
@@ -740,6 +739,27 @@ test("response: the header shows the request and what came back, the views under
     }
     bar = plain()
     ok(bar:find(" 500 Internal Server Error ", 1, true) and bar:find("● unchecked", 1, true), bar)
+    -- A long status gives way to the path; the query stays out of the bar.
+    response.s.result.calls[1].request.url = "http://x/pet/findByStatus?status=sold"
+    bar = plain()
+    ok(bar:find(" 500 ", 1, true) and bar:find("/pet/findByStatus", 1, true), bar)
+    ok(not bar:find("status=sold", 1, true), "no query in the bar: " .. bar)
+    -- The whole URL is the line under the bar.
+    response.show(response.s.result)
+    local rwin = response.s.win
+    local virt = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(response.s.buf, -1, 0, 0, { details = true })) do
+        for _, l in ipairs(m[4].virt_lines or {}) do
+            table.insert(virt, l[1][1])
+        end
+    end
+    ok(vim.tbl_contains(virt, " GET http://x/pet/findByStatus?status=sold"), vim.inspect(virt))
+    -- A file opened in the response window gets a normal window back.
+    vim.api.nvim_set_current_win(rwin)
+    vim.cmd("edit " .. vim.fn.tempname() .. ".hurl")
+    eq("", vim.wo[rwin].winbar)
+    ok(not vim.wo[rwin].winfixwidth and not vim.w[rwin].hurl_response, "released")
+    vim.cmd("only")
     -- Cache timestamps ("2026-12-21 18:53:36 UTC") are shown in local time too.
     local h = require("hurl.history")
     eq(h.local_time("2026-12-21T18:53:36Z"), h.local_time("2026-12-21 18:53:36 UTC"))
@@ -747,6 +767,9 @@ test("response: the header shows the request and what came back, the views under
     local f = vim.fn.tempname() .. ".hurl"
     vim.fn.writefile({ "GET {{host}}/pets/1", "HTTP 200" }, f)
     eq({ "GET", "{{host}}/pets/1" }, { response.request_of({ file = f, line = 1, calls = {} }) })
+    -- A named request shows its name instead of the path.
+    vim.fn.writefile({ "# @name list sold pets", "GET {{host}}/pets?status=sold", "HTTP 200" }, f)
+    eq("list sold pets", response.request_name({ file = f, line = 2 }))
     response.s.result = saved
     response.s.view = saved_view
 end)

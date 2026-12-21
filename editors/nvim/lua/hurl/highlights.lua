@@ -13,8 +13,8 @@ M.groups = {
     HurlMuted = "Comment", -- notes, timings, "(none)"
     HurlView = "TabLine", -- a view's name in the response window's bar
     HurlViewActive = "TabLineSel", -- the current view
-    HurlHeaderUrl = "Directory", -- the request's path in the response window's header
-    HurlHeaderHost = "Comment", -- the request's scheme and host there
+    HurlHeaderUrl = "Normal", -- the request's path in the response window's header
+    HurlHeaderName = "Title", -- the request's # @name there
 }
 
 --- The language server's semantic tokens (on top of syntax/hurl.vim or tree-sitter).
@@ -32,8 +32,8 @@ M.tokens = {
 M.badges = {
     HurlBadgeGet = "DiagnosticOk", -- GET, HEAD
     HurlBadgePost = "DiagnosticWarn", -- POST
-    HurlBadgePut = "DiagnosticInfo", -- PUT
-    HurlBadgePatch = "Constant", -- PATCH
+    HurlBadgePut = "DiagnosticHint", -- PUT
+    HurlBadgePatch = "Constant", -- PATCH (purple when the scheme's Constant is plain text)
     HurlBadgeDelete = "DiagnosticError", -- DELETE
     HurlBadgeOther = "Comment", -- OPTIONS and others
     HurlBadge2xx = "DiagnosticOk", -- 2xx statuses
@@ -47,8 +47,14 @@ local function color(name, attr)
     return ok and hl and hl[attr] or nil
 end
 
+-- For a source group that is plain text in the colorscheme (Neovim's default Constant).
+local fallback = { HurlBadgePatch = { dark = 0xd7b4f5, light = 0x8250df } }
+
 function M.badge(name, from)
     local bg = color(from, "fg")
+    if fallback[name] and (not bg or bg == color("Normal", "fg")) then
+        bg = fallback[name][vim.o.background == "light" and "light" or "dark"]
+    end
     local hl = bg and { bg = bg, fg = color("Normal", "bg") or (vim.o.background == "light" and 0xffffff or 0x000000) }
         or { reverse = true }
     hl.bold = true

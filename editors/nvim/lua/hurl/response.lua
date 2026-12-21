@@ -487,6 +487,28 @@ function M.request_of(r)
     return method, url
 end
 
+--- The request's `# @name`, if it has one.
+function M.request_name(r)
+    if r.name and r.name ~= vim.NIL and r.name ~= "" then
+        return r.name
+    end
+    if not (r.file and r.line) then
+        return nil
+    end
+    local lines
+    local buf = vim.fn.bufnr(r.file)
+    if buf > 0 and vim.api.nvim_buf_is_loaded(buf) then
+        lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    elseif vim.fn.filereadable(r.file) == 1 then
+        lines = vim.fn.readfile(r.file)
+    end
+    for _, e in ipairs(lines and project.entries(lines) or {}) do
+        if e.line == r.line then
+            return e.name
+        end
+    end
+end
+
 local method_badges = {
     GET = "HurlBadgeGet",
     HEAD = "HurlBadgeGet",
@@ -507,9 +529,12 @@ function M.header()
     local method, url = M.request_of(r)
     if method then
         h.method = { " " .. method .. " ", method_badges[method] or "HurlBadgeOther" }
-        local host, path = (url or ""):match("^(%a[%w+.-]*://[^/]+)(.*)$")
-        h.host = host and { host, "HurlHeaderHost" } or nil
-        h.path = { host and (path ~= "" and path or "/") or url or "", "HurlHeaderUrl" }
+        -- The request's name, else its path (no host, no query): the whole URL is the
+        -- line under the bar, where nothing else competes for room.
+        local name = M.request_name(r)
+        local path = (url or ""):gsub("^%a[%w+.-]*://[^/]*", ""):gsub("^{{[^}]*}}", ""):gsub("[?#].*$", "")
+        h.path = name and { name, "HurlHeaderName" } or { path ~= "" and path or "/", "HurlHeaderUrl" }
+        h.url = url
     end
     local resp = results.response(r)
     if r.skipped then
@@ -566,10 +591,17 @@ function M.tabs()
     return chunks
 end
 
+--- Whether the view tabs (the virtual line above line 1) are scrolled out of sight.
+local function tabs_hidden(win)
+    local ok, view = pcall(vim.api.nvim_win_call, win, vim.fn.winsaveview)
+    return ok and (view.topline > 1 or (view.topfill or 0) == 0)
+end
+
 --- The window's bar, like VS Code's response header: the method and status as colored
---- blocks, the URL, the outcome, time and size; the current view's name on the right.
---- The views are the line under it. When the window is narrow the hint goes first, then
---- the host, then the path is cut from its start: the method, status and view stay.
+--- blocks, the URL, the outcome, time and size; the current view's name on the right
+--- once the tabs have scrolled away. When the window is narrow the hint goes first, then
+--- the status's reason, and then the name or path is cut from its start:
+--- the method, status and outcome stay.
 function M.winbar()
     local r = M.s.result
     if not r then
@@ -582,23 +614,27 @@ function M.winbar()
     local function item(c)
         return c and ("%#" .. c[2] .. "#" .. c[1]:gsub("%%", "%%%%") .. "%*") or ""
     end
-    local view = titles[M.s.view] or ""
-    local hint = "  <Tab> views  g? help"
-    -- Everything but the URL.
-    local fixed = 1
-    for _, k in ipairs({ "method", "status", "outcome", "when" }) do
-        if h[k] then
-            fixed = fixed + w(h[k][1]) + 1
+    local view = tabs_hidden(win) and (titles[M.s.view] or "") or ""
+    local hint = "<Tab> views  g? help"
+    local path = h.path and h.path[1] or ""
+    local function fixed()
+        local n = 1
+        for _, k in ipairs({ "method", "status", "outcome", "when" }) do
+            if h[k] then
+                n = n + w(h[k][1]) + 1
+            end
         end
+        return n + (view ~= "" and (2 + w(view)) or 0) + 1 + (h.method and 1 or 0)
     end
-    fixed = fixed + 2 + w(view) + 1
-    local host, path = h.host and h.host[1] or "", h.path and h.path[1] or ""
-    local room = width - fixed - (h.method and 1 or 0)
     local right = view
-    if w(host .. path) + w(hint) <= room then
-        right = view .. hint
-    elseif w(host .. path) > room then
-        host = ""
+    local room = width - fixed()
+    if w(path) + 2 + w(hint) <= room then
+        right = (view ~= "" and (view .. "  ") or "") .. hint
+    else
+        if w(path) > room and h.status then
+            h.status = { h.status[1]:match("^ %S+") .. " ", h.status[2] }
+            room = width - fixed()
+        end
         if w(path) > room then
             -- Keep the end of the path (its last segments say the most).
             local chars = vim.fn.split(path, "\\zs")
@@ -611,9 +647,6 @@ function M.winbar()
     local out = { " " }
     if h.method then
         table.insert(out, item(h.method) .. " ")
-        if host ~= "" then
-            table.insert(out, item({ host, h.host[2] }))
-        end
         table.insert(out, item({ path, h.path[2] }) .. " ")
     end
     for _, k in ipairs({ "status", "outcome", "when" }) do
@@ -635,6 +668,37 @@ local function ensure_buf()
     vim.bo[buf].swapfile = false
     M.s.buf = buf
     M.keymaps(buf)
+    local group = vim.api.nvim_create_augroup("hurl.response", { clear = true })
+    -- The bar names the view once the tabs scroll away.
+    vim.api.nvim_create_autocmd("WinScrolled", {
+        group = group,
+        callback = function()
+            if M.s.win and vim.api.nvim_win_is_valid(M.s.win) and vim.v.event[tostring(M.s.win)] then
+                vim.cmd("redrawstatus!")
+            end
+        end,
+    })
+    -- A file opened in the response window (:e) gets a normal window back, and the
+    -- windows share the room again.
+    vim.api.nvim_create_autocmd("BufWinEnter", {
+        group = group,
+        callback = function(ev)
+            local win = vim.api.nvim_get_current_win()
+            if ev.buf ~= M.s.buf and vim.w[win].hurl_response then
+                vim.w[win].hurl_response = nil
+                vim.wo[win].winbar = ""
+                vim.wo[win].winfixwidth = false
+                vim.wo[win].winfixheight = false
+                for _, o in ipairs({ "number", "relativenumber", "signcolumn", "foldcolumn", "wrap", "list" }) do
+                    vim.wo[win][o] = vim.go[o]
+                end
+                if M.s.win == win then
+                    M.s.win = nil
+                end
+                vim.cmd("wincmd =")
+            end
+        end,
+    })
     return buf
 end
 
@@ -691,6 +755,7 @@ local function open_win(buf)
     vim.wo[w].winfixwidth = pos == "right"
     vim.wo[w].winfixheight = pos == "below"
     vim.wo[w].winbar = "%{%v:lua.require'hurl.response'.winbar()%}"
+    vim.w[w].hurl_response = true
     if config.options.response.stay and pos ~= "tab" and vim.api.nvim_win_is_valid(prev) then
         vim.api.nvim_set_current_win(prev)
     end
@@ -716,7 +781,12 @@ function M.draw()
         pcall(vim.api.nvim_buf_set_extmark, buf, ns, h[1], h[2], { end_col = to, hl_group = h[4] })
     end
     -- The view tabs (and any notes) sit above the first line, under the header.
-    local virt = { M.tabs() }
+    local virt = {}
+    local hd = M.header()
+    if hd.url then
+        table.insert(virt, { { " " .. vim.trim(hd.method[1]) .. " " .. hd.url, "HurlMuted" } })
+    end
+    table.insert(virt, M.tabs())
     if #meta.notes > 0 then
         table.insert(virt, { { " Note: " .. table.concat(meta.notes, "; "), "HurlMuted" } })
     end
