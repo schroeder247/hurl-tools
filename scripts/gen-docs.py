@@ -492,8 +492,9 @@ def missing():
     options = [o for o in re.findall(r"^ {4,8}(\w+) = ", config, re.M) if o not in mappings]
     groups = re.findall(r"^    (Hurl\w+) = ", read(lua + "highlights.lua"), re.M)
     response = re.findall(r'^    map\("([^"]+)"', read(lua + "response.lua"), re.M)
+    panel = re.findall(r'^        map\(buf, "([^"]+)"', read(lua + "tests.lua"), re.M)
     for name, found in {"subcommands": subs, "mappings": mappings, "options": options, "groups": groups,
-                        "response keys": response}.items():
+                        "response keys": response, "tests panel keys": panel}.items():
         if len(found) < 5:
             problems.append(f"scripts/gen-docs.py: found only {len(found)} Neovim {name}; its parsing is out of date")
     for page in ("editors/nvim/doc/hurl.txt", "docs/neovim/reference.md"):
@@ -502,6 +503,9 @@ def missing():
         need(page, "option", [(o, rf"\b{o}\b") for o in options])
         need(page, "highlight group", [(g, rf"\b{g}\b") for g in groups])
         need(page, "response key", [(k, re.escape(k)) for k in response])
+        section = "hurl-tests*" if page.endswith(".txt") else "In the tests panel"
+        text = read(page).split(section, 1)[-1][:1500]
+        problems += [f"{page}: tests panel key {k} isn't documented" for k in panel if k not in text]
     return problems
 
 

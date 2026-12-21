@@ -26,6 +26,7 @@ in `:help hurl`.
 | Command | Does |
 |---|---|
 | `:Hurl response [view]` | Shows the response of the request under the cursor: `body`, `headers`, `request`, `asserts`, `captures` or `timings` |
+| `:Hurl tests` | Opens the [tests panel](#in-the-tests-panel): every request of the project with its last result |
 | `:Hurl log` | Hurl's own output of the last run, and what scripts logged |
 | `:Hurl clear-results` | Removes the marks and diagnostics |
 | `:Hurl history` | Opens an earlier run of the file |
@@ -87,6 +88,8 @@ so your `<Leader>` keys keep working. The option name goes in
 | `<LocalLeader>o` | Response, show and hide | | `response` | `<Plug>(hurl-response)` |
 | `<LocalLeader>p` | Pick a profile | | `profile` | `<Plug>(hurl-profile)` |
 | `<LocalLeader>g` | Find a request | | `find` | `<Plug>(hurl-find)` |
+| `<LocalLeader>T` | The tests panel | | `tests` | `<Plug>(hurl-tests)` |
+| `gd` | Go to where a variable is set, or to a hook's script | | `definition` | `<Plug>(hurl-definition)` |
 | `<LocalLeader>c` | Copy as cURL | | `copy_curl` | `<Plug>(hurl-copy-curl)` |
 | `<LocalLeader>d` | Debug up to here | | `debug` | `<Plug>(hurl-debug)` |
 | `<LocalLeader>h` | Open an earlier run | | `history` | `<Plug>(hurl-history)` |
@@ -111,6 +114,18 @@ These are fixed.
 | `R` | Send again |
 | `D` | Compare with an earlier run |
 | `S`, `E` | Save the body, open it in a tab |
+| `q`, `g?` | Close, list the keys |
+
+### In the tests panel
+
+| Key | Does |
+|---|---|
+| `<CR>` | Opens the file at the request |
+| `r` | Runs the request, the file, or on the top line the project |
+| `a` | Runs the project |
+| `x` | Shows only failures, or everything again |
+| `]f`, `[f` | Next and previous failure |
+| `R` | Refreshes |
 | `q`, `g?` | Close, list the keys |
 
 ## Options

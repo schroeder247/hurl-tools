@@ -158,7 +158,8 @@ earlier ones.
 it was defined; `gd` or |CTRL-]| goes there.
 
 A profile is a named set of changes, for example another host. The project
-starts with two, in `.hurl/settings.json`: >json
+starts with two, `dev` and `staging`, both at the URL you gave. Point them at
+your own servers in `.hurl/settings.json`: >json
     {
       "profiles": {
         "dev":     { "variables": { "host": "http://localhost:3000" } },
@@ -252,7 +253,8 @@ Runs, from small to large:
 In larger projects, |zM| folds each file to a list of requests, `gO` puts them
 in the location list with their results, and <LocalLeader>g finds a request in
 any file of the project. After a project run, failures are in the quickfix
-list: |:cnext| walks through them.
+list: |:cnext| walks through them. <LocalLeader>T opens a panel with every
+request and its last result (|hurl-tests|).
 
 For quick tries that you don't want to keep, `:Hurl scratch` opens a file that
 uses the project's variables and is never committed.

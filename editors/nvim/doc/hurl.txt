@@ -150,6 +150,22 @@ lines, so `]d`, |vim.diagnostic.setqflist()| and diagnostic plugins work with
 them. Runs of a folder or project also fill the |quickfix| list and open it
 when something failed.
 
+                                                               *hurl-tests*
+The whole project                                              *:Hurl-tests*
+:Hurl tests             A panel with every file and request of the project and
+                        its last result, updated after each run. Helper files
+                        (|hurl-scripts-run|) are left out. (<LocalLeader>T)
+
+    <CR>        open the file at the request
+    r           run the request; on a file's line the file, on the top line
+                the project
+    a           run the project
+    x           show only failures, or everything again
+    ]f  [f      next and previous failure
+    zc  zo      fold and unfold a file
+    R           refresh
+    q  g?       close the panel, list these keys
+
 Marks follow their requests as you edit. Results that a run outside Neovim
 left in `.hurl/cache/` show too, with the time they ran.
 
@@ -226,14 +242,19 @@ Folds                   Each request is a fold, and each section inside it.
                         all. Files open unfolded. `folds = false` leaves
                         'foldmethod' to you.
 
+                                                                 *hurl-gd*
+gd                      On a `{{variable}}`, go to where it is set: `.env`,
+                        settings.json or a capture. On `# @before x.js` and
+                        the like, open the script.
+
 |:Hurl-find|              Any request of the project, through |vim.ui.select()|:
                         Telescope, fzf-lua, snacks and mini.pick show it when
                         they replace that function.
 
                                                              *hurl-ftplugin*
 In .hurl buffers 'commentstring' is `# %s`, so |gc| comments requests out;
-indents are two spaces; and 'iskeyword' includes `-`, so |w| and |star| take
-`Content-Type` as one word.
+indents are two spaces, and bodies indent by their brackets as you type; and
+'iskeyword' includes `-`, so |w| and |star| take `Content-Type` as one word.
 
 ==============================================================================
 8. History and comparisons                                      *hurl-history*
@@ -257,7 +278,7 @@ files, one server per project. Use the LSP keys you have. Neovim 0.11's own
 defaults:
 
     |K|                 a variable's value and source; docs for any keyword
-    |CTRL-]|            go to where a variable is defined
+    |CTRL-]|            go to where a variable is defined (also |hurl-gd|)
     `grr`               references
     `gra`               quick fixes: a misspelled variable, an old filter name
     `gO` is taken by |hurl-gO|; |vim.lsp.buf.document_symbol()| works too
@@ -364,6 +385,7 @@ Running ~
                                                             *:Hurl-run-folder*
 :Hurl run-folder [dir]  Run every .hurl file in {dir} (default: the current
                         directory) and below, each with its own project.
+                        Helper files are left out.
 
                                                                *:Hurl-run-all*
 :Hurl run-all           Run the project's files, those `files.patterns` names.
@@ -405,6 +427,9 @@ Results ~
 :Hurl clear-history [all]
                         Delete the file's history, or the project's. Asks
                         first.
+
+:Hurl tests             Every request of the project with its last result:
+                        |hurl-tests|.
 
 Finding and writing ~
                                                                   *:Hurl-find*
@@ -507,6 +532,8 @@ keeps for filetype plugins (`\` unless you set |maplocalleader|), so your
     <LocalLeader>o        response (toggle)             <Plug>(hurl-response)
     <LocalLeader>p        pick a profile                <Plug>(hurl-profile)
     <LocalLeader>g        find a request                <Plug>(hurl-find)
+    <LocalLeader>T        the project's results         <Plug>(hurl-tests)
+    gd                    go to a definition            <Plug>(hurl-definition)
     <LocalLeader>c        copy as cURL                  <Plug>(hurl-copy-curl)
     <LocalLeader>d        debug up to here              <Plug>(hurl-debug)
     <LocalLeader>h        open an earlier run           <Plug>(hurl-history)
