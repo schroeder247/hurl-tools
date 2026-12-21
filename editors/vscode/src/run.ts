@@ -264,11 +264,12 @@ function editorRunStarted(root: string): () => void {
 /**
  * Whether `root`'s `.hurl/cache/` file written at `mtimeMs` may be the editor's own run's:
  * one is running there, or was while it was written. Those results come from the run
- * itself, not from the cache.
+ * itself, not from the cache. A run writes its cache before its process exits, so the
+ * span ends at the exit exactly: a terminal run started right after still counts.
  */
 export function editorRunWrote(root: string, mtimeMs: number): boolean {
     const s = editorRuns.get(path.resolve(root));
-    return !!s && (s.active > 0 || s.spans.some(([a, b]) => mtimeMs >= a - 100 && mtimeMs <= b + 100));
+    return !!s && (s.active > 0 || s.spans.some(([a, b]) => mtimeMs >= a - 100 && mtimeMs <= b));
 }
 
 /** Latest result per entry, keyed by file path and 1-based request line. */
