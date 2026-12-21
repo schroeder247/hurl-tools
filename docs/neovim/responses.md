@@ -19,14 +19,21 @@ and `<CR>` goes to the request in its file.
 
 ## Write tests from what came back
 
-With the cursor on a value in the Body view:
+With the cursor on a value:
 
 | Key | Does |
 |---|---|
-| `A` | Adds an assert for it: `==` for a value, `count ==` for an array, `exists` for an object |
+| `A` | Lists the asserts that fit it, and adds the one you pick |
 | `C` | Captures it as a variable |
 | `yp` | Copies its JSONPath |
 | `yv` | Copies the value |
+
+`A` puts the likeliest assert first: `==` on a value, `exists` on a key or an object, `count ==` on
+an array. After it come `not exists`, `contains`, `matches`, type checks, bounds for numbers and
+more.
+
+`A` and `C` work on JSON values, on the elements of an XML body, and on the status, headers and
+cookies in the Headers view. `yp` and `yv` are for JSON bodies.
 
 ## Filter a large body
 

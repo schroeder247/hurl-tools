@@ -109,7 +109,7 @@ These are fixed.
 | `]r`, `[r` | The next and previous request's result |
 | `<CR>`, `gd` | Go to the request in its file |
 | `yp`, `yv` | Copy the JSONPath, or the value |
-| `A`, `C` | Add an assert for the value, or capture it |
+| `A`, `C` | Pick an assert for the value and add it, or capture it |
 | `f`, `F` | Filter the body, clear the filter |
 | `R` | Send again |
 | `D` | Compare with an earlier run |

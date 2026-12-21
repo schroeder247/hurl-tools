@@ -103,8 +103,9 @@ JSONPath to look at one part of a large answer: >
 ==============================================================================
 5. Turn it into a test                                 *hurl-tutorial-asserts*
 
-In the Body view, put the cursor on the line with `"name"` and press `A`. The
-request gets an assert for that value: >hurl
+In the Body view, put the cursor on "GitLab" in the `"name"` line and press
+`A`. It lists the asserts that fit; pick the one with `==`, and the request
+gets it: >hurl
     GET {{host}}/projects/gitlab-org%2Fgitlab
     HTTP 200
     [Asserts]

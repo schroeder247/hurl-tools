@@ -107,7 +107,7 @@ extension that bundles it. |:Hurl-health| says which one it found.
     <LocalLeader>r     run the file
     <LocalLeader>p     pick a profile
     1 to 6, <Tab>      in the response window: switch views
-    A                  there, on a value: add an assert for it
+    A                  there, on a value: pick an assert for it
     g?                 there: every key
 
 ==============================================================================
@@ -193,7 +193,7 @@ last request.
     <CR>  gd        go to the request in its file
     yp              copy the JSONPath of the value under the cursor
     yv              copy the value
-    A               add an assert for the value to the request
+    A               pick an assert for the value and add it to the request
     C               capture the value as a variable (asks for its name)
     f               filter the body: |hurl-filter|
     F               clear the filter
@@ -204,8 +204,14 @@ last request.
     q               close the window
     g?              list these keys
 
-`yp`, `yv`, `A` and `C` work in the Body view of a JSON response. On an object
-`A` writes `exists`, and on an array `count == N`.
+`A` lists the asserts that fit what is under the cursor, the likeliest first:
+`==` on a value, `exists` on a key or an object, `count ==` on an array. Then
+come the others, such as `not exists`, `contains`, `matches`, type checks and
+bounds for numbers.
+
+`A` and `C` work on the values of a JSON body, the elements of an XML body
+(as xpath), and the status, headers and cookies in the Headers view. `yp` and
+`yv` work on JSON bodies.
 
                                                                 *hurl-filter*
 Filtering: `f` takes a JSONPath, with the syntax of Hurl's jsonpath query: >

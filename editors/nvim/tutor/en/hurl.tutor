@@ -79,9 +79,9 @@ NOTE: `g?`{normal} lists every key of this window, and `q`{normal} closes it.
 
 ** Press `A`{normal} on a value to test for it. **
 
- 1. In the body, put the cursor on the line with `"visibility"`.
+ 1. In the body, put the cursor on the word "public", after `"visibility"`.
 
- 2. Press `A`{normal}.
+ 2. Press `A`{normal}. It lists the tests that fit. Pick the one with `==`.
 
     Look at your file. It has a new section:
 
