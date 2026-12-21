@@ -418,13 +418,83 @@ local function failed_count(r)
     return n
 end
 
-function M.winbar()
+local reasons = {
+    [100] = "Continue",
+    [101] = "Switching Protocols",
+    [200] = "OK",
+    [201] = "Created",
+    [202] = "Accepted",
+    [204] = "No Content",
+    [206] = "Partial Content",
+    [301] = "Moved Permanently",
+    [302] = "Found",
+    [303] = "See Other",
+    [304] = "Not Modified",
+    [307] = "Temporary Redirect",
+    [308] = "Permanent Redirect",
+    [400] = "Bad Request",
+    [401] = "Unauthorized",
+    [403] = "Forbidden",
+    [404] = "Not Found",
+    [405] = "Method Not Allowed",
+    [406] = "Not Acceptable",
+    [408] = "Request Timeout",
+    [409] = "Conflict",
+    [410] = "Gone",
+    [412] = "Precondition Failed",
+    [413] = "Content Too Large",
+    [415] = "Unsupported Media Type",
+    [422] = "Unprocessable Content",
+    [428] = "Precondition Required",
+    [429] = "Too Many Requests",
+    [500] = "Internal Server Error",
+    [501] = "Not Implemented",
+    [502] = "Bad Gateway",
+    [503] = "Service Unavailable",
+    [504] = "Gateway Timeout",
+}
+
+--- "1.2 KB" for a byte count.
+function M.fmt_size(n)
+    if n < 1024 then
+        return n .. " B"
+    elseif n < 1024 * 1024 then
+        return string.format("%.1f KB", n / 1024)
+    end
+    return string.format("%.1f MB", n / 1024 / 1024)
+end
+
+--- The request of a result: method and URL as sent (the last call, after redirects),
+--- else as written in the file (a request that wasn't sent).
+function M.request_of(r)
+    local call = r.calls and r.calls[#r.calls]
+    local req = call and call.request
+    if req and req.method and req.method ~= "" then
+        return req.method, req.url or ""
+    end
+    local text
+    local buf = r.file and vim.fn.bufnr(r.file)
+    if buf and buf > 0 and vim.api.nvim_buf_is_loaded(buf) then
+        text = vim.api.nvim_buf_get_lines(buf, r.line - 1, r.line, false)[1]
+    elseif r.file and r.line and vim.fn.filereadable(r.file) == 1 then
+        text = vim.fn.readfile(r.file, "", r.line)[r.line]
+    end
+    local method, url = (text or ""):match("^%s*(%u+)%s+(%S+)")
+    return method, url
+end
+
+--- The header's parts: the request (method, URL) and what came back (status, time,
+--- size), as statusline items.
+function M.header()
     local r = M.s.result
     if not r then
-        return ""
+        return "", ""
     end
-    -- Short status first (the Asserts tab counts failures), then the views; on a narrow
-    -- window the right part is cut first.
+    local esc = function(t)
+        return (tostring(t):gsub("%%", "%%%%"))
+    end
+    local method, url = M.request_of(r)
+    local req = method and ("%#HurlHeaderMethod#" .. esc(method) .. "%* %#HurlHeaderUrl#" .. esc(url) .. "%*") or ""
     local resp = results.response(r)
     local status
     if r.skipped then
@@ -433,48 +503,76 @@ function M.winbar()
         status = "%#HurlFail#✗ not sent%*"
     else
         local bad = results.failed(r)
-        status = string.format(
-            "%%#%s#%s %s · %s%%*",
-            bad and "HurlFail" or "HurlPass",
-            bad and "✗" or "✓",
-            tostring(resp.status),
-            results.fmt_ms(r.time)
-        )
+        local code = tonumber(resp.status)
+        local parts =
+            { (bad and "✗ " or "✓ ") .. tostring(resp.status) .. (reasons[code] and (" " .. reasons[code]) or "") }
+        if r.time then
+            table.insert(parts, results.fmt_ms(r.time))
+        end
+        local size = resp.bodyText and #resp.bodyText or (resp.bodyBase64 and base64_len(resp.bodyBase64))
+        if size then
+            table.insert(parts, M.fmt_size(size))
+        end
+        status = "%#" .. (bad and "HurlFail" or "HurlPass") .. "#" .. esc(table.concat(parts, " · ")) .. "%*"
     end
     if r.source == "history" or r.source == "cache" then
         status = status
             .. " %#HurlMuted#("
-            .. (r.at and require("hurl.history").local_time(r.at) or "earlier"):gsub("%%", "%%%%")
+            .. esc(r.at and require("hurl.history").local_time(r.at) or "earlier")
             .. ")%*"
     end
-    local tabs = {}
+    return req, status
+end
+
+--- The view tabs, as virtual-text chunks: the line under the header.
+function M.tabs()
+    local r = M.s.result
+    local chunks = { { " " } }
     for _, v in ipairs(M.views) do
         local t = titles[v]
-        if v == "asserts" and failed_count(r) > 0 then
+        if r and v == "asserts" and failed_count(r) > 0 then
             t = t .. " ✗" .. failed_count(r)
-        elseif v == "captures" and #r.captures > 0 then
+        elseif r and v == "captures" and #r.captures > 0 then
             t = t .. " " .. #r.captures
         elseif v == "body" and M.s.filter then
             t = t .. " ⧩"
         end
-        table.insert(tabs, (v == M.s.view and "%#HurlViewActive# " or "%#HurlView# ") .. t .. " %*")
+        table.insert(chunks, { " " .. t .. " ", v == M.s.view and "HurlViewActive" or "HurlView" })
     end
-    local right = "<Tab> views  g? help"
     if M.s.filter and M.s.view == "body" then
-        right = "⧩ " .. M.s.filter:gsub("%%", "%%%%") .. "  (f edits, F clears)"
+        table.insert(chunks, { "  ⧩ " .. M.s.filter .. "  (f edits, F clears)", "HurlMuted" })
     end
-    local left = " " .. status .. "  " .. table.concat(tabs, "")
-    -- The hint on the right goes when it doesn't fit, rather than being cut mid-word.
-    -- (Measured by hand: evaluating a statusline from inside the winbar's own evaluation
-    -- fails, which used to leave the hint cut.)
+    return chunks
+end
+
+--- The window's bar, like VS Code's response header: method and URL, then status,
+--- time and size. The views are the line under it; the bar names the current one, so
+--- it shows when that line has scrolled away.
+function M.winbar()
+    local r = M.s.result
+    if not r then
+        return ""
+    end
+    local req, status = M.header()
+    local view = titles[M.s.view] or ""
+    local right = view .. "  <Tab> views  g? help"
+    local left = " " .. (req ~= "" and (req .. "  ") or "") .. status
+    -- The hint on the right goes when it doesn't fit, then the view's name; the URL is
+    -- cut before the status. (Measured by hand: evaluating a statusline from inside the
+    -- winbar's own evaluation fails, which used to leave the hint cut.)
     local win = vim.g.statusline_winid or vim.api.nvim_get_current_win()
     local function plain(text)
         return (text:gsub("%%#[^#]*#", ""):gsub("%%%*", ""):gsub("%%%%", "%%"))
     end
-    if vim.fn.strdisplaywidth(plain(left) .. "  " .. plain(right) .. " ") > vim.api.nvim_win_get_width(win) then
-        return left
+    local width = vim.api.nvim_win_get_width(win)
+    local used = vim.fn.strdisplaywidth(plain(left))
+    if used + 2 + vim.fn.strdisplaywidth(right) + 1 <= width then
+        return left .. "%=%#HurlMuted#" .. right .. " %*"
+    elseif used + 2 + vim.fn.strdisplaywidth(view) + 1 <= width then
+        return left .. "%=%#HurlMuted#" .. view .. " %*"
     end
-    return left .. "%<%=%#HurlMuted#" .. right .. " %*"
+    -- Too narrow: cut the URL (from its start), keep the status.
+    return " " .. (req ~= "" and ("%<" .. req .. "  ") or "") .. status
 end
 
 local function ensure_buf()
@@ -568,23 +666,21 @@ function M.draw()
         local to = h[3] == -1 and #line_text or h[3]
         pcall(vim.api.nvim_buf_set_extmark, buf, ns, h[1], h[2], { end_col = to, hl_group = h[4] })
     end
+    -- The view tabs (and any notes) sit above the first line, under the header.
+    local virt = { M.tabs() }
     if #meta.notes > 0 then
-        pcall(vim.api.nvim_buf_set_extmark, buf, ns, 0, 0, {
-            virt_lines = { { { "Note: " .. table.concat(meta.notes, "; "), "HurlMuted" } } },
-            virt_lines_above = true,
-        })
+        table.insert(virt, { { " Note: " .. table.concat(meta.notes, "; "), "HurlMuted" } })
     end
+    pcall(vim.api.nvim_buf_set_extmark, buf, ns, 0, 0, { virt_lines = virt, virt_lines_above = true })
     if vim.bo[buf].filetype ~= ft then
         vim.bo[buf].filetype = ft
     end
     if M.is_open() then
         pcall(vim.api.nvim_win_set_cursor, M.s.win, { 1, 0 })
-        if #meta.notes > 0 then
-            -- A virtual line above line 1 shows only when the window is scrolled to it.
-            pcall(vim.api.nvim_win_call, M.s.win, function()
-                vim.fn.winrestview({ topline = 1, topfill = 1 })
-            end)
-        end
+        -- A virtual line above line 1 shows only when the window is scrolled to it.
+        pcall(vim.api.nvim_win_call, M.s.win, function()
+            vim.fn.winrestview({ topline = 1, topfill = #virt })
+        end)
         pcall(vim.cmd, "redrawstatus!")
     end
 end
