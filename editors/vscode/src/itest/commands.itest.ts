@@ -795,6 +795,20 @@ describe('Every Hurl command', function () {
             }
         }],
         ['hurl.vars.refresh', { how: 'Variables view title', run: async () => { await exec('hurl.vars.refresh'); } }],
+        ['hurl.vars.openEditor', {
+            how: 'palette, api.hurl open: an edit in the page lands in the .env the value is in',
+            run: async () => {
+                await open('api.hurl');
+                await exec('hurl.vars.openEditor');
+                await eventually('the variables tab', () => webview('hurl.variablesEditor'));
+                const host = () => api.variables()?.state?.groups.flatMap((g) => g.rows).find((r) => r.name === 'host');
+                const row = await eventually('host in the page', host);
+                await api.variables()!.send({ type: 'set', id: row.id, value: `${row.value}/x` });
+                assert.strictEqual(host()!.value, `${row.value}/x`);
+                await api.variables()!.send({ type: 'undo' });
+                assert.strictEqual(host()!.value, row.value);
+            }
+        }],
         ['hurl.vars.showLevels', {
             how: 'palette from a nested project; opens the workspace level\'s settings',
             run: async () => {

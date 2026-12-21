@@ -16,6 +16,8 @@ interface Scenario {
     copy?: boolean;
     /** Talks to public APIs on the internet: runs only with HURL_ITEST_NETWORK=1. */
     network?: boolean;
+    /** Environment variables for this launch. */
+    env?: Record<string, string>;
     /** User settings over the defaults below. */
     settings?: Record<string, unknown>;
 }
@@ -31,6 +33,7 @@ const SCENARIOS: Scenario[] = [
     { name: 'scripting against public APIs', workspace: '../../../../examples/public-apis', suite: 'publicApis.itest.js', trusted: true, copy: true, network: true },
     { name: 'syntax colors', workspace: 'colors', suite: 'colors.itest.js', trusted: true },
     { name: 'start page and sidebar', workspace: 'regression', suite: 'sidebar.itest.js', trusted: true, copy: true },
+    { name: 'variable editor', workspace: 'variables', suite: 'variables.itest.js', trusted: true, copy: true, env: { HURL_VARIABLE_build_id: 'local-1', HURL_SECRET_shell_token: 'LEAK-shell' } },
     // VS Code's agents only see MCP servers with its AI features on.
     { name: 'AI agents (MCP)', workspace: 'agents', suite: 'agents.itest.js', trusted: true, copy: true, settings: { 'chat.disableAIFeatures': false } }
     // Restricted Mode cannot be tested here: VS Code trusts every workspace while it
@@ -89,7 +92,7 @@ async function main(): Promise<void> {
             await runTests({
                 extensionDevelopmentPath,
                 extensionTestsPath,
-                extensionTestsEnv: { HURL_ITEST_SUITE: scenario.suite, HURL_ITEST_GREP: process.env.HURL_ITEST_GREP },
+                extensionTestsEnv: { HURL_ITEST_SUITE: scenario.suite, HURL_ITEST_GREP: process.env.HURL_ITEST_GREP, ...scenario.env },
                 // A VS Code already on disk (for machines that cannot download one).
                 vscodeExecutablePath: process.env.HURL_ITEST_VSCODE || undefined,
                 launchArgs

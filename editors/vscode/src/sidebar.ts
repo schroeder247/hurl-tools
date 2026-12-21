@@ -97,6 +97,15 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const askName = (title: string, value = '') =>
     vscode.window.showInputBox({ title, value, prompt: 'Used as {{name}} in .hurl files', validateInput: (v) => (NAME.test(v) ? undefined : 'Use letters, digits, - and _, not starting with a digit') });
 
+/** After a rename, says that requests may still use the old name and offers to find them. */
+export async function findVariableUses(root: string, from: string, to: string): Promise<void> {
+    const pick = await vscode.window.showInformationMessage(`Renamed ${from} to ${to}. Requests still using {{${from}}} need updating.`, 'Find Uses');
+    if (pick) {
+        const uses = await vscode.workspace.findFiles(new vscode.RelativePattern(root, '**/*.hurl'), '**/node_modules/**', 1);
+        await vscode.commands.executeCommand('workbench.action.findInFiles', { query: `{{${from}}}`, filesToInclude: uses.length ? vscode.workspace.asRelativePath(root) : undefined });
+    }
+}
+
 // ─── Variables & Profiles ────────────────────────────────────────────────────────────
 
 /** Where a variable lives. Files stay the source of truth; the view only edits them. */
@@ -427,10 +436,7 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
             const file = path.join(l.root, '.hurl', l.file);
             await writeText(file, renameDotenv(readText(file), node.name, to));
         }
-        const uses = await vscode.workspace.findFiles(new vscode.RelativePattern(l.root, '**/*.hurl'), '**/node_modules/**');
-        void vscode.window.showInformationMessage(
-            `Renamed ${node.name} to ${to}. Requests still using {{${node.name}}} need updating.`, 'Find Uses'
-        ).then((pick) => pick && vscode.commands.executeCommand('workbench.action.findInFiles', { query: `{{${node.name}}}`, filesToInclude: uses.length ? vscode.workspace.asRelativePath(l.root) : undefined }));
+        void findVariableUses(l.root, node.name, to);
         this.refresh();
     }
 

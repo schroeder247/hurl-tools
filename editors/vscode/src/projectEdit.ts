@@ -21,49 +21,72 @@ export function jsonEditOptions(text: string): { formattingOptions?: FormattingO
     return body.includes('"') && !body.includes('\n') ? {} : { formattingOptions: { insertSpaces: true, tabSize: 2, eol } };
 }
 
-/** A dotenv value, quoted when it would not survive unquoted. */
+/** Why a dotenv line can't hold `value`, or undefined when it can. */
+export function dotenvProblem(value: string): string | undefined {
+    return /[\r\n]/.test(value) ? 'A .env line can\'t hold a value over several lines. Put it in settings.json.' : undefined;
+}
+
+/**
+ * A dotenv value, quoted when it would not survive unquoted (spaces, `#`, `007`).
+ * Runs strip one pair of quotes and read no escapes, so quotes and backslashes inside
+ * are written as they are.
+ */
 export function dotenvValue(value: string): string {
-    return /^[A-Za-z0-9_./:@+-]*$/.test(value) ? value : JSON.stringify(value);
+    return /^[A-Za-z0-9_./:@+-]*$/.test(value) && !numberLosesText(value) ? value : `"${value}"`;
 }
 
-function dotenvLineIndex(lines: string[], name: string): number {
-    return lines.findIndex((l) => {
-        const t = l.trim().replace(/^export\s+/, '');
-        return !t.startsWith('#') && t.slice(0, t.indexOf('=')).trim() === name && t.includes('=');
-    });
+/** A number whose text changes when it is read as one: `007`, `1.10`, too many digits. */
+function numberLosesText(value: string): boolean {
+    return /^-?\d+(\.\d+)?$/.test(value) && String(Number(value)) !== value;
 }
 
-/** Sets `name` in dotenv text: replaces its line, or appends one. */
-export function setDotenv(text: string, name: string, value: string): string {
+const DOTENV_LINE = /^(\s*(?:export\s+)?)([^=#\s][^=]*?)(\s*=\s*)(.*?)\s*$/;
+
+/** The lines that set `name`; the last one is the value runs use. */
+function dotenvLines(lines: string[], name: string): number[] {
+    return lines.flatMap((l, i) => (DOTENV_LINE.exec(l.replace(/^\uFEFF/, ''))?.[2] === name ? [i] : []));
+}
+
+/** Text as lines without the final line end, and how to put them back. */
+function splitLines(text: string): { lines: string[]; join: (lines: string[]) => string } {
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
     const lines = text.length ? text.replace(/\r?\n$/, '').split(/\r?\n/) : [];
-    const line = `${name}=${dotenvValue(value)}`;
-    const i = dotenvLineIndex(lines, name);
-    if (i >= 0) {
-        lines[i] = line;
-    } else {
-        lines.push(line);
-    }
-    return lines.join('\n') + '\n';
+    return { lines, join: (l) => (l.length && !(l.length === 1 && l[0] === '') ? l.join(eol) + eol : '') };
 }
 
-/** Removes `name`'s line from dotenv text. */
-export function removeDotenv(text: string, name: string): string {
-    const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);
-    const i = dotenvLineIndex(lines, name);
-    if (i >= 0) {
-        lines.splice(i, 1);
+/**
+ * Sets `name` in dotenv text: changes the value on the line runs read it from, or appends
+ * a line. `export`, spacing, line ends and the quotes around a quoted value are kept.
+ */
+export function setDotenv(text: string, name: string, value: string): string {
+    const { lines, join } = splitLines(text);
+    const i = dotenvLines(lines, name).pop();
+    if (i === undefined) {
+        lines.push(`${name}=${dotenvValue(value)}`);
+        return join(lines);
     }
-    return lines.length && !(lines.length === 1 && lines[0] === '') ? lines.join('\n') + '\n' : '';
+    const [, lead, , eq, old] = DOTENV_LINE.exec(lines[i])!;
+    // A quoted number or boolean is text: it stays quoted, so it stays text.
+    const quoted = /^(['"]).*\1$/.test(old) && old.length > 1;
+    lines[i] = `${lead}${name}${eq}${quoted ? old[0] + value + old[0] : dotenvValue(value)}`;
+    return join(lines);
+}
+
+/** Removes every line that sets `name` from dotenv text. */
+export function removeDotenv(text: string, name: string): string {
+    const { lines, join } = splitLines(text);
+    const drop = new Set(dotenvLines(lines, name));
+    return drop.size ? join(lines.filter((_, i) => !drop.has(i))) : text;
 }
 
 /** Renames `from` to `to` in dotenv text, keeping its value and position. */
 export function renameDotenv(text: string, from: string, to: string): string {
-    const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);
-    const i = dotenvLineIndex(lines, from);
-    if (i >= 0) {
-        lines[i] = lines[i].replace(from, to);
+    const { lines, join } = splitLines(text);
+    for (const i of dotenvLines(lines, from)) {
+        const lead = DOTENV_LINE.exec(lines[i])![1];
+        lines[i] = lead + to + lines[i].slice(lead.length + from.length);
     }
-    return lines.join('\n') + '\n';
+    return join(lines);
 }
 
 /** Where a settings.json variable lives: shared, or under a profile. */
@@ -92,12 +115,16 @@ export function settingsVariables(text: string, scope: SettingsScope): Record<st
     return vars && typeof vars === 'object' ? vars : {};
 }
 
-/** Parses a value typed in an input box: JSON numbers, booleans and null stay typed. */
+/**
+ * Parses a value typed in an input box: JSON numbers, booleans and null stay typed. A
+ * number that JSON would change (`007`, `1.10`, more digits than it keeps) stays text.
+ */
 export function typedValue(input: string): unknown {
-    if (/^(-?\d+(\.\d+)?|true|false|null)$/.test(input.trim())) {
-        return JSON.parse(input.trim());
+    const t = input.trim();
+    if (/^(true|false|null)$/.test(t)) {
+        return JSON.parse(t);
     }
-    return input;
+    return /^-?\d+(\.\d+)?$/.test(t) && !numberLosesText(t) ? Number(t) : input;
 }
 
 export function setSettingsVariable(text: string, scope: SettingsScope, name: string, value: unknown): string {

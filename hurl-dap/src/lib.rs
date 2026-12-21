@@ -623,7 +623,7 @@ impl HurlDebugSession {
             }
             for (name, value) in &self.inline_variables {
                 base_args.push("--variable".to_string());
-                base_args.push(format!("{name}={value}"));
+                base_args.push(hurl_runner::dotenv::variable_arg(name, value));
             }
 
             let mut vars = hooks::env_variables();
