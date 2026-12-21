@@ -1,7 +1,8 @@
 # Responses, filters and history in Neovim
 
 The response opens after a run. `<LocalLeader>o` shows and hides it, and after a run of several
-requests it shows the first failure, or else the last request.
+requests it shows the first failure, or else the last request. The bar at the top has the method and
+URL, the status, the time and the size, with the views on the line below it.
 
 ## Views
 

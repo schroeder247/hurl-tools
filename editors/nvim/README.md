@@ -160,6 +160,7 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 | `:[range]Hurl send`, `run [file]`, `run-to`, `run-from`, `run-folder [dir]`, `run-all`, `rerun`, `cancel` | Run requests |
 | `:Hurl watch` | Run the file on every save (again: stop) |
 | `:Hurl tests` | Every file and request of the project with its last result, to run from |
+| `:Hurl problems` | Every failure and error of the last results, in the quickfix list |
 | `:Hurl find`, `scratch` | Jump to any request of the project; the project's scratch file |
 | `:Hurl hook [after\|before\|onError] [script]` | Add a script hook to the request under the cursor (and the script's types for ts_ls/vtsls) |
 | `:Hurl var set\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |

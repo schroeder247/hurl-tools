@@ -27,6 +27,7 @@ in `:help hurl`.
 |---|---|
 | `:Hurl response [view]` | Shows the response of the request under the cursor: `body`, `headers`, `request`, `asserts`, `captures` or `timings` |
 | `:Hurl tests` | Opens the [tests panel](#in-the-tests-panel): every request of the project with its last result |
+| `:Hurl problems` | Puts every failure and error of the last results in the quickfix list |
 | `:Hurl log` | Hurl's own output of the last run, and what scripts logged |
 | `:Hurl clear-results` | Removes the marks and diagnostics |
 | `:Hurl history` | Opens an earlier run of the file |
@@ -124,7 +125,8 @@ These are fixed.
 | `r` | Runs the request, the file, or on the top line the project |
 | `a` | Runs the project |
 | `x` | Shows only failures, or everything again |
-| `]f`, `[f` | Next and previous failure |
+| `]f`, `[f` | Next and previous failure, or error status that nothing checks |
+| `P` | Puts every problem in the quickfix list |
 | `R` | Refreshes |
 | `q`, `g?` | Close, list the keys |
 
@@ -163,6 +165,7 @@ These are fixed.
 | `HurlSection` | Headings in the response | `Title` |
 | `HurlMuted` | Notes and timings | `Comment` |
 | `HurlView`, `HurlViewActive` | The view names in the window bar | `TabLine`, `TabLineSel` |
+| `HurlHeaderMethod`, `HurlHeaderUrl` | The method and URL in the window bar | `Function`, `Directory` |
 
 ## Events
 
