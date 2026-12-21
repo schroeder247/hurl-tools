@@ -1869,7 +1869,9 @@ mod tests {
         let mut input = String::new();
         input += &frame(r#"{"seq":1,"type":"request","command":"initialize","arguments":{}}"#);
         input += &frame(r#"{"seq":2,"type":"request","command":"threads"}"#);
-        input += &frame(r#"{"seq":3,"type":"request","command":"stackTrace","arguments":{"threadId":1}}"#);
+        input += &frame(
+            r#"{"seq":3,"type":"request","command":"stackTrace","arguments":{"threadId":1}}"#,
+        );
         input += &frame(r#"{"seq":4,"type":"request","command":"bogus"}"#);
         let out = serve_all(&input);
         let commands: Vec<&str> = out
