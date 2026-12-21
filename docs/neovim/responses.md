@@ -89,8 +89,9 @@ request's result with its failed asserts.
 
 ![The run log under a file and its response](../images/nvim-log.jpg)
 
-It follows new output while the cursor is on its last line. `]]` and `[[` go to the next and previous
-run, `C` clears the log, and `q` closes it.
+It follows new output while the cursor is on its last line. `<CR>` on a result, a failed assert or
+an error's `--> file:line` opens it. `]]` and `[[` go to the next and previous run, `C` clears the
+log, and `q` closes it.
 
 ## Where the window goes
 
