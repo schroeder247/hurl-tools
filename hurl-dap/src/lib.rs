@@ -235,6 +235,19 @@ impl Event {
         )
     }
 
+    /// A "stopped" event on an exception, with the text editors show for it.
+    fn stopped_on_error(description: String, thread_id: i64) -> Self {
+        Self::new(
+            "stopped",
+            Some(serde_json::json!({
+                "reason": "exception",
+                "description": description,
+                "text": description,
+                "threadId": thread_id
+            })),
+        )
+    }
+
     /// Creates an "output" event for the Debug Console.
     fn output(category: &'static str, text: String) -> Self {
         Self::new(
@@ -292,6 +305,9 @@ struct HurlDebugSession {
     last_response: Option<ResponseInfo>,
     launched: bool,
     terminated: bool,
+    /// A request failed (Hurl stops the file there): the session is paused on it so
+    /// its error and response can be read, and the next step or continue ends it.
+    failed: bool,
     /// Dynamic variable reference counter for nested JSON expansion.
     next_var_ref: i64,
     /// Maps variable reference IDs to JSON paths for expansion.
@@ -343,6 +359,7 @@ impl HurlDebugSession {
             last_response: None,
             launched: false,
             terminated: false,
+            failed: false,
             next_var_ref: JSON_VAR_REF_START,
             var_ref_paths: HashMap::new(),
             env_files: SmallVec::new(),
@@ -1079,6 +1096,11 @@ impl HurlDebugAdapter {
     /// Runs requests until one has a breakpoint (paused before it) or the file ends.
     /// `resume` runs the current request even if it has one: the session is paused there.
     fn run_until_stop(&mut self, events: &mut SmallVec<[Event; 4]>, mut resume: bool) {
+        if self.session.failed {
+            self.session.terminated = true;
+            events.push(Event::terminated());
+            return;
+        }
         loop {
             if self.session.current_entry >= self.session.entries.len() {
                 self.session.terminated = true;
@@ -1098,12 +1120,26 @@ impl HurlDebugAdapter {
             }
             resume = false;
             let entry_idx = self.session.current_entry;
-            let stop = self.session.execute_entry(entry_idx, events);
-            self.session.current_entry += 1;
-            if stop {
-                self.session.current_entry = self.session.entries.len();
+            if self.session.execute_entry(entry_idx, events) {
+                self.pause_on_error(entry_idx, events);
+                break;
             }
+            self.session.current_entry += 1;
         }
+    }
+
+    /// Pauses on a request that failed (Hurl stops the file there); the next step or
+    /// continue ends the session.
+    fn pause_on_error(&mut self, entry_idx: usize, events: &mut SmallVec<[Event; 4]>) {
+        self.session.current_entry = entry_idx;
+        self.session.failed = true;
+        events.push(Event::stopped_on_error(
+            format!(
+                "Request {} failed: the run stops here, as Hurl does (details in the Debug Console)",
+                entry_idx + 1
+            ),
+            1,
+        ));
     }
 
     /// Handles the threads request.
@@ -1133,10 +1169,19 @@ impl HurlDebugAdapter {
                 "column": 1
             })
         } else {
+            // Past the last request: the file's last line, so editors can still show
+            // where it stopped (nvim-dap warns "Source missing" without a source).
             serde_json::json!({
                 "id": 1,
                 "name": "End of file",
-                "line": 1,
+                "source": {
+                    "name": self.session.file_path.as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string()),
+                    "path": self.session.file_path.as_ref()
+                        .map(|p| p.to_string_lossy().to_string())
+                },
+                "line": self.session.content.lines().count().max(1),
                 "column": 1
             })
         };
@@ -1464,16 +1509,15 @@ impl HurlDebugAdapter {
 
     /// Handles the next (step) request.
     fn handle_next(&mut self, request: &Request, events: &mut SmallVec<[Event; 4]>) -> Response {
-        if self.session.current_entry >= self.session.entries.len() {
+        if self.session.failed || self.session.current_entry >= self.session.entries.len() {
             self.session.terminated = true;
             events.push(Event::terminated());
         } else {
             let entry_idx = self.session.current_entry;
             if self.session.execute_entry(entry_idx, events) {
-                // A runtime error ends the file, as in a normal run.
-                self.session.current_entry = self.session.entries.len();
-                self.session.terminated = true;
-                events.push(Event::terminated());
+                // A runtime error ends the file, as in a normal run: pause on the failed
+                // request first, so its error and response can be read.
+                self.pause_on_error(entry_idx, events);
             } else {
                 // After the last request, stop at the end of the file so its response
                 // can be inspected; the next step ends the session.

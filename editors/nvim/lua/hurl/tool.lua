@@ -134,6 +134,19 @@ function M.run(args, opts, on_exit)
         return nil
     end
     opts = opts or {}
+    -- With `on_stderr`, Hurl's output also streams to it as it comes (the run log).
+    local err_parts = {}
+    local stderr
+    if opts.on_stderr then
+        stderr = function(_, data)
+            if data then
+                table.insert(err_parts, data)
+                vim.schedule(function()
+                    opts.on_stderr(data)
+                end)
+            end
+        end
+    end
     local ok, obj = pcall(
         vim.system,
         cmd,
@@ -142,9 +155,15 @@ function M.run(args, opts, on_exit)
             env = opts.env,
             stdin = opts.stdin,
             text = true,
+            stderr = stderr,
         },
         vim.schedule_wrap(function(res)
-            on_exit({ code = res.code, stdout = res.stdout or "", stderr = res.stderr or "", signal = res.signal })
+            on_exit({
+                code = res.code,
+                stdout = res.stdout or "",
+                stderr = stderr and table.concat(err_parts) or res.stderr or "",
+                signal = res.signal,
+            })
         end)
     )
     if not ok then

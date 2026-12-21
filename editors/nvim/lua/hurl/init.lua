@@ -208,6 +208,12 @@ M.actions = {
         end,
         "Every variable of the project by level, with what overrides what",
     },
+    log = {
+        function()
+            require("hurl.log").toggle()
+        end,
+        "Run log: Hurl's and the hooks' output",
+    },
     tests = {
         function()
             require("hurl.tests").open()
