@@ -2093,6 +2093,46 @@ fn match_pattern_parts(pattern: &[&str], path: &[&str]) -> bool {
 }
 
 /// Validate XML syntax (well-formedness)
+/// Warnings for `{{...}}` in an XML body, which Hurl sends unfilled. `first_line` is the
+/// body's 0-based line; each line of the body is looked up in `lines` for the column.
+fn xml_template_hints(xml: &str, first_line: usize, lines: &[&str]) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for (i, body_line) in xml.lines().enumerate() {
+        if !body_line.contains("{{") {
+            continue;
+        }
+        let line = first_line + i;
+        let text = lines.get(line).copied().unwrap_or(body_line);
+        let Some(start) = text.find("{{") else {
+            continue;
+        };
+        let end = text[start..]
+            .find("}}")
+            .map_or(text.len(), |e| start + e + 2);
+        let col = |b: usize| text[..b].encode_utf16().count() as u32;
+        out.push(Diagnostic {
+            range: Range {
+                start: Position {
+                    line: line as u32,
+                    character: col(start),
+                },
+                end: Position {
+                    line: line as u32,
+                    character: col(end),
+                },
+            },
+            severity: Some(DiagnosticSeverity::WARNING),
+            source: Some("hurl-xml".to_string()),
+            code: Some(NumberOrString::String("X002".to_string())),
+            message: "Hurl sends an XML body as written, so {{variables}} here are not filled \
+                      in. Put the XML in a ```xml multiline string to use variables."
+                .to_string(),
+            ..Default::default()
+        });
+    }
+    out
+}
+
 fn validate_xml_syntax(xml: &str) -> std::result::Result<(), String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -3697,8 +3737,14 @@ impl HurlLanguageServer {
 
                     // XML body validation
                     hurl_core::ast::Bytes::Xml(xml_str) => {
-                        // Skip if contains template variables (can't validate)
+                        // Hurl sends an XML body as written: `{{name}}` there is not
+                        // filled in. Say so, and skip the syntax check (it can't parse).
                         if xml_str.contains("{{") {
+                            diagnostics.extend(xml_template_hints(
+                                xml_str,
+                                body_line.saturating_sub(1),
+                                lines,
+                            ));
                             continue;
                         }
 
@@ -10975,6 +11021,31 @@ mod tests {
     // ========================================================================
     // 2I. XML Validation
     // ========================================================================
+
+    #[test]
+    fn xml_body_variables_are_flagged_as_not_filled() {
+        let src = "POST http://x/orders\n<order id=\"{{order_id}}\">\n  <note>{{note}}</note>\n</order>\n";
+        let lines: Vec<&str> = src.lines().collect();
+        let xml = "<order id=\"{{order_id}}\">\n  <note>{{note}}</note>\n</order>";
+        let d = xml_template_hints(xml, 1, &lines);
+        assert_eq!(d.len(), 2);
+        assert_eq!(
+            d[0].range.start,
+            Position {
+                line: 1,
+                character: 11
+            }
+        );
+        assert_eq!(
+            d[0].range.end,
+            Position {
+                line: 1,
+                character: 23
+            }
+        );
+        assert_eq!(d[1].range.start.line, 2);
+        assert_eq!(d[0].severity, Some(DiagnosticSeverity::WARNING));
+    }
 
     #[test]
     fn xml_valid() {
