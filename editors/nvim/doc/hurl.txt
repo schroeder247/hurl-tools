@@ -320,6 +320,8 @@ win. These are the defaults: >lua
       treesitter = true,      -- start tree-sitter when a parser is installed
       mappings = { send = "<leader>hs", ... },  -- or false
       codelens = false,       -- the server's Run / Debug lenses
+      folding = true,         -- fold requests and sections (Neovim 0.11+,
+                              -- when 'foldmethod' is still manual)
       results = {
         virtual_text = true,  -- marks at the end of request lines
         diagnostics = true,   -- failed asserts as diagnostics

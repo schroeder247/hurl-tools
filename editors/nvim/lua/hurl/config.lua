@@ -14,6 +14,7 @@ local M = {}
 ---@field results? { virtual_text?: boolean, diagnostics?: boolean, from_cache?: boolean }
 ---@field response? { position?: "auto"|"right"|"below"|"tab"|"float", open_on_run?: boolean, stay?: boolean, format_limit?: integer }
 ---@field prompt_secrets? boolean
+---@field folding? boolean folds from the language server (Neovim 0.11+)
 
 ---@class hurl.Config
 M.defaults = {
@@ -57,6 +58,7 @@ M.defaults = {
     },
     --- Show the language server's code lenses (Run, Debug) above each request.
     codelens = false,
+    folding = true,
     --- Results after a run: a mark at the end of each request line, and failed asserts as
     --- diagnostics.
     results = {

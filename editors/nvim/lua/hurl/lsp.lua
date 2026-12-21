@@ -87,6 +87,17 @@ function M.attach(buf)
         if config.options.codelens then
             M.codelens(bufnr)
         end
+        -- Folds from the server (requests, sections, responses), open to start with; only
+        -- when the window still has the default manual folding, so your own setup wins.
+        if config.options.folding and vim.lsp.foldexpr then
+            for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+                if vim.wo[win].foldmethod == "manual" then
+                    vim.wo[win][0].foldmethod = "expr"
+                    vim.wo[win][0].foldexpr = "v:lua.vim.lsp.foldexpr()"
+                    vim.wo[win][0].foldlevel = 99
+                end
+            end
+        end
         if on_attach then
             on_attach(client, bufnr)
         end
