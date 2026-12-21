@@ -160,7 +160,8 @@ function M.new_request(name)
         end
         local path = n:match("^/") and n or vim.fs.joinpath(dir, n)
         if vim.fn.filereadable(path) == 1 then
-            notify(vim.fs.basename(path) .. " already exists.", vim.log.levels.WARN)
+            vim.cmd("edit " .. vim.fn.fnameescape(path))
+            notify(vim.fs.basename(path) .. " already exists: opened it.")
             return
         end
         local base = base_variable(project.root(path))

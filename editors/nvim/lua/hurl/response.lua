@@ -442,7 +442,10 @@ function M.winbar()
         )
     end
     if r.source == "history" or r.source == "cache" then
-        status = status .. " %#HurlMuted#(" .. (r.at or "earlier"):gsub("%%", "%%%%") .. ")%*"
+        status = status
+            .. " %#HurlMuted#("
+            .. (r.at and require("hurl.history").local_time(r.at) or "earlier"):gsub("%%", "%%%%")
+            .. ")%*"
     end
     local tabs = {}
     for _, v in ipairs(M.views) do
@@ -489,10 +492,12 @@ local function ensure_buf()
 end
 
 local function open_win(buf)
-    if M.is_open() then
+    -- The response window of this tab page (another tab's can't be seen from here).
+    if M.is_open() and vim.api.nvim_win_get_tabpage(M.s.win) == vim.api.nvim_get_current_tabpage() then
         vim.api.nvim_win_set_buf(M.s.win, buf)
         return M.s.win
     end
+    M.s.win = nil
     -- Reuse a window that already shows it.
     for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
         if vim.api.nvim_win_get_buf(w) == buf then
@@ -818,37 +823,72 @@ local function cursor_line()
 end
 
 --- The XPath of the element that starts on line `at` of an XML text, and its text when
---- it closes on the same line: `{ path = "/a[1]/b[2]", text = "x" }`.
-function M.xpath_at(lines, at)
+--- it closes on the same line: `{ path = "/a[1]/b[2]", text = "x" }`. With `col` (0-based)
+--- on an attribute of that tag, the attribute: `{ path = "/a[1]/@id", text = "7" }`.
+--- Tags may span lines (`<a\n  id="1">`).
+function M.xpath_at(lines, at, col)
+    local text = table.concat(lines, "\n", 1, math.min(#lines, at + 50))
+    local starts = { 1 }
+    for i = 1, #lines do
+        starts[i + 1] = starts[i] + #lines[i] + 1
+    end
+    local function line_of(pos)
+        local l = 1
+        while starts[l + 1] and starts[l + 1] <= pos do
+            l = l + 1
+        end
+        return l
+    end
     local stack = { { counts = {} } }
-    for i = 1, at do
-        local l = lines[i] or ""
-        for close, name, rest in l:gmatch("<(/?)([%a_][%w:_%.%-]*)([^>]*)>") do
-            local parent = stack[#stack]
-            if close == "/" then
-                if #stack > 1 then
-                    table.remove(stack)
+    local pos = 1
+    while true do
+        local s0, e0, close, name, rest = text:find("<(/?)([%a_][%w:_%.%-]*)([^>]*)>", pos)
+        if not s0 then
+            return nil
+        end
+        pos = e0 + 1
+        local l = line_of(s0)
+        if l > at then
+            return nil
+        end
+        local parent = stack[#stack]
+        if close == "/" then
+            if #stack > 1 then
+                table.remove(stack)
+            end
+        else
+            parent.counts[name] = (parent.counts[name] or 0) + 1
+            local step = name .. "[" .. parent.counts[name] .. "]"
+            local self_closing = rest:match("/%s*$") ~= nil
+            if l == at then
+                local path = {}
+                for k = 2, #stack do
+                    table.insert(path, stack[k].step)
                 end
-            else
-                parent.counts[name] = (parent.counts[name] or 0) + 1
-                local step = name .. "[" .. parent.counts[name] .. "]"
-                local node = { step = step, counts = {} }
-                if i == at then
-                    local path = {}
-                    for k = 2, #stack do
-                        table.insert(path, stack[k].step)
+                table.insert(path, step)
+                local xpath = "/" .. table.concat(path, "/")
+                -- An attribute under the cursor.
+                if col then
+                    local line_start = starts[at]
+                    for a0, attr, value, a1 in rest:gmatch("()([%a_][%w:_%.%-]*)%s*=%s*[\"']([^\"']*)[\"']()") do
+                        local abs0 = s0 + 1 + #close + #name + a0 - 1
+                        local abs1 = s0 + 1 + #close + #name + a1 - 1
+                        if col >= abs0 - line_start and col < abs1 - line_start then
+                            return { path = xpath .. "/@" .. attr, text = value }
+                        end
                     end
-                    table.insert(path, step)
-                    local text = l:match("<" .. vim.pesc(name) .. "[^>]*>([^<]*)</" .. vim.pesc(name) .. ">")
-                    return { path = "/" .. table.concat(path, "/"), text = text }
                 end
-                if not rest:match("/%s*$") then
-                    table.insert(stack, node)
+                local inner = not self_closing and text:match("^([^<]*)</" .. vim.pesc(name) .. ">", e0 + 1)
+                if inner and inner:find("\n") then
+                    inner = nil
                 end
+                return { path = xpath, text = inner or nil }
+            end
+            if not self_closing then
+                table.insert(stack, { step = step, counts = {} })
             end
         end
     end
-    return nil
 end
 
 --- An assert and its query for what is under the cursor outside JSON bodies: a header,
@@ -888,11 +928,15 @@ function M.other_at_cursor()
             return q .. " == " .. lit(value), q, name:lower():gsub("%-", "_")
         end
     elseif M.s.view == "body" and vim.bo[M.s.buf].filetype == "xml" then
-        local x = M.xpath_at(lines, at)
+        local x = M.xpath_at(
+            lines,
+            at,
+            vim.api.nvim_win_get_cursor(vim.api.nvim_get_current_buf() == M.s.buf and 0 or M.s.win)[2]
+        )
         if x then
             if x.text then
                 local q = "xpath " .. vim.json.encode("string(" .. x.path .. ")")
-                local last = x.path:match("([%a_][%w_%-]*)%[%d+%]$") or "value"
+                local last = x.path:match("([%a_][%w_%-]*)%[%d+%]$") or x.path:match("@([%w_%-]+)$") or "value"
                 return q .. " == " .. lit(x.text), q, last
             end
             local q = "xpath " .. vim.json.encode(x.path)
@@ -1026,9 +1070,9 @@ function M.assert_choices(query, literal, kind, count, key)
     elseif kind == "integer" or kind == "number" then
         add(query .. (kind == "integer" and " isInteger" or " isFloat"))
         add(query .. " isNumber")
-        add(query .. " > " .. literal)
+        -- Bounds that still hold on the next run: at least this much, more than zero, at most.
         add(query .. " >= " .. literal)
-        add(query .. " < " .. literal)
+        add(query .. " > 0")
         add(query .. " <= " .. literal)
     elseif kind == "boolean" then
         add(query .. " isBoolean")
