@@ -14,6 +14,7 @@
 //!
 //! Optimized with jemalloc, lazy statics, and memchr SIMD search.
 
+mod body_format;
 pub mod hurl_spec;
 mod jsonc;
 mod payloads;
@@ -14222,7 +14223,9 @@ mod tests {
 /// content does not parse, so a broken file is never rewritten.
 fn format_hurl(content: &str) -> Option<String> {
     let hurl_file = hurl_core::parser::parse_hurl_file(content).ok()?;
-    Some(hurlfmt::linter::lint_hurl_file(&hurl_file))
+    Some(body_format::format_bodies(
+        &hurlfmt::linter::lint_hurl_file(&hurl_file),
+    ))
 }
 
 #[cfg(test)]
