@@ -2163,6 +2163,8 @@ pub fn read_dotenv_files(files: &[PathBuf]) -> BTreeMap<String, Value> {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
+            // `export NAME=value` is the same variable, as runs read it (dotenv::to_hurl).
+            let line = line.strip_prefix("export ").unwrap_or(line);
             if let Some((k, v)) = line.split_once('=') {
                 let v = v.trim();
                 let v = v
@@ -2330,10 +2332,12 @@ mod tests {
         let a = tmp.path().join(".env");
         let b = tmp.path().join(".env.local");
         fs::write(&a, "# c\nhost=http://a\nname=\"Ada\"\n").unwrap();
-        fs::write(&b, "host=http://b\n").unwrap();
+        fs::write(&b, "host=http://b\nexport token=t1\n").unwrap();
         let v = read_dotenv_files(&[a, b]);
         assert_eq!(v["host"], "http://b");
         assert_eq!(v["name"], "Ada");
+        // Runs read `export NAME=value` as NAME; scripts must too.
+        assert_eq!(v["token"], "t1");
     }
 }
 

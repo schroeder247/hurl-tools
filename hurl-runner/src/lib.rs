@@ -120,11 +120,11 @@ struct RunArgs {
     verbose: bool,
 
     /// Run only the entry containing this line number (1-indexed)
-    #[arg(long)]
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     at_line: Option<u32>,
 
     /// Run every entry up to and including the one containing this line (1-indexed)
-    #[arg(long, conflicts_with = "at_line")]
+    #[arg(long, conflicts_with = "at_line", value_parser = clap::value_parser!(u32).range(1..))]
     to_line: Option<u32>,
 
     /// Cache captured variables to .env.cache for use in subsequent runs
@@ -1083,7 +1083,8 @@ fn find_entry_at_line(content: &str, line_number: u32) -> Option<u32> {
     if starts.is_empty() {
         return None;
     }
-    let line = line_number as usize;
+    // Lines count from 1; treat 0 as the first line rather than underflow below.
+    let line = (line_number as usize).max(1);
     // The next request, when only comment lines lead from this line down to it.
     if let Some(pos) = starts.iter().position(|&s| s > line) {
         let next = starts[pos];
@@ -3489,6 +3490,8 @@ mod tests {
     fn entry_first_line() {
         let content = "GET https://example.com\nHTTP 200\n";
         assert_eq!(find_entry_at_line(content, 1), Some(1));
+        // Line 0 doesn't exist; it must not underflow.
+        assert_eq!(find_entry_at_line(content, 0), Some(1));
     }
 
     #[test]

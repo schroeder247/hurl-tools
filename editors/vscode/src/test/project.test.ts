@@ -72,6 +72,7 @@ describe('script types', () => {
 
     it('parses dotenv files', () => {
         assert.deepStrictEqual(parseDotenv('# c\nhost=http://x\nname="Ada"\nbad\n'), { host: 'http://x', name: 'Ada' });
+        assert.deepStrictEqual(parseDotenv('export token=t1\nlone="\n'), { token: 't1', lone: '"' });
     });
 
     it('writes hook templates and a jsconfig that checks scripts', () => {

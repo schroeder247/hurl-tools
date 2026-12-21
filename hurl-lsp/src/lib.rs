@@ -647,7 +647,8 @@ enum VariableSource {
     EnvFile,                   // From .env, .env.local, etc.
     EnvCache,                  // From .env.cache (captured variables)
     HurlConfigFile,            // From file listed in hurl.config [variables] files
-    HurlConfigProfile(String), // From a profile in hurl.config
+    HurlConfigProfile(String), // From a profile in hurl.config that isn't selected
+    SelectedProfile(String),   // From the profile the project runs with
     HurlConfig,                // From hurl.config [variables] inline
     HurlConfigSecret,          // From hurl.config [variables] secrets
     HurlOption,                // From [Options] variable: in a .hurl file
@@ -661,7 +662,8 @@ impl VariableSource {
             VariableSource::EnvFile => ".env".to_string(),
             VariableSource::EnvCache => ".env.cache".to_string(),
             VariableSource::HurlConfigFile => "variables file".to_string(),
-            VariableSource::HurlConfigProfile(name) => format!("profile: {}", name),
+            VariableSource::HurlConfigProfile(name) => format!("profile: {} (not selected)", name),
+            VariableSource::SelectedProfile(name) => format!("profile: {}", name),
             VariableSource::HurlConfig => "hurl.settings".to_string(),
             VariableSource::HurlConfigSecret => "secret".to_string(),
             VariableSource::HurlOption => "[Options]".to_string(),
@@ -677,6 +679,7 @@ impl VariableSource {
             VariableSource::EnvCache => 2,
             VariableSource::HurlConfigFile => 3,
             VariableSource::HurlConfigProfile(_) => 4,
+            VariableSource::SelectedProfile(_) => 5,
             VariableSource::HurlConfig => 5,
             VariableSource::HurlConfigSecret => 5,
             VariableSource::HurlOption => 6,
@@ -705,9 +708,14 @@ impl VariableLocation {
     /// (settings over `.env`). Values in the `.hurl` files themselves win over all levels.
     fn rank(&self) -> (u8, usize, u8) {
         match self.source {
-            VariableSource::HurlOption | VariableSource::HurlCapture => {
-                (2, 0, self.source.priority())
-            }
+            // The selected profile wins over every level, as in the runner; the
+            // file's own [Options] and captures still win over it.
+            VariableSource::HurlOption
+            | VariableSource::HurlCapture
+            | VariableSource::SelectedProfile(_) => (2, 0, self.source.priority()),
+            // Profiles the project doesn't run with come last: listed, never the value
+            // unless nothing else sets it.
+            VariableSource::HurlConfigProfile(_) => (0, 0, self.source.priority()),
             _ => (1, self.level, self.source.priority()),
         }
     }
@@ -1027,6 +1035,59 @@ impl VariableInfo {
     fn all_sources(&self) -> &[VariableLocation] {
         &self.sources
     }
+}
+
+/// The key a project root is stored under: its path as text, with Windows drive letters
+/// and separators in one form, so the client's path and the server's match.
+fn root_key(root: &Path) -> String {
+    let s = root.to_string_lossy().to_string();
+    if cfg!(windows) {
+        s.replace('/', "\\").to_lowercase()
+    } else {
+        s
+    }
+}
+
+/// Files whose content defines variables: `.env` files, `settings.json` and `.hurl` files
+/// (captures, `[Options]`).
+fn defines_variables(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.ends_with(".hurl")
+        || name == ".env"
+        || name.starts_with(".env.")
+        || (name == "settings.json" && path.contains("/.hurl/"))
+}
+
+/// Parameters of the `hurl/activeProfile` notification.
+#[derive(Debug, Deserialize)]
+pub struct ActiveProfileParams {
+    /// The project root (the folder holding `.hurl/`).
+    pub root: String,
+    /// The selected profile; null or absent for none.
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+/// One `.env` line as `(name, value)`, read the way runs read it (`hurl_runner::dotenv`):
+/// `export ` dropped, spaces around `=` dropped, one pair of matching quotes removed.
+/// None for blank lines, comments and lines without a name. A lone quote stays as it is
+/// (`KEY="` is half-typed, and runs report it), it is never a slice of nothing.
+fn dotenv_pair(line: &str) -> Option<(&str, &str)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let body = trimmed.strip_prefix("export ").unwrap_or(trimmed);
+    let (name, value) = body.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let value = value.trim();
+    let unquoted = [('"', '"'), ('\'', '\'')]
+        .iter()
+        .find_map(|&(open, close)| value.strip_prefix(open).and_then(|v| v.strip_suffix(close)));
+    Some((name, unquoted.unwrap_or(value)))
 }
 
 /// Characters a variable's value can't carry inside a URL's query string as-is.
@@ -2950,6 +3011,10 @@ struct HurlLanguageServer {
     documents: DashMap<String, String>,
     /// Profiles indexed by workspace root
     profiles: DashMap<String, Vec<String>>,
+    /// The profile each project runs with, by project root, as the client selects it
+    /// (`activeProfiles` initialization option, `hurl/activeProfile` notification).
+    /// A project without one runs without a profile.
+    active_profiles: DashMap<String, String>,
     /// JSON schemas indexed by workspace root
     schemas: DashMap<String, SchemaCache>,
     /// Whether to report failed asserts from `.hurl/cache/` as diagnostics. Clients that
@@ -2965,6 +3030,7 @@ impl HurlLanguageServer {
             variables: DashMap::new(),
             documents: DashMap::new(),
             profiles: DashMap::new(),
+            active_profiles: DashMap::new(),
             schemas: DashMap::new(),
             cache_diagnostics: std::sync::atomic::AtomicBool::new(true),
         }
@@ -3467,12 +3533,21 @@ impl HurlLanguageServer {
             .chain(std::iter::once(root.to_path_buf()))
             .collect();
         let hurl_env = std::env::var("HURL_ENV").ok();
+        let selected = self
+            .active_profiles
+            .get(&root_key(root))
+            .map(|p| p.value().clone());
         for (i, level) in levels.iter().enumerate() {
             let mut level_vars = HashMap::new();
             self.load_level_into(level, &mut level_vars);
             for (name, info) in level_vars {
                 // Lowest first: among equals, the one added last wins.
                 for mut loc in info.sources.into_iter().rev() {
+                    if let VariableSource::HurlConfigProfile(p) = &loc.source {
+                        if selected.as_deref() == Some(p.as_str()) {
+                            loc.source = VariableSource::SelectedProfile(p.clone());
+                        }
+                    }
                     loc.level = if is_inactive_env_file(&loc.file_name, hurl_env.as_deref()) {
                         0
                     } else {
@@ -3567,37 +3642,21 @@ impl HurlLanguageServer {
         vars: &mut HashMap<String, VariableInfo>,
     ) {
         for (line_num, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
+            let Some((key, value)) = dotenv_pair(line) else {
                 continue;
-            }
-
-            if let Some(eq_pos) = trimmed.find('=') {
-                let key = trimmed[..eq_pos].trim();
-                let value = trimmed[eq_pos + 1..].trim();
-
-                // Remove quotes if present
-                let value = if (value.starts_with('"') && value.ends_with('"'))
-                    || (value.starts_with('\'') && value.ends_with('\''))
-                {
-                    &value[1..value.len() - 1]
-                } else {
-                    value
-                };
-
-                let loc = VariableLocation {
-                    uri: uri.clone(),
-                    line: line_num as u32,
-                    column: 0,
-                    value: value.to_string(),
-                    source: source.clone(),
-                    file_name: file_name.to_string(),
-                    level: 0,
-                };
-                vars.entry(key.to_string())
-                    .or_insert_with(VariableInfo::new)
-                    .add_source(loc);
-            }
+            };
+            let loc = VariableLocation {
+                uri: uri.clone(),
+                line: line_num as u32,
+                column: 0,
+                value: value.to_string(),
+                source: source.clone(),
+                file_name: file_name.to_string(),
+                level: 0,
+            };
+            vars.entry(key.to_string())
+                .or_insert_with(VariableInfo::new)
+                .add_source(loc);
         }
     }
 
@@ -3748,26 +3807,19 @@ impl HurlLanguageServer {
                         .unwrap_or_else(|| "secrets".to_string());
                     // Parse secrets file as .env format but mask all values
                     for (i, line) in file_content.lines().enumerate() {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() || trimmed.starts_with('#') {
-                            continue;
-                        }
-                        if let Some(eq_pos) = trimmed.find('=') {
-                            let name = trimmed[..eq_pos].trim().to_string();
-                            if !name.is_empty() {
-                                let loc = VariableLocation {
-                                    uri: file_uri.clone(),
-                                    line: i as u32,
-                                    column: 0,
-                                    value: "<secret>".to_string(),
-                                    source: VariableSource::HurlConfigSecret,
-                                    file_name: var_file_name.clone(),
-                                    level: 0,
-                                };
-                                vars.entry(name)
-                                    .or_insert_with(VariableInfo::new)
-                                    .add_source(loc);
-                            }
+                        if let Some((name, _)) = dotenv_pair(line) {
+                            let loc = VariableLocation {
+                                uri: file_uri.clone(),
+                                line: i as u32,
+                                column: 0,
+                                value: "<secret>".to_string(),
+                                source: VariableSource::HurlConfigSecret,
+                                file_name: var_file_name.clone(),
+                                level: 0,
+                            };
+                            vars.entry(name.to_string())
+                                .or_insert_with(VariableInfo::new)
+                                .add_source(loc);
                         }
                     }
                 }
@@ -4219,17 +4271,9 @@ impl HurlLanguageServer {
 
         let mut value = String::new();
         for line in content.lines() {
-            if let Some(eq_pos) = line.find('=') {
-                let key = line[..eq_pos].trim();
+            if let Some((key, v)) = dotenv_pair(line) {
                 if key == var_name {
-                    value = line[eq_pos + 1..].trim().to_string();
-                    // Remove quotes
-                    if ((value.starts_with('"') && value.ends_with('"'))
-                        || (value.starts_with('\'') && value.ends_with('\'')))
-                        && value.len() >= 2
-                    {
-                        value = value[1..value.len() - 1].to_string();
-                    }
+                    value = v.to_string();
                     break;
                 }
             }
@@ -4293,9 +4337,10 @@ impl HurlLanguageServer {
         let lines: Vec<&str> = content.lines().collect();
         let line = lines.get(position.line as usize)?;
 
-        // .env format: KEY=value
+        // .env format: KEY=value, or export KEY=value
         if let Some(eq_pos) = line.find('=') {
             let key = line[..eq_pos].trim();
+            let key = key.strip_prefix("export ").map_or(key, str::trim_start);
             // Check if cursor is on the key
             if byte_col(line, position.character) <= eq_pos && !key.is_empty() {
                 return Some(key.to_string());
@@ -4338,6 +4383,54 @@ impl HurlLanguageServer {
             }
         }
         None
+    }
+
+    /// Reloads the variables of `level` and of every project below it (they inherit its
+    /// values), then checks their open files again, so warnings and hovers follow.
+    async fn variables_changed(&self, level: &Path) {
+        let mut roots: Vec<PathBuf> = self
+            .variables
+            .iter()
+            .map(|e| PathBuf::from(e.key()))
+            .filter(|r| r.starts_with(level))
+            .collect();
+        if !roots.iter().any(|r| r == level) {
+            roots.push(level.to_path_buf());
+        }
+        for root in &roots {
+            self.refresh_variables(root).await;
+        }
+        // Collect first: no map guard may be held across an await.
+        let open: Vec<(Url, String)> = self
+            .documents
+            .iter()
+            .filter_map(|d| {
+                let uri = Url::parse(d.key()).ok()?;
+                (uri.path().ends_with(".hurl")
+                    && self
+                        .get_workspace_root(&uri)
+                        .is_some_and(|r| roots.contains(&r)))
+                .then(|| (uri, d.value().clone()))
+            })
+            .collect();
+        for (uri, content) in open {
+            self.publish_diagnostics(&uri, &content).await;
+        }
+    }
+
+    /// `hurl/activeProfile` notification: the client selected another profile (or none)
+    /// for the project at `root`.
+    pub async fn active_profile(&self, params: ActiveProfileParams) {
+        let root = PathBuf::from(&params.root);
+        match params.profile.filter(|p| !p.is_empty()) {
+            Some(p) => {
+                self.active_profiles.insert(root_key(&root), p);
+            }
+            None => {
+                self.active_profiles.remove(&root_key(&root));
+            }
+        }
+        self.variables_changed(&root).await;
     }
 
     async fn refresh_variables(&self, workspace_root: &Path) {
@@ -5518,6 +5611,19 @@ impl LanguageServer for HurlLanguageServer {
             self.cache_diagnostics
                 .store(false, std::sync::atomic::Ordering::Relaxed);
         }
+        if let Some(active) = params
+            .initialization_options
+            .as_ref()
+            .and_then(|o| o.get("activeProfiles"))
+            .and_then(|v| v.as_object())
+        {
+            for (root, profile) in active {
+                if let Some(p) = profile.as_str().filter(|p| !p.is_empty()) {
+                    self.active_profiles
+                        .insert(root_key(Path::new(root)), p.to_string());
+                }
+            }
+        }
 
         if let Some(folders) = params.workspace_folders {
             for folder in folders {
@@ -5714,9 +5820,9 @@ impl LanguageServer for HurlLanguageServer {
         let uri = params.text_document.uri;
         let path = uri.path();
 
-        if path.ends_with(".env") || path.contains(".env.") || path.ends_with(".hurl") {
+        if defines_variables(path) {
             if let Some(root) = self.get_workspace_root(&uri) {
-                self.refresh_variables(&root).await;
+                self.variables_changed(&root).await;
             }
         }
 
@@ -5735,12 +5841,27 @@ impl LanguageServer for HurlLanguageServer {
     }
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
+        let mut schemas = false;
+        let mut levels: Vec<PathBuf> = Vec::new();
         for event in &params.changes {
             let path = event.uri.path();
             if path.ends_with(".schema.json") || path.ends_with("schemas.json") {
-                self.reload_schemas(path).await;
-                return; // One reload is enough
+                if !schemas {
+                    self.reload_schemas(path).await;
+                    schemas = true; // One reload is enough
+                }
+            } else if defines_variables(path) {
+                // A .env, settings.json or .hurl file changed on disk (an edit, a script's
+                // vars.persist, a git pull): its variables feed hovers and checks.
+                if let Some(root) = self.get_workspace_root(&event.uri) {
+                    if !levels.contains(&root) {
+                        levels.push(root);
+                    }
+                }
             }
+        }
+        for level in levels {
+            self.variables_changed(&level).await;
         }
     }
 
@@ -8513,6 +8634,7 @@ pub async fn main() {
 
     let (service, socket) = LspService::build(HurlLanguageServer::new)
         .custom_method("hurl/requestSchema", HurlLanguageServer::request_schema)
+        .custom_method("hurl/activeProfile", HurlLanguageServer::active_profile)
         .finish();
     Server::new(stdin, stdout, socket).serve(service).await;
 
@@ -8526,6 +8648,74 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::path::PathBuf;
+
+    #[test]
+    fn selected_profile_wins_and_other_profiles_never_do() {
+        let loc = |source: VariableSource, value: &str, level: usize| VariableLocation {
+            uri: Url::parse("file:///p/.hurl/settings.json").unwrap(),
+            line: 0,
+            column: 0,
+            value: value.to_string(),
+            source,
+            file_name: String::new(),
+            level,
+        };
+        // No profile selected: .env wins over every profile, as in a run.
+        let mut info = VariableInfo::new();
+        info.add_source(loc(
+            VariableSource::HurlConfigProfile("dev".into()),
+            "dev",
+            1,
+        ));
+        info.add_source(loc(VariableSource::EnvFile, "env", 1));
+        info.add_source(loc(VariableSource::System, "sys", 0));
+        assert_eq!(info.effective().unwrap().value, "env");
+        // The selected profile wins over settings and nearer levels, not over captures.
+        info.add_source(loc(VariableSource::HurlConfig, "inline", 2));
+        info.add_source(loc(
+            VariableSource::SelectedProfile("staging".into()),
+            "stg",
+            1,
+        ));
+        assert_eq!(info.effective().unwrap().value, "stg");
+        info.add_source(loc(VariableSource::HurlCapture, "cap", 0));
+        assert_eq!(info.effective().unwrap().value, "cap");
+        // Only an unselected profile sets it: shown, for completion and hover.
+        let mut only = VariableInfo::new();
+        only.add_source(loc(
+            VariableSource::HurlConfigProfile("dev".into()),
+            "dev",
+            1,
+        ));
+        assert_eq!(only.effective().unwrap().value, "dev");
+    }
+
+    #[test]
+    fn variable_files_are_the_ones_that_define_variables() {
+        assert!(defines_variables("/p/.hurl/.env"));
+        assert!(defines_variables("/p/.hurl/.env.local"));
+        assert!(defines_variables("/p/.hurl/settings.json"));
+        assert!(defines_variables("/p/api/users.hurl"));
+        assert!(!defines_variables("/p/package.json"));
+        assert!(!defines_variables("/p/settings.json"));
+        assert!(!defines_variables("/p/.hurl/schemas/users.schema.json"));
+    }
+
+    #[test]
+    fn dotenv_lines_read_like_runs_and_never_panic() {
+        assert_eq!(dotenv_pair("host=http://x"), Some(("host", "http://x")));
+        assert_eq!(dotenv_pair("export token = abc "), Some(("token", "abc")));
+        assert_eq!(dotenv_pair("q=\"a b\""), Some(("q", "a b")));
+        assert_eq!(dotenv_pair("q='a b'"), Some(("q", "a b")));
+        assert_eq!(dotenv_pair("eq=a=b"), Some(("eq", "a=b")));
+        // Half-typed values: a lone quote is kept, not sliced (this used to panic).
+        assert_eq!(dotenv_pair("lone=\""), Some(("lone", "\"")));
+        assert_eq!(dotenv_pair("lone='"), Some(("lone", "'")));
+        assert_eq!(dotenv_pair("empty=\"\""), Some(("empty", "")));
+        assert_eq!(dotenv_pair("# c=1"), None);
+        assert_eq!(dotenv_pair("=x"), None);
+        assert_eq!(dotenv_pair("no equals"), None);
+    }
 
     fn make_schema(json: serde_json::Value) -> LoadedSchema {
         let validator = jsonschema::validator_for(&json).unwrap();
