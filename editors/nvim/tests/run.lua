@@ -1417,6 +1417,22 @@ test("cli: check, export, paste cURL", function()
     ok(vim.tbl_contains(lines, "POST {{host}}/things"), vim.inspect(lines))
 end, { tool = true })
 
+test("edit: .env values read back as written; secrets never go to a file", function()
+    local edit = require("hurl.edit")
+    -- Runs read values raw (no escapes) and type bare ones: quote rather than escape.
+    eq('say "hi"', edit.dotenv_value('say "hi"'):sub(2, -2))
+    eq('"007"', edit.dotenv_value("007"))
+    eq("42", edit.dotenv_value("42"))
+    eq("http://x/a", edit.dotenv_value("http://x/a"))
+    eq(nil, (edit.dotenv_value("a\nb")))
+    -- The line that counts is the last; export and CRLF are kept.
+    eq("a=1\r\nexport a=3\r\nb=2\r\n", edit.dotenv_set("a=1\r\nexport a=2\r\nb=2\r\n", "a", "3"))
+    eq("b=2\n", edit.dotenv_remove("a=1\nb=2\nexport a=3\n", "a"))
+    -- A secret (requiredSecrets, secrets file) has no file target.
+    local variables = require("hurl.variables")
+    eq(nil, variables.target_of({ kind = "secret", secret = true, file = "/p/.hurl/settings.json" }, "t", "/p"))
+end)
+
 test("variables: every level, what wins and what it overrides, session values", function()
     local ws = require("hurl.project").real(vim.fn.tempname())
     vim.fn.mkdir(ws .. "/.git", "p")
