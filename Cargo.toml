@@ -50,7 +50,7 @@ chrono = "0.4"
 # No remote or file `$ref`s: a schema in a cloned repository must not make the
 # editor fetch URLs or read files (and reqwest's blocking client panics inside the
 # language server's async runtime).
-jsonschema = { version = "0.29", default-features = false }
+jsonschema = { version = "0.49", default-features = false }
 quick-xml = "0.42"
 openapiv3 = "2"
 serde_yaml = "0.9"
