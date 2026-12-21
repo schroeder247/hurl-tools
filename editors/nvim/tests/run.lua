@@ -988,9 +988,6 @@ test("lsp: starts, completes and hovers", function()
     )
     local _, fres = next(folds or {})
     ok(fres and fres.result and #fres.result > 0, vim.inspect(folds))
-    if vim.lsp.foldexpr then
-        eq("expr", vim.wo.foldmethod, "folds from the server")
-    end
     vim.api.nvim_buf_set_lines(0, 1, 2, false, { "GET {{hots}}/users/{{who}}" })
     local diag = {
         range = { start = { line = 1, character = 4 }, ["end"] = { line = 1, character = 12 } },

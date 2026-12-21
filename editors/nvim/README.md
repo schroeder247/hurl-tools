@@ -34,7 +34,7 @@ scripts, auth) and gives the same result.
 - **The language server**, with no nvim-lspconfig: completion of methods, headers, sections,
   queries, predicates, filters, variables and JSONPath from cached responses, hovers that
   say where a variable comes from, diagnostics, go to definition, references, symbols,
-  formatting, semantic highlighting, folding (requests, sections) and quick fixes (`gra`:
+  formatting, semantic highlighting and quick fixes (`gra`:
   a misspelled `{{variable}}`, an older filter name). It serves `.hurl/.env` files too.
 - **Debugging** with nvim-dap: breakpoints on requests, step request by request, captures
   and the response as variables, JSONPath watches.
@@ -179,7 +179,6 @@ vim.g.hurl = {
   mappings = { send = { "<CR>", "<LocalLeader>s" }, run_file = "<LocalLeader>r" }, -- ... or false
   folds = true,           -- a fold per request (and per section)
   codelens = false,       -- the server's ▶ Run / Debug lenses above requests
-  folding = true,         -- fold requests and sections (Neovim 0.11+, if foldmethod is manual)
   results = { virtual_text = true, diagnostics = true, from_cache = true },
   response = { position = "auto", open_on_run = true, stay = true },
   prompt_secrets = true,
