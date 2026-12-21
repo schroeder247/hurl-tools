@@ -93,7 +93,7 @@ local function render_headers(lines, hls, headers)
         add(lines, hls, text, "@property", 0, #h.name)
     end
     if #(headers or {}) == 0 then
-        add(lines, hls, "(none)", "Comment")
+        add(lines, hls, "(none)", "HurlMuted")
     end
 end
 
@@ -102,11 +102,11 @@ local view_builders = {}
 function view_builders.body(r, lines, hls, meta)
     local resp = results.response(r)
     if not resp then
-        add(lines, hls, r.skipped and ("Skipped: " .. r.skipped) or "Not sent: there is no response.", "DiagnosticWarn")
+        add(lines, hls, r.skipped and ("Skipped: " .. r.skipped) or "Not sent: there is no response.", "HurlWarn")
         local errs = results.errors[r.file] or {}
         for _, e in ipairs(errs) do
             add(lines, hls, "")
-            add(lines, hls, e.message, "DiagnosticError")
+            add(lines, hls, e.message, "HurlFail")
         end
         return "text"
     end
@@ -121,24 +121,24 @@ function view_builders.body(r, lines, hls, meta)
                 size,
                 header(resp.headers, "content-type") or "no content type"
             ),
-            "Comment"
+            "HurlMuted"
         )
-        add(lines, hls, "S saves it to a file.", "Comment")
+        add(lines, hls, "S saves it to a file.", "HurlMuted")
         return "text"
     end
     if resp.bodyTruncated then
         table.insert(meta.notes, string.format("cut to %d of %d bytes", #text, resp.bodyTruncated))
     end
     if text == "" then
-        add(lines, hls, "(empty body)", "Comment")
+        add(lines, hls, "(empty body)", "HurlMuted")
         return "text"
     end
     if M.s.filter and not (ft == "json" or json.looks_like(text)) then
-        add(lines, hls, "The filter works on JSON bodies (F clears it).", "DiagnosticWarn")
+        add(lines, hls, "The filter works on JSON bodies (F clears it).", "HurlWarn")
     elseif M.s.filter then
         local filtered, err = M.apply_filter(text, M.s.filter)
         if not filtered then
-            add(lines, hls, "Filter error: " .. err, "DiagnosticError")
+            add(lines, hls, "Filter error: " .. err, "HurlFail")
             return "text"
         end
         text = filtered
@@ -234,20 +234,20 @@ end
 function view_builders.headers(r, lines, hls)
     local resp = results.response(r)
     if not resp then
-        add(lines, hls, "Not sent: there is no response.", "DiagnosticWarn")
+        add(lines, hls, "Not sent: there is no response.", "HurlWarn")
         return
     end
     add(
         lines,
         hls,
         string.format("%s %s", resp.http_version ~= "" and resp.http_version or "HTTP", tostring(resp.status)),
-        "Title"
+        "HurlSection"
     )
     render_headers(lines, hls, resp.headers)
     local cookies = resp.cookies or {}
     if #cookies > 0 then
         add(lines, hls, "")
-        add(lines, hls, "Cookies set", "Title")
+        add(lines, hls, "Cookies set", "HurlSection")
         for _, c in ipairs(cookies) do
             add(lines, hls, string.format("%s = %s", c.name or "?", c.value or ""), "@property", 0, #(c.name or "?"))
         end
@@ -255,7 +255,7 @@ function view_builders.headers(r, lines, hls)
     local cert = resp.certificate
     if cert then
         add(lines, hls, "")
-        add(lines, hls, "TLS certificate", "Title")
+        add(lines, hls, "TLS certificate", "HurlSection")
         for _, k in ipairs({ "subject", "issuer", "start_date", "expire_date", "serial_number", "subject_alt_name" }) do
             if cert[k] then
                 add(lines, hls, k .. ": " .. tostring(cert[k]), "@property", 0, #k)
@@ -266,7 +266,7 @@ end
 
 function view_builders.request(r, lines, hls)
     if #r.calls == 0 then
-        add(lines, hls, "Not sent.", "DiagnosticWarn")
+        add(lines, hls, "Not sent.", "HurlWarn")
     end
     for i, call in ipairs(r.calls) do
         if #r.calls > 1 then
@@ -274,15 +274,15 @@ function view_builders.request(r, lines, hls)
                 lines,
                 hls,
                 string.format("Call %d of %d%s", i, #r.calls, i < #r.calls and " (redirected)" or ""),
-                "Title"
+                "HurlSection"
             )
         end
         local q = call.request
-        add(lines, hls, q.method .. " " .. q.url, "Title")
+        add(lines, hls, q.method .. " " .. q.url, "HurlSection")
         render_headers(lines, hls, q.headers)
         if q.query_string and #q.query_string > 0 then
             add(lines, hls, "")
-            add(lines, hls, "Query", "Title")
+            add(lines, hls, "Query", "HurlSection")
             render_headers(lines, hls, q.query_string)
         end
         if call.response then
@@ -297,20 +297,20 @@ function view_builders.request(r, lines, hls)
                             and (" Location: " .. header(call.response.headers, "location"))
                         or ""
                     ),
-                "Comment"
+                "HurlMuted"
             )
         end
         add(lines, hls, "")
     end
     if r.curl and r.curl ~= "" then
-        add(lines, hls, "cURL", "Title")
+        add(lines, hls, "cURL", "HurlSection")
         add(lines, hls, r.curl)
     end
 end
 
 function view_builders.asserts(r, lines, hls)
     if #r.asserts == 0 then
-        add(lines, hls, "No asserts.", "Comment")
+        add(lines, hls, "No asserts.", "HurlMuted")
         return
     end
     local src = {}
@@ -339,16 +339,16 @@ function view_builders.asserts(r, lines, hls)
         local mark = row.success and "✓" or "✗"
         local what = row.test and ("test " .. row.test) or vim.trim(src[row.line] or "")
         local text = string.format("%s %4d  %s", mark, row.line, what)
-        add(lines, hls, text, row.success and "DiagnosticOk" or "DiagnosticError", 0, #mark)
+        add(lines, hls, text, row.success and "HurlPass" or "HurlFail", 0, #mark)
         if not row.success then
-            add(lines, hls, "         " .. results.short_message(row.message), "DiagnosticError")
+            add(lines, hls, "         " .. results.short_message(row.message), "HurlFail")
         end
     end
 end
 
 function view_builders.captures(r, lines, hls)
     if #r.captures == 0 then
-        add(lines, hls, "No captures.", "Comment")
+        add(lines, hls, "No captures.", "HurlMuted")
         return
     end
     for _, c in ipairs(r.captures) do
@@ -363,7 +363,7 @@ end
 function view_builders.timings(r, lines, hls)
     local call = r.calls[#r.calls]
     if not call or not call.timings or vim.tbl_isempty(call.timings) then
-        add(lines, hls, r.time and ("Total: " .. results.fmt_ms(r.time)) or "No timings.", "Comment")
+        add(lines, hls, r.time and ("Total: " .. results.fmt_ms(r.time)) or "No timings.", "HurlMuted")
         return
     end
     local t = call.timings
@@ -387,10 +387,10 @@ function view_builders.timings(r, lines, hls)
     end
     if t.begin_call then
         add(lines, hls, "")
-        add(lines, hls, "Started " .. tostring(t.begin_call), "Comment")
+        add(lines, hls, "Started " .. tostring(t.begin_call), "HurlMuted")
     end
     if #r.calls > 1 then
-        add(lines, hls, string.format("%d calls (redirects); timings are the last call's.", #r.calls), "Comment")
+        add(lines, hls, string.format("%d calls (redirects); timings are the last call's.", #r.calls), "HurlMuted")
     end
 end
 
@@ -418,21 +418,21 @@ function M.winbar()
     local resp = results.response(r)
     local status
     if r.skipped then
-        status = "%#DiagnosticHint#⊘ skipped%*"
+        status = "%#HurlSkipped#⊘ skipped%*"
     elseif not resp then
-        status = "%#DiagnosticError#✗ not sent%*"
+        status = "%#HurlFail#✗ not sent%*"
     else
         local bad = results.failed(r)
         status = string.format(
             "%%#%s#%s %s · %s%%*",
-            bad and "DiagnosticError" or "DiagnosticOk",
+            bad and "HurlFail" or "HurlPass",
             bad and "✗" or "✓",
             tostring(resp.status),
             results.fmt_ms(r.time)
         )
     end
     if r.source == "history" or r.source == "cache" then
-        status = status .. " %#Comment#(" .. (r.at or "earlier"):gsub("%%", "%%%%") .. ")%*"
+        status = status .. " %#HurlMuted#(" .. (r.at or "earlier"):gsub("%%", "%%%%") .. ")%*"
     end
     local tabs = {}
     for _, v in ipairs(M.views) do
@@ -444,13 +444,22 @@ function M.winbar()
         elseif v == "body" and M.s.filter then
             t = t .. " ⧩"
         end
-        table.insert(tabs, (v == M.s.view and "%#TabLineSel# " or "%#TabLine# ") .. t .. " %*")
+        table.insert(tabs, (v == M.s.view and "%#HurlViewActive# " or "%#HurlView# ") .. t .. " %*")
     end
     local right = "<Tab> views  g? help"
     if M.s.filter and M.s.view == "body" then
         right = "⧩ " .. M.s.filter:gsub("%%", "%%%%") .. "  (f edits, F clears)"
     end
-    return " " .. status .. "  " .. table.concat(tabs, "") .. "%<%=%#Comment#" .. right .. " %*"
+    local left = " " .. status .. "  " .. table.concat(tabs, "")
+    -- The hint on the right goes when it doesn't fit, rather than being cut mid-word.
+    local win = vim.g.statusline_winid or vim.api.nvim_get_current_win()
+    local ok, width = pcall(function()
+        return vim.api.nvim_eval_statusline(left .. "  " .. right .. " ", { winid = win, use_winbar = true }).width
+    end)
+    if ok and width > vim.api.nvim_win_get_width(win) then
+        return left
+    end
+    return left .. "%<%=%#HurlMuted#" .. right .. " %*"
 end
 
 local function ensure_buf()
@@ -544,7 +553,7 @@ function M.draw()
     end
     if #meta.notes > 0 then
         pcall(vim.api.nvim_buf_set_extmark, buf, ns, 0, 0, {
-            virt_lines = { { { "Note: " .. table.concat(meta.notes, "; "), "Comment" } } },
+            virt_lines = { { { "Note: " .. table.concat(meta.notes, "; "), "HurlMuted" } } },
             virt_lines_above = true,
         })
     end

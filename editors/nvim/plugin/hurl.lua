@@ -26,6 +26,15 @@ end, {
 
 local group = vim.api.nvim_create_augroup("hurl", { clear = true })
 
+-- Highlight groups (HurlPass, HurlFail, …): links by default, kept after a colorscheme change.
+require("hurl.highlights").setup()
+vim.api.nvim_create_autocmd("ColorScheme", {
+    group = group,
+    callback = function()
+        require("hurl.highlights").setup()
+    end,
+})
+
 -- A project's .env files (.hurl/.env, .hurl/.env.local, …) get the language server too:
 -- completion of variable names, hover, go to definition and checks.
 vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
@@ -34,6 +43,19 @@ vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
     callback = function(ev)
         require("hurl").ensure()
         require("hurl.lsp").attach(ev.buf)
+    end,
+})
+
+-- Hook scripts: the script API's types for your JavaScript language server, written
+-- before it starts on the script.
+vim.api.nvim_create_autocmd({ "BufReadPre", "BufNewFile" }, {
+    group = group,
+    pattern = { "*/.hurl/scripts/*.js", "*/.hurl/scripts/*.mjs", "*/.hurl/scripts/**/*.js" },
+    callback = function(ev)
+        local root = vim.fs.normalize(ev.match):match("^(.*)/%.hurl/scripts/")
+        if root then
+            pcall(require("hurl.scripts").setup_types, root)
+        end
     end,
 })
 

@@ -101,6 +101,11 @@ local function save(file)
 end
 
 local spinner_timer
+--- Fires `User <pattern>` for other plugins and your config (`:help hurl-events`).
+local function emit(pattern, data)
+    pcall(vim.api.nvim_exec_autocmds, "User", { pattern = pattern, modeline = false, data = data })
+end
+
 local function redraw_status()
     pcall(vim.cmd, "redrawstatus")
 end
@@ -182,6 +187,7 @@ function M.execute(req, on_done)
             results.render_file(file)
         end
 
+        emit("HurlRunPre", { file = file, files = req.files, root = root, profile = profile, label = req.label })
         local run = { label = req.label or "Hurl run", file = file, root = root }
         local ended = results.own_run_started(root)
         run.obj = tool.run(args, { cwd = root, env = env }, function(res)
@@ -206,6 +212,7 @@ function M.execute(req, on_done)
                 if file then
                     results.render_file(file)
                 end
+                emit("HurlRunPost", { file = file, files = req.files, root = root, profile = profile, cancelled = true })
                 return
             end
             M.finish(req, root, profile, res, on_done)
@@ -403,6 +410,17 @@ function M.finish(req, root, profile, res, on_done)
     elseif require("hurl.response").is_open() and #all > 0 then
         require("hurl.response").refresh()
     end
+    emit("HurlRunPost", {
+        file = req.file,
+        files = req.files,
+        root = root,
+        profile = profile,
+        exit_code = code,
+        requests = n,
+        failed = failed,
+        skipped = skipped,
+        results = all,
+    })
     if on_done then
         on_done(doc, code)
     end

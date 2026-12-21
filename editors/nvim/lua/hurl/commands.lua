@@ -152,6 +152,18 @@ M.subcommands = {
         end,
         desc = "Run every request from the one under the cursor to the end",
     },
+    hook = {
+        fn = function(a)
+            require("hurl.scripts").add(a[1], a[2])
+        end,
+        desc = "Add a script hook (after, before, onError) to the request under the cursor",
+        complete = function(_, rest)
+            if #rest <= 1 then
+                return require("hurl.scripts").phases
+            end
+            return require("hurl.scripts").list(require("hurl.project").current_root())
+        end,
+    },
     find = {
         fn = function()
             require("hurl.nav").find()

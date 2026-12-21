@@ -1451,6 +1451,7 @@ dependencies = [
  "tempfile",
  "tikv-jemallocator",
  "tokio",
+ "tower",
  "tower-lsp",
  "tracing",
 ]
