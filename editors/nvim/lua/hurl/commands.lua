@@ -250,6 +250,12 @@ M.subcommands = {
         end,
         desc = "Every file and request of the project with its last result (a test explorer)",
     },
+    problems = {
+        fn = function()
+            require("hurl.tests").problems()
+        end,
+        desc = "Every failure and error of the project's last results in the quickfix list",
+    },
     history = {
         fn = function()
             require("hurl.history").pick()

@@ -33,13 +33,13 @@ end
 --- The view's lines: one per file (with its tally) and one per request below it.
 function M.build(root, failed_only)
     local lines, rows, marks = {}, {}, {}
-    local totals = { passed = 0, failed = 0, skipped = 0, none = 0 }
+    local totals = { passed = 0, failed = 0, skipped = 0, none = 0, unchecked = 0 }
     for _, f in ipairs(M.files(root)) do
         local file = results.norm(f)
         pcall(results.load_cache, file)
         local ok, text = pcall(vim.fn.readfile, f)
         local entries = ok and project.entries(text) or {}
-        local items, passed, failed, skipped = {}, 0, 0, 0
+        local items, passed, failed, skipped, unchecked = {}, 0, 0, 0, 0
         for _, e in ipairs(entries) do
             local r = result_of(file, e)
             local status, hl
@@ -49,6 +49,9 @@ function M.build(root, failed_only)
                     skipped = skipped + 1
                 elseif results.failed(r) then
                     failed = failed + 1
+                elseif hl == "HurlWarn" then
+                    -- An error status that no HTTP line checks: not a pass.
+                    unchecked = unchecked + 1
                 else
                     passed = passed + 1
                 end
@@ -63,13 +66,23 @@ function M.build(root, failed_only)
         totals.passed = totals.passed + passed
         totals.failed = totals.failed + failed
         totals.skipped = totals.skipped + skipped
+        totals.unchecked = totals.unchecked + unchecked
         if not failed_only or failed > 0 then
-            local mark = failed > 0 and "✗" or (passed + skipped == #entries and passed > 0) and "✓" or "○"
-            local hl = failed > 0 and "HurlFail" or mark == "✓" and "HurlPass" or "HurlMuted"
+            local mark = failed > 0 and "✗"
+                or unchecked > 0 and "●"
+                or (passed + skipped == #entries and passed > 0) and "✓"
+                or "○"
+            local hl = failed > 0 and "HurlFail"
+                or mark == "●" and "HurlWarn"
+                or mark == "✓" and "HurlPass"
+                or "HurlMuted"
             local rel = file:sub(#results.norm(root) + 2)
             local tally = string.format("%d/%d", passed, #entries)
             if skipped > 0 then
                 tally = tally .. " · " .. skipped .. " skipped"
+            end
+            if unchecked > 0 then
+                tally = tally .. " · " .. unchecked .. " unchecked"
             end
             table.insert(lines, string.format("%s %s  %s", mark, rel, tally))
             table.insert(rows, { file = file })
@@ -87,10 +100,11 @@ function M.build(root, failed_only)
         end
     end
     local head = string.format(
-        "%d passed · %d failed · %d skipped · %d not run%s",
+        "%d passed · %d failed · %d skipped%s · %d not run%s",
         totals.passed,
         totals.failed,
         totals.skipped,
+        totals.unchecked > 0 and (" · " .. totals.unchecked .. " unchecked") or "",
         totals.none,
         failed_only and " · failures only (x shows all)" or ""
     )
@@ -167,6 +181,7 @@ M.help = {
     { "x", "only failures / everything" },
     { "zc / zo", "fold a file's requests" },
     { "]f / [f", "next / previous failure" },
+    { "P", "every problem in the quickfix list" },
     { "R", "refresh" },
     { "q", "close" },
 }
@@ -177,12 +192,64 @@ local function jump_failure(dir)
     for i = 1, n do
         local l = ((at - 1 + dir * i) % n) + 1
         local text = vim.api.nvim_buf_get_lines(0, l - 1, l, false)[1] or ""
-        if text:match("^%s+✗") then
+        if text:match("^%s+[✗●]") then
             vim.api.nvim_win_set_cursor(0, { l, 0 })
             return
         end
     end
     notify("No failures.")
+end
+
+--- Every problem of the project's last results, open or not: failed asserts and errors,
+--- and error statuses that no HTTP line checks (as warnings).
+function M.problem_items(root)
+    local items = {}
+    for _, f in ipairs(M.files(root)) do
+        local file = results.norm(f)
+        pcall(results.load_cache, file)
+        local ok, text = pcall(vim.fn.readfile, f)
+        for _, e in ipairs(ok and project.entries(text) or {}) do
+            local r = result_of(file, e)
+            if r and not r.skipped then
+                local seen = {}
+                for _, a in ipairs(r.asserts) do
+                    local key = (a.line or e.line) .. (a.message or "")
+                    if not a.success and not seen[key] then
+                        seen[key] = true
+                        table.insert(items, {
+                            filename = f,
+                            lnum = a.line or e.line,
+                            type = "E",
+                            text = (a.test and ("test " .. a.test .. ": ") or "")
+                                .. results.short_message(a.message or "failed"),
+                        })
+                    end
+                end
+                local summary, hl = results.summary(r)
+                if hl == "HurlWarn" then
+                    table.insert(items, { filename = f, lnum = e.line, type = "W", text = summary:gsub("^● ", "") })
+                end
+            end
+        end
+        for _, err in ipairs(results.errors[file] or {}) do
+            if err.line then
+                table.insert(items, { filename = f, lnum = err.line, col = err.col, type = "E", text = err.message })
+            end
+        end
+    end
+    return items
+end
+
+--- The quickfix list of every problem in the project (`:Hurl problems`).
+function M.problems(root)
+    root = root or project.current_root()
+    local items = M.problem_items(root)
+    vim.fn.setqflist({}, " ", { title = "Hurl problems", items = items })
+    if #items == 0 then
+        notify("No problems in the last results.")
+        return
+    end
+    vim.cmd("botright copen")
 end
 
 --- Opens (or focuses) the view for the current project.
@@ -207,6 +274,9 @@ function M.open(root)
             M.render()
         end, "only failures")
         map(buf, "R", M.render, "refresh")
+        map(buf, "P", function()
+            M.problems(M.s.root)
+        end, "problems")
         map(buf, "]f", function()
             jump_failure(1)
         end, "next failure")

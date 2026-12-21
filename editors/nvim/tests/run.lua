@@ -728,6 +728,37 @@ test("response: the header shows the request and what came back, the views under
     response.s.view = saved_view
 end)
 
+test("problems: every failure of the project, open or not; 500s unchecked", function()
+    local results = require("hurl.results")
+    local tests = require("hurl.tests")
+    local dir = vim.uv.fs_realpath(vim.fn.tempname()) or vim.fn.tempname()
+    vim.fn.mkdir(dir .. "/.hurl", "p")
+    vim.fn.writefile({ "GET http://x/a", "HTTP 200" }, dir .. "/a.hurl")
+    vim.fn.writefile({ "GET http://x/b" }, dir .. "/b.hurl")
+    results.record(dir .. "/a.hurl", {
+        {
+            line = 1,
+            calls = { { response = { status = 404, headers = {} } } },
+            asserts = { { success = false, line = 2, message = "status 200 expected, 404 got" } },
+            captures = {},
+            time = 3,
+        },
+    })
+    results.record(dir .. "/b.hurl", {
+        { line = 1, calls = { { response = { status = 500, headers = {} } } }, asserts = {}, captures = {}, time = 3 },
+    })
+    local items = tests.problem_items(dir)
+    eq(2, #items)
+    eq({ "E", 2 }, { items[1].type, items[1].lnum })
+    eq({ "W", 1 }, { items[2].type, items[2].lnum })
+    local lines = tests.build(dir)
+    local text = table.concat(lines, "\n")
+    ok(lines[1]:find("0 passed · 1 failed · 0 skipped · 1 unchecked", 1, true), text)
+    ok(text:find("● b.hurl  0/1 · 1 unchecked", 1, true), text)
+    local choices = require("hurl.response").assert_choices('jsonpath "$"', nil, "object")
+    ok(not vim.tbl_contains(choices, 'jsonpath "$" not exists'), vim.inspect(choices))
+end)
+
 test("tests view: files and requests with their results", function()
     setup_project()
     run_and_wait({ file = root .. "/api.hurl", show = false })
