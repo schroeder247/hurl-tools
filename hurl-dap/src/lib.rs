@@ -85,7 +85,7 @@ static CAPABILITIES_JSON: Lazy<Value> = Lazy::new(|| {
         "supportsModulesRequest": false,
         "supportsExceptionOptions": false,
         "supportsValueFormattingOptions": false,
-        "supportsExceptionInfoRequest": false,
+        "supportsExceptionInfoRequest": true,
         "supportTerminateDebuggee": true,
         "supportsDelayedStackTraceLoading": false,
         "supportsLoadedSourcesRequest": false,
@@ -308,6 +308,8 @@ struct HurlDebugSession {
     /// A request failed (Hurl stops the file there): the session is paused on it so
     /// its error and response can be read, and the next step or continue ends it.
     failed: bool,
+    /// Hurl's error text for the request that failed, for exceptionInfo.
+    last_error: String,
     /// Dynamic variable reference counter for nested JSON expansion.
     next_var_ref: i64,
     /// Maps variable reference IDs to JSON paths for expansion.
@@ -360,6 +362,7 @@ impl HurlDebugSession {
             launched: false,
             terminated: false,
             failed: false,
+            last_error: String::new(),
             next_var_ref: JSON_VAR_REF_START,
             var_ref_paths: HashMap::new(),
             env_files: SmallVec::new(),
@@ -751,6 +754,7 @@ impl HurlDebugSession {
         {
             Ok(o) => o,
             Err(e) => {
+                self.last_error = format!("{e:#}");
                 events.push(Event::output("stderr", format!("{e:#}\n")));
                 return true;
             }
@@ -808,6 +812,9 @@ impl HurlDebugSession {
         }
 
         let stop = outcome.stops_file(true);
+        if stop {
+            self.last_error = outcome.stderr.trim().to_string();
+        }
         self.last_response = outcome.response.map(|r| {
             let body = r.body.unwrap_or_default();
             ResponseInfo {
@@ -938,6 +945,7 @@ impl HurlDebugAdapter {
             "configurationDone" => self.handle_configuration_done(&request, &mut events),
             "threads" => self.handle_threads(&request),
             "stackTrace" => self.handle_stack_trace(&request),
+            "exceptionInfo" => self.handle_exception_info(&request),
             "scopes" => self.handle_scopes(&request),
             "variables" => self.handle_variables(&request),
             "evaluate" => self.handle_evaluate(&request),
@@ -1133,11 +1141,12 @@ impl HurlDebugAdapter {
     fn pause_on_error(&mut self, entry_idx: usize, events: &mut SmallVec<[Event; 4]>) {
         self.session.current_entry = entry_idx;
         self.session.failed = true;
+        let reason = first_error_line(&self.session.last_error);
         events.push(Event::stopped_on_error(
-            format!(
-                "Request {} failed: the run stops here, as Hurl does (details in the Debug Console)",
-                entry_idx + 1
-            ),
+            match reason {
+                Some(r) => format!("Request {} failed: {r}", entry_idx + 1),
+                None => format!("Request {} failed: the run stops here", entry_idx + 1),
+            },
             1,
         ));
     }
@@ -1150,6 +1159,20 @@ impl HurlDebugAdapter {
     fn handle_threads(&self, request: &Request) -> Response {
         // Clone required: Response::success takes ownership of Value
         Response::success(request.seq, Some(THREADS_JSON.clone()))
+    }
+
+    /// Handles the exceptionInfo request: why the request the session paused on failed.
+    fn handle_exception_info(&self, request: &Request) -> Response {
+        let full = &self.session.last_error;
+        Response::success(
+            request.seq,
+            Some(serde_json::json!({
+                "exceptionId": "Hurl",
+                "description": first_error_line(full).unwrap_or_else(|| "The request failed".to_string()),
+                "breakMode": "always",
+                "details": { "message": full, "stackTrace": full }
+            })),
+        )
     }
 
     /// Handles the stackTrace request.
@@ -1772,6 +1795,27 @@ fn read_message<R: BufRead>(reader: &mut R) -> std::io::Result<Incoming> {
     }
 }
 
+/// The gist of Hurl's error text: its first line without "error: ", plus the line
+/// that points at the cause (`^^^ you must set the variable x`), when there is one.
+fn first_error_line(text: &str) -> Option<String> {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('['))?;
+    let first = first.strip_prefix("error: ").unwrap_or(first).to_string();
+    let cause = text
+        .lines()
+        .find_map(|l| {
+            l.split_once('^')
+                .map(|(_, r)| r.trim_start_matches('^').trim())
+        })
+        .filter(|c| !c.is_empty());
+    Some(match cause {
+        Some(c) => format!("{first}: {c}"),
+        None => first,
+    })
+}
+
 fn bad(seq: i64, reason: &str) -> Incoming {
     Incoming::Bad {
         seq,
@@ -2072,6 +2116,16 @@ mod tests {
         let body = evt.body.as_ref().expect("stopped event should have body");
         assert_eq!(body["reason"], "breakpoint");
         assert_eq!(body["threadId"], 1);
+    }
+
+    #[test]
+    fn error_gist_names_the_cause() {
+        let text = "[sign.js info] hi\nerror: Undefined variable\n  --> a.hurl:6:29\n   |\n 6 | GET {{x}}\n   |     ^^^ you must set the variable x\n";
+        assert_eq!(
+            first_error_line(text).as_deref(),
+            Some("Undefined variable: you must set the variable x")
+        );
+        assert_eq!(first_error_line("").as_deref(), None);
     }
 
     #[test]
