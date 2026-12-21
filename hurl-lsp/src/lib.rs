@@ -14323,12 +14323,7 @@ mod unicode_position_tests {
                 let text = text.replace('|', "");
                 server
                     .did_open(DidOpenTextDocumentParams {
-                        text_document: TextDocumentItem::new(
-                            uri.clone(),
-                            "hurl".into(),
-                            1,
-                            text,
-                        ),
+                        text_document: TextDocumentItem::new(uri.clone(), "hurl".into(), 1, text),
                     })
                     .await;
                 let at = TextDocumentPositionParams::new(
