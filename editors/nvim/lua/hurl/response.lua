@@ -483,29 +483,49 @@ function M.request_of(r)
     return method, url
 end
 
---- The header's parts: the request (method, URL) and what came back (status, time,
---- size), as statusline items.
+local method_badges = {
+    GET = "HurlBadgeGet",
+    HEAD = "HurlBadgeGet",
+    POST = "HurlBadgePost",
+    PUT = "HurlBadgePut",
+    PATCH = "HurlBadgePatch",
+    DELETE = "HurlBadgeDelete",
+}
+
+--- The header's parts, each `{ text, group }`: the method and status as colored blocks,
+--- the URL split into host and path, then the outcome mark, time and size.
 function M.header()
     local r = M.s.result
+    local h = {}
     if not r then
-        return "", ""
-    end
-    local esc = function(t)
-        return (tostring(t):gsub("%%", "%%%%"))
+        return h
     end
     local method, url = M.request_of(r)
-    local req = method and ("%#HurlHeaderMethod#" .. esc(method) .. "%* %#HurlHeaderUrl#" .. esc(url) .. "%*") or ""
+    if method then
+        h.method = { " " .. method .. " ", method_badges[method] or "HurlBadgeOther" }
+        local host, path = (url or ""):match("^(%a[%w+.-]*://[^/]+)(.*)$")
+        h.host = host and { host, "HurlHeaderHost" } or nil
+        h.path = { host and (path ~= "" and path or "/") or url or "", "HurlHeaderUrl" }
+    end
     local resp = results.response(r)
-    local status
     if r.skipped then
-        status = "%#HurlSkipped#⊘ skipped%*"
+        h.outcome = { "⊘ skipped", "HurlSkipped" }
     elseif not resp then
-        status = "%#HurlFail#✗ not sent%*"
+        h.outcome = { "✗ not sent", "HurlFail" }
     else
-        local bad = results.failed(r)
         local code = tonumber(resp.status)
-        local parts =
-            { (bad and "✗ " or "✓ ") .. tostring(resp.status) .. (reasons[code] and (" " .. reasons[code]) or "") }
+        local class = code and math.floor(code / 100) or 0
+        h.status = {
+            " " .. tostring(resp.status) .. (reasons[code] and (" " .. reasons[code]) or "") .. " ",
+            class >= 2 and class <= 5 and ("HurlBadge" .. class .. "xx") or "HurlBadgeOther",
+        }
+        local mark, hl = "✓", "HurlPass"
+        if results.failed(r) then
+            mark, hl = "✗ " .. failed_count(r) .. " failed", "HurlFail"
+        elseif results.unchecked(r) then
+            mark, hl = "● unchecked", "HurlWarn"
+        end
+        local parts = { mark }
         if r.time then
             table.insert(parts, results.fmt_ms(r.time))
         end
@@ -513,15 +533,12 @@ function M.header()
         if size then
             table.insert(parts, M.fmt_size(size))
         end
-        status = "%#" .. (bad and "HurlFail" or "HurlPass") .. "#" .. esc(table.concat(parts, " · ")) .. "%*"
+        h.outcome = { table.concat(parts, " · "), hl }
     end
     if r.source == "history" or r.source == "cache" then
-        status = status
-            .. " %#HurlMuted#("
-            .. esc(r.at and require("hurl.history").local_time(r.at) or "earlier")
-            .. ")%*"
+        h.when = { "(" .. (r.at and require("hurl.history").local_time(r.at) or "earlier") .. ")", "HurlMuted" }
     end
-    return req, status
+    return h
 end
 
 --- The view tabs, as virtual-text chunks: the line under the header.
@@ -545,34 +562,62 @@ function M.tabs()
     return chunks
 end
 
---- The window's bar, like VS Code's response header: method and URL, then status,
---- time and size. The views are the line under it; the bar names the current one, so
---- it shows when that line has scrolled away.
+--- The window's bar, like VS Code's response header: the method and status as colored
+--- blocks, the URL, the outcome, time and size; the current view's name on the right.
+--- The views are the line under it. When the window is narrow the hint goes first, then
+--- the host, then the path is cut from its start: the method, status and view stay.
 function M.winbar()
     local r = M.s.result
     if not r then
         return ""
     end
-    local req, status = M.header()
-    local view = titles[M.s.view] or ""
-    local right = view .. "  <Tab> views  g? help"
-    local left = " " .. (req ~= "" and (req .. "  ") or "") .. status
-    -- The hint on the right goes when it doesn't fit, then the view's name; the URL is
-    -- cut before the status. (Measured by hand: evaluating a statusline from inside the
-    -- winbar's own evaluation fails, which used to leave the hint cut.)
+    local h = M.header()
     local win = vim.g.statusline_winid or vim.api.nvim_get_current_win()
-    local function plain(text)
-        return (text:gsub("%%#[^#]*#", ""):gsub("%%%*", ""):gsub("%%%%", "%%"))
-    end
     local width = vim.api.nvim_win_get_width(win)
-    local used = vim.fn.strdisplaywidth(plain(left))
-    if used + 2 + vim.fn.strdisplaywidth(right) + 1 <= width then
-        return left .. "%=%#HurlMuted#" .. right .. " %*"
-    elseif used + 2 + vim.fn.strdisplaywidth(view) + 1 <= width then
-        return left .. "%=%#HurlMuted#" .. view .. " %*"
+    local w = vim.fn.strdisplaywidth
+    local function item(c)
+        return c and ("%#" .. c[2] .. "#" .. c[1]:gsub("%%", "%%%%") .. "%*") or ""
     end
-    -- Too narrow: cut the URL (from its start), keep the status.
-    return " " .. (req ~= "" and ("%<" .. req .. "  ") or "") .. status
+    local view = titles[M.s.view] or ""
+    local hint = "  <Tab> views  g? help"
+    -- Everything but the URL.
+    local fixed = 1
+    for _, k in ipairs({ "method", "status", "outcome", "when" }) do
+        if h[k] then
+            fixed = fixed + w(h[k][1]) + 1
+        end
+    end
+    fixed = fixed + 2 + w(view) + 1
+    local host, path = h.host and h.host[1] or "", h.path and h.path[1] or ""
+    local room = width - fixed - (h.method and 1 or 0)
+    local right = view
+    if w(host .. path) + w(hint) <= room then
+        right = view .. hint
+    elseif w(host .. path) > room then
+        host = ""
+        if w(path) > room then
+            -- Keep the end of the path (its last segments say the most).
+            local chars = vim.fn.split(path, "\\zs")
+            while #chars > 0 and w("…" .. table.concat(chars)) > math.max(room, 1) do
+                table.remove(chars, 1)
+            end
+            path = room >= 2 and ("…" .. table.concat(chars)) or ""
+        end
+    end
+    local out = { " " }
+    if h.method then
+        table.insert(out, item(h.method) .. " ")
+        if host ~= "" then
+            table.insert(out, item({ host, h.host[2] }))
+        end
+        table.insert(out, item({ path, h.path[2] }) .. " ")
+    end
+    for _, k in ipairs({ "status", "outcome", "when" }) do
+        if h[k] then
+            table.insert(out, " " .. item(h[k]))
+        end
+    end
+    return table.concat(out) .. "%=%#HurlMuted#" .. right:gsub("%%", "%%%%") .. " %*"
 end
 
 local function ensure_buf()

@@ -7199,11 +7199,15 @@ impl HurlLanguageServer {
                         ),
                         end: position,
                     };
-                    let relative = current_url_part.starts_with('/');
+                    // What was typed decides what the popup matches against (Neovim
+                    // filters the typed text by prefix): the host variable, the path, or
+                    // the path without its slash. The host always goes in.
+                    let typed = current_url_part.trim();
                     for op in query_params::operations(&root)
                         .iter()
                         .filter(|o| method.is_empty() || o.method == method)
                     {
+                        let host = op.host_variable.clone().unwrap_or_else(|| base.clone());
                         let mut n = 0;
                         let snippet_path: String = op
                             .path
@@ -7219,28 +7223,29 @@ impl HurlLanguageServer {
                             })
                             .collect::<Vec<_>>()
                             .join("/");
-                        let (label, insert) = if relative {
-                            (op.path.clone(), snippet_path)
+                        let filter = if typed.starts_with("{{") {
+                            format!("{{{{{host}}}}}{}", op.path)
+                        } else if typed.starts_with('/') || typed.is_empty() {
+                            op.path.clone()
                         } else {
-                            (
-                                format!("{{{{{base}}}}}{}", op.path),
-                                format!("{{{{{base}}}}}{snippet_path}"),
-                            )
+                            op.path.trim_start_matches('/').to_string()
                         };
                         items.push(CompletionItem {
-                            label: label.clone(),
+                            label: op.path.clone(),
                             kind: Some(CompletionItemKind::REFERENCE),
-                            detail: Some(format!("{} {} (API)", op.method, op.path)),
+                            detail: Some(format!("{} {{{{{host}}}}}{} (API)", op.method, op.path)),
                             label_details: Some(CompletionItemLabelDetails {
                                 detail: None,
-                                description: Some(op.id.clone()),
+                                description: Some(
+                                    op.summary.clone().unwrap_or_else(|| op.id.clone()),
+                                ),
                             }),
-                            filter_text: Some(label),
+                            filter_text: Some(filter),
                             sort_text: Some(format!("0{}", op.path)),
                             insert_text_format: Some(InsertTextFormat::SNIPPET),
                             text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                                 range,
-                                new_text: insert,
+                                new_text: format!("{{{{{host}}}}}{snippet_path}"),
                             })),
                             ..Default::default()
                         });
@@ -14170,7 +14175,7 @@ mod unicode_position_tests {
         std::fs::write(dir.path().join(".hurl/.env"), "base_url=http://localhost\n").unwrap();
         std::fs::write(
             dir.path().join(".hurl/schemas/operations.json"),
-            r#"{"operations":[{"id":"getPet","method":"GET","path":"/pets/{petId}"},{"id":"addPet","method":"POST","path":"/pets"}]}"#,
+            r#"{"sources":[{"name":"pets","hostVariable":"pets_host"}],"operations":[{"id":"getPet","source":"pets","method":"GET","path":"/pets/{petId}"},{"id":"addPet","method":"POST","path":"/pets"}]}"#,
         )
         .unwrap();
         let uri = Url::from_file_path(dir.path().join("u.hurl")).unwrap();
@@ -14211,25 +14216,47 @@ mod unicode_position_tests {
                     .into_iter()
                     .filter(|i| i.detail.as_deref().is_some_and(|d| d.ends_with("(API)")))
                     .map(|i| match i.text_edit {
-                        Some(CompletionTextEdit::Edit(e)) => {
-                            (i.label, e.new_text, e.range.start.character)
-                        }
-                        _ => (i.label, String::new(), 0),
+                        Some(CompletionTextEdit::Edit(e)) => (
+                            i.label,
+                            i.filter_text.unwrap_or_default(),
+                            e.new_text,
+                            e.range.start.character,
+                        ),
+                        _ => (i.label, String::new(), String::new(), 0),
                     })
                     .collect::<Vec<_>>()
             }
         };
+        let s =
+            |a: &str, b: &str, c: &str, d: u32| (a.to_string(), b.to_string(), c.to_string(), d);
+        // The source's host variable; path parameters as tab stops.
         assert_eq!(
             complete("GET ").await,
-            vec![(
-                "{{base_url}}/pets/{petId}".to_string(),
-                "{{base_url}}/pets/${1:petId}".to_string(),
+            vec![s(
+                "/pets/{petId}",
+                "/pets/{petId}",
+                "{{pets_host}}/pets/${1:petId}",
                 4
             )]
         );
+        // Typed without a slash: matched without it (Neovim filters by prefix).
+        assert_eq!(
+            complete("GET pe").await,
+            vec![s(
+                "/pets/{petId}",
+                "pets/{petId}",
+                "{{pets_host}}/pets/${1:petId}",
+                4
+            )]
+        );
+        // No host variable for the source: the project's base URL variable, always put in.
         assert_eq!(
             complete("POST /p").await,
-            vec![("/pets".to_string(), "/pets".to_string(), 5)]
+            vec![s("/pets", "/pets", "{{base_url}}/pets", 5)]
+        );
+        assert_eq!(
+            complete("POST {{b").await,
+            vec![s("/pets", "{{base_url}}/pets", "{{base_url}}/pets", 5)]
         );
     }
 }
