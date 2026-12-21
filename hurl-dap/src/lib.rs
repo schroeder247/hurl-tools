@@ -2066,6 +2066,20 @@ fn first_error_line(text: &str) -> Option<String> {
         .map(str::trim)
         .find(|l| !l.is_empty() && !l.starts_with('['))?;
     let first = first.strip_prefix("error: ").unwrap_or(first).to_string();
+    // An assert: `|   actual:   int <500>` and `|   expected: int <200>`.
+    let side = |name: &str| {
+        text.lines().find_map(|l| {
+            let l = l
+                .trim_start()
+                .trim_start_matches(|c: char| c.is_ascii_digit());
+            let l = l.trim_start().strip_prefix('|')?.trim();
+            l.strip_prefix(name)
+                .map(|v| v.trim_start_matches(':').trim().to_string())
+        })
+    };
+    if let (Some(actual), Some(expected)) = (side("actual"), side("expected")) {
+        return Some(format!("{first}: actual {actual}, expected {expected}"));
+    }
     let cause = text
         .lines()
         .find_map(|l| {
@@ -2073,24 +2087,9 @@ fn first_error_line(text: &str) -> Option<String> {
                 .map(|(_, r)| r.trim_start_matches('^').trim())
         })
         .filter(|c| !c.is_empty());
-    if let Some(c) = cause {
-        return Some(format!("{first}: {c}"));
-    }
-    // A failed assert: the assert itself, then the value it got.
-    let after = |prefix: &str| {
-        text.lines().find_map(|l| {
-            let (gutter, rest) = l.split_once('|')?;
-            let found = gutter.trim().is_empty() && rest.trim().starts_with(prefix);
-            found.then(|| rest.trim()[prefix.len()..].trim().to_string())
-        })
-    };
-    let source = text.lines().find_map(|l| {
-        let (number, rest) = l.split_once('|')?;
-        number.trim().parse::<u32>().ok().map(|_| rest.trim())
-    });
-    Some(match (source, after("actual:")) {
-        (Some(s), Some(actual)) => format!("{first}: {s} (actual: {actual})"),
-        _ => first,
+    Some(match cause {
+        Some(c) => format!("{first}: {c}"),
+        None => first,
     })
 }
 
@@ -2471,6 +2470,11 @@ mod tests {
             Some("Undefined variable: you must set the variable x")
         );
         assert_eq!(first_error_line("").as_deref(), None);
+        let assert = "error: Assert failure\n  --> a.hurl:5:0\n   |\n 5 | jsonpath \"$.name\" == \"Bo\"\n   |   actual:   string <Leanne>\n   |   expected: string <Bo>\n";
+        assert_eq!(
+            first_error_line(assert).as_deref(),
+            Some("Assert failure: actual string <Leanne>, expected string <Bo>")
+        );
     }
 
     #[test]

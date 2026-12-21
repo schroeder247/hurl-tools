@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as onig from 'vscode-oniguruma';
 import * as tm from 'vscode-textmate';
-import { formatRun } from '../logFormat';
+import { formatRun, gist } from '../logFormat';
 
 /**
  * The "Hurl" output channel's grammar: methods and statuses colored by kind (like the
@@ -108,5 +108,17 @@ describe('Hurl log grammar', () => {
             }
         }
         assert.deepStrictEqual(plain, ['{', '}'], 'only JSON braces stay uncolored');
+    });
+});
+
+describe('log assert messages', () => {
+    it('are one line: Hurl’s block is in the log once', () => {
+        assert.strictEqual(
+            gist('error: Assert failure\n  --> a.hurl:5:0\n   |\n 5 | jsonpath "$.name" == "Bo"\n   |   actual:   string <Leanne>\n   |   expected: string <Bo>\n   |'),
+            'Assert failure: actual string <Leanne>, expected string <Bo>'
+        );
+        assert.strictEqual(gist('error: Assert status code\n  --> a.hurl:6:6\n   |\n 6 | HTTP 200\n   |      ^^^ actual value is <500>\n'), 'Assert status code: actual value is <500>');
+        assert.strictEqual(gist('plain'), 'plain');
+        assert.strictEqual(gist(undefined), 'failed');
     });
 });

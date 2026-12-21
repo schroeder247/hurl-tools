@@ -139,7 +139,7 @@ describe('Debugging a file with hooks', function () {
         void vscode.commands.executeCommand('workbench.action.debug.continue');
         const failed = await nextStop('the failed check');
         assert.strictEqual(failed.reason, 'exception');
-        assert.match(failed.text ?? '', /shipped.*pending/);
+        assert.match(failed.text ?? '', /actual string <pending>, expected string <shipped>/);
         assert.strictEqual(vscode.window.activeTextEditor?.selection.active.line, line('GET', 0));
         await sleep(700);
         shot('debug-failed-assert');
