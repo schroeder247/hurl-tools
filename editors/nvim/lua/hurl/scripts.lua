@@ -166,13 +166,13 @@ function M.add(phase, name)
         local existing = M.list(root)
         local new = suggested(e, file, p)
         if #existing == 0 then
-            return vim.ui.input({ prompt = "New script in .hurl/scripts: ", default = new }, function(n)
+            return require("hurl.pick").input({ prompt = "New script in .hurl/scripts: ", default = new }, function(n)
                 with_name(p, n)
             end)
         end
         local choices = { "+ new: " .. new }
         vim.list_extend(choices, existing)
-        vim.ui.select(choices, { prompt = "Script" }, function(choice, i)
+        require("hurl.pick").select(choices, { prompt = "Script" }, function(choice, i)
             if choice then
                 with_name(p, i == 1 and new or choice)
             end
@@ -184,7 +184,7 @@ function M.add(phase, name)
         end
         return with_phase(phase)
     end
-    vim.ui.select(PHASES, {
+    require("hurl.pick").select(PHASES, {
         prompt = "Add script hook",
         format_item = function(p)
             return ({

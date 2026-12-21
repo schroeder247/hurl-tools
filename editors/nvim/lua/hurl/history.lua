@@ -136,7 +136,7 @@ function M.pick()
     end
     local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
     local at = project.entry_at(project.entries(lines), lines, vim.api.nvim_win_get_cursor(0)[1])
-    vim.ui.select(
+    require("hurl.pick").select(
         runs,
         { prompt = "Hurl: runs of " .. vim.fn.fnamemodify(file, ":t"), format_item = label },
         function(run)
@@ -260,7 +260,7 @@ function M.compare(r)
         notify("No earlier run of this request to compare with.", vim.log.levels.WARN)
         return
     end
-    vim.ui.select(choices, {
+    require("hurl.pick").select(choices, {
         prompt = "Hurl: compare with",
         format_item = function(c)
             local text = results.summary(vim.tbl_extend("force", c.result, { source = "run" }))

@@ -16,6 +16,7 @@ local M = {}
 ---@field results? { virtual_text?: boolean, diagnostics?: boolean, from_cache?: boolean }
 ---@field response? { position?: "auto"|"right"|"below"|"tab"|"float", open_on_run?: boolean, stay?: boolean, format_limit?: integer }
 ---@field prompt_secrets? boolean
+---@field ui? "float"|"vim"
 
 ---@class hurl.Config
 M.defaults = {
@@ -75,6 +76,10 @@ M.defaults = {
     --- Suggestions as you type with Neovim's own completion (0.11+), unless a completion
     --- plugin (nvim-cmp, blink.cmp, ...) is loaded. false leaves completion to you.
     completion = true,
+    --- Choices and prompts open in small popups at the cursor. "vim" leaves them to
+    --- vim.ui.select / vim.ui.input instead (the command line). A plugin that replaces
+    --- vim.ui (telescope-ui-select, dressing, snacks, fzf-lua, mini.pick) is always used.
+    ui = "float",
     --- Results after a run: a mark at the end of each request line, and failed asserts as
     --- diagnostics.
     results = {
