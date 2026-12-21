@@ -573,6 +573,11 @@ function M.header()
         h.outcome = { table.concat(parts, " · "), hl }
         h.outcome_parts = parts
     end
+    local root = r.file and project.root(r.file)
+    local profile = root and require("hurl.state").profile(root)
+    if profile then
+        h.profile = { "· " .. profile, "HurlMuted" }
+    end
     if r.source == "history" or r.source == "cache" then
         h.when = { "(" .. (r.at and require("hurl.history").local_time(r.at) or "earlier") .. ")", "HurlMuted" }
     end
@@ -629,7 +634,7 @@ function M.winbar()
     local path = h.path and h.path[1] or ""
     local function fixed()
         local n = 1
-        for _, k in ipairs({ "method", "status", "outcome", "when" }) do
+        for _, k in ipairs({ "method", "status", "outcome", "when", "profile" }) do
             if h[k] then
                 n = n + w(h[k][1]) + 1
             end
@@ -641,6 +646,10 @@ function M.winbar()
     if w(path) + 2 + w(hint) <= room then
         right = (view ~= "" and (view .. "  ") or "") .. hint
     else
+        if w(path) > room and h.profile then
+            h.profile = nil
+            room = width - fixed()
+        end
         -- Then the size and the time.
         while w(path) > room and h.outcome_parts and #h.outcome_parts > 1 do
             table.remove(h.outcome_parts)
@@ -665,7 +674,7 @@ function M.winbar()
         table.insert(out, item(h.method) .. " ")
         table.insert(out, item({ path, h.path[2] }) .. " ")
     end
-    for _, k in ipairs({ "status", "outcome", "when" }) do
+    for _, k in ipairs({ "status", "outcome", "when", "profile" }) do
         if h[k] then
             table.insert(out, " " .. item(h[k]))
         end

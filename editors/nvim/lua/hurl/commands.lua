@@ -250,6 +250,12 @@ M.subcommands = {
         end,
         desc = "Every file and request of the project with its last result (a test explorer)",
     },
+    variables = {
+        fn = function()
+            require("hurl.variables").open()
+        end,
+        desc = "Every variable of the project by level (session, profile, project, inherited), with what overrides what",
+    },
     problems = {
         fn = function()
             require("hurl.tests").problems()

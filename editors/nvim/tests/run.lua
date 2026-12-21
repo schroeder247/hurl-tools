@@ -1323,6 +1323,51 @@ test("cli: check, export, paste cURL", function()
     ok(vim.tbl_contains(lines, "POST {{host}}/things"), vim.inspect(lines))
 end, { tool = true })
 
+test("variables: every level, what wins and what it overrides, session values", function()
+    local ws = require("hurl.project").real(vim.fn.tempname())
+    vim.fn.mkdir(ws .. "/.git", "p")
+    vim.fn.mkdir(ws .. "/.hurl", "p")
+    vim.fn.mkdir(ws .. "/pets/.hurl", "p")
+    vim.fn.writefile({ "host=http://ws", "region=eu" }, ws .. "/.hurl/.env")
+    vim.fn.writefile({ "host=http://pets" }, ws .. "/pets/.hurl/.env")
+    vim.fn.writefile({ "GET {{host}}/x?r={{region}}" }, ws .. "/pets/a.hurl")
+    vim.cmd("edit! " .. ws .. "/pets/a.hurl")
+    local lsp = require("hurl.lsp")
+    wait(function()
+        return #lsp.clients({ bufnr = 0 }) > 0 and lsp.clients({ bufnr = 0 })[1].initialized
+    end, "the language server")
+    local variables = require("hurl.variables")
+    variables.open(ws .. "/pets")
+    local function text()
+        return table.concat(vim.api.nvim_buf_get_lines(variables.s.buf, 0, -1, false), "\n")
+    end
+    wait(function()
+        return text():find("This project", 1, true) ~= nil
+    end, "the variables panel")
+    local t = text()
+    local wsn = vim.fn.fnamemodify(ws, ":t")
+    ok(t:find("Levels, nearest first: " .. wsn .. "/pets → " .. wsn .. " (workspace)", 1, true), t)
+    ok(t:find("This project · " .. vim.pesc(wsn) .. "/pets/.hurl\n   host%s+= http://pets") ~= nil, t)
+    ok(t:find("↳ overrides http://ws", 1, true), t)
+    ok(t:find("Inherited from " .. vim.fn.fnamemodify(ws, ":t") .. "/.hurl %(workspace%)\n   region%s+= eu") ~= nil, t)
+    -- A session value wins over every level.
+    require("hurl.state").set_variable(ws .. "/pets", "host", "http://mine")
+    variables.render()
+    t = text()
+    ok(t:find("Session %(:Hurl var, this Neovim only%)\n   host%s+= http://mine") ~= nil, t)
+    require("hurl.state").remove_variable(ws .. "/pets", "host")
+    -- <CR> on a value goes to where it is set.
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(variables.s.buf, 0, -1, false)) do
+        if l:match("^   region") then
+            vim.api.nvim_win_set_cursor(0, { i, 0 })
+        end
+    end
+    variables.goto_row()
+    eq(ws .. "/.hurl/.env", vim.api.nvim_buf_get_name(0))
+    eq(2, vim.api.nvim_win_get_cursor(0)[1])
+    vim.cmd("only")
+end)
+
 test("lsp: starts, completes and hovers", function()
     setup_project()
     vim.cmd("edit! " .. root .. "/api.hurl")
