@@ -133,12 +133,32 @@ function view_builders.body(r, lines, hls, meta)
         add(lines, hls, "(empty body)", "Comment")
         return "text"
     end
+    if M.s.filter and not (ft == "json" or json.looks_like(text)) then
+        add(lines, hls, "The filter works on JSON bodies (F clears it).", "DiagnosticWarn")
+    elseif M.s.filter then
+        local filtered, err = M.apply_filter(text, M.s.filter)
+        if not filtered then
+            add(lines, hls, "Filter error: " .. err, "DiagnosticError")
+            return "text"
+        end
+        text = filtered
+        if not json.looks_like(text) then
+            for _, l in ipairs(vim.split(text, "\r?\n")) do
+                table.insert(lines, l)
+            end
+            return "text"
+        end
+        ft = "json"
+    end
     if ft == "json" and #text <= config.options.response.format_limit then
         local out, m = json.format(text)
         if out then
             for i, l in ipairs(out) do
                 table.insert(lines, l)
-                meta.json[#lines] = m[i]
+                -- Paths are the whole body's: a filtered body has none (yp, A, C).
+                if not M.s.filter then
+                    meta.json[#lines] = m[i]
+                end
             end
             return "json"
         end
@@ -147,6 +167,68 @@ function view_builders.body(r, lines, hls, meta)
         table.insert(lines, l)
     end
     return ft
+end
+
+--- Filters a JSON body: a JSONPath (`$.data[*].id`, as in Hurl's jsonpath query), or a jq
+--- program (`.data | length`) when jq is installed. Returns the text to show, or nil and
+--- an error.
+---@return string|nil, string|nil
+function M.apply_filter(text, filter)
+    local is_jq = not filter:match("^%$")
+        and (filter:match("^%.") or filter:match("|"))
+        and vim.fn.executable("jq") == 1
+    if is_jq then
+        local res = vim.system({ "jq", filter }, { stdin = text, text = true }):wait(5000)
+        if res.code ~= 0 then
+            return nil, vim.trim(res.stderr or "jq failed")
+        end
+        return vim.trim(res.stdout or "")
+    end
+    local ok, doc = pcall(vim.json.decode, text)
+    if not ok then
+        return nil, "the body isn't valid JSON"
+    end
+    local jp = require("hurl.jsonpath")
+    local matches, err = jp.query(doc, filter)
+    if err then
+        return nil, err
+    end
+    if #matches == 0 then
+        return nil, "nothing matches " .. filter
+    end
+    local value = matches
+    if jp.is_definite(filter) then
+        value = matches[1]
+    end
+    if type(value) == "string" then
+        return value
+    end
+    local eok, out = pcall(vim.json.encode, value)
+    if not eok then
+        return nil, tostring(out)
+    end
+    return out
+end
+
+--- Asks for a body filter (JSONPath, or jq when installed) and shows the body through it.
+function M.filter()
+    vim.ui.input({
+        prompt = vim.fn.executable("jq") == 1 and "Filter (JSONPath or jq): " or "Filter (JSONPath): ",
+        default = M.s.filter or "$.",
+    }, function(f)
+        if f == nil then
+            return
+        end
+        f = vim.trim(f)
+        M.s.filter = (f ~= "" and f ~= "$" and f ~= "$.") and f or nil
+        M.s.view = "body"
+        M.draw()
+    end)
+end
+
+function M.clear_filter()
+    M.s.filter = nil
+    M.draw()
 end
 
 function view_builders.headers(r, lines, hls)
@@ -359,10 +441,16 @@ function M.winbar()
             t = t .. " ✗" .. failed_count(r)
         elseif v == "captures" and #r.captures > 0 then
             t = t .. " " .. #r.captures
+        elseif v == "body" and M.s.filter then
+            t = t .. " ⧩"
         end
         table.insert(tabs, (v == M.s.view and "%#TabLineSel# " or "%#TabLine# ") .. t .. " %*")
     end
-    return " " .. status .. "  " .. table.concat(tabs, "") .. "%<%=%#Comment#<Tab> views  g? help %*"
+    local right = "<Tab> views  g? help"
+    if M.s.filter and M.s.view == "body" then
+        right = "⧩ " .. M.s.filter:gsub("%%", "%%%%") .. "  (f edits, F clears)"
+    end
+    return " " .. status .. "  " .. table.concat(tabs, "") .. "%<%=%#Comment#" .. right .. " %*"
 end
 
 local function ensure_buf()
@@ -465,6 +553,12 @@ function M.draw()
     end
     if M.is_open() then
         pcall(vim.api.nvim_win_set_cursor, M.s.win, { 1, 0 })
+        if #meta.notes > 0 then
+            -- A virtual line above line 1 shows only when the window is scrolled to it.
+            pcall(vim.api.nvim_win_call, M.s.win, function()
+                vim.fn.winrestview({ topline = 1, topfill = 1 })
+            end)
+        end
         pcall(vim.cmd, "redrawstatus!")
     end
 end
@@ -475,6 +569,9 @@ end
 function M.show(r, view)
     if not r then
         return
+    end
+    if M.s.result and (M.s.result.file ~= r.file or M.s.result.line ~= r.line) then
+        M.s.filter = nil
     end
     M.s.result = r
     if view then
@@ -524,6 +621,86 @@ function M.open_at_cursor()
     else
         require("hurl.run").send()
     end
+end
+
+--- Shows the response of the request under the cursor, or hides the window when it
+--- already shows that one.
+function M.toggle()
+    if M.is_open() and vim.api.nvim_get_current_win() == M.s.win then
+        return M.close()
+    end
+    if M.is_open() and M.s.result then
+        local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+        local project = require("hurl.project")
+        local e = project.entry_at(project.entries(lines), lines, vim.api.nvim_win_get_cursor(0)[1])
+        if
+            e
+            and e.line == M.s.result.line
+            and results.norm(vim.api.nvim_buf_get_name(0)) == results.norm(M.s.result.file)
+        then
+            return M.close()
+        end
+    end
+    M.open_at_cursor()
+end
+
+--- Shows the result of the next (step > 0) or previous request of the same file that has one.
+function M.step(step)
+    local r = M.s.result
+    if not r then
+        return
+    end
+    local lines = vim.tbl_keys(results.by_file[results.norm(r.file)] or {})
+    table.sort(lines)
+    local target
+    if step > 0 then
+        for _, l in ipairs(lines) do
+            if l > r.line then
+                target = l
+                break
+            end
+        end
+    else
+        for i = #lines, 1, -1 do
+            if lines[i] < r.line then
+                target = lines[i]
+                break
+            end
+        end
+    end
+    if not target then
+        notify(step > 0 and "This is the last result." or "This is the first result.")
+        return
+    end
+    M.s.result = results.get(r.file, target)
+    M.s.filter = nil
+    M.draw()
+end
+
+--- Goes to the request in its .hurl file (a window showing it, else the previous window).
+function M.goto_source()
+    local r = M.s.result
+    if not r then
+        return
+    end
+    local target
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        local b = vim.api.nvim_win_get_buf(w)
+        if results.norm(vim.api.nvim_buf_get_name(b)) == results.norm(r.file) then
+            target = w
+            break
+        end
+    end
+    if target then
+        vim.api.nvim_set_current_win(target)
+    else
+        vim.cmd("wincmd p")
+        if vim.api.nvim_get_current_win() == M.s.win then
+            vim.cmd("aboveleft split")
+        end
+        vim.cmd("edit " .. vim.fn.fnameescape(r.file))
+    end
+    pcall(vim.api.nvim_win_set_cursor, 0, { r.line, 0 })
 end
 
 function M.cycle(step)
@@ -749,10 +926,14 @@ end
 
 M.help = {
     { "<Tab> / <S-Tab>", "next / previous view" },
+    { "1 … 6", "Body, Headers, Request, Asserts, Captures, Timings" },
+    { "]r / [r", "the next / previous request's result" },
+    { "<CR> / gd", "go to the request in its file" },
     { "yp", "copy the JSONPath of the value under the cursor" },
     { "yv", "copy the value under the cursor" },
     { "A", "add an assert for the value to the request" },
     { "C", "capture the value as a variable" },
+    { "f / F", "filter the body (JSONPath, or jq) / clear the filter" },
     { "S", "save the body to a file" },
     { "E", "open the body in an editable buffer" },
     { "R", "send the request again" },
@@ -778,10 +959,29 @@ function M.keymaps(buf)
     map("<S-Tab>", function()
         M.cycle(-1)
     end, "previous view")
+    for i, v in ipairs(M.views) do
+        map(tostring(i), function()
+            M.set_view(v)
+        end, titles[v] .. " view")
+    end
+    map("]r", function()
+        for _ = 1, vim.v.count1 do
+            M.step(1)
+        end
+    end, "next request's result")
+    map("[r", function()
+        for _ = 1, vim.v.count1 do
+            M.step(-1)
+        end
+    end, "previous request's result")
+    map("<CR>", M.goto_source, "go to the request")
+    map("gd", M.goto_source, "go to the request")
     map("yp", M.copy_path, "copy JSONPath")
     map("yv", M.copy_value, "copy value")
     map("A", M.add_assert, "add assert")
     map("C", M.capture, "capture value")
+    map("f", M.filter, "filter the body (JSONPath or jq)")
+    map("F", M.clear_filter, "clear the filter")
     map("S", M.save_body, "save body")
     map("E", M.open_in_editor, "open body in editor")
     map("R", M.rerun, "send again")

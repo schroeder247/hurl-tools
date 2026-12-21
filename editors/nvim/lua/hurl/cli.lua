@@ -177,6 +177,25 @@ function M.new_request(name)
     )
 end
 
+--- A scratch file for trying requests, one per project: .hurl/cache/scratch.hurl, which
+--- uses the project's settings and variables and isn't committed (.hurl/cache/ is ignored).
+function M.scratch()
+    local root = current_root()
+    local path = vim.fs.joinpath(root, ".hurl", "cache", "scratch.hurl")
+    if vim.fn.filereadable(path) == 0 then
+        local base = base_variable(root)
+        vim.fn.mkdir(vim.fs.dirname(path), "p")
+        vim.fn.writefile({
+            "# Scratch requests: try things here (it lives in .hurl/cache/, so it isn't committed).",
+            "# <CR> on a request sends it (<LocalLeader>r runs the file).",
+            "",
+            base and ("GET {{" .. base .. "}}") or "GET https://example.org",
+            "HTTP *",
+        }, path)
+    end
+    vim.cmd("edit " .. vim.fn.fnameescape(path))
+end
+
 -- ---------------------------------------------------------------------------
 -- cURL, export
 -- ---------------------------------------------------------------------------

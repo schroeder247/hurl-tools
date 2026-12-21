@@ -38,10 +38,13 @@ in the guide.
 
 ## Neovim
 
-The plugin in [`editors/nvim/`](https://github.com/schroeder247/hurl-tools/tree/main/editors/nvim)
-sends requests and shows results inline, has a response window (add asserts and captures from
-a value), profiles, session secrets, history and diffs, the language server, debugging with
-nvim-dap and the project commands (sync, check, auth, cURL). Its README covers installing it;
+[hurl-tools.nvim](https://github.com/schroeder247/hurl-tools.nvim)
+(`{ "schroeder247/hurl-tools.nvim", ft = "hurl", opts = {} }` with lazy.nvim) sends requests,
+selections and whole files and shows results inline, has a response window (filter the body,
+add asserts and captures from a value), request navigation and a project-wide request finder,
+watch mode, profiles, session secrets and variables, history and diffs, the language server,
+debugging with nvim-dap and the project commands (sync, check, auth, cURL). Its README covers
+installing it;
 [Neovim](https://schroeder247.github.io/hurl-tools/guide/neovim) in the guide compares it with
 VS Code.
 

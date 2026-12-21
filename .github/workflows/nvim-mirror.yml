@@ -6,6 +6,9 @@ name: Neovim mirror
 # each mirror commit names the hurl-tools commit it came from. Changes go through
 # hurl-tools pull requests: anything pushed to the mirror directly is overwritten.
 #
+# Releases: release.yml calls this workflow with the release's tag, and the mirror gets
+# the same tag (plugin managers that follow versions pick it up).
+#
 # Needs the secret NVIM_MIRROR_DEPLOY_KEY: the private half of an SSH deploy key that has
 # write access on schroeder247/hurl-tools.nvim. Without it the job only builds the tree.
 
@@ -14,6 +17,20 @@ on:
     branches: [main]
     paths: ['editors/nvim/**', 'editors/vscode/snippets/hurl.json', 'LICENSE', '.github/workflows/nvim-mirror.yml']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Also tag the mirror with this hurl-tools tag (e.g. v0.2.0); the tree comes from that tag'
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: false
+        default: ''
+    secrets:
+      NVIM_MIRROR_DEPLOY_KEY:
+        required: false
 
 concurrency:
   group: nvim-mirror
@@ -30,6 +47,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: src
+          ref: ${{ inputs.tag || github.sha }}
 
       - name: Build the mirror tree
         run: |
@@ -44,6 +62,7 @@ jobs:
       - name: Push to schroeder247/hurl-tools.nvim
         env:
           DEPLOY_KEY: ${{ secrets.NVIM_MIRROR_DEPLOY_KEY }}
+          TAG: ${{ inputs.tag }}
         run: |
           if [ -z "$DEPLOY_KEY" ]; then
             echo "::warning::NVIM_MIRROR_DEPLOY_KEY is not set; the mirror was not updated."
@@ -61,13 +80,22 @@ jobs:
           fi
           rsync -a --delete --exclude .git tree/ mirror/
           cd mirror
+          src=$(git -C ../src rev-parse HEAD)
           git add -A
           if git diff --cached --quiet; then
             echo "Mirror is up to date."
-            exit 0
+          else
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -q -m "Sync from hurl-tools ${src::7}${TAG:+ ($TAG)}" \
+                -m "https://github.com/${GITHUB_REPOSITORY}/commit/${src}"
+            git push origin main
           fi
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Sync from hurl-tools ${GITHUB_SHA::7}" \
-              -m "https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
-          git push origin main
+          if [ -n "$TAG" ]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+              echo "::warning::The mirror already has $TAG; left as it is."
+            else
+              git tag "$TAG"
+              git push origin "refs/tags/$TAG"
+            fi
+          fi

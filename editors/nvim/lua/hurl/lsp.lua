@@ -84,6 +84,9 @@ function M.attach(buf)
                 end,
             })
         end
+        if config.options.codelens then
+            M.codelens(bufnr)
+        end
         if on_attach then
             on_attach(client, bufnr)
         end
@@ -92,6 +95,24 @@ function M.attach(buf)
         bufnr = buf,
         reuse_client = function(client, conf)
             return client.name == conf.name and client.config.root_dir == conf.root_dir
+        end,
+    })
+end
+
+--- Shows the server's code lenses (Run, Debug) above requests, kept up to date.
+function M.codelens(bufnr)
+    local cl = vim.lsp.codelens
+    if cl.enable then
+        -- Neovim 0.12+: lenses refresh on their own.
+        cl.enable(true, { bufnr = bufnr })
+        return
+    end
+    pcall(cl.refresh, { bufnr = bufnr })
+    vim.api.nvim_create_autocmd({ "BufEnter", "InsertLeave", "TextChanged" }, {
+        buffer = bufnr,
+        group = vim.api.nvim_create_augroup("hurl.codelens." .. bufnr, { clear = true }),
+        callback = function()
+            pcall(cl.refresh, { bufnr = bufnr })
         end,
     })
 end

@@ -68,8 +68,9 @@ function M.record(file, results, ran)
     local latest = M.by_file[file] or {}
     if ran and not ran.at_line then
         local upto = ran.to_line or math.huge
+        local from = ran.from_line or 0
         for line in pairs(latest) do
-            if line <= upto then
+            if line >= from and line <= upto then
                 latest[line] = nil
             end
         end
@@ -283,7 +284,11 @@ function M.render(buf)
     for _, e in ipairs(entries) do
         local r = results[e.line]
         local text, hl
-        if running.all or running[e.line] or (running.to and e.line <= running.to) then
+        if
+            running.all
+            or running[e.line]
+            or ((running.from or running.to) and e.line >= (running.from or 0) and e.line <= (running.to or math.huge))
+        then
             text, hl = "⋯ running", "DiagnosticInfo"
         elseif r then
             text, hl = M.summary(r)
