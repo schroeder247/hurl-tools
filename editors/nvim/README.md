@@ -179,6 +179,7 @@ vim.g.hurl = {
   mappings = { send = { "<CR>", "<LocalLeader>s" }, run_file = "<LocalLeader>r" }, -- ... or false
   folds = true,           -- a fold per request (and per section)
   codelens = false,       -- the server's ▶ Run / Debug lenses above requests
+  completion = true,      -- suggestions as you type (0.11+), unless nvim-cmp/blink.cmp is loaded
   results = { virtual_text = true, diagnostics = true, from_cache = true },
   response = { position = "auto", open_on_run = true, stay = true },
   prompt_secrets = true,
