@@ -14,7 +14,10 @@ import { ProfilePicker } from './profiles';
 import { hurlColumn, ResponsePanel } from './response';
 import { openResponseInEditor, ResponseDocs, responseDocs } from './responseDocs';
 import { runForDiff } from './responseText';
-import { entryFailed, HurlEntryResult, projectRoot, ResultStore, RunResult } from './run';
+import { CacheEntry, entryFailed, fromCache, HurlEntryResult, projectRoot, ResultStore, RunResult } from './run';
+import { runOutcome } from './runResults';
+
+export { CacheEntry, fromCache };
 import { ProjectSecrets } from './secrets';
 
 /** Every Hurl project (folder with a `.hurl/` directory) in the workspace. */
@@ -771,17 +774,6 @@ export class ScriptsView implements vscode.TreeDataProvider<ScriptNode>, vscode.
 
 // ─── Responses: this session's runs, each project's cached last results, run history ──
 
-export interface CacheEntry {
-    index: number;
-    line: number;
-    request: string;
-    success: boolean;
-    status?: number | null;
-    time_ms: number;
-    asserts: { line: number; success: boolean; message?: string }[];
-    captures: { name: string; value: string }[];
-    response?: { content_type?: string; headers?: { name: string; value: string }[]; body?: unknown; body_ref?: string };
-}
 
 type Origin = 'session' | 'cache' | 'history';
 
@@ -817,27 +809,6 @@ function distinct<T extends { origin: Origin; at?: number }>(items: T[], sig: (x
 const HISTORY = `${path.sep}.hurl${path.sep}history${path.sep}`;
 const CACHE = `${path.sep}.hurl${path.sep}cache${path.sep}`;
 
-export function fromCache(e: CacheEntry, body = e.response?.body): HurlEntryResult {
-    const [method, ...url] = e.request.split(' ');
-    return {
-        index: e.index,
-        line: e.line,
-        calls: e.status == null ? [] : [{
-            request: { method, url: url.join(' '), headers: [] },
-            response: {
-                http_version: '',
-                status: e.status,
-                headers: e.response?.headers ?? [],
-                bodyText: body === undefined || body === null ? undefined : typeof body === 'string' ? body : JSON.stringify(body)
-            },
-            timings: {}
-        }],
-        captures: e.captures,
-        asserts: e.asserts,
-        time: e.time_ms,
-        curl_cmd: ''
-    };
-}
 
 function failed(e: HurlEntryResult): boolean {
     return entryFailed(e);
@@ -852,8 +823,21 @@ export function historyStamp(file: string): Date | undefined {
 /** The same response seen twice (a session run is also in history and the cache) compares equal. */
 function signature(e: HurlEntryResult): string {
     const res = e.calls.at(-1)?.response;
-    return `${e.time}|${res?.status}|${res?.bodyText ?? res?.bodyBase64 ?? ''}`;
+    return `${e.time}|${res?.status}|${sameJson(res?.bodyText) ?? res?.bodyBase64 ?? ''}`;
 }
+
+/** A JSON body as one compact text: the cache and history keep JSON as JSON, a run as sent. */
+function sameJson(text: string | undefined): string | undefined {
+    if (text === undefined) {
+        return undefined;
+    }
+    try {
+        return JSON.stringify(JSON.parse(text));
+    } catch {
+        return text;
+    }
+}
+
 
 /** The trace hurl-tools writes next to a recorded run: `<stamp>.trace.jsonl`. */
 export const runTracePath = (runFile: string) => runFile.replace(/\.json$/, '.trace.jsonl');
@@ -1302,7 +1286,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         for (const run of this.runs) {
             const f = run.files.find((x) => path.resolve(path.dirname(run.file), x.filename) === path.resolve(file));
             if (f) {
-                out.push({ label: `This session, ${run.finishedAt.toLocaleTimeString()}`, description: `${f.entries.length} requests`, entries: f.entries, id: `s:${+run.finishedAt}`, origin: 'session', at: +run.finishedAt });
+                out.push({ label: `This session, ${run.finishedAt.toLocaleTimeString()}`, description: runOutcome(f.entries), entries: f.entries, id: `s:${+run.finishedAt}`, origin: 'session', at: +run.finishedAt });
             }
         }
         for (const h of await this.historyFiles()) {
@@ -1311,7 +1295,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
                     if (r.type === 'historyRun') {
                         const entries = this.readHistoryRun(r.root, r.file);
                         const at = historyStamp(r.file);
-                        out.push({ label: at?.toLocaleString() ?? path.basename(r.file), description: `${entries.length} requests${r.pinned ? ' · pinned' : ''}`, entries, id: `h:${r.file}`, origin: 'history', at: at && +at });
+                        out.push({ label: at?.toLocaleString() ?? path.basename(r.file), description: `${runOutcome(entries)}${r.pinned ? ' · pinned' : ''}`, entries, id: `h:${r.file}`, origin: 'history', at: at && +at });
                     }
                 }
             }
@@ -1319,7 +1303,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         const cache = (await this.getChildren({ type: 'group', label: 'cache' })).find((c) => c.type === 'cacheFile' && path.resolve(c.source) === path.resolve(file));
         if (cache) {
             const entries = (await this.getChildren(cache)).flatMap((c) => (c.type === 'entry' ? [c.entry] : []));
-            out.push({ label: 'Last results (cache)', description: `${entries.length} requests`, entries, id: 'c', origin: 'cache' });
+            out.push({ label: 'Last results (cache)', description: runOutcome(entries), entries, id: 'c', origin: 'cache' });
         }
         return out;
     }

@@ -5,7 +5,10 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { explainError } from './logFormat';
 import { ToolCommand } from './server';
+import { applyRun, CacheEntry, cachedRun, cacheSource, entryFailed, fromCache } from './runResults';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
+
+export { CacheEntry, cachedRun, cacheSource, entryFailed, fromCache };
 
 /** Shapes of `hurl-tools run --json` (version 1). Fields follow Hurl's JSON report. */
 export interface HurlHeader { name: string; value: string }
@@ -56,10 +59,6 @@ export interface HurlEntryResult {
     /** How many times an onError handler had the request run again before this result. */
     retries?: number;
 }
-/** A request that failed: not sent (and not skipped by a hook), or with a failed assert. */
-export function entryFailed(e: { calls: unknown[]; asserts: { success: boolean }[]; skipped?: string }): boolean {
-    return !e.skipped && (e.calls.length === 0 || e.asserts.some((a) => !a.success));
-}
 
 export interface HurlFileResult {
     filename: string;
@@ -75,7 +74,17 @@ export interface RunResult {
     /** Hurl's error report (parse errors, connection errors, failed asserts). */
     stderr: string;
     finishedAt: Date;
+    /**
+     * What the run was asked to run: one request (`atLine`), every request up to a line
+     * (`toLine`), or the whole file (neither). Requests it was asked for but didn't reach
+     * (it stopped at a failure) lose their older results.
+     */
+    ran?: { atLine?: number; toLine?: number };
+    /** Set for results a run outside the editor (a terminal, a script) left in `.hurl/cache/`. */
+    outside?: boolean;
 }
+
+
 
 export interface RunOptions {
     /** 1-based line: run only the entry there. */
@@ -163,6 +172,7 @@ export async function runHurl(
     if (!(await ensureTrusted())) {
         return { file, exitCode: 1, files: [], stderr: RESTRICTED_MESSAGE, finishedAt: new Date() };
     }
+    const ran = { atLine: options.atLine, toLine: options.atLine === undefined ? options.toLine : undefined };
     const args = [...tool.args, '--json', '--cache-captures', '--no-color'];
     if (options.profile) {
         args.push('--profile', options.profile);
@@ -175,6 +185,7 @@ export async function runHurl(
     args.push(file);
 
     const cwd = projectRoot(file);
+    const done = editorRunStarted(cwd);
     const secretsOut = path.join(os.tmpdir(), `hurl-secrets-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
     const env = { ...(await runEnvironment(cwd)), HURL_TOOLS_SECRETS_OUT: secretsOut };
     return new Promise((resolve, reject) => {
@@ -186,10 +197,12 @@ export async function runHurl(
         const sub = token?.onCancellationRequested(() => child.kill());
         child.on('error', (e) => {
             sub?.dispose();
+            done();
             reject(e);
         });
         child.on('close', async (code) => {
             sub?.dispose();
+            done();
             // Whatever happens here, the run must settle: a throw in this handler (a
             // result too large for one string) would leave the run spinning forever.
             try {
@@ -218,13 +231,45 @@ export async function runHurl(
                     exitCode: doc.exitCode ?? code ?? 1,
                     files: doc.files ?? [],
                     stderr: stderr + note,
-                    finishedAt: new Date()
+                    finishedAt: new Date(),
+                    ran
                 });
             } catch (e) {
                 reject(e);
             }
         });
     });
+}
+
+/** Editor runs per project folder: how many are running, and when recent ones ran. */
+const editorRuns = new Map<string, { active: number; spans: [number, number][] }>();
+
+/** Notes an editor run in `root`; call what it returns when the run ends. */
+function editorRunStarted(root: string): () => void {
+    const key = path.resolve(root);
+    const s = editorRuns.get(key) ?? { active: 0, spans: [] };
+    s.active++;
+    editorRuns.set(key, s);
+    const start = Date.now();
+    let ended = false;
+    return () => {
+        if (!ended) {
+            ended = true;
+            s.active--;
+            s.spans = [...s.spans.slice(-19), [start, Date.now()]];
+        }
+    };
+}
+
+/**
+ * Whether `root`'s `.hurl/cache/` file written at `mtimeMs` may be the editor's own run's:
+ * one is running there, or was while it was written. Those results come from the run
+ * itself, not from the cache. A run writes its cache before its process exits, so the
+ * span ends at the exit exactly: a terminal run started right after still counts.
+ */
+export function editorRunWrote(root: string, mtimeMs: number): boolean {
+    const s = editorRuns.get(path.resolve(root));
+    return !!s && (s.active > 0 || s.spans.some(([a, b]) => mtimeMs >= a - 100 && mtimeMs <= b));
 }
 
 /** Latest result per entry, keyed by file path and 1-based request line. */
@@ -238,20 +283,55 @@ export class ResultStore {
     /** Fires with every recorded run, newest last. */
     readonly onDidRecord = this.recorded.event;
     record(result: RunResult): void {
-        this.lastRun = result;
+        if (!result.outside) {
+            this.lastRun = result;
+        }
         this.recorded.fire(result);
         for (const f of result.files) {
             const key = path.resolve(path.dirname(result.file), f.filename);
             const entries = this.byFile.get(key) ?? new Map<number, HurlEntryResult>();
-            for (const e of f.entries) {
-                entries.set(e.line, e);
-            }
+            applyRun(entries, result, f.entries);
             this.byFile.set(key, entries);
             this.emitter.fire(key);
         }
         if (result.files.length === 0) {
             this.emitter.fire(result.file);
         }
+    }
+
+    /**
+     * Shows what runs outside the editor (`hurl-tools run` in a terminal, a script) leave in
+     * `.hurl/cache/`, so the gutter, response viewer and Test Explorer don't keep an older
+     * result. The editor's own runs are recorded from their output instead.
+     */
+    watchCache(): vscode.Disposable {
+        const watcher = vscode.workspace.createFileSystemWatcher('**/.hurl/cache/**/*.hurl.json');
+        const load = (uri: vscode.Uri, tries = 0) => {
+            const at = cacheSource(uri.fsPath);
+            if (!at) {
+                return;
+            }
+            let data: unknown;
+            try {
+                if (editorRunWrote(at.root, fs.statSync(uri.fsPath).mtimeMs)) {
+                    return;
+                }
+                data = JSON.parse(fs.readFileSync(uri.fsPath, 'utf8'));
+            } catch {
+                // Caught mid-write (the runner writes in place) or gone: the watcher
+                // may not report the end of that write, so look again shortly.
+                if (tries < 5) {
+                    setTimeout(() => load(uri, tries + 1), 200);
+                }
+                return;
+            }
+            try {
+                this.record(cachedRun(at.source, data as Parameters<typeof cachedRun>[1]));
+            } catch {
+                // Not a results file.
+            }
+        };
+        return vscode.Disposable.from(watcher, watcher.onDidChange(load), watcher.onDidCreate(load));
     }
 
     get(file: string, line1: number): HurlEntryResult | undefined {
@@ -262,6 +342,7 @@ export class ResultStore {
         return this.byFile.get(path.resolve(file));
     }
 
+    /** The latest run started from the editor. */
     get last(): RunResult | undefined {
         return this.lastRun;
     }

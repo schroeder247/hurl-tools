@@ -1035,7 +1035,10 @@ impl EntryRunner {
                 }),
             );
         } else if written.is_none() && !edits.is_empty() {
-            tracing::warn!(file = %self.file.display(), index, "a hook changed a request that could not be read; the change was not applied");
+            crate::logging::warn_user(&format!(
+                "{}: a hook changed request {index}, which could not be read; the change was not applied",
+                self.file.display()
+            ));
         }
         // Environment for Hurl: secrets it reads itself.
         let mut env_secrets: Vec<(String, String)> = Vec::new();
@@ -1125,7 +1128,7 @@ impl EntryRunner {
                 format!("{name}={}", variable_text(value)),
             ]);
         }
-        if self.run.quiet || !last {
+        if (self.run.quiet || !last) && !args.iter().any(|a| a == "--no-output") {
             args.push("--no-output".into());
         }
         args.push(input.display().to_string());

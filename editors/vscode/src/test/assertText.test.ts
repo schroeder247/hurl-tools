@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { assertRows } from '../assertText';
+import { assertRows, perLine } from '../assertText';
 
 describe('assertRows', () => {
     const file = 'GET https://example.org\nHTTP 200\n[Asserts]\njsonpath "$.name" == "Ada"\n';
@@ -9,9 +9,21 @@ describe('assertRows', () => {
             { line: 2, success: true }, { line: 2, success: true },
             { line: 4, success: false, message: 'actual: string <Bob>' }
         ], file);
-        assert.deepStrictEqual(rows.map((r) => r.text), ['HTTP version (any)', 'status 200', 'jsonpath "$.name" == "Ada"']);
-        assert.strictEqual(rows[2].message, 'actual: string <Bob>');
+        // `HTTP 200` names no version: its version check is not listed (or counted).
+        assert.deepStrictEqual(rows.map((r) => r.text), ['status 200', 'jsonpath "$.name" == "Ada"']);
+        assert.strictEqual(rows[1].message, 'actual: string <Bob>');
         assert.strictEqual(rows[0].message, undefined);
+        const versioned = assertRows([{ line: 2, success: true }, { line: 2, success: true }], 'GET https://example.org\nHTTP/2 200\n');
+        assert.deepStrictEqual(versioned.map((r) => r.text), ['HTTP version (HTTP/2)', 'status 200']);
+    });
+
+    it('counts a status line once, keeping every failure', () => {
+        const pass = { line: 2, success: true };
+        assert.deepStrictEqual(perLine([pass, { ...pass }, { line: 4, success: true }]).map((a) => a.line), [2, 4]);
+        const ko = { line: 2, success: false, message: 'actual 404' };
+        assert.deepStrictEqual(perLine([pass, ko]), [ko]);
+        const tests = [{ line: 1, success: true, test: 'a' }, { line: 1, success: true, test: 'b' }];
+        assert.strictEqual(perLine(tests).length, 2);
     });
 
     it('falls back to the line number when the source is unavailable', () => {
