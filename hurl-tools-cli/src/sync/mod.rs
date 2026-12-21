@@ -839,7 +839,7 @@ pub fn apply(root: &Path, plan: &Plan) -> Result<()> {
 pub fn find_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
-        .find(|d| d.join(".hurl").is_dir())
+        .find(|d| hurl_runner::is_project_dir(d))
         .map(Path::to_path_buf)
 }
 

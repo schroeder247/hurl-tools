@@ -74,7 +74,7 @@ pub fn levels(start: &Path) -> Vec<Level> {
         if home.as_deref() == Some(dir) {
             break;
         }
-        if dir.join(".hurl").is_dir() {
+        if crate::is_project_dir(dir) {
             let level = Level {
                 dir: dir.to_path_buf(),
             };
@@ -112,7 +112,7 @@ pub fn workspace_boundary(start: &Path) -> PathBuf {
         if dir.join(".git").exists() {
             return dir.to_path_buf();
         }
-        if dir.join(".hurl").is_dir() {
+        if crate::is_project_dir(dir) {
             top = Some(dir.to_path_buf());
         }
     }

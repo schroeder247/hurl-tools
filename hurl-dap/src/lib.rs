@@ -424,7 +424,7 @@ impl HurlDebugSession {
             let parent = fp.parent().unwrap_or_else(|| std::path::Path::new("."));
             parent
                 .ancestors()
-                .find(|d| d.join(".hurl").is_dir())
+                .find(|d| hurl_runner::is_project_dir(d))
                 .unwrap_or(parent)
                 .to_path_buf()
         } else {

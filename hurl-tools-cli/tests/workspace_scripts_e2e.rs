@@ -312,3 +312,21 @@ fn variables_hooks_set_are_cached_for_a_request_sent_on_its_own() {
     let (code, _, err) = run(p.path(), &["--at-line", "5", "keep.hurl"]);
     assert_eq!(code, 0, "{err}");
 }
+
+#[test]
+fn a_file_kept_in_the_hurl_folder_stays_in_its_project_after_runs() {
+    let host = echo_server();
+    let p = first_line_project(&host);
+    let root = p.path();
+    write(
+        &root.join(".hurl/cache/scratch.hurl"),
+        "GET {{host}}/a\nHTTP 200\n[Captures]\nscratched: jsonpath \"$.target\"\n",
+    );
+    for _ in 0..2 {
+        let (code, _, err) = run(root, &["--cache-captures", ".hurl/cache/scratch.hurl"]);
+        assert_eq!(code, 0, "{err}");
+    }
+    let cache = std::fs::read_to_string(root.join(".hurl/.env.cache")).unwrap_or_default();
+    assert!(cache.contains("scratched"), "{cache}");
+    assert!(!root.join(".hurl/cache/.hurl/.env.cache").exists());
+}

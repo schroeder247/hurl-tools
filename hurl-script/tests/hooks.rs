@@ -805,3 +805,30 @@ fn hooks_hash_sign_and_encode_with_standard_apis() {
         json!("hurl.hmac key is undefined (is the secret set?)")
     );
 }
+
+#[test]
+fn a_failed_test_says_which_line_of_the_script_failed() {
+    let tmp = project(&[
+        (
+            "lines.js",
+            "export async function after({ test, expect }) {\n    await test(\"a\", () => {\n        expect(1).toBe(2);\n    });\n    await test(\"b\", () => {\n        throw \"no stack\";\n    });\n}\n",
+        ),
+        (
+            "plain.js",
+            "const x = 1;\n\ntest(\"p\", () => expect(x).toBe(3));\n",
+        ),
+    ]);
+    let out = host(&tmp)
+        .run(Path::new("lines.js"), &input(Phase::After))
+        .unwrap();
+    let lines: Vec<_> = out
+        .tests
+        .iter()
+        .map(|t| (t.name.as_str(), t.line))
+        .collect();
+    assert_eq!(lines, vec![("a", Some(3)), ("b", Some(5))]);
+    let out = host(&tmp)
+        .run(Path::new("plain.js"), &input(Phase::After))
+        .unwrap();
+    assert_eq!(out.tests[0].line, Some(3), "{:?}", out.tests);
+}

@@ -4226,7 +4226,9 @@ impl HurlLanguageServer {
             p.parent().map(|parent| {
                 let mut current = parent.to_path_buf();
                 loop {
-                    if current.join(".hurl").is_dir() || current.join(".git").exists() {
+                    let in_hurl = current.components().any(|c| c.as_os_str() == ".hurl");
+                    if !in_hurl && (current.join(".hurl").is_dir() || current.join(".git").exists())
+                    {
                         return current;
                     }
                     if !current.pop() {
