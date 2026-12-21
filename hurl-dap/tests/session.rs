@@ -497,6 +497,346 @@ fn env_files_read_like_runs_and_hurl_errors_reach_the_console() {
     let _ = child.wait();
 }
 
+/// A project in a fresh folder: `files` by path relative to it.
+fn project(files: &[(&str, String)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+/// Starts the adapter and launches `flow.hurl` of the project at `root`, with `extra`
+/// launch options.
+fn launch(
+    root: &std::path::Path,
+    extra: Value,
+    env: &[(&str, &str)],
+) -> (std::process::Child, Client) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hurl-dap"))
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = Client {
+        stdin: child.stdin.take().unwrap(),
+        stdout: BufReader::new(child.stdout.take().unwrap()),
+        seq: 0,
+    };
+    let mut events = Vec::new();
+    c.request("initialize", json!({"adapterID": "hurl"}), &mut events);
+    let mut args = json!({"program": root.join("flow.hurl"), "cwd": root});
+    for (k, v) in extra.as_object().unwrap() {
+        args[k] = v.clone();
+    }
+    let r = c.request("launch", args, &mut events);
+    assert_eq!(r["success"], true, "{r}");
+    c.request("configurationDone", json!({}), &mut events);
+    (child, c)
+}
+
+impl Client {
+    /// Reads until the event `name`, which it returns after the events before it.
+    fn until(&mut self, name: &str) -> Vec<Value> {
+        let mut seen = Vec::new();
+        loop {
+            seen.push(self.read());
+            if seen.last().unwrap()["event"] == name {
+                return seen;
+            }
+        }
+    }
+
+    fn evaluate(&mut self, expression: &str) -> Value {
+        self.request(
+            "evaluate",
+            json!({"expression": expression, "context": "watch"}),
+            &mut Vec::new(),
+        )
+    }
+}
+
+fn output(events: &[Value]) -> String {
+    events
+        .iter()
+        .filter(|e| e["event"] == "output")
+        .map(|e| e["body"]["output"].as_str().unwrap_or_default())
+        .collect()
+}
+
+const FAILING_ASSERT: &str = "GET {{host}}/a\nHTTP 200\n[Asserts]\njsonpath \"$.token\" == \"xyz\"\n\nGET {{host}}/b\nHTTP 200\n[Captures]\nlast: jsonpath \"$.token\"\n";
+
+/// A failed assert pauses on its request, with the reason, and the request after it is not
+/// sent, as in a run.
+#[test]
+fn a_failed_assert_pauses_on_its_request() {
+    let port = serve();
+    let dir = project(&[
+        (".hurl/.env", format!("host=http://127.0.0.1:{port}\n")),
+        ("flow.hurl", FAILING_ASSERT.to_string()),
+    ]);
+    let (mut child, mut c) = launch(dir.path(), json!({}), &[]);
+    let events = c.until("stopped");
+    let stopped = events.last().unwrap();
+    assert_eq!(stopped["body"]["reason"], "exception", "{stopped}");
+    let text = stopped["body"]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("xyz") && text.contains("abc"), "{stopped}");
+    let console = output(&events);
+    assert_eq!(
+        console.matches("xyz").count(),
+        2,
+        "once in the assert, once as the expected value: {console}"
+    );
+
+    // Still there to look at: the response, on the failed request.
+    assert_eq!(c.evaluate("$.token")["body"]["result"], "\"abc\"");
+    let trace = c.request("stackTrace", json!({"threadId": 1}), &mut Vec::new());
+    assert_eq!(trace["body"]["stackFrames"][0]["line"], 1);
+
+    c.request("continue", json!({"threadId": 1}), &mut Vec::new());
+    c.until("terminated");
+    drop(c);
+    let _ = child.wait();
+}
+
+/// `hurl.stop()` in a hook ends the file without calling the request failed.
+#[test]
+fn a_hook_that_stops_the_file_is_not_a_failure() {
+    let port = serve();
+    let dir = project(&[
+        (
+            ".hurl/scripts/enough.js",
+            "export function after({ hurl }) {\n  hurl.stop('seen enough');\n}\n".to_string(),
+        ),
+        (
+            "flow.hurl",
+            format!("# @after enough.js\nGET http://127.0.0.1:{port}/a\nHTTP 200\n\nGET http://127.0.0.1:{port}/b\nHTTP 200\n"),
+        ),
+    ]);
+    let (mut child, mut c) = launch(dir.path(), json!({}), &[]);
+    let events = c.until("stopped");
+    let text = events.last().unwrap()["body"]["text"].to_string();
+    assert!(text.contains("seen enough"), "{events:?}");
+    assert!(!format!("{events:?}").contains("failed"), "{events:?}");
+    drop(c);
+    let _ = child.wait();
+}
+
+/// `continueOnError` in settings keeps the file going past a failed assert.
+#[test]
+fn continue_on_error_goes_past_a_failed_assert() {
+    let port = serve();
+    let dir = project(&[
+        (".hurl/.env", format!("host=http://127.0.0.1:{port}\n")),
+        (
+            ".hurl/settings.json",
+            r#"{"run": {"continueOnError": true}}"#.to_string(),
+        ),
+        ("flow.hurl", FAILING_ASSERT.to_string()),
+    ]);
+    let (mut child, mut c) = launch(dir.path(), json!({}), &[]);
+    let events = c.until("terminated");
+    assert!(
+        !events.iter().any(|e| e["event"] == "stopped"),
+        "{events:?}"
+    );
+    assert!(
+        output(&events).contains("xyz"),
+        "the failure is still reported"
+    );
+    drop(c);
+    let _ = child.wait();
+}
+
+const JAR: &str = "# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tearlier\tlogin\n";
+
+/// Settings and profile options reach debugged requests, as they reach a run's.
+#[test]
+fn settings_and_launch_options_apply_as_in_a_run() {
+    let port = serve();
+    let dir = project(&[
+        (
+            ".hurl/.env",
+            format!("host=http://127.0.0.1:{port}\nname=project\n"),
+        ),
+        ("extra.env", "name=launch\n".to_string()),
+        (".hurl/cache/cookies.txt", JAR.to_string()),
+        (
+            ".hurl/settings.json",
+            json!({
+                "http": {"headers": ["x-common: yes"], "userAgent": "team-agent"},
+                "variables": {"secrets": {"pin": "s3cr3t-pin"}}
+            })
+            .to_string(),
+        ),
+        (
+            "flow.hurl",
+            "GET {{host}}/a\nx-pin: {{pin}}\nx-name: {{name}}\nHTTP 200\n".to_string(),
+        ),
+    ]);
+    let (mut child, mut c) = launch(
+        dir.path(),
+        json!({"stopOnEntry": true, "envFile": "extra.env"}),
+        &[],
+    );
+    c.request("next", json!({"threadId": 1}), &mut Vec::new());
+    let request = c.evaluate("$.request")["body"]["result"].to_string();
+    for sent in [
+        "x-common: yes",
+        "user-agent: team-agent",
+        "x-pin: s3cr3t-pin",
+        "x-name: launch",
+        "earlier=login",
+    ] {
+        assert!(request.contains(sent), "{sent} missing in {request}");
+    }
+    let jar = std::fs::read_to_string(dir.path().join(".hurl/cache/cookies.txt")).unwrap();
+    assert_eq!(jar, JAR, "debugging leaves the saved cookies alone");
+    drop(c);
+    let _ = child.wait();
+}
+
+/// Project variables show in their own scope and evaluate by name or template, secrets
+/// masked; objects from Watch expand.
+#[test]
+fn variables_show_and_evaluate() {
+    let port = serve();
+    let host = format!("http://127.0.0.1:{port}");
+    let dir = project(&[
+        (".hurl/.env", format!("host={host}\ntoken=old\n")),
+        (
+            "flow.hurl",
+            "GET {{host}}/a\nx-key: {{api_key}}\nHTTP 200\n[Captures]\ntoken: jsonpath \"$.token\"\n".to_string(),
+        ),
+    ]);
+    let (mut child, mut c) = launch(
+        dir.path(),
+        json!({"stopOnEntry": true}),
+        &[("HURL_SECRET_api_key", "k3y-value")],
+    );
+    let mut events = Vec::new();
+    let value = |vars: &[Value], name: &str| {
+        vars.iter()
+            .find(|v| v["name"] == name)
+            .map(|v| v["value"].clone())
+    };
+
+    // Before the first request.
+    let scopes = c.request("scopes", json!({"frameId": 1}), &mut events);
+    let reference = scopes["body"]["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "Project Variables")
+        .and_then(|s| s["variablesReference"].as_i64())
+        .expect("the scope is listed");
+    let vars = c.variables(reference, &mut events);
+    assert_eq!(value(&vars, "host"), Some(json!(host)));
+    assert_eq!(value(&vars, "token"), Some(json!("old")));
+    assert_eq!(value(&vars, "api_key"), Some(json!("••••••")));
+    assert_eq!(c.evaluate("status")["success"], false);
+
+    c.request("next", json!({"threadId": 1}), &mut events);
+    let vars = c.variables(reference, &mut events);
+    assert_eq!(value(&vars, "token"), None, "the capture took its place");
+    for (expression, expected) in [
+        ("host", host.as_str()),
+        ("{{ host }}", host.as_str()),
+        ("token", "abc"),
+        (
+            "GET {{host}}/users/{{token}}",
+            &format!("GET {host}/users/abc"),
+        ),
+        ("api_key", "••••••"),
+        ("Bearer {{api_key}}", "Bearer ••••••"),
+        ("status", "200"),
+        (" $.token ", "\"abc\""),
+    ] {
+        assert_eq!(
+            c.evaluate(expression)["body"]["result"],
+            expected,
+            "{expression}"
+        );
+    }
+    for unknown in ["nope", "{{nope}}"] {
+        let r = c.evaluate(unknown);
+        assert_eq!(r["success"], false);
+        assert!(r["message"].as_str().unwrap().contains("'nope'"), "{r}");
+    }
+
+    let whole = c.evaluate("$");
+    let children = c.variables(
+        whole["body"]["variablesReference"].as_i64().unwrap(),
+        &mut events,
+    );
+    assert_eq!(value(&children, "token"), Some(json!("\"abc\"")));
+    let several = c.evaluate("$.*");
+    let children = c.variables(
+        several["body"]["variablesReference"].as_i64().unwrap(),
+        &mut events,
+    );
+    assert_eq!(children.len(), 2, "{children:?}");
+    assert_eq!(c.evaluate("$.token")["body"]["variablesReference"], 0);
+    drop(c);
+    let _ = child.wait();
+}
+
+/// Stop (and Restart, which stops first) works while a request is waiting for its answer.
+#[test]
+fn stop_works_while_a_request_runs() {
+    // Accepts connections and never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    for command in ["terminate", "disconnect"] {
+        let dir = project(&[(
+            "flow.hurl",
+            format!("GET http://127.0.0.1:{port}/slow\nHTTP 200\n"),
+        )]);
+        let (mut child, mut c) = launch(dir.path(), json!({}), &[]);
+        let _connection = silent.accept().unwrap();
+        let started = std::time::Instant::now();
+        let r = c.request(command, json!({"restart": true}), &mut Vec::new());
+        assert_eq!(r["success"], true, "{r}");
+        c.until("terminated");
+        assert!(child.wait().unwrap().success());
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+}
+
+/// Pause takes effect before the next request.
+#[test]
+fn pause_stops_before_the_next_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dir = project(&[(
+        "flow.hurl",
+        format!(
+            "GET http://127.0.0.1:{port}/1\nHTTP 200\n\nGET http://127.0.0.1:{port}/2\nHTTP 200\n"
+        ),
+    )]);
+    let (mut child, mut c) = launch(dir.path(), json!({}), &[]);
+    let (mut first, _) = listener.accept().unwrap();
+    let r = c.request("pause", json!({"threadId": 1}), &mut Vec::new());
+    assert_eq!(r["success"], true, "{r}");
+    let mut buf = [0u8; 4096];
+    let _ = first.read(&mut buf);
+    first
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    drop(first);
+    let stopped = c.until("stopped").pop().unwrap();
+    assert_eq!(stopped["body"]["reason"], "pause", "{stopped}");
+    let trace = c.request("stackTrace", json!({"threadId": 1}), &mut Vec::new());
+    assert_eq!(trace["body"]["stackFrames"][0]["line"], 4);
+    c.request("disconnect", json!({}), &mut Vec::new());
+    drop(c);
+    let _ = child.wait();
+}
+
 #[test]
 fn a_failed_assert_pauses_with_its_reason() {
     let port = serve();

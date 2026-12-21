@@ -59,6 +59,7 @@ Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
 | New Request File... | Creates a `.hurl` file |
 | Select Profile... | Picks the active profile (also in the status bar) |
 | Add Profile... / Rename Profile... / Delete Profile | Edit profiles in `settings.json` |
+| Edit Variables | Opens the [variable editor](../guide/variables.md#the-variable-editor): every value, saved where it's stored |
 | Add Variable... / Edit Value... / Rename Variable... / Delete Variable | Edit variables where they're defined |
 | Set Secret... / Remove Secret... | Keychain secrets for this project |
 | Clear Captured Values | Forgets cached captures |

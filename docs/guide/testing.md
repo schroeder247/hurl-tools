@@ -58,14 +58,25 @@ broken.
 
 The debugger steps through requests like code.
 
-1. Click in the gutter next to a request line (`GET`, `POST`...) to set a breakpoint.
+1. Click in the gutter to set a breakpoint. Any line of a request works. On the request line
+   (`GET`, `POST`...) the green run arrow sits in the gutter, so press <kbd>F9</kbd> there or click
+   next to the line below.
 2. Press <kbd>F5</kbd>, or **Debug** above a request to run up to it.
 3. Step with <kbd>F10</kbd>. Captures, cookies and variables set by hooks carry to the next
    request, exactly as in a normal run.
-4. Inspect the **Variables** pane: captured values, the response with its body as a JSON
-   tree, and the request as sent.
-5. Type JSONPath in **Watch**, such as `$.data.users[0].name`, to evaluate it against the
-   current response. A captured variable's name works too.
+4. Inspect the **Variables** pane: captured values, the project's variables as the next
+   request sees them (secrets show as dots), and the response with its body as a JSON tree.
+5. In **Watch** and the **Debug Console**, type JSONPath such as `$.data.users[0]` for the
+   current response (objects and lists expand), a variable (`host` or `{{host}}`),
+   `status`, or text with variables such as `{{host}}/users/{{id}}` to see what would be sent.
+
+A failed assert or hook pauses on its request with the reason, so you can look at the
+response; the requests after it don't run, as in a normal run. With `"continueOnError": true`
+under `run` in `.hurl/settings.json` the file goes on instead. **Pause** stops before the next
+request, and **Restart** and **Stop** work at any time, also while paused inside a script.
+
+Settings and the profile apply as they do in a run: HTTP options, secrets, sign-in, and the
+cookies earlier runs saved. Cookies set while debugging are not saved for later runs.
 
 Hook output and failed hook tests show in the **Debug Console**.
 
