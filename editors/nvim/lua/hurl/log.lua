@@ -22,6 +22,12 @@ local function ensure()
     end
     map("q", "<Cmd>close<CR>", "close")
     map("C", M.clear, "clear")
+    map("<CR>", function()
+        local file, line = M.target()
+        if file then
+            require("hurl.project").open_file(file, line)
+        end
+    end, "open the request")
     map("]]", function()
         vim.fn.search("^── ", "W")
     end, "next run")
@@ -30,7 +36,9 @@ local function ensure()
     end, "previous run")
     map("g?", function()
         vim.api.nvim_echo({
-            { "  ]] [[  next / previous run\n  C      clear\n  q      close" },
+            {
+                "  <CR>   open the request (or Hurl's --> file:line)\n  ]] [[  next / previous run\n  C      clear\n  q      close",
+            },
         }, false, {})
     end, "help")
     return buf
@@ -60,19 +68,52 @@ local function append(lines)
     end
 end
 
+local ns = vim.api.nvim_create_namespace("hurl.log")
+-- Rows' targets for <CR>: extmark id -> { file, line }.
+local targets = {}
+
+--- Adds lines made of `{ text, group }` chunks, colored with extmarks (badges, marks);
+--- a chunk's third field is a `{ file, line }` that <CR> on that row opens.
+local function append_chunks(rows)
+    local texts = {}
+    for i, chunks in ipairs(rows) do
+        local t = {}
+        for _, c in ipairs(chunks) do
+            table.insert(t, c[1])
+        end
+        texts[i] = table.concat(t)
+    end
+    append(texts)
+    local b = ensure()
+    local first = vim.api.nvim_buf_line_count(b) - #rows
+    for i, chunks in ipairs(rows) do
+        local row, col = first + i - 1, 0
+        if row >= 0 then
+            for _, c in ipairs(chunks) do
+                if c[2] and #c[1] > 0 then
+                    vim.api.nvim_buf_set_extmark(b, ns, row, col, { end_col = col + #c[1], hl_group = c[2] })
+                end
+                if c[3] then
+                    local id = vim.api.nvim_buf_set_extmark(b, ns, row, 0, {})
+                    targets[id] = c[3]
+                end
+                col = col + #c[1]
+            end
+        end
+    end
+end
+
 --- Starts a run's section; returns a function that takes its output as it comes.
 ---@param title string what runs (a file, a request)
 ---@param detail? string profile, …
 function M.start(title, detail)
-    append({
-        "",
-        string.format(
-            "── %s  %s%s",
-            os.date("%H:%M:%S"),
-            title,
-            detail and detail ~= "" and ("  · " .. detail) or ""
-        ),
-    })
+    append({ "" })
+    local head =
+        { { "── ", "HurlLogRule" }, { os.date("%H:%M:%S"), "HurlMuted" }, { "  " }, { title, "HurlLogTitle" } }
+    if detail and detail ~= "" then
+        table.insert(head, { "  · " .. detail, "HurlMuted" })
+    end
+    append_chunks({ head })
     local partial = ""
     return function(data)
         local text = partial .. data
@@ -87,39 +128,105 @@ function M.start(title, detail)
             partial = ""
         end
         if summary then
-            append({ "   " .. summary })
+            append_chunks({ { { "   " }, { summary, "HurlMuted" } } })
         end
     end
 end
 
---- One line per request of a finished run (status, time, the request), and each failed
---- assert under it.
+local method_badges = {
+    GET = "HurlBadgeGet",
+    HEAD = "HurlBadgeGet",
+    POST = "HurlBadgePost",
+    PUT = "HurlBadgePut",
+    PATCH = "HurlBadgePatch",
+    DELETE = "HurlBadgeDelete",
+}
+
+--- One line per request of a finished run, colored like the response window's bar:
+--- the mark, the status and method as blocks, the name (or URL), the time; each failed
+--- assert under it. <CR> on a line opens the request.
 function M.results(list)
     local results = require("hurl.results")
-    local lines = {}
+    local rows = {}
     for _, r in ipairs(list or {}) do
-        local status = results.summary(r)
         local call = r.calls and r.calls[#r.calls]
         local req = call and call.request or {}
-        -- The `# @name` as the response bar shows it, else the method and URL.
+        local resp = results.response(r)
+        local ok_m, m, u = pcall(require("hurl.response").request_of, r)
+        local method = req.method or (ok_m and m) or nil
         local ok, name = pcall(require("hurl.response").request_name, r)
-        local what = (ok and name) or ((req.method or "") .. " " .. (req.url or ""))
-        table.insert(lines, string.format("   %s  %s  (line %d)", status, vim.trim(what), r.line or 0))
+        name = ok and name or nil
+        local what = name or req.url or (ok_m and u) or ""
+        local target = r.file and { r.file, r.line or 1 } or nil
+        local row = { { "   " } }
+        if r.skipped then
+            vim.list_extend(row, { { "⊘", "HurlSkipped", target }, { "  skipped  ", "HurlSkipped" } })
+        elseif not resp then
+            vim.list_extend(row, { { "✗", "HurlFail", target }, { "  not sent  ", "HurlFail" } })
+        else
+            local failed = results.failed(r)
+            local code = tonumber(resp.status)
+            local class = code and math.floor(code / 100) or 0
+            vim.list_extend(row, {
+                { failed and "✗" or "✓", failed and "HurlFail" or "HurlPass", target },
+                { " " },
+                {
+                    " " .. tostring(resp.status) .. " ",
+                    class >= 2 and class <= 5 and ("HurlBadge" .. class .. "xx") or "HurlBadgeOther",
+                },
+                { " " },
+            })
+        end
+        if method then
+            vim.list_extend(row, { { " " .. method .. " ", method_badges[method] or "HurlBadgeOther" }, { " " } })
+        end
+        table.insert(row, { vim.trim(what), name and "HurlHeaderName" or "HurlHeaderUrl" })
+        local _, _, ms = (results.summary(r) or ""):find("(%d[%d.]* m?s)")
+        if ms and not r.skipped then
+            table.insert(row, { "  " .. ms, "HurlLogTime" })
+        end
+        vim.list_extend(row, { { "  " }, { "line " .. (r.line or 0), "HurlLogLink" } })
+        table.insert(rows, row)
         for _, a in ipairs(r.asserts or {}) do
             if not a.success then
                 local msg = results.short_message and results.short_message(a.message) or (a.message or "")
-                table.insert(lines, string.format("       line %d: %s", a.line or 0, (msg:gsub("\n", " "))))
+                table.insert(rows, {
+                    { "       " },
+                    { "line " .. (a.line or 0), "HurlLogLink", r.file and { r.file, a.line or 1 } or nil },
+                    { "  " },
+                    { (msg:gsub("\n", " ")), "HurlFail" },
+                })
             end
         end
     end
-    if #lines > 0 then
-        append(lines)
+    if #rows > 0 then
+        append_chunks(rows)
+    end
+end
+
+--- Where <CR> on the cursor's row goes: a result's request, or Hurl's `--> file:line`.
+function M.target()
+    local b = ensure()
+    local row = vim.api.nvim_win_get_cursor(0)[1] - 1
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(b, ns, { row, 0 }, { row, -1 }, {})) do
+        if targets[m[1]] then
+            return targets[m[1]][1], targets[m[1]][2]
+        end
+    end
+    local text = vim.api.nvim_buf_get_lines(b, row, row + 1, false)[1] or ""
+    local file, line = text:match("%-%->%s+(.-):(%d+)")
+    if not file then
+        file, line = text:match("^note: (.-%.hurl):(%d+)")
+    end
+    if file then
+        return file, tonumber(line)
     end
 end
 
 --- A line under the run (its summary).
 function M.note(text)
-    append({ "   " .. text })
+    local failed = text:find("failed") and not text:find(", all passed")
+    append_chunks({ { { "   " }, { failed and "✗ " or "✓ ", failed and "HurlFail" or "HurlPass" }, { text } } })
 end
 
 function M.clear()
@@ -127,6 +234,8 @@ function M.clear()
     vim.bo[b].modifiable = true
     vim.api.nvim_buf_set_lines(b, 0, -1, false, {})
     vim.bo[b].modifiable = false
+    vim.api.nvim_buf_clear_namespace(b, ns, 0, -1)
+    targets = {}
 end
 
 --- Shows the log in a split at the bottom (or goes to it), at its end.

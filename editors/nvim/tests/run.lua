@@ -1202,8 +1202,35 @@ test("log: every run's output and results, as it happens", function()
     end, "the run's last line")
     local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
     ok(text:match("── %d+:%d+:%d+  api%.hurl"), text)
-    ok(text:find("\n   ✓ 200", 1, true) and text:find("\n   ✗ 500", 1, true), "a line per request: " .. text)
-    ok(text:match("✓ 200 · %d+ ms  first  %(line"), "a named request shows its name: " .. text)
+    ok(
+        text:find("\n   ✓  200   GET  ", 1, true) and text:find("\n   ✗  500 ", 1, true),
+        "a line per request: " .. text
+    )
+    ok(text:match("✓  200   GET  first  %d+ ms  line %d"), "a named request shows its name: " .. text)
+    -- Colored like the response bar: the status and method as blocks, the mark, the time.
+    local row
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+        if l:find("  first  ", 1, true) then
+            row = i - 1
+        end
+    end
+    local groups = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, { row, 0 }, { row, -1 }, { details = true })) do
+        if m[4].hl_group then
+            groups[m[4].hl_group] = true
+        end
+    end
+    for _, g in ipairs({ "HurlPass", "HurlBadge2xx", "HurlBadgeGet", "HurlHeaderName", "HurlLogTime" }) do
+        ok(groups[g], g .. " on the result line: " .. vim.inspect(groups))
+    end
+    eq("hurl-log", vim.bo[buf].syntax ~= "" and vim.bo[buf].syntax or vim.bo[buf].filetype)
+    -- <CR> on a result opens its request.
+    log.open()
+    vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+    local f, l = log.target()
+    eq(root .. "/api.hurl", f)
+    ok(l and l > 0, "the request's line")
+    vim.cmd("close")
     -- :Hurl log shows it at the bottom, and again hides it.
     log.toggle()
     eq(buf, vim.api.nvim_get_current_buf())
