@@ -67,10 +67,13 @@ function writeIfChanged(file: string, content: string): void {
     fs.writeFileSync(file, content);
 }
 
-/** Makes sure `.hurl/types/` and `.hurl/.gitignore` ignore generated types. */
+/** What a new project's `.hurl/.gitignore` starts with, besides types/ (as `hurl-tools init` writes it). */
+const PER_USER_FILES = '# Per-user Hurl files (auto-generated or local overrides)\ncache/\nhistory/\n.env.cache\n.env.local\n.env.*.local\n';
+
+/** Makes sure `.hurl/.gitignore` ignores generated types; a new one also covers what runs write. */
 function ignoreTypes(root: string): void {
     const ignore = path.join(root, '.hurl', '.gitignore');
-    let text = '';
+    let text = PER_USER_FILES;
     try {
         text = fs.readFileSync(ignore, 'utf8');
     } catch {

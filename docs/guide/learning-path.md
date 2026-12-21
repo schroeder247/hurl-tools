@@ -22,7 +22,8 @@ You can chain requests, switch between environments, and keep secrets out of Git
 1. [Everyday requests](./hurl-language#everyday-requests): parameters, bodies, forms, captures.
 2. [Workspaces, projects and profiles](./workspaces): one set of requests for dev, staging and
    prod.
-3. [Variables and secrets](./variables): where values come from, and which one wins.
+3. [Variables and secrets](./variables): where values come from, which one wins, and
+   the variable editor that shows them all.
 4. [Auth](./auth): sign in once for every request.
 5. The editor's side: [Test Explorer](./testing) and [the request form](./request-form) in VS
    Code, [projects, profiles and secrets](../neovim/projects) in Neovim.

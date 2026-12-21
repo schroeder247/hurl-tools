@@ -1,0 +1,11 @@
+{
+  // What every request here uses
+  "variables": {
+    "inline": { "page_size": 25, "currency": "EUR" },
+    "requiredSecrets": ["api_token"]
+  },
+  "profiles": {
+    "dev": { "variables": { "host": "http://localhost:3000" } },
+    "staging": { "variables": { "host": "https://staging.example.com", "region": "eu-north-1" } }
+  }
+}
