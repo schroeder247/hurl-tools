@@ -37,16 +37,20 @@ function M.ensure_secrets(root, done)
         if i > #missing then
             return done(true)
         end
-        local ok, value = pcall(vim.fn.inputsecret, "Hurl secret " .. missing[i] .. " (this session only): ")
-        if not ok or value == nil or value == "" then
-            notify(
-                "Run cancelled: secret " .. missing[i] .. " isn't set (:Hurl secret set " .. missing[i] .. ").",
-                vim.log.levels.WARN
-            )
-            return done(false)
-        end
-        state.set_secret(root, missing[i], value)
-        ask(i + 1)
+        require("hurl.pick").input(
+            { prompt = "Hurl secret " .. missing[i] .. " (this session only): ", secret = true },
+            function(value)
+                if value == nil or value == "" then
+                    notify(
+                        "Run cancelled: secret " .. missing[i] .. " isn't set (:Hurl secret set " .. missing[i] .. ").",
+                        vim.log.levels.WARN
+                    )
+                    return done(false)
+                end
+                state.set_secret(root, missing[i], value)
+                ask(i + 1)
+            end
+        )
     end
     ask(1)
 end

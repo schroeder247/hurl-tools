@@ -30,11 +30,34 @@ local function result_of(file, e)
     return results.get(file, e.line)
 end
 
---- The view's lines: one per file (with its tally) and one per request below it.
-function M.build(root, failed_only)
+--- The workspace a project belongs to: the outermost folder above it (itself included)
+--- that has .hurl/, without crossing a repository root or the home folder.
+function M.workspace(root)
+    local top = root
+    local home = vim.fs.normalize(vim.uv.os_homedir() or "")
+    local d = root
+    while true do
+        if vim.uv.fs_stat(d .. "/.git") then
+            break
+        end
+        local parent = vim.fs.dirname(d)
+        if not parent or parent == d or parent == home then
+            break
+        end
+        d = parent
+        if project.has_project(d) then
+            top = d
+        end
+    end
+    return top
+end
+
+--- The view's lines: one per file (with its tally) and one per request below it. With
+--- `workspace`, the files of every project under `root` are grouped under their project.
+function M.build(root, failed_only, workspace)
     local lines, rows, marks = {}, {}, {}
     local totals = { passed = 0, failed = 0, skipped = 0, none = 0, unchecked = 0 }
-    for _, f in ipairs(M.files(root)) do
+    local function add_file(f, base, pad, sum)
         local file = results.norm(f)
         pcall(results.load_cache, file)
         local ok, text = pcall(vim.fn.readfile, f)
@@ -67,6 +90,12 @@ function M.build(root, failed_only)
         totals.failed = totals.failed + failed
         totals.skipped = totals.skipped + skipped
         totals.unchecked = totals.unchecked + unchecked
+        if sum then
+            sum.passed = sum.passed + passed
+            sum.failed = sum.failed + failed
+            sum.unchecked = sum.unchecked + unchecked
+            sum.total = sum.total + #entries
+        end
         if not failed_only or failed > 0 then
             local mark = failed > 0 and "✗"
                 or unchecked > 0 and "●"
@@ -76,7 +105,7 @@ function M.build(root, failed_only)
                 or mark == "●" and "HurlWarn"
                 or mark == "✓" and "HurlPass"
                 or "HurlMuted"
-            local rel = file:sub(#results.norm(root) + 2)
+            local rel = file:sub(#results.norm(base) + 2)
             local tally = string.format("%d/%d", passed, #entries)
             if skipped > 0 then
                 tally = tally .. " · " .. skipped .. " skipped"
@@ -84,23 +113,70 @@ function M.build(root, failed_only)
             if unchecked > 0 then
                 tally = tally .. " · " .. unchecked .. " unchecked"
             end
-            table.insert(lines, string.format("%s %s  %s", mark, rel, tally))
+            table.insert(lines, string.format("%s%s %s  %s", pad, mark, rel, tally))
             table.insert(rows, { file = file })
-            table.insert(marks, { #lines, hl, #mark })
+            table.insert(marks, { #lines, hl, #pad + #mark })
             for _, it in ipairs(items) do
                 local mk = it.status:match("^(%S+)")
                 local rest = it.status:sub(#mk + 2)
                 table.insert(
                     lines,
-                    string.format("  %s %s%s", mk, project.label(it.e), rest ~= "" and ("  " .. rest) or "")
+                    string.format("%s  %s %s%s", pad, mk, project.label(it.e), rest ~= "" and ("  " .. rest) or "")
                 )
                 table.insert(rows, { file = file, line = it.e.line })
-                table.insert(marks, { #lines, it.hl, 2 + #mk })
+                table.insert(marks, { #lines, it.hl, #pad + 2 + #mk })
             end
         end
     end
+    local nprojects = 0
+    if workspace then
+        -- Files by the project they belong to (the nearest .hurl/ above them).
+        local by, order = {}, {}
+        for _, f in ipairs(M.files(root)) do
+            local pr = results.norm(project.root(f))
+            if not by[pr] then
+                by[pr] = {}
+                table.insert(order, pr)
+            end
+            table.insert(by[pr], f)
+        end
+        table.sort(order)
+        nprojects = #order
+        local parent = vim.fs.dirname(results.norm(root))
+        for _, pr in ipairs(order) do
+            local at = #lines + 1
+            local sum = { passed = 0, failed = 0, unchecked = 0, total = 0 }
+            table.insert(lines, "")
+            table.insert(rows, { project = pr })
+            local before = #lines
+            for _, f in ipairs(by[pr]) do
+                add_file(f, pr, "  ", sum)
+            end
+            if failed_only and #lines == before then
+                table.remove(lines)
+                table.remove(rows)
+            else
+                local mark = sum.failed > 0 and "✗"
+                    or sum.unchecked > 0 and "●"
+                    or sum.total > 0 and sum.passed == sum.total and "✓"
+                    or "○"
+                local hl = mark == "✗" and "HurlFail"
+                    or mark == "●" and "HurlWarn"
+                    or mark == "✓" and "HurlPass"
+                    or "HurlMuted"
+                local name = pr == results.norm(root) and (pr:sub(#parent + 2) .. " (workspace)") or pr:sub(#parent + 2)
+                lines[at] = string.format("%s %s  %d/%d", mark, name, sum.passed, sum.total)
+                table.insert(marks, { at, hl, #mark })
+            end
+        end
+    else
+        for _, f in ipairs(M.files(root)) do
+            add_file(f, root, "")
+        end
+    end
     local head = string.format(
-        "%d passed · %d failed · %d skipped%s · %d not run%s",
+        "%s%d passed · %d failed · %d skipped%s · %d not run%s",
+        workspace and string.format("Workspace · %d projects · ", nprojects) or "",
         totals.passed,
         totals.failed,
         totals.skipped,
@@ -121,7 +197,8 @@ function M.render()
     if not (buf and vim.api.nvim_buf_is_valid(buf)) then
         return
     end
-    local lines, rows, marks = M.build(M.s.root, M.s.failed_only)
+    local ws = M.s.workspace and M.workspace(M.s.root) or nil
+    local lines, rows, marks = M.build(ws or M.s.root, M.s.failed_only, ws ~= nil)
     M.s.rows = rows
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -143,6 +220,11 @@ end
 --- Opens the file of the row under the cursor (at its request) in the previous window.
 function M.open_row()
     local r = row()
+    if r.project then
+        -- A project in the workspace tree: show only its files.
+        M.s.root, M.s.workspace = r.project, false
+        return M.render()
+    end
     if not r.file then
         return
     end
@@ -165,6 +247,8 @@ function M.run_row()
         run.execute({ file = r.file, at_line = r.line, label = "request at line " .. r.line })
     elseif r.file then
         run.run_file(r.file)
+    elseif r.project then
+        run.run_project(r.project)
     else
         run.run_project(M.s.root)
     end
@@ -175,9 +259,10 @@ local function map(buf, lhs, fn, desc)
 end
 
 M.help = {
-    { "<CR>", "open the file at the request" },
+    { "<CR>", "open the file at the request (on a project: show only it)" },
     { "r", "run the request, the file, or (top line) the project" },
     { "a", "run the whole project" },
+    { "w", "the whole workspace, by project / this project" },
     { "x", "only failures / everything" },
     { "zc / zo", "fold a file's requests" },
     { "]f / [f", "next / previous failure" },
@@ -274,6 +359,10 @@ function M.open(root)
             M.s.failed_only = not M.s.failed_only
             M.render()
         end, "only failures")
+        map(buf, "w", function()
+            M.s.workspace = not M.s.workspace
+            M.render()
+        end, "workspace")
         map(buf, "R", M.render, "refresh")
         map(buf, "P", function()
             M.problems(M.s.root)
