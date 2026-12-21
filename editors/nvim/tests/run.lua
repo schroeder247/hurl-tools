@@ -846,6 +846,14 @@ test("response: the body filter (JSONPath)", function()
     response.s.filter = "$.user.name"
     response.draw()
     eq({ "Ann" }, vim.api.nvim_buf_get_lines(response.s.buf, 0, -1, false), "a string shows as text")
+    -- The prompt starts with "$.", so a whole JSONPath may come after it.
+    local input = vim.ui.input
+    vim.ui.input = function(_, cb)
+        cb("$.$.user.name")
+    end
+    response.filter()
+    vim.ui.input = input
+    eq("$.user.name", response.s.filter, "a JSONPath typed after the prompt's $.")
     response.s.filter = "$.nope"
     response.draw()
     ok(vim.api.nvim_buf_get_lines(response.s.buf, 0, 1, false)[1]:match("nothing matches"), "no match")

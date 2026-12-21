@@ -19,6 +19,7 @@ across minor versions. Release tags are `v<version>`; an odd minor version (0.1.
 - **Agents' default host allowlist leaves out placeholder hosts** such as `staging.example.com` from a new project's `staging` profile. Reserved names (`example.com`, `.test`, `.invalid`, `.example`) name no real API. Name one in `mcp.hosts` to allow it.
 
 ### Fixed
+- **Hover docs of `htmlEscape`, `htmlUnescape`, `toInt` and `toFloat`** say what they really take: the first two lost their `<` and `>`, the others also accept a number.
 - **Debugging over Remote SSH, WSL, Dev Containers and Codespaces.** Pausing on a request opened the `.hurl` file's path on your own computer ("The editor could not be opened") instead of the remote one. The debug adapter's replies now carry their `command`, which VS Code needs to map paths to the remote machine.
 - **Browser sign-in over Remote SSH and WSL.** The authorization-code redirect goes to `127.0.0.1` on the machine that runs hurl-tools; the extension now forwards that port to your computer before opening the browser, and warns when it can't.
 - **Fresh clones ask for the secrets auth needs.** A secret read by `auth` (`{ "secret": "name" }`) counts as required, so opening a clone asks for it instead of the first run failing, and **Add CI Workflow** passes it to the job. A run that fails on a missing secret says so in the status bar, and a click sets it.

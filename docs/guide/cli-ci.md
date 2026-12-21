@@ -2,7 +2,8 @@
 
 The extension is a front end for one binary, `hurl-tools`. The same binary runs your
 requests in a terminal and in CI, with the same settings, profiles, `.env` files, secrets,
-scripts and results as the editor. If it passes in VS Code, it passes in CI.
+scripts and results as the editor. If it passes in
+VS Code or Neovim, it passes in CI.
 
 ## Install the CLI
 

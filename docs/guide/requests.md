@@ -4,8 +4,9 @@ A `.hurl` file is a list of requests, each optionally followed by the response i
 The extension adds what you'd want from an API client on top of that text: run buttons,
 completion from your schemas and from real responses, and problems flagged as you type.
 
-The [Hurl file format](https://hurl.dev/docs/hurl-file.html) is documented on hurl.dev.
-This page covers what the editor does with it.
+What to write in the file is in [Hurl from basic to advanced](./hurl-language.md). This page
+covers what VS Code does with it. For Neovim, see
+[Running, moving and editing](../neovim/running.md).
 
 ## Run requests
 
@@ -100,14 +101,18 @@ defined: the `.env` line, the settings key or the capture.
 
 ## Snippets
 
-Type a prefix and press <kbd>Tab</kbd>:
+Type a prefix and press <kbd>Tab</kbd>. The ones you'll use most:
 
 | Prefix | Inserts |
 |---|---|
-| `get`, `post`, `put`, `delete` | A request, with a JSON body for `post` and `put` |
-| `bearer`, `basic` | A request with Bearer or Basic auth |
-| `captures`, `asserts` | The section with a first line |
-| `jsonpath` | A JSONPath assert |
+| `get`, `post`, `put`, `patch`, `delete` | A request, with a body where it needs one |
+| `bearer`, `basic`, `apikey` | A request with that kind of auth |
+| `capture`, `captureid` | A capture, or a create-then-read pair |
+| `assertjson`, `asserterror` | Asserts for a JSON answer, or for an error |
+| `crud` | Create, read, update and delete, chained |
+| `form`, `upload`, `graphql` | A form, a file upload, a GraphQL query |
+
+[All snippets](../reference/snippets.md).
 
 ![A snippet with placeholders to tab through](../images/12-snippet.jpg)
 

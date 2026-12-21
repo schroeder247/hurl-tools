@@ -1,5 +1,9 @@
 # Troubleshooting
 
+For Neovim, start with `:checkhealth hurl`, then see `:help hurl-troubleshooting` or
+[In Neovim](#in-neovim) below. The rest of this page applies to both editors where it is about
+projects, variables and runs.
+
 ## Where to look
 
 | Panel | Shows |
@@ -110,8 +114,18 @@ once:
 xattr -d com.apple.quarantine hurl-tools hurl-lsp hurl-dap hurl-runner
 ```
 
+## In Neovim
+
+| Problem | Try |
+|---|---|
+| "hurl-tools not found" | `:Hurl install`, or set the `cmd` option. A program your shell finds may not be on Neovim's `PATH`: check `:echo exepath("hurl-tools")` |
+| `:Hurl` isn't a command | lazy.nvim loads the plugin with the first `.hurl` file. Add `cmd = "Hurl"` to have it before |
+| `<CR>` or `<LocalLeader>` keys do nothing | `:verbose nmap <buffer> <CR>` shows what the key does, `:echo maplocalleader` the local leader. Set `maplocalleader` before plugins load |
+| No completion or diagnostics | `:checkhealth vim.lsp` lists running servers and their log. Try `:Hurl restart-lsp`. Completion plugins need their LSP source |
+| A run fails and you can't see why | `:Hurl log` has Hurl's own output, `:Hurl trace` every step |
+
 ## Still stuck?
 
 The [FAQ](https://github.com/schroeder247/hurl-tools/wiki/FAQ) answers the most common
 questions. Otherwise, [open an issue](https://github.com/schroeder247/hurl-tools/issues/new) with the Hurl output,
-your VS Code version and OS. Remove secrets and hostnames you don't want public.
+your editor's version and OS. Remove secrets and hostnames you don't want public.
