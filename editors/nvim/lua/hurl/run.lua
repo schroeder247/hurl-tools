@@ -190,6 +190,12 @@ function M.execute(req, on_done)
             end
             redraw_status()
             take_hook_secrets(root, secrets_out)
+            if run.cancelled then
+                if file then
+                    results.render_file(file)
+                end
+                return
+            end
             M.finish(req, root, profile, res, on_done)
         end)
         if not run.obj then
@@ -217,6 +223,7 @@ function M.cancel()
         return
     end
     for _, r in ipairs(M.active) do
+        r.cancelled = true
         pcall(function()
             r.obj:kill(15)
         end)
@@ -228,12 +235,6 @@ end
 --- response window.
 function M.finish(req, root, profile, res, on_done)
     M.last_log = res.stderr
-    if res.signal and res.signal ~= 0 and res.code ~= 0 and res.signal == 15 then
-        if req.file then
-            results.render_file(results.norm(req.file))
-        end
-        return
-    end
     local doc = M.parse_output(res.stdout)
     local stderr = res.stderr or ""
 
@@ -251,6 +252,10 @@ function M.finish(req, root, profile, res, on_done)
     end
     local by_file_errors = {}
     for _, err in ipairs(errors) do
+        -- Syntax errors are the language server's to show, as you type.
+        if err.message:match("^Parsing") and require("hurl.config").options.lsp then
+            goto next_error
+        end
         local path = err.file
         if not path:match("^/") and not path:match("^%a:[/\\]") then
             path = vim.fs.joinpath(root, path)
@@ -258,6 +263,7 @@ function M.finish(req, root, profile, res, on_done)
         path = results.norm(path)
         by_file_errors[path] = by_file_errors[path] or {}
         table.insert(by_file_errors[path], err)
+        ::next_error::
     end
 
     local qf = {}

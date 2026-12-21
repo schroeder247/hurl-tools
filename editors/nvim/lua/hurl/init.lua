@@ -8,10 +8,29 @@ local M = {}
 
 M._setup_done = false
 
+--- The plugin's folder (editors/nvim).
+function M.plugin_dir()
+    local here = debug.getinfo(1, "S").source:sub(2)
+    return vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(here))))
+end
+
 ---@param opts hurl.Config|nil
 function M.setup(opts)
     config.set(opts)
     M._setup_done = true
+    -- Plugin managers that add editors/nvim to 'runtimepath' after startup (lazy.nvim's
+    -- config, vim.pack) never source plugin/hurl.lua: do it here (:Hurl, autocommands).
+    if not vim.g.loaded_hurl then
+        local file = vim.fs.joinpath(M.plugin_dir(), "plugin", "hurl.lua")
+        if vim.fn.filereadable(file) == 1 then
+            vim.cmd.source(vim.fn.fnameescape(file))
+        end
+    end
+    -- :help hurl, where the plugin manager only indexes the repository's own doc/.
+    local doc = vim.fs.joinpath(M.plugin_dir(), "doc")
+    if vim.fn.filereadable(vim.fs.joinpath(doc, "tags")) == 0 and vim.fn.filewritable(doc) == 2 then
+        pcall(vim.cmd.helptags, vim.fn.fnameescape(doc))
+    end
     if config.options.dap then
         require("hurl.dap").setup()
     end

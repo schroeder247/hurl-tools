@@ -1,6 +1,7 @@
 --- A small HTTP server inside the test Neovim (vim.uv), so tests need no network and no
 --- other runtime. Answers JSON that echoes the request; /status/<n> answers that status,
---- /xml answers XML, /png answers bytes.
+--- /xml answers XML, /png answers bytes,
+--- /slow/<ms> answers after a while.
 local uv = vim.uv or vim.loop
 
 local M = {}
@@ -36,6 +37,15 @@ local function handle(client, raw)
     end
     M.requests = M.requests or {}
     table.insert(M.requests, { method = method, path = path, headers = headers, body = body })
+    local delay = tonumber(path:match("^/slow/(%d+)"))
+    if delay then
+        local timer = uv.new_timer()
+        timer:start(delay, 0, function()
+            timer:close()
+            respond(client, 200, "application/json", '{"slow":true}')
+        end)
+        return
+    end
     local status = tonumber(path:match("^/status/(%d+)")) or 200
     if path:match("^/xml") then
         return respond(client, 200, "application/xml", '<a><b id="1">x</b></a>')
