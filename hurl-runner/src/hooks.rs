@@ -1786,7 +1786,7 @@ fn point_at_real_file(
     }
     let real = file.display().to_string();
     let text = WHERE.replace_all(text, |c: &regex::Captures| {
-        if &c["path"] != copy_name {
+        if c["path"] != *copy_name {
             return c[0].to_string();
         }
         let line: usize = c["line"].parse().unwrap_or(0);

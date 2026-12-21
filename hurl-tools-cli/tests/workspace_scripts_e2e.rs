@@ -264,7 +264,11 @@ fn a_failure_stops_a_scripted_file_as_it_stops_hurl_and_says_so() {
     let (code, out, err) = run(p.path(), &["--json", "top.hurl"]);
     assert_eq!(code, 4, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["files"][0]["entries"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(
+        v["files"][0]["entries"].as_array().unwrap().len(),
+        1,
+        "{out}"
+    );
     let (_, _, err) = run(p.path(), &["top.hurl"]);
     assert!(
         err.contains("top.hurl:1 failed, so the 3 requests after it didn't run"),
