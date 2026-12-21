@@ -672,12 +672,30 @@ describe('Every Hurl command', function () {
             })
         }],
         ['hurl.selectProfile', {
-            how: 'status bar or palette, picks "dev"',
+            how: 'status bar or palette, picks "dev"; hovers then show dev\'s values',
             run: async () => {
-                await open('api.hurl');
-                prompts.answer('dev');
-                await exec('hurl.selectProfile');
-                assert.strictEqual(api.profileFor(f('api.hurl')), 'dev');
+                // `who` is set by the dev profile only: before dev is picked, the hover says so.
+                fs.writeFileSync(f('profile-hover.hurl'), 'GET {{host}}/x\nX-Who: {{who}}\nHTTP 200\n');
+                const at = new vscode.Position(1, 10);
+                const hoverText = async () => {
+                    const h = await exec<vscode.Hover[]>('vscode.executeHoverProvider', uri('profile-hover.hurl'), at);
+                    return (h ?? []).flatMap((x) => x.contents.map((c) => (typeof c === 'string' ? c : c.value))).join('\n');
+                };
+                try {
+                    await open('profile-hover.hurl');
+                    await eventuallyAsync('a hover naming dev as not selected', async () => ((await hoverText()).includes('dev (not selected)') ? true : undefined));
+                    await open('api.hurl');
+                    prompts.answer('dev');
+                    await exec('hurl.selectProfile');
+                    assert.strictEqual(api.profileFor(f('api.hurl')), 'dev');
+                    await eventuallyAsync('a hover with dev selected', async () => {
+                        const t = await hoverText();
+                        return t.includes('profile: dev') && !t.includes('not selected') ? true : undefined;
+                    });
+                } finally {
+                    await closeAll();
+                    fs.rmSync(f('profile-hover.hurl'), { force: true });
+                }
             }
         }],
         ['hurl.setSecret', {

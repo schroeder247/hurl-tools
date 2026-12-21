@@ -41,6 +41,18 @@ export class ProfilePicker implements vscode.Disposable {
         return this.state.get<string>(`${KEY}:${root}`) || undefined;
     }
 
+    /** The active profile of every project that has one, by project root. */
+    all(): Record<string, string> {
+        const out: Record<string, string> = {};
+        for (const key of this.state.keys()) {
+            const name = key.startsWith(`${KEY}:`) ? this.state.get<string>(key) : undefined;
+            if (name) {
+                out[key.slice(KEY.length + 1)] = name;
+            }
+        }
+        return out;
+    }
+
     forFile(file: string): string | undefined {
         return this.forRoot(projectRoot(file));
     }

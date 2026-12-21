@@ -1,2 +1,0 @@
-{"seq":1,"ts":"2026-12-21T14:02:09.473436Z","kind":"run.start","data":{"files":["/home/user/hurl-tools/editors/vscode/src/itest/fixture/proxy.hurl"],"profile":null}}
-{"seq":2,"ts":"2026-12-21T14:02:09.483164Z","kind":"step.end","path":"/home/user/hurl-tools/editors/vscode/src/itest/fixture/proxy.hurl#1","hurl":{"file":"/home/user/hurl-tools/editors/vscode/src/itest/fixture/proxy.hurl","line":1},"data":{"status":null,"url":null,"startedAt":null,"ms":0,"failed":[],"ran":false}}

@@ -41,6 +41,8 @@ export interface Workflows {
     secrets: ProjectSecrets;
     /** Active profile for the project that owns `file`. */
     profileFor(file: string): string | undefined;
+    /** The active profile of each project, and when one changes. */
+    profiles: ProfilePicker;
     tests: HurlTestController;
 }
 
@@ -583,7 +585,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         }
     });
 
-    return { store, secrets, profileFor: profile, tests };
+    return { store, secrets, profileFor: profile, profiles, tests };
 }
 
 /**
