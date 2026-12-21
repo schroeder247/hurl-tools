@@ -99,7 +99,7 @@ test("project: entries, names, status and asserts lines", function()
         "```",
         "HTTP 200",
         "[Captures]",
-        "token: jsonpath \"$.token\"",
+        'token: jsonpath "$.token"',
         "",
         "GET https://example.org/a",
         "HTTP *",
@@ -109,7 +109,10 @@ test("project: entries, names, status and asserts lines", function()
     }
     local es = project.entries(lines)
     eq(2, #es, "count")
-    eq({ 2, 8, "POST", "login", 6, { "token" } }, { es[1].line, es[1].end_line, es[1].method, es[1].name, es[1].status_line, es[1].captures })
+    eq(
+        { 2, 8, "POST", "login", 6, { "token" } },
+        { es[1].line, es[1].end_line, es[1].method, es[1].name, es[1].status_line, es[1].captures }
+    )
     eq({ 10, 13, 12 }, { es[2].line, es[2].end_line, es[2].asserts_line })
     eq(2, project.entry_at(es, lines, 1).line, "comment above belongs to the request below")
     eq(2, project.entry_at(es, lines, 8).line)
@@ -134,11 +137,19 @@ end)
 
 test("project: JSONC settings, profiles, required secrets, root", function()
     local project = require("hurl.project")
-    eq({ a = { 1, 2 }, b = "x // not a comment" }, vim.json.decode(project.strip_jsonc('{\n // c\n "a": [1, 2,], /* x */ "b": "x // not a comment",\n}')))
+    eq(
+        { a = { 1, 2 }, b = "x // not a comment" },
+        vim.json.decode(project.strip_jsonc('{\n // c\n "a": [1, 2,], /* x */ "b": "x // not a comment",\n}'))
+    )
     local root = vim.fn.tempname()
     vim.fn.mkdir(root .. "/.hurl", "p")
     vim.fn.mkdir(root .. "/sub/deep", "p")
-    vim.fn.writefile({ "{ // settings", '"variables": { "requiredSecrets": ["token"] },', '"profiles": { "dev": {}, "prod": {}, },', "}" }, root .. "/.hurl/settings.json")
+    vim.fn.writefile({
+        "{ // settings",
+        '"variables": { "requiredSecrets": ["token"] },',
+        '"profiles": { "dev": {}, "prod": {}, },',
+        "}",
+    }, root .. "/.hurl/settings.json")
     eq({ "dev", "prod" }, project.profiles(root))
     eq({ "token" }, project.required_secrets(root))
     eq(vim.fs.normalize(root), project.root(root .. "/sub/deep/a.hurl"))
@@ -164,7 +175,10 @@ test("results: Hurl's error blocks become one-line messages", function()
         "   |      ^^^ actual value is <500>",
     }, "\n"))
     eq(2, #errs)
-    eq({ "a.hurl", 3, 5, "HTTP connection: (7) Failed to connect" }, { errs[1].file, errs[1].line, errs[1].col, errs[1].message })
+    eq(
+        { "a.hurl", 3, 5, "HTTP connection: (7) Failed to connect" },
+        { errs[1].file, errs[1].line, errs[1].col, errs[1].message }
+    )
     eq("Assert status code: actual value is <500>", errs[2].message)
 end)
 
@@ -184,13 +198,19 @@ test("cli: pasted cURL uses the project's base URL variable", function()
     local root = vim.fn.tempname()
     vim.fn.mkdir(root .. "/.hurl", "p")
     vim.fn.writefile({ "host=https://api.example.com/" }, root .. "/.hurl/.env")
-    eq({ "POST {{host}}/users?a=1", "x: y", "GET https://api.example.community/x" }, cli.tidy_imported("POST https://api.example.com/users?a=1\nx: y\nGET https://api.example.community/x", root))
+    eq(
+        { "POST {{host}}/users?a=1", "x: y", "GET https://api.example.community/x" },
+        cli.tidy_imported("POST https://api.example.com/users?a=1\nx: y\nGET https://api.example.community/x", root)
+    )
 end)
 
 test("commands: completion of subcommands and arguments", function()
     local commands = require("hurl.commands")
     local subs = commands.complete("ru", "Hurl ru")
-    ok(vim.tbl_contains(subs, "run") and vim.tbl_contains(subs, "run-to") and vim.tbl_contains(subs, "rerun") == false, vim.inspect(subs))
+    ok(
+        vim.tbl_contains(subs, "run") and vim.tbl_contains(subs, "run-to") and vim.tbl_contains(subs, "rerun") == false,
+        vim.inspect(subs)
+    )
     eq({ "json", "html" }, commands.complete("", "Hurl export "))
     eq({ "headers" }, commands.complete("he", "Hurl response he"))
 end)
@@ -434,6 +454,25 @@ test("run: results from a run outside Neovim (.hurl/cache)", function()
     ok(text:match("✓ 200"), text)
 end, { tool = true })
 
+test("run: this session's runs aren't replaced by the cache they wrote", function()
+    setup_project()
+    local results = require("hurl.results")
+    results.cache_seen = {}
+    vim.cmd("edit! " .. root .. "/api.hurl")
+    run_and_wait({ file = root .. "/api.hurl", show = false })
+    run_and_wait({ file = root .. "/api.hurl", at_line = 2, show = false })
+    results.load_cache(root .. "/api.hurl")
+    eq("run", results.get(root .. "/api.hurl", 9).source)
+    eq("run", results.get(root .. "/api.hurl", 2).source)
+    -- With unsaved edits, the cache (lines of the saved file) is left alone.
+    vim.api.nvim_buf_set_lines(0, 0, 0, false, { "" })
+    results.render(0)
+    vim.system({ tool_path, "run", "api.hurl" }, { cwd = root }):wait()
+    results.load_cache(root .. "/api.hurl")
+    eq("run", results.get(root .. "/api.hurl", 3).source)
+    vim.cmd("silent undo")
+end, { tool = true })
+
 test("run: folder runs fill the quickfix list", function()
     setup_project()
     vim.fn.writefile({ "GET {{host}}/status/404", "HTTP 200" }, root .. "/b.hurl")
@@ -483,7 +522,10 @@ test("history: earlier runs, compare text", function()
     local text = history.as_text(rs[1])
     eq("HTTP 200", text[1])
     ok(vim.tbl_contains(text, '  "method": "GET",'), vim.inspect(text))
-    history.diff(rs[1], history.results_of(runs[2], root .. "/api.hurl")[1], "a", "b")
+    eq(false, history.diff(rs[1], history.results_of(runs[2], root .. "/api.hurl")[1], "a", "b"), "same responses")
+    local other = vim.deepcopy(rs[1])
+    other.calls[1].response.bodyText = '{"changed": true}'
+    history.diff(rs[1], other, "a", "b")
     eq(true, vim.wo.diff)
     vim.cmd("tabclose")
 end, { tool = true })

@@ -39,7 +39,10 @@ function M.ensure_secrets(root, done)
         end
         local ok, value = pcall(vim.fn.inputsecret, "Hurl secret " .. missing[i] .. " (this session only): ")
         if not ok or value == nil or value == "" then
-            notify("Run cancelled: secret " .. missing[i] .. " isn't set (:Hurl secret set " .. missing[i] .. ").", vim.log.levels.WARN)
+            notify(
+                "Run cancelled: secret " .. missing[i] .. " isn't set (:Hurl secret set " .. missing[i] .. ").",
+                vim.log.levels.WARN
+            )
             return done(false)
         end
         state.set_secret(root, missing[i], value)
@@ -85,7 +88,11 @@ end
 --- Saves a buffer showing `file`, if it has changes, so the run sees what is on screen.
 local function save(file)
     for _, b in ipairs(vim.api.nvim_list_bufs()) do
-        if vim.api.nvim_buf_is_loaded(b) and vim.bo[b].modified and results.norm(vim.api.nvim_buf_get_name(b)) == results.norm(file) then
+        if
+            vim.api.nvim_buf_is_loaded(b)
+            and vim.bo[b].modified
+            and results.norm(vim.api.nvim_buf_get_name(b)) == results.norm(file)
+        then
             vim.api.nvim_buf_call(b, function()
                 vim.cmd("silent noautocmd update")
             end)
@@ -164,7 +171,9 @@ function M.execute(req, on_done)
         end
 
         local run = { label = req.label or "Hurl run", file = file, root = root }
+        local ended = results.own_run_started(root)
         run.obj = tool.run(args, { cwd = root, env = env }, function(res)
+            ended()
             for i, r in ipairs(M.active) do
                 if r == run then
                     table.remove(M.active, i)
@@ -184,6 +193,7 @@ function M.execute(req, on_done)
             M.finish(req, root, profile, res, on_done)
         end)
         if not run.obj then
+            ended()
             if file then
                 results.running[file] = nil
                 results.render_file(file)
@@ -477,8 +487,7 @@ end
 --- Every file the project's `files.patterns` names (as `hurl-tools run` in a terminal).
 function M.run_project(root)
     if not root then
-        local name = vim.api.nvim_buf_get_name(0)
-        root = project.root(name ~= "" and name or vim.fn.getcwd())
+        root = project.current_root()
     end
     if not project.has_project(root) then
         return M.run_folder(root)
@@ -520,9 +529,14 @@ end
 
 --- Status text for a statusline: the profile, and a spinner while something runs.
 local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+local status_roots = {}
 function M.status()
-    local name = vim.api.nvim_buf_get_name(0)
-    local root = project.root(name ~= "" and name or vim.fn.getcwd())
+    local key = project.current_file() or vim.fn.getcwd()
+    local root = status_roots[key]
+    if not root then
+        root = project.current_root()
+        status_roots[key] = root
+    end
     local p = state.profile(root)
     local s = "Hurl" .. (p and (": " .. p) or "")
     if #M.active > 0 then

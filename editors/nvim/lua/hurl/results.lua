@@ -192,7 +192,8 @@ function M.summary(r)
         text = text .. " · " .. (r.at and r.at:match("%d+:%d+") or "earlier")
     end
     if failed > 0 then
-        return "✗ " .. text .. " · " .. failed .. (failed == 1 and " assert failed" or " asserts failed"), "DiagnosticError"
+        return "✗ " .. text .. " · " .. failed .. (failed == 1 and " assert failed" or " asserts failed"),
+            "DiagnosticError"
     end
     return "✓ " .. text, "DiagnosticOk"
 end
@@ -200,7 +201,11 @@ end
 local function buffers_for(file)
     local out = {}
     for _, b in ipairs(vim.api.nvim_list_bufs()) do
-        if vim.api.nvim_buf_is_loaded(b) and vim.api.nvim_buf_get_name(b) ~= "" and norm(vim.api.nvim_buf_get_name(b)) == file then
+        if
+            vim.api.nvim_buf_is_loaded(b)
+            and vim.api.nvim_buf_get_name(b) ~= ""
+            and norm(vim.api.nvim_buf_get_name(b)) == file
+        then
             table.insert(out, b)
         end
     end
@@ -294,7 +299,13 @@ function M.render(buf)
         if r and opts.diagnostics and not (running.all or running[e.line]) then
             local seen = {}
             for _, a in ipairs(r.asserts) do
-                if not a.success and a.line and a.line >= 1 and a.line <= count and not seen[a.line .. (a.message or "")] then
+                if
+                    not a.success
+                    and a.line
+                    and a.line >= 1
+                    and a.line <= count
+                    and not seen[a.line .. (a.message or "")]
+                then
                     seen[a.line .. (a.message or "")] = true
                     table.insert(diags, {
                         lnum = a.line - 1,
@@ -302,7 +313,8 @@ function M.render(buf)
                         end_col = #(lines[a.line] or ""),
                         severity = vim.diagnostic.severity.ERROR,
                         source = "hurl",
-                        message = a.test and ("test " .. a.test .. ": " .. M.short_message(a.message)) or M.short_message(a.message),
+                        message = a.test and ("test " .. a.test .. ": " .. M.short_message(a.message))
+                            or M.short_message(a.message),
                         user_data = { full = a.message },
                     })
                 end
@@ -427,11 +439,22 @@ function M.load_cache(file)
     if not st then
         return
     end
-    local mtime = st.mtime.sec
+    local mtime = st.mtime.sec + (st.mtime.nsec or 0) / 1e9
     if (M.cache_seen[file] or -1) >= mtime then
         return
     end
     M.cache_seen[file] = mtime
+    -- This session's own runs write the cache too; their results are already here.
+    if M.own_run_wrote(root, mtime) then
+        return
+    end
+    -- The cache's lines are the saved file's: with unsaved edits they point elsewhere.
+    for _, b in ipairs(buffers_for(file)) do
+        if vim.bo[b].modified then
+            M.cache_seen[file] = nil
+            return
+        end
+    end
     local doc = read_json(path)
     if not doc or type(doc.entries) ~= "table" then
         return
@@ -440,6 +463,11 @@ function M.load_cache(file)
     for _, e in ipairs(doc.entries) do
         local existing = latest[e.line]
         if not existing or existing.source ~= "run" or mtime > (existing.ran_at or 0) + 1 then
+            for _, b in ipairs(buffers_for(file)) do
+                if existing and existing.anchors and existing.anchors[b] then
+                    pcall(vim.api.nvim_buf_del_extmark, b, M.ns_anchor, existing.anchors[b])
+                end
+            end
             latest[e.line] = M.from_stored(e, "cache", doc.timestamp or e.finished_at)
             latest[e.line].file = file
         end
@@ -450,5 +478,49 @@ end
 
 --- When each file's cache was last read (mtime seconds).
 M.cache_seen = {}
+
+--- This session's runs per project folder: how many run now, and when recent ones ran.
+M.own_runs = {}
+
+--- Notes a run in `root`; call what it returns when the run ends.
+function M.own_run_started(root)
+    local s = M.own_runs[root] or { active = 0, spans = {} }
+    M.own_runs[root] = s
+    s.active = s.active + 1
+    local function now()
+        local sec, usec = (vim.uv or vim.loop).gettimeofday()
+        return sec + usec / 1e6
+    end
+    local start = now()
+    local ended = false
+    return function()
+        if ended then
+            return
+        end
+        ended = true
+        s.active = s.active - 1
+        table.insert(s.spans, { start - 0.5, now() + 0.5 })
+        while #s.spans > 20 do
+            table.remove(s.spans, 1)
+        end
+    end
+end
+
+--- Whether a cache file written at `mtime` may be this session's own run's.
+function M.own_run_wrote(root, mtime)
+    local s = M.own_runs[root]
+    if not s then
+        return false
+    end
+    if s.active > 0 then
+        return true
+    end
+    for _, span in ipairs(s.spans) do
+        if mtime >= span[1] and mtime <= span[2] then
+            return true
+        end
+    end
+    return false
+end
 
 return M

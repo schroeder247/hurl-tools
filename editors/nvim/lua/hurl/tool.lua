@@ -27,7 +27,8 @@ local function from_vscode()
         end
     end
     table.sort(found, function(a, b)
-        return vim.version.cmp(a:match("hurl%-(%d+%.%d+%.%d+)") or "0.0.0", b:match("hurl%-(%d+%.%d+%.%d+)") or "0.0.0") > 0
+        return vim.version.cmp(a:match("hurl%-(%d+%.%d+%.%d+)") or "0.0.0", b:match("hurl%-(%d+%.%d+%.%d+)") or "0.0.0")
+            > 0
     end)
     for _, p in ipairs(found) do
         if executable(p) then
@@ -112,14 +113,19 @@ function M.run(args, opts, on_exit)
         return nil
     end
     opts = opts or {}
-    local ok, obj = pcall(vim.system, cmd, {
-        cwd = opts.cwd,
-        env = opts.env,
-        stdin = opts.stdin,
-        text = true,
-    }, vim.schedule_wrap(function(res)
-        on_exit({ code = res.code, stdout = res.stdout or "", stderr = res.stderr or "", signal = res.signal })
-    end))
+    local ok, obj = pcall(
+        vim.system,
+        cmd,
+        {
+            cwd = opts.cwd,
+            env = opts.env,
+            stdin = opts.stdin,
+            text = true,
+        },
+        vim.schedule_wrap(function(res)
+            on_exit({ code = res.code, stdout = res.stdout or "", stderr = res.stderr or "", signal = res.signal })
+        end)
+    )
     if not ok then
         vim.notify("Hurl: could not start hurl-tools: " .. tostring(obj), vim.log.levels.ERROR, { title = "Hurl" })
         return nil

@@ -73,7 +73,8 @@ local function outcome(doc)
             failed = failed + 1
         end
     end
-    local s = failed > 0 and string.format("✗ %d of %d failed", failed, n) or string.format("✓ %d request%s passed", n, n == 1 and "" or "s")
+    local s = failed > 0 and string.format("✗ %d of %d failed", failed, n)
+        or string.format("✓ %d request%s passed", n, n == 1 and "" or "s")
     if doc.profile and doc.profile ~= vim.NIL then
         s = s .. " · " .. doc.profile
     end
@@ -102,29 +103,33 @@ function M.pick()
     end
     local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
     local at = project.entry_at(project.entries(lines), lines, vim.api.nvim_win_get_cursor(0)[1])
-    vim.ui.select(runs, { prompt = "Hurl: runs of " .. vim.fn.fnamemodify(file, ":t"), format_item = label }, function(run)
-        if not run then
-            return
-        end
-        local rs = M.results_of(run, file)
-        local pick
-        for _, r in ipairs(rs) do
-            if at and r.line == at.line then
-                pick = r
+    vim.ui.select(
+        runs,
+        { prompt = "Hurl: runs of " .. vim.fn.fnamemodify(file, ":t"), format_item = label },
+        function(run)
+            if not run then
+                return
             end
-        end
-        if not pick then
+            local rs = M.results_of(run, file)
+            local pick
             for _, r in ipairs(rs) do
-                if results.failed(r) then
-                    pick = pick or r
+                if at and r.line == at.line then
+                    pick = r
                 end
             end
+            if not pick then
+                for _, r in ipairs(rs) do
+                    if results.failed(r) then
+                        pick = pick or r
+                    end
+                end
+            end
+            pick = pick or rs[1]
+            if pick then
+                require("hurl.response").show(pick)
+            end
         end
-        pick = pick or rs[1]
-        if pick then
-            require("hurl.response").show(pick)
-        end
-    end)
+    )
 end
 
 --- A result as text for a diff: status, headers and the formatted body.
@@ -167,6 +172,10 @@ end
 
 --- Opens two results side by side in diff mode.
 function M.diff(left, right, left_name, right_name)
+    if vim.deep_equal(M.as_text(left), M.as_text(right)) then
+        notify("No differences: same status, headers and body.")
+        return false
+    end
     vim.cmd("tabnew")
     local lbuf = scratch("hurl://compare/" .. left_name, M.as_text(left))
     vim.api.nvim_win_set_buf(0, lbuf)
@@ -217,7 +226,7 @@ function M.compare(r)
     vim.ui.select(choices, {
         prompt = "Hurl: compare with",
         format_item = function(c)
-            local text = results.summary(c.result)
+            local text = results.summary(vim.tbl_extend("force", c.result, { source = "run" }))
             return (c.run.doc.timestamp or "?") .. "  " .. text
         end,
     }, function(c)
@@ -246,9 +255,13 @@ end
 
 --- Removes this file's history (or every file's, with `all`).
 function M.clear(all)
-    local file = vim.api.nvim_buf_get_name(0)
-    local root = project.root(file ~= "" and file or vim.fn.getcwd())
+    local file = project.current_file()
+    local root = project.current_root()
     local target = vim.fs.joinpath(root, ".hurl", "history")
+    if not all and not file then
+        notify("Open a .hurl file first (or :Hurl clear-history all).", vim.log.levels.WARN)
+        return
+    end
     if not all then
         local rel = results.norm(file):sub(#results.norm(root) + 2)
         target = vim.fs.joinpath(target, rel)

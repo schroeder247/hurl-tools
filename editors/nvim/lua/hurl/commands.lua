@@ -12,8 +12,7 @@ end
 local function secret(args)
     local project = require("hurl.project")
     local state = require("hurl.state")
-    local file = vim.api.nvim_buf_get_name(0)
-    local root = project.root(file ~= "" and file or vim.fn.getcwd())
+    local root = project.current_root()
     local action, name = args[1], args[2]
     if action == "set" then
         local function set(n)
@@ -68,17 +67,51 @@ end
 
 ---@type table<string, { fn: fun(args: string[], opts: table), desc: string, complete?: fun(arg: string, args: string[]): string[] }>
 M.subcommands = {
-    send = { fn = function() run().send() end, desc = "Send the request under the cursor" },
-    run = { fn = function(a) run().run_file(a[1] and vim.fn.fnamemodify(a[1], ":p") or nil) end, desc = "Run every request in the file" },
-    ["run-to"] = { fn = function() run().run_to() end, desc = "Run every request up to the one under the cursor" },
-    ["run-folder"] = {
-        fn = function(a) run().run_folder(a[1]) end,
-        desc = "Run every .hurl file in a folder (default: the current directory)",
-        complete = function(arg) return vim.fn.getcompletion(arg, "dir") end,
+    send = {
+        fn = function()
+            run().send()
+        end,
+        desc = "Send the request under the cursor",
     },
-    ["run-all"] = { fn = function() run().run_project() end, desc = "Run every file of the project (files.patterns)" },
-    rerun = { fn = function() run().rerun() end, desc = "Run the last run again" },
-    cancel = { fn = function() run().cancel() end, desc = "Stop running requests" },
+    run = {
+        fn = function(a)
+            run().run_file(a[1] and vim.fn.fnamemodify(a[1], ":p") or nil)
+        end,
+        desc = "Run every request in the file",
+    },
+    ["run-to"] = {
+        fn = function()
+            run().run_to()
+        end,
+        desc = "Run every request up to the one under the cursor",
+    },
+    ["run-folder"] = {
+        fn = function(a)
+            run().run_folder(a[1])
+        end,
+        desc = "Run every .hurl file in a folder (default: the current directory)",
+        complete = function(arg)
+            return vim.fn.getcompletion(arg, "dir")
+        end,
+    },
+    ["run-all"] = {
+        fn = function()
+            run().run_project()
+        end,
+        desc = "Run every file of the project (files.patterns)",
+    },
+    rerun = {
+        fn = function()
+            run().rerun()
+        end,
+        desc = "Run the last run again",
+    },
+    cancel = {
+        fn = function()
+            run().cancel()
+        end,
+        desc = "Stop running requests",
+    },
     response = {
         fn = function(a)
             if a[1] then
@@ -88,15 +121,36 @@ M.subcommands = {
             end
         end,
         desc = "Show the response of the request under the cursor",
-        complete = function() return require("hurl.response").views end,
+        complete = function()
+            return require("hurl.response").views
+        end,
     },
-    history = { fn = function() require("hurl.history").pick() end, desc = "Open an earlier run of this file" },
-    compare = { fn = function() require("hurl.history").compare() end, desc = "Compare a response with an earlier run" },
-    trace = { fn = function() require("hurl.history").trace() end, desc = "Open the last run's trace" },
+    history = {
+        fn = function()
+            require("hurl.history").pick()
+        end,
+        desc = "Open an earlier run of this file",
+    },
+    compare = {
+        fn = function()
+            require("hurl.history").compare()
+        end,
+        desc = "Compare a response with an earlier run",
+    },
+    trace = {
+        fn = function()
+            require("hurl.history").trace()
+        end,
+        desc = "Open the last run's trace",
+    },
     ["clear-history"] = {
-        fn = function(a) require("hurl.history").clear(a[1] == "all") end,
+        fn = function(a)
+            require("hurl.history").clear(a[1] == "all")
+        end,
         desc = "Delete this file's run history (all: the project's)",
-        complete = function() return { "all" } end,
+        complete = function()
+            return { "all" }
+        end,
     },
     ["clear-results"] = {
         fn = function()
@@ -113,12 +167,13 @@ M.subcommands = {
         desc = "Show Hurl's output of the last run",
     },
     profile = {
-        fn = function(a) require("hurl").select_profile(a[1]) end,
+        fn = function(a)
+            require("hurl").select_profile(a[1])
+        end,
         desc = "Select the profile this project runs with",
         complete = function()
             local project = require("hurl.project")
-            local name = vim.api.nvim_buf_get_name(0)
-            local list = project.profiles(project.root(name ~= "" and name or vim.fn.getcwd()))
+            local list = project.profiles(project.current_root())
             table.insert(list, "none")
             return list
         end,
@@ -131,11 +186,15 @@ M.subcommands = {
                 return { "set", "remove", "list" }
             end
             local project = require("hurl.project")
-            local name = vim.api.nvim_buf_get_name(0)
-            return project.required_secrets(project.root(name ~= "" and name or vim.fn.getcwd()))
+            return project.required_secrets(project.current_root())
         end,
     },
-    ["copy-curl"] = { fn = function() run().copy_curl() end, desc = "Copy the request under the cursor as a cURL command" },
+    ["copy-curl"] = {
+        fn = function()
+            run().copy_curl()
+        end,
+        desc = "Copy the request under the cursor as a cURL command",
+    },
     ["paste-curl"] = {
         fn = function(a, opts)
             local range = opts.range and opts.range > 0
@@ -144,33 +203,89 @@ M.subcommands = {
         desc = "Paste a cURL command (clipboard, register or selection) as Hurl",
     },
     export = {
-        fn = function(a) require("hurl.cli").export(a[1] or "json") end,
+        fn = function(a)
+            require("hurl.cli").export(a[1] or "json")
+        end,
         desc = "Export the file as JSON or HTML",
-        complete = function() return { "json", "html" } end,
+        complete = function()
+            return { "json", "html" }
+        end,
     },
-    debug = { fn = function() require("hurl.dap").debug() end, desc = "Debug the file (nvim-dap)" },
-    ["debug-to"] = { fn = function() require("hurl.dap").debug_to_cursor() end, desc = "Debug up to the request under the cursor" },
-    new = { fn = function(a) require("hurl.cli").new_request(a[1]) end, desc = "Create a .hurl file" },
+    debug = {
+        fn = function()
+            require("hurl.dap").debug()
+        end,
+        desc = "Debug the file (nvim-dap)",
+    },
+    ["debug-to"] = {
+        fn = function()
+            require("hurl.dap").debug_to_cursor()
+        end,
+        desc = "Debug up to the request under the cursor",
+    },
+    new = {
+        fn = function(a)
+            require("hurl.cli").new_request(a[1])
+        end,
+        desc = "Create a .hurl file",
+    },
     init = {
-        fn = function(a) require("hurl.cli").init(a[1]) end,
+        fn = function(a)
+            require("hurl.cli").init(a[1])
+        end,
         desc = "Create a Hurl project (.hurl/ with settings and .env)",
-        complete = function(arg) return vim.fn.getcompletion(arg, "dir") end,
+        complete = function(arg)
+            return vim.fn.getcompletion(arg, "dir")
+        end,
     },
     sync = {
-        fn = function(a) require("hurl.cli").sync(a[1]) end,
+        fn = function(a)
+            require("hurl.cli").sync(a[1])
+        end,
         desc = "Generate requests from OpenAPI (a file or URL, or the project's sources)",
-        complete = function(arg) return vim.fn.getcompletion(arg, "file") end,
+        complete = function(arg)
+            return vim.fn.getcompletion(arg, "file")
+        end,
     },
-    check = { fn = function(a) require("hurl.cli").check(a[1]) end, desc = "Check the project's .hurl/ configuration" },
+    check = {
+        fn = function(a)
+            require("hurl.cli").check(a[1])
+        end,
+        desc = "Check the project's .hurl/ configuration",
+    },
     auth = {
-        fn = function(a) require("hurl.cli").auth(a[1] or "status") end,
+        fn = function(a)
+            require("hurl.cli").auth(a[1] or "status")
+        end,
         desc = "Auth: status, login, refresh, logout, claims",
-        complete = function() return require("hurl.cli").auth_actions end,
+        complete = function()
+            return require("hurl.cli").auth_actions
+        end,
     },
-    format = { fn = function() require("hurl.lsp").format() end, desc = "Format the file" },
-    ["restart-lsp"] = { fn = function() require("hurl.lsp").restart() end, desc = "Restart the language server" },
-    install = { fn = function(a) require("hurl.cli").install(a[1]) end, desc = "Install hurl-tools from its GitHub release" },
-    health = { fn = function() vim.cmd("checkhealth hurl") end, desc = "Check the setup (:checkhealth hurl)" },
+    format = {
+        fn = function()
+            require("hurl.lsp").format()
+        end,
+        desc = "Format the file",
+    },
+    ["restart-lsp"] = {
+        fn = function()
+            require("hurl.lsp").restart()
+        end,
+        desc = "Restart the language server",
+    },
+    install = {
+        fn = function(a)
+            require("hurl.cli").install(a[1])
+        end,
+        desc = "Install hurl-tools from its GitHub release",
+    },
+    health = {
+        fn = function()
+            vim.cmd("checkhealth hurl")
+        end,
+        desc = "Check the setup (:checkhealth hurl)",
+    },
 }
 
 function M.complete(arglead, cmdline)

@@ -42,16 +42,25 @@ function M.check()
 
     h.start("Highlighting")
     local ok = pcall(vim.treesitter.language.add, "hurl")
-    if ok and pcall(vim.treesitter.query.get, "hurl", "highlights") and vim.treesitter.query.get("hurl", "highlights") then
+    if
+        ok
+        and pcall(vim.treesitter.query.get, "hurl", "highlights")
+        and vim.treesitter.query.get("hurl", "highlights")
+    then
         h.ok("tree-sitter hurl parser and highlights")
     else
-        h.info("no tree-sitter hurl parser: the language server's semantic highlighting colors .hurl files. For tree-sitter, install the parser with nvim-treesitter (:TSInstall hurl)")
+        h.info(
+            "no tree-sitter hurl parser: the language server's semantic highlighting colors .hurl files. For tree-sitter, install the parser with nvim-treesitter (:TSInstall hurl)"
+        )
     end
 
     h.start("Debugging")
     local dap_ok, dap = pcall(require, "dap")
     if dap_ok then
-        h.ok("nvim-dap is installed; the `hurl` adapter is " .. (dap.adapters.hurl and "registered" or "not registered yet"))
+        h.ok(
+            "nvim-dap is installed; the `hurl` adapter is "
+                .. (dap.adapters.hurl and "registered" or "not registered yet")
+        )
         if dap.adapters["pwa-node"] then
             h.ok("pwa-node adapter: breakpoints in JavaScript hooks work")
         else
@@ -71,8 +80,7 @@ function M.check()
 
     h.start("Project")
     local project = require("hurl.project")
-    local name = vim.api.nvim_buf_get_name(0)
-    local root = project.root(name ~= "" and name or vim.fn.getcwd())
+    local root = project.current_root()
     if project.has_project(root) then
         local state = require("hurl.state")
         h.ok("project " .. root .. (state.profile(root) and (", profile " .. state.profile(root)) or ", no profile"))
@@ -83,7 +91,10 @@ function M.check()
             end
         end
         if #missing > 0 then
-            h.warn("secrets not set yet: " .. table.concat(missing, ", "), { ":Hurl secret set <name> (runs also ask for them)" })
+            h.warn(
+                "secrets not set yet: " .. table.concat(missing, ", "),
+                { ":Hurl secret set <name> (runs also ask for them)" }
+            )
         end
     else
         h.info("no .hurl/ folder above " .. root .. ": runs use Hurl's defaults. :Hurl init creates a project")

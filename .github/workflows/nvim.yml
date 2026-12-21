@@ -1,0 +1,89 @@
+name: Neovim
+
+# hurl.nvim (editors/nvim): headless tests against a hurl-tools built from this commit,
+# on the oldest Neovim it supports and the newest release, plus a StyLua format check.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "editors/nvim/**"
+      - "editors/vscode/snippets/**"
+      - "hurl-*/**"
+      - "Cargo.lock"
+      - ".github/workflows/nvim.yml"
+  pull_request:
+    paths:
+      - "editors/nvim/**"
+      - "editors/vscode/snippets/**"
+      - "hurl-*/**"
+      - "Cargo.lock"
+      - ".github/workflows/nvim.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: nvim-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NVIM_DAP_VERSION: "0.10.0"
+
+jobs:
+  format:
+    name: StyLua
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: JohnnyMorganz/stylua-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          version: latest
+          args: --check editors/nvim
+
+  test:
+    name: Tests (Neovim ${{ matrix.nvim }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, nvim: v0.10.4 }
+          - { os: ubuntu-latest, nvim: stable }
+          - { os: macos-15, nvim: stable }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Same step as in ci.yml: rust-cache can drop V8's prebuilt library.
+      - name: Fetch V8's library again if the cache dropped it
+        shell: bash
+        run: |
+          for p in target/*/ target/*/*/; do
+            [ -d "${p}build" ] || continue
+            if ! ls "${p}"build/gn_out/obj/*rusty_v8* "${p}"gn_out/obj/*rusty_v8* >/dev/null 2>&1; then
+              echo "No V8 library under $p: V8 rebuilds and fetches it"
+              rm -rf "${p}"build/v8 "${p}"build/v8-* "${p}".fingerprint/v8-*
+            fi
+          done
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libxml2-dev libcurl4-openssl-dev
+      - name: Build hurl-tools
+        run: cargo build -p hurl-tools-cli --locked
+      - uses: rhysd/action-setup-vim@v1
+        id: nvim
+        with:
+          neovim: true
+          version: ${{ matrix.nvim }}
+      - name: nvim-dap
+        run: git clone --quiet --depth 1 --branch "$NVIM_DAP_VERSION" https://github.com/mfussenegger/nvim-dap "$RUNNER_TEMP/nvim-dap"
+      - name: Test
+        working-directory: editors/nvim
+        env:
+          HURL_TOOLS_PATH: ${{ github.workspace }}/target/debug/hurl-tools
+        run: |
+          export NVIM_DAP="$RUNNER_TEMP/nvim-dap"
+          "${{ steps.nvim.outputs.executable }}" --headless -u NONE -l tests/run.lua

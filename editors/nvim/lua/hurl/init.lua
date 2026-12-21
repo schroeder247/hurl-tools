@@ -70,23 +70,83 @@ end
 
 --- What each mapping does.
 M.actions = {
-    send = { function() require("hurl.run").send() end, "Send request" },
-    run_file = { function() require("hurl.run").run_file() end, "Run all requests in file" },
-    run_to = { function() require("hurl.run").run_to() end, "Run requests up to here" },
-    run_all = { function() require("hurl.run").run_project() end, "Run all requests in project" },
-    rerun = { function() require("hurl.run").rerun() end, "Rerun last" },
-    profile = { function() M.select_profile() end, "Select profile" },
-    response = { function() require("hurl.response").open_at_cursor() end, "Show response" },
-    copy_curl = { function() require("hurl.run").copy_curl() end, "Copy request as cURL" },
-    debug = { function() require("hurl.dap").debug_to_cursor() end, "Debug requests up to here" },
-    history = { function() require("hurl.history").pick() end, "Open an earlier run" },
-    format = { function() require("hurl.lsp").format() end, "Format file" },
+    send = {
+        function()
+            require("hurl.run").send()
+        end,
+        "Send request",
+    },
+    run_file = {
+        function()
+            require("hurl.run").run_file()
+        end,
+        "Run all requests in file",
+    },
+    run_to = {
+        function()
+            require("hurl.run").run_to()
+        end,
+        "Run requests up to here",
+    },
+    run_all = {
+        function()
+            require("hurl.run").run_project()
+        end,
+        "Run all requests in project",
+    },
+    rerun = {
+        function()
+            require("hurl.run").rerun()
+        end,
+        "Rerun last",
+    },
+    profile = {
+        function()
+            M.select_profile()
+        end,
+        "Select profile",
+    },
+    response = {
+        function()
+            require("hurl.response").open_at_cursor()
+        end,
+        "Show response",
+    },
+    copy_curl = {
+        function()
+            require("hurl.run").copy_curl()
+        end,
+        "Copy request as cURL",
+    },
+    debug = {
+        function()
+            require("hurl.dap").debug_to_cursor()
+        end,
+        "Debug requests up to here",
+    },
+    history = {
+        function()
+            require("hurl.history").pick()
+        end,
+        "Open an earlier run",
+    },
+    format = {
+        function()
+            require("hurl.lsp").format()
+        end,
+        "Format file",
+    },
 }
 
 function M.keymaps(buf)
     -- <Plug> mappings, for your own keys: <Plug>(hurl-send) and so on.
     for name, a in pairs(M.actions) do
-        vim.keymap.set("n", "<Plug>(hurl-" .. name:gsub("_", "-") .. ")", a[1], { buffer = buf, desc = "Hurl: " .. a[2] })
+        vim.keymap.set(
+            "n",
+            "<Plug>(hurl-" .. name:gsub("_", "-") .. ")",
+            a[1],
+            { buffer = buf, desc = "Hurl: " .. a[2] }
+        )
     end
     local maps = config.options.mappings
     if not maps then
@@ -105,8 +165,7 @@ end
 function M.select_profile(name)
     local project = require("hurl.project")
     local state = require("hurl.state")
-    local file = vim.api.nvim_buf_get_name(0)
-    local root = project.root(file ~= "" and file or vim.fn.getcwd())
+    local root = project.current_root()
     local function set(p)
         state.set_profile(root, p)
         vim.notify(p and ("Profile: " .. p) or "No profile", vim.log.levels.INFO, { title = "Hurl" })
@@ -120,7 +179,11 @@ function M.select_profile(name)
     end
     local profiles = project.profiles(root)
     if #profiles == 0 then
-        vim.notify("This project has no profiles (add them under \"profiles\" in .hurl/settings.json).", vim.log.levels.WARN, { title = "Hurl" })
+        vim.notify(
+            'This project has no profiles (add them under "profiles" in .hurl/settings.json).',
+            vim.log.levels.WARN,
+            { title = "Hurl" }
+        )
         return
     end
     local current = state.profile(root)

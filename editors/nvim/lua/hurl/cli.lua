@@ -12,11 +12,7 @@ local function notify(msg, level)
 end
 
 local function current_root()
-    local name = vim.api.nvim_buf_get_name(0)
-    if name == "" or name:match("^%a+://") then
-        name = vim.fn.getcwd()
-    end
-    return project.root(name)
+    return project.current_root()
 end
 
 --- Shows text in a scratch split.
@@ -175,7 +171,10 @@ function M.new_request(name)
     if name and name ~= "" then
         return create(name)
     end
-    vim.ui.input({ prompt = "New request file (in " .. vim.fn.fnamemodify(dir, ":~:.") .. "): ", default = "request.hurl" }, create)
+    vim.ui.input(
+        { prompt = "New request file (in " .. vim.fn.fnamemodify(dir, ":~:.") .. "): ", default = "request.hurl" },
+        create
+    )
 end
 
 -- ---------------------------------------------------------------------------
@@ -336,7 +335,10 @@ function M.check(dir, quiet)
                 notify("The project's configuration has no problems.")
             end
         else
-            notify(#items .. (#items == 1 and " problem" or " problems") .. " in the project's configuration.", vim.log.levels.WARN)
+            notify(
+                #items .. (#items == 1 and " problem" or " problems") .. " in the project's configuration.",
+                vim.log.levels.WARN
+            )
             if not quiet then
                 vim.cmd("botright copen")
             end
@@ -410,7 +412,10 @@ function M.auth(action)
         if action == "status" or action == "claims" then
             show_text("hurl://auth-" .. action, text, "json")
         else
-            notify(text ~= "" and text or ("auth " .. action .. " done"), res.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR)
+            notify(
+                text ~= "" and text or ("auth " .. action .. " done"),
+                res.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR
+            )
         end
     end)
 end
@@ -425,7 +430,10 @@ M.install_url = "https://raw.githubusercontent.com/schroeder247/hurl-tools/main/
 --- download is checked against the release's SHA256SUMS).
 function M.install(version)
     if vim.fn.has("win32") == 1 then
-        notify("On Windows, download hurl-tools from https://github.com/schroeder247/hurl-tools/releases and put it on PATH (or set setup({ cmd = ... })).", vim.log.levels.WARN)
+        notify(
+            "On Windows, download hurl-tools from https://github.com/schroeder247/hurl-tools/releases and put it on PATH (or set setup({ cmd = ... })).",
+            vim.log.levels.WARN
+        )
         return
     end
     if vim.fn.executable("curl") == 0 or vim.fn.executable("bash") == 0 then
@@ -439,15 +447,22 @@ function M.install(version)
     if version and version ~= "" then
         env.HURL_TOOLS_VERSION = version:gsub("^v", "")
     end
-    vim.system({ "bash", "-c", "set -o pipefail; curl -fsSL " .. M.install_url .. " | bash" }, { env = env, text = true }, vim.schedule_wrap(function(res)
-        tool.reset()
-        if res.code ~= 0 then
-            notify("Install failed:\n" .. vim.trim((res.stderr or "") .. "\n" .. (res.stdout or "")), vim.log.levels.ERROR)
-            return
-        end
-        local v = tool.version()
-        notify("Installed hurl-tools " .. (v or "") .. ". Reopen .hurl files to start the language server.")
-    end))
+    vim.system(
+        { "bash", "-c", "set -o pipefail; curl -fsSL " .. M.install_url .. " | bash" },
+        { env = env, text = true },
+        vim.schedule_wrap(function(res)
+            tool.reset()
+            if res.code ~= 0 then
+                notify(
+                    "Install failed:\n" .. vim.trim((res.stderr or "") .. "\n" .. (res.stdout or "")),
+                    vim.log.levels.ERROR
+                )
+                return
+            end
+            local v = tool.version()
+            notify("Installed hurl-tools " .. (v or "") .. ". Reopen .hurl files to start the language server.")
+        end)
+    )
 end
 
 return M

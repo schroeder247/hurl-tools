@@ -113,7 +113,16 @@ function view_builders.body(r, lines, hls, meta)
     local text, ft = M.body_of(resp)
     if ft == "binary" then
         local size = base64_len(resp.bodyBase64)
-        add(lines, hls, string.format("Binary body, %d bytes (%s).", size, header(resp.headers, "content-type") or "no content type"), "Comment")
+        add(
+            lines,
+            hls,
+            string.format(
+                "Binary body, %d bytes (%s).",
+                size,
+                header(resp.headers, "content-type") or "no content type"
+            ),
+            "Comment"
+        )
         add(lines, hls, "S saves it to a file.", "Comment")
         return "text"
     end
@@ -146,7 +155,12 @@ function view_builders.headers(r, lines, hls)
         add(lines, hls, "Not sent: there is no response.", "DiagnosticWarn")
         return
     end
-    add(lines, hls, string.format("%s %s", resp.http_version ~= "" and resp.http_version or "HTTP", tostring(resp.status)), "Title")
+    add(
+        lines,
+        hls,
+        string.format("%s %s", resp.http_version ~= "" and resp.http_version or "HTTP", tostring(resp.status)),
+        "Title"
+    )
     render_headers(lines, hls, resp.headers)
     local cookies = resp.cookies or {}
     if #cookies > 0 then
@@ -174,7 +188,12 @@ function view_builders.request(r, lines, hls)
     end
     for i, call in ipairs(r.calls) do
         if #r.calls > 1 then
-            add(lines, hls, string.format("Call %d of %d%s", i, #r.calls, i < #r.calls and " (redirected)" or ""), "Title")
+            add(
+                lines,
+                hls,
+                string.format("Call %d of %d%s", i, #r.calls, i < #r.calls and " (redirected)" or ""),
+                "Title"
+            )
         end
         local q = call.request
         add(lines, hls, q.method .. " " .. q.url, "Title")
@@ -186,7 +205,18 @@ function view_builders.request(r, lines, hls)
         end
         if call.response then
             add(lines, hls, "")
-            add(lines, hls, "→ " .. tostring(call.response.status) .. (header(call.response.headers, "location") and (" Location: " .. header(call.response.headers, "location")) or ""), "Comment")
+            add(
+                lines,
+                hls,
+                "→ "
+                    .. tostring(call.response.status)
+                    .. (
+                        header(call.response.headers, "location")
+                            and (" Location: " .. header(call.response.headers, "location"))
+                        or ""
+                    ),
+                "Comment"
+            )
         end
         add(lines, hls, "")
     end
@@ -301,9 +331,27 @@ function M.winbar()
     if not r then
         return ""
     end
-    local parts = {}
-    local text, hl = results.summary(r)
-    table.insert(parts, "%#" .. hl .. "#" .. text:gsub("%%", "%%%%") .. "%*")
+    -- Short status first (the Asserts tab counts failures), then the views; on a narrow
+    -- window the right part is cut first.
+    local resp = results.response(r)
+    local status
+    if r.skipped then
+        status = "%#DiagnosticHint#⊘ skipped%*"
+    elseif not resp then
+        status = "%#DiagnosticError#✗ not sent%*"
+    else
+        local bad = results.failed(r)
+        status = string.format(
+            "%%#%s#%s %s · %s%%*",
+            bad and "DiagnosticError" or "DiagnosticOk",
+            bad and "✗" or "✓",
+            tostring(resp.status),
+            results.fmt_ms(r.time)
+        )
+    end
+    if r.source == "history" or r.source == "cache" then
+        status = status .. " %#Comment#(" .. (r.at or "earlier"):gsub("%%", "%%%%") .. ")%*"
+    end
     local tabs = {}
     for _, v in ipairs(M.views) do
         local t = titles[v]
@@ -312,14 +360,9 @@ function M.winbar()
         elseif v == "captures" and #r.captures > 0 then
             t = t .. " " .. #r.captures
         end
-        if v == M.s.view then
-            table.insert(tabs, "%#TabLineSel# " .. t .. " %*")
-        else
-            table.insert(tabs, "%#TabLine# " .. t .. " %*")
-        end
+        table.insert(tabs, (v == M.s.view and "%#TabLineSel# " or "%#TabLine# ") .. t .. " %*")
     end
-    local where = vim.fn.fnamemodify(r.file, ":t") .. ":" .. r.line
-    return " " .. parts[1] .. "  " .. table.concat(tabs, "") .. "  %#Comment#" .. where:gsub("%%", "%%%%") .. "  g? help%*"
+    return " " .. status .. "  " .. table.concat(tabs, "") .. "%<%=%#Comment#<Tab> views  g? help %*"
 end
 
 local function ensure_buf()

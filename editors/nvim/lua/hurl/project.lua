@@ -39,6 +39,36 @@ function M.root(file)
     return dir
 end
 
+--- The file the user is working on: the current buffer's, else (from the response
+--- window, a health report, a terminal) the file of the shown result or the alternate
+--- buffer; nil when there is none.
+function M.current_file()
+    local function file_of(buf)
+        if not buf or buf < 1 or not vim.api.nvim_buf_is_valid(buf) then
+            return nil
+        end
+        local name = vim.api.nvim_buf_get_name(buf)
+        if name == "" or name:match("^%a[%w+.-]*://") or vim.bo[buf].buftype ~= "" then
+            return nil
+        end
+        return name
+    end
+    local here = file_of(vim.api.nvim_get_current_buf())
+    if here then
+        return here
+    end
+    local shown = package.loaded["hurl.response"] and package.loaded["hurl.response"].s.result
+    if shown then
+        return shown.file
+    end
+    return file_of(vim.fn.bufnr("#"))
+end
+
+--- The project of the file the user is working on, else of the current directory.
+function M.current_root()
+    return M.root(M.current_file() or vim.fn.getcwd())
+end
+
 --- Whether a folder has .hurl/.
 function M.has_project(root)
     return is_dir(vim.fs.joinpath(root, ".hurl"))
