@@ -25,7 +25,7 @@ scripts, auth) and gives the same result.
 - **Move around requests**: `]r`/`[r`, the text objects `ir`/`ar` (`dar` deletes a request,
   `yir` copies one), and `:Hurl find` to jump to any request of the project (through
   Telescope, fzf-lua, snacks or mini.pick when they replace `vim.ui.select`).
-- **Session variables** (`:Hurl var set host http://localhost:3000`) that win over `.env` and
+- **Session variables** (`:Hurl var session host http://localhost:3000`) that win over `.env` and
   settings until you remove them, and a **scratch file** per project for quick tries.
 - **Profiles** (dev, staging, …) per project, shown in your statusline, and **secrets** kept for
   the session only, passed to Hurl so it redacts them.
@@ -164,8 +164,9 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 | `:Hurl problems` | Every failure and error of the last results, in the quickfix list |
 | `:Hurl find`, `scratch` | Jump to any request of the project; the project's scratch file |
 | `:Hurl hook [after\|before\|onError] [script]` | Add a script hook to the request under the cursor (and the script's types for ts_ls/vtsls) |
-| `:Hurl var set\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |
-| `:Hurl variables` | Every variable of the project, where its value comes from and what it overrides |
+| `:Hurl var set [name] [value]` | Change a variable where it is stored (`.env`, settings or profile), or add one |
+| `:Hurl var session\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |
+| `:Hurl variables` | See and edit every variable of the project, where its value comes from and what it overrides |
 | `:Hurl response [view]`, `log` | The response window; Hurl's output of the last run |
 | `:Hurl profile [name\|none]` | The project's profile |
 | `:Hurl secret set\|remove\|list [name]` | Secrets for this session |

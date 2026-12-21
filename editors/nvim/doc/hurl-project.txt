@@ -74,7 +74,7 @@ value and where it comes from. From lowest to highest, a later source wins:
     2. each level, workspace first: `.env`, `.env.local`, `.env.$HURL_ENV`,
        then `variables.inline` in settings.json
     3. the profile
-    4. |:Hurl-var|, for this session
+    4. `:Hurl var session`, for this session
     5. secrets
     6. captures, and `vars.set()` in scripts, as the run goes on
 
@@ -94,17 +94,24 @@ never touched.
 |:Hurl-variables| or <LocalLeader>v lists every variable, grouped by where its
 value comes from: this session, the profile, `[Options]` and captures in
 files, this project, each level it inherits from, and the environment. Under a
-value, `↳ overrides` lines show the other values it has elsewhere. Variables
-that only other profiles define come last, then the secrets the files use,
-with `✗` on the missing ones. The panel refreshes when you save a file, after
-each run, and when the profile changes. Its keys:
+value, `↳ overrides` lines show the lower levels' values it hides, and
+`in profile` lines the ones of profiles you haven't picked. Variables that
+only other profiles define come last, then the secrets the files use, with `✗`
+on the missing ones. Values set in .hurl files are folded. The panel refreshes
+when you save a file, after each run, and when the profile changes. Its keys:
 
-    <CR>        go to where the value is set; on a level's heading, open it
-    s           set a session value, |:Hurl-var|
+    <CR>        go to where the value is set; on a heading, open the level or
+                unfold the group
+    c           change the value where it is stored: its .env line, or its
+                entry in settings.json; the rest of the file stays as it is
+    a           add a variable: pick the level's file, the profile, or this
+                session
+    D           delete the value from its file, after asking
+    s           set a value for this session only, |:Hurl-var|
     x           remove the session value
     S           set a secret, |:Hurl-secret|
     p           pick the profile
-    e           open the level's settings.json, or its .env
+    e           open the file the value is in, or the level's settings
     y           copy the value (not of a secret)
     o           show or hide the overridden values
     R           refresh

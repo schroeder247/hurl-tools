@@ -173,11 +173,11 @@ project, and your statusline can show it (|hurl-statusline|). `:Hurl profile
 none` goes back.
 
 To try a value without changing any file: >vim
-    :Hurl var set host http://localhost:9000
+    :Hurl var session host http://localhost:9000
     :Hurl var remove host
 <
 <LocalLeader>v shows every variable, where its value comes from and what it
-overrides.
+overrides. There, `c` changes a value in its file and `a` adds one.
 
 Passwords and tokens never go in a file. Name the ones a project needs: >json
     { "variables": { "requiredSecrets": ["API_KEY"] } }
