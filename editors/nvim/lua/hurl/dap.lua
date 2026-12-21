@@ -54,6 +54,11 @@ function M.setup()
     local function cwd()
         return project.root(vim.api.nvim_buf_get_name(0))
     end
+    -- Session variables (:Hurl var): nil when there are none (an empty Lua table is a list).
+    local function variables()
+        local vars = state.variables(project.root(vim.api.nvim_buf_get_name(0)))
+        return next(vars) and vim.deepcopy(vars) or nil
+    end
     local function debug_scripts()
         return dap.adapters["pwa-node"] ~= nil
     end
@@ -70,6 +75,7 @@ function M.setup()
             program = program,
             cwd = cwd,
             profile = profile,
+            variables = variables,
             debugScripts = debug_scripts,
         },
         {
@@ -79,6 +85,7 @@ function M.setup()
             program = program,
             cwd = cwd,
             profile = profile,
+            variables = variables,
             stopOnEntry = true,
             debugScripts = debug_scripts,
         },
@@ -113,6 +120,7 @@ function M.debug(opts)
         end
     end
     local root = project.root(file)
+    local vars = state.variables(root)
     local conf = {
         type = "hurl",
         request = "launch",
@@ -120,6 +128,7 @@ function M.debug(opts)
         program = file,
         cwd = root,
         profile = state.profile(root),
+        variables = next(vars) and vim.deepcopy(vars) or nil,
         debugScripts = dap.adapters["pwa-node"] ~= nil,
     }
     if opts.stop_at_line then
