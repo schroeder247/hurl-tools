@@ -386,7 +386,7 @@ fn project_root(file: &Path) -> PathBuf {
     };
     abs.ancestors()
         .skip(1)
-        .find(|d| d.join(".hurl").is_dir())
+        .find(|d| crate::is_project_dir(d))
         .map(Path::to_path_buf)
         .unwrap_or(cwd)
 }
@@ -1886,8 +1886,12 @@ pub fn persist_variable(root: &Path, name: &str, value: &Value, local: bool) -> 
 }
 
 fn test_message(script: &str, t: &hurl_script::TestOutcome) -> String {
+    let at = match t.line {
+        Some(line) => format!("{script}:{line}"),
+        None => script.to_string(),
+    };
     format!(
-        "{script}: test '{}' failed: {}",
+        "{at}: test '{}' failed: {}",
         t.name,
         t.message.as_deref().unwrap_or("failed")
     )
@@ -1937,7 +1941,7 @@ fn cached_steps(file: &Path, entries: &[EntryHooks]) -> BTreeMap<u32, StepInfo> 
             .map(|r| r.join(file))
             .unwrap_or_else(|| file.to_path_buf())
     };
-    if let Some(project) = abs.ancestors().skip(1).find(|d| d.join(".hurl").is_dir()) {
+    if let Some(project) = abs.ancestors().skip(1).find(|d| crate::is_project_dir(d)) {
         roots.push(project.to_path_buf());
     }
     let cache: Option<crate::HurlFileCache> = roots.iter().find_map(|root| {

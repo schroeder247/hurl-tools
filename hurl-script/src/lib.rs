@@ -246,6 +246,9 @@ pub struct TestOutcome {
     pub passed: bool,
     #[serde(default)]
     pub message: Option<String>,
+    /// The line of the script a failure came from, when V8 knows it.
+    #[serde(default)]
+    pub line: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

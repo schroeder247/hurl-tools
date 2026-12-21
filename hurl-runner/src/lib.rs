@@ -458,6 +458,13 @@ impl CookiesConfig {
 /// `.hurl/cache/`, so it is never committed and Clear Cache leaves it alone.
 pub const COOKIE_JAR: &str = ".hurl/cache/cookies.txt";
 
+/// Whether `dir` is a project folder: it has `.hurl/` and is not itself inside one. A file
+/// kept in `.hurl/` (the scratch file in `.hurl/cache/`) belongs to the project above, even
+/// once its results were cached in a `.hurl/cache/.hurl/` of their own.
+pub fn is_project_dir(dir: &Path) -> bool {
+    dir.join(".hurl").is_dir() && !dir.components().any(|c| c.as_os_str() == ".hurl")
+}
+
 /// File handling configuration.
 #[derive(Debug, Default, Clone, Deserialize)]
 struct FilesConfig {
@@ -1473,7 +1480,7 @@ pub fn auth_command(
         Some(r) => absolute(r, &cwd),
         None => cwd
             .ancestors()
-            .find(|d| d.join(".hurl").is_dir())
+            .find(|d| is_project_dir(d))
             .map(Path::to_path_buf)
             .unwrap_or_else(|| cwd.clone()),
     };
@@ -1775,7 +1782,7 @@ fn file_project(file: &Path, cwd: &Path) -> PathBuf {
     };
     abs.ancestors()
         .skip(1)
-        .find(|d| d.join(".hurl").is_dir())
+        .find(|d| is_project_dir(d))
         .map(Path::to_path_buf)
         .unwrap_or_else(|| cwd.to_path_buf())
 }
@@ -2447,38 +2454,61 @@ fn curl_with_project_jar(report_dir: &Path, project_jar: bool) {
         return;
     };
     let copy = report_dir.join("cookies.txt").display().to_string();
-    fn fix(v: &mut Value, copy: &str, project_jar: bool) {
+    // Absolute, so the copied command works from any folder.
+    let jar = project_jar.then(|| {
+        fs::canonicalize(COOKIE_JAR)
+            .unwrap_or_else(|_| PathBuf::from(COOKIE_JAR))
+            .display()
+            .to_string()
+    });
+    fn fix(v: &mut Value, copy: &str, jar: Option<&str>) {
         match v {
             Value::Object(map) => {
                 for (k, v) in map.iter_mut() {
                     match v {
                         Value::String(s) if k == "curl_cmd" && s.contains(copy) => {
-                            *s = curl_cookie_option(s, copy, project_jar);
+                            *s = curl_cookie_option(s, copy, jar);
                         }
-                        _ => fix(v, copy, project_jar),
+                        _ => fix(v, copy, jar),
                     }
                 }
             }
-            Value::Array(items) => items.iter_mut().for_each(|v| fix(v, copy, project_jar)),
+            Value::Array(items) => items.iter_mut().for_each(|v| fix(v, copy, jar)),
             _ => {}
         }
     }
-    fix(&mut doc, &copy, project_jar);
+    fix(&mut doc, &copy, jar.as_deref());
     let _ = fs::write(&report, doc.to_string());
 }
 
 /// `curl` with its `--cookie <copy>` option pointed at the project's jar, or removed.
-fn curl_cookie_option(curl: &str, copy: &str, project_jar: bool) -> String {
+/// When Hurl already put the cookies it sent inline (`--cookie 'name=value'`), the
+/// file is dropped too: reading it as well would send each cookie twice.
+fn curl_cookie_option(curl: &str, copy: &str, jar: Option<&str>) -> String {
     let quoted = format!("--cookie '{copy}'");
     let with = if curl.contains(&quoted) {
         quoted
     } else {
         format!("--cookie {copy}")
     };
-    if project_jar {
-        curl.replace(&with, &format!("--cookie {COOKIE_JAR}"))
+    let without = curl.replace(&format!(" {with}"), "").replace(&with, "");
+    match jar {
+        Some(jar) if !without.contains("--cookie ") => {
+            curl.replace(&with, &format!("--cookie {}", shell_quote(jar)))
+        }
+        _ => without,
+    }
+}
+
+/// `s` as one shell word.
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-+:@%".contains(&b))
+    {
+        s.to_string()
     } else {
-        curl.replace(&format!(" {with}"), "").replace(&with, "")
+        format!("'{}'", s.replace('\'', "'\\''"))
     }
 }
 
@@ -4224,12 +4254,37 @@ mod curl_jar_tests {
     fn curl_commands_read_the_project_jar_not_the_runs_copy() {
         let curl = "curl --header 'A: 1' --cookie /tmp/hurl-runner-x/cookies.txt 'http://h/'";
         assert_eq!(
-            curl_cookie_option(curl, "/tmp/hurl-runner-x/cookies.txt", true),
-            "curl --header 'A: 1' --cookie .hurl/cache/cookies.txt 'http://h/'"
+            curl_cookie_option(
+                curl,
+                "/tmp/hurl-runner-x/cookies.txt",
+                Some("/p/.hurl/cache/cookies.txt")
+            ),
+            "curl --header 'A: 1' --cookie /p/.hurl/cache/cookies.txt 'http://h/'"
         );
         assert_eq!(
-            curl_cookie_option(curl, "/tmp/hurl-runner-x/cookies.txt", false),
+            curl_cookie_option(
+                curl,
+                "/tmp/hurl-runner-x/cookies.txt",
+                Some("/my p/cookies.txt")
+            ),
+            "curl --header 'A: 1' --cookie '/my p/cookies.txt' 'http://h/'"
+        );
+        assert_eq!(
+            curl_cookie_option(curl, "/tmp/hurl-runner-x/cookies.txt", None),
             "curl --header 'A: 1' 'http://h/'"
+        );
+    }
+
+    #[test]
+    fn cookies_hurl_put_inline_are_not_sent_twice() {
+        let curl = "curl --cookie 'session=abc123' --cookie /tmp/r/cookies.txt 'http://h/'";
+        assert_eq!(
+            curl_cookie_option(
+                curl,
+                "/tmp/r/cookies.txt",
+                Some("/p/.hurl/cache/cookies.txt")
+            ),
+            "curl --cookie 'session=abc123' 'http://h/'"
         );
     }
 }

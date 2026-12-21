@@ -579,6 +579,27 @@ test("results: failed asserts say what they got and expected", function()
     )
 end)
 
+test("results: a request a hook skipped shows no error", function()
+    local results = require("hurl.results")
+    local file = vim.fn.tempname() .. ".hurl"
+    vim.fn.writefile({ "GET http://h/a", "HTTP 200", "", "GET http://h/b", "HTTP 200" }, file)
+    vim.cmd("edit " .. vim.fn.fnameescape(file))
+    local buf = vim.api.nvim_get_current_buf()
+    local key = results.norm(file)
+    local failed = { { line = 2, success = false, message = "Assert status code" } }
+    results.by_file[key] = {
+        [1] = { line = 1, calls = {}, asserts = failed, skipped = "server is down" },
+        [4] = { line = 4, calls = {}, asserts = { { line = 5, success = false, message = "Assert status code" } } },
+    }
+    results.errors[key] = { { line = 2, col = 6, message = "HTTP connection" } }
+    results.render(buf)
+    local diags = vim.diagnostic.get(buf, { namespace = results.ns_diag })
+    eq(1, #diags)
+    eq(4, diags[1].lnum)
+    results.by_file[key], results.errors[key] = nil, nil
+    vim.cmd("bwipeout!")
+end)
+
 test("events and highlight groups", function()
     setup_project()
     local seen = {}

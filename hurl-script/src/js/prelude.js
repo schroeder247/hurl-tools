@@ -673,13 +673,29 @@
     const response = input.response ? responseApi(input.response) : undefined;
     // Tests a script does not await still finish before the hook's result is read.
     const pending = [];
+    // The line of this hook's script an error came from (else null).
+    const scriptLine = (err) => {
+      const own = "/" + String(input.script ?? "").replace(/\\/g, "/");
+      for (const m of String(err?.stack ?? "").matchAll(/(file:\/\/[^\s()]+?):(\d+):(\d+)/g)) {
+        if (own !== "/" && decodeURI(m[1]).endsWith(own)) return Number(m[2]);
+      }
+      return null;
+    };
     const test = (name, fn) => {
+      // Where test() was called, for a failure that carries no stack of its own.
+      const called = scriptLine(new Error());
       const done = (async () => {
         try {
           await fn();
           tests.push({ name: String(name), passed: true });
         } catch (e) {
-          tests.push({ name: String(name), passed: false, message: String(e?.message ?? e) });
+          const line = scriptLine(e) ?? called;
+          tests.push({
+            name: String(name),
+            passed: false,
+            message: String(e?.message ?? e),
+            ...(line != null ? { line } : {}),
+          });
         }
       })();
       pending.push(done);

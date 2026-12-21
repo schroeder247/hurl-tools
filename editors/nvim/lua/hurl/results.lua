@@ -286,6 +286,7 @@ function M.render(buf)
     local running = M.running[file] or {}
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
     local entries = require("hurl.project").entries(lines)
+    local skipped = {}
     for _, e in ipairs(entries) do
         local r = results[e.line]
         local text, hl
@@ -306,7 +307,11 @@ function M.render(buf)
                 priority = 50,
             })
         end
-        if r and opts.diagnostics and not (running.all or running[e.line]) then
+        if r and r.skipped then
+            -- A hook skipped this request: what failed is not an error any more.
+            table.insert(skipped, { e.line, e.end_line or e.line })
+        end
+        if r and not r.skipped and opts.diagnostics and not (running.all or running[e.line]) then
             local seen = {}
             for _, a in ipairs(r.asserts) do
                 if
@@ -332,7 +337,13 @@ function M.render(buf)
         end
     end
     for _, err in ipairs(M.errors[file] or {}) do
-        if err.line and err.line >= 1 and err.line <= count then
+        local in_skipped = false
+        for _, range in ipairs(skipped) do
+            if err.line and err.line >= range[1] and err.line <= range[2] then
+                in_skipped = true
+            end
+        end
+        if err.line and err.line >= 1 and err.line <= count and not in_skipped then
             table.insert(diags, {
                 lnum = err.line - 1,
                 col = math.max((err.col or 1) - 1, 0),

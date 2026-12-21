@@ -110,7 +110,7 @@ pub fn projects(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut dirs = vec![(root.to_path_buf(), 0)];
     while let Some((dir, depth)) = dirs.pop() {
-        if dir.join(".hurl").is_dir() {
+        if hurl_runner::is_project_dir(&dir) {
             found.push(dir.clone());
         }
         if depth >= 6 {
