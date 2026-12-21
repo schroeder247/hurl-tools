@@ -69,7 +69,7 @@ export function formatRun(run: LogRun, label: string, opts: { headers?: boolean;
             }
             for (const a of perLine(e.asserts)) {
                 const what = a.test !== undefined ? `test "${a.test}"` : 'assert';
-                out.push(a.success ? `  ✓ ${what}, line ${a.line}` : `  ✗ ${what}, line ${a.line}: ${a.message ?? 'failed'}`);
+                out.push(a.success ? `  ✓ ${what}, line ${a.line}` : `  ✗ ${what}, line ${a.line}: ${gist(a.message)}`);
             }
             for (const c of e.captures) {
                 out.push(`  ⇢ captured ${c.name} = ${short(c.value)}`);
@@ -90,6 +90,26 @@ export function formatRun(run: LogRun, label: string, opts: { headers?: boolean;
     );
     out.push('');
     return out.join('\n');
+}
+
+/**
+ * One line for an assert's message: Hurl's whole error block (snippet, carets) is
+ * already in the log once, under the run.
+ */
+export function gist(message: string | undefined): string {
+    if (!message) {
+        return 'failed';
+    }
+    const lines = message.split('\n');
+    const title = lines[0].replace(/^error:\s*/, '').trim();
+    const side = (name: string) => lines.map((l) => new RegExp(`^\\s*\\d*\\s*\\|\\s*${name}:\\s*(.*)$`).exec(l)?.[1]).find((v) => v !== undefined);
+    const actual = side('actual');
+    const expected = side('expected');
+    if (actual !== undefined && expected !== undefined) {
+        return `${title}: actual ${actual.trim()}, expected ${expected.trim()}`;
+    }
+    const caret = lines.map((l) => /\|\s*\^+\s*(.+)$/.exec(l)?.[1]).find((v) => v !== undefined);
+    return caret ? `${title}: ${caret.trim()}` : title;
 }
 
 function skippedCount(run: LogRun): number {

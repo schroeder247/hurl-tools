@@ -193,12 +193,77 @@ function M.profiles(root)
     return names
 end
 
---- Secret names the project asks for (`variables.requiredSecrets`).
+--- The project's levels, nearest first: its own root, then each workspace level above
+--- (a parent .hurl/) up to the repository root, unless a level says `"inherit": false`.
+function M.levels(root)
+    local out = { root }
+    local cur = root
+    while true do
+        local s = M.settings(cur)
+        local parent = vim.fs.dirname(cur)
+        if not parent or parent == cur or uv.fs_stat(vim.fs.joinpath(cur, ".git")) or s.inherit == false then
+            break
+        end
+        local up = M.root(parent)
+        if up == cur or not M.has_project(up) or #up >= #cur then
+            break
+        end
+        table.insert(out, up)
+        cur = up
+    end
+    return out
+end
+
+--- Secret names the project asks for (`variables.requiredSecrets`), its own and those of
+--- the workspace levels above it.
 function M.required_secrets(root)
-    local s = M.settings(root)
-    local v = type(s.variables) == "table" and s.variables or {}
-    local list = v.requiredSecrets or v.required_secrets
-    return type(list) == "table" and list or {}
+    local names = {}
+    for _, level in ipairs(M.levels(root)) do
+        local s = M.settings(level)
+        local v = type(s.variables) == "table" and s.variables or {}
+        local list = v.requiredSecrets or v.required_secrets
+        for _, n in ipairs(type(list) == "table" and list or {}) do
+            if type(n) == "string" and not vim.tbl_contains(names, n) then
+                table.insert(names, n)
+            end
+        end
+    end
+    return names
+end
+
+--- Whether a run of `files` can use secret `name`: a file names it, or a level's hook
+--- scripts or settings (sign-in, `{{name}}`) do. A run that can't use it isn't asked for it.
+function M.secret_used(root, name, files)
+    local function has(path, needle)
+        local f = io.open(path, "r")
+        if not f then
+            return false
+        end
+        local text = f:read("*a")
+        f:close()
+        return text:find(needle, 1, true) ~= nil
+    end
+    for _, f in ipairs(files or {}) do
+        local buf = vim.fn.bufnr(f)
+        if buf > 0 and vim.api.nvim_buf_is_loaded(buf) then
+            if table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"):find(name, 1, true) then
+                return true
+            end
+        elseif has(f, name) then
+            return true
+        end
+    end
+    for _, level in ipairs(M.levels(root)) do
+        if has(vim.fs.joinpath(level, ".hurl", "settings.json"), "{{" .. name .. "}}") then
+            return true
+        end
+        for entry in vim.fs.dir(vim.fs.joinpath(level, ".hurl", "scripts"), { depth = 3 }) do
+            if has(vim.fs.joinpath(level, ".hurl", "scripts", entry), name) then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 -- ---------------------------------------------------------------------------
