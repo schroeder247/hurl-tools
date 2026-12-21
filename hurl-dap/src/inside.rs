@@ -95,17 +95,6 @@ pub(crate) fn one_line(text: &str, max: usize) -> String {
     }
 }
 
-/// `text` with dots for the secrets in it.
-pub(crate) fn mask(text: &str, secrets: &[String]) -> String {
-    let mut text = text.to_string();
-    for s in secrets {
-        if text.contains(s.as_str()) {
-            text = text.replace(s.as_str(), SECRET_MASK);
-        }
-    }
-    text
-}
-
 /// Names of a list as the panes show them: `a`, and `a (2)` for the second `a`.
 fn numbered(list: &[(String, String)]) -> Vec<String> {
     let mut names: Vec<String> = Vec::with_capacity(list.len());
@@ -258,6 +247,7 @@ impl HurlDebugSession {
     fn start_flight(&mut self, entry: usize) -> Result<()> {
         self.reset_var_refs();
         self.followed = Followed::default();
+        self.logged.clear();
         self.runner()?;
         // Hooks run on the request's thread; the engine they share starts on this one.
         if self.entry_hooks.as_deref().is_some_and(hooks::has_hooks) {
@@ -327,18 +317,13 @@ impl HurlDebugSession {
 
     /// Makes `responses` the ones the panes and expressions look at.
     pub(crate) fn show_responses(&mut self, responses: Vec<ResponseData>) {
-        let secrets = self.secret_values();
         self.last_response = responses.last().map(|r| {
             let body = r.text();
             let binary = body.is_none();
-            let body = mask(&body.unwrap_or_default(), &secrets);
+            let body = body.unwrap_or_default();
             ResponseInfo {
                 status: r.status as u16,
-                headers: r
-                    .headers
-                    .iter()
-                    .map(|(n, v)| (n.clone(), mask(v, &secrets)))
-                    .collect(),
+                headers: r.headers.clone(),
                 body_json: serde_json::from_str::<Value>(&body).ok(),
                 body: if binary {
                     "(binary body)".to_string()
@@ -349,6 +334,33 @@ impl HurlDebugSession {
         });
         self.responses = responses;
         self.about = save::About::Entry(self.current_entry);
+    }
+
+    /// Shows what hooks logged. `logs` are all of the request's so far, or of its end:
+    /// those that were shown before are left out.
+    pub(crate) fn show_logs(
+        &mut self,
+        logs: &[(String, String, String)],
+        end: bool,
+        events: &mut SmallVec<[Event; 4]>,
+    ) {
+        let mut before = self.logged.clone();
+        for log in logs {
+            if let Some(i) = before.iter().position(|b| b == log) {
+                before.remove(i);
+                continue;
+            }
+            let (script, level, message) = log;
+            let category = match level.as_str() {
+                "error" | "warn" => "stderr",
+                _ => "console",
+            };
+            events.push(Event::output(category, format!("[{script}] {message}\n")));
+            self.logged.push(log.clone());
+        }
+        if end {
+            self.logged.clear();
+        }
     }
 
     /// The text of the file at `span`, on one line.
@@ -630,7 +642,13 @@ impl HurlDebugAdapter {
                     title: format!("{} hook {script}", phase.as_str()),
                     line,
                 }),
-                Stage::HookDone { script, set, shown } => {
+                Stage::HookDone {
+                    script,
+                    set,
+                    shown,
+                    logs,
+                } => {
+                    self.session.show_logs(&logs, false, events);
                     for ((name, value), (_, shown)) in set.into_iter().zip(shown) {
                         let text = one_line(&format_json_value(&shown), 120);
                         events.push(Event::output(
@@ -791,14 +809,20 @@ impl HurlDebugAdapter {
             return Vec::new();
         };
         let source = s.source_json();
+        // Hurl counts characters, editors UTF-16 units.
+        let units = |line: usize, column: usize| {
+            let text = s.content.lines().nth(line.saturating_sub(1)).unwrap_or("");
+            let before = text.chars().take(column.saturating_sub(1));
+            before.map(char::len_utf16).sum::<usize>() + 1
+        };
         let frame = |id: i64, name: String, span: Span| {
             let mut f = serde_json::json!({
                 "id": id, "name": name, "source": source,
-                "line": span.line, "column": span.column.max(1)
+                "line": span.line, "column": units(span.line, span.column)
             });
             if span.end_column > 0 {
                 f["endLine"] = span.end_line.into();
-                f["endColumn"] = span.end_column.into();
+                f["endColumn"] = units(span.end_line, span.end_column).into();
             }
             f
         };

@@ -1,6 +1,6 @@
 --- Debugging with nvim-dap (`hurl-tools dap`): breakpoints on requests, stepping
---- request by request, captures and the response as variables, JSONPath in watches, and
---- breakpoints in JavaScript hooks when a `pwa-node` adapter (js-debug) is set up.
+--- request by request or into one, captures and the response as variables, Hurl in the
+--- REPL, and breakpoints in JavaScript hooks when a `pwa-node` adapter (js-debug) is set up.
 local project = require("hurl.project")
 local state = require("hurl.state")
 local tool = require("hurl.tool")

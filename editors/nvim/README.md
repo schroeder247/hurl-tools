@@ -36,8 +36,9 @@ scripts, auth) and gives the same result.
   say where a variable comes from, diagnostics, go to definition, references, symbols,
   formatting, semantic highlighting and quick fixes (`gra`:
   a misspelled `{{variable}}`, an older filter name). It serves `.hurl/.env` files too.
-- **Debugging** with nvim-dap: breakpoints on requests, step request by request, captures
-  and the response as variables, JSONPath watches.
+- **Debugging** with nvim-dap: breakpoints (with conditions) on requests and asserts, step
+  request by request or into one, filter by filter, change a request before it is sent, and
+  Hurl in the REPL.
 - **Project commands**: create a project, generate requests from OpenAPI, check the
   configuration, sign in (OAuth 2 and more), paste cURL as Hurl, export as JSON or HTML.
 - **Script hooks**: `:Hurl hook` adds a JavaScript hook to a request and writes the script

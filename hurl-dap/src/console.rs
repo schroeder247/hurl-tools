@@ -121,21 +121,6 @@ impl HurlDebugSession {
         (vars, secrets)
     }
 
-    /// The values of all secrets, the longest first so one that holds another goes whole.
-    pub(crate) fn secret_values(&mut self) -> Vec<String> {
-        let mut all: Vec<String> = match self.settings() {
-            Ok(s) => s.secrets.values().cloned().collect(),
-            Err(_) => Vec::new(),
-        };
-        if let Some(s) = &self.scratch {
-            all.extend(s.secrets().values().cloned());
-        }
-        all.retain(|s| !s.is_empty());
-        all.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        all.dedup();
-        all
-    }
-
     /// Where a variable's value comes from.
     pub(crate) fn origin(&mut self, name: &str) -> String {
         if let Some(o) = self.origins.get(name) {
