@@ -225,6 +225,8 @@ describe('Debugging a file with hooks', function () {
 
     it('sends requests from the Debug Console and saves what worked', async () => {
         const original = fs.readFileSync(file.fsPath, 'utf8');
+        // The file keeps its own line ends: a checkout on Windows has CRLF.
+        const saved = () => fs.readFileSync(file.fsPath, 'utf8').replace(/\r\n/g, '\n');
         try {
             breakAt(file, line('GET', 1));
             // Past the assert that fails: "check" is changed to what the API answers.
@@ -241,18 +243,16 @@ describe('Debugging a file with hooks', function () {
             await sleep(700);
             shot('debug-console-prompt');
             assert.strictEqual(seen.length, before + 1);
-            // `save` keeps the file's own line ends, which are CRLF in a Windows checkout.
-            const saved = fs.readFileSync(file.fsPath, 'utf8').replace(/\r\n/g, '\n');
             assert.ok(
-                saved.includes(
+                saved().includes(
                     'GET {{host}}/orders/ord_9\nAuthorization: Bearer {{token}}\nHTTP 200\n[Asserts]\njsonpath "$.total" > 40\n\n# @name after\n'
                 ),
-                saved
+                saved()
             );
             const { session, threadId } = stops[taken - 1];
             const [frame] = (await session.customRequest('stackTrace', { threadId })).stackFrames;
             assert.match(frame.name, /^Entry 5: /);
-            assert.strictEqual(saved.split('\n')[frame.line - 1], 'GET {{host}}/orders/{{order_id}}');
+            assert.strictEqual(saved().split('\n')[frame.line - 1], 'GET {{host}}/orders/{{order_id}}');
         } finally {
             await vscode.debug.stopDebugging();
             await sessionEnd();
