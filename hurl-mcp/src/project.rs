@@ -393,7 +393,14 @@ pub fn read_env_file(path: &Path) -> Vec<(String, String)> {
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.trim().to_string(), v.to_string()))
+        // Hurl drops one pair of double quotes (single quotes are already converted).
+        .map(|(k, v)| {
+            let v = v
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(v);
+            (k.trim().to_string(), v.to_string())
+        })
         .filter(|(k, _)| !k.is_empty())
         .collect()
 }
@@ -445,6 +452,19 @@ pub fn display_path(p: &Path, root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_values_are_the_values_runs_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join(".env");
+        fs::write(&f, "export a=\"x y\"\nb='s q'\nc=plain\n").unwrap();
+        let got = read_env_file(&f);
+        assert_eq!(
+            got,
+            [("a", "x y"), ("b", "s q"), ("c", "plain")]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+        );
+    }
 
     #[test]
     fn sensitive_names() {
