@@ -229,6 +229,9 @@ A GraphQL query, or any other text, goes between lines of three backticks: >hurl
     ```
     HTTP 200
 <
+XML goes in as it is, but Hurl doesn't fill in variables there. For those, put
+it between backticks too, with `xml` in place of `graphql`.
+
 Got a cURL command from a browser or from API docs? Copy it and run
 |:Hurl-paste-curl|. <LocalLeader>c copies a request the other way.
 
