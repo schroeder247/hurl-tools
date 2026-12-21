@@ -629,3 +629,142 @@ fn retried_attempts_print_as_retries_not_errors() {
     assert_eq!(err.matches("error: Assert status code").count(), 1, "{err}");
     assert!(err.contains("still failed after 2 retries"), "{err}");
 }
+
+/// A capture marked `redact`, and whatever contains it, reaches later requests, hooks and
+/// called files with its real value, and nothing that is printed or saved has it.
+#[test]
+fn redacted_captures_are_sent_for_real_and_stay_out_of_what_is_saved() {
+    let p = Project::new(
+        &[
+            (
+                "check.js",
+                r#"console.log("token is", vars.get("token"));
+                vars.set("copy", vars.get("token") + "!");
+                const again = hurl.run("again.hurl").captures.inner;
+                vars.set("inner", again);
+                console.log("inner is", again);"#,
+            ),
+            (
+                "fail.js",
+                r#"throw new Error("no luck with " + vars.get("token"));"#,
+            ),
+        ],
+        &[
+            (
+                "api.hurl",
+                r#"GET {{host}}/login
+X-T: {{seed}}-one
+HTTP 200
+[Captures]
+token: jsonpath "$.headers['x-t']" redact
+sid: cookie "sid" redact
+link: jsonpath "$.headers['x-t']" replace "seed" "/next?t=seed"
+
+# @before check.js
+GET {{host}}/a
+A: {{token}}
+B: {{link}}
+C: {{copy}}
+D: {{inner}}
+HTTP 200
+[Asserts]
+jsonpath "$.headers.a" == "seed-one"
+jsonpath "$.headers.b" == "/next?t=seed-one"
+jsonpath "$.headers.c" == "seed-one!"
+jsonpath "$.headers.d" == "seed-two"
+jsonpath "$.headers.cookie" == "sid=abc"
+
+# A new token takes the place of the old one, which stays redacted.
+GET {{host}}/refresh
+X-T: {{seed}}-three
+HTTP 200
+[Captures]
+token: jsonpath "$.headers['x-t']" redact
+
+GET {{host}}/b?old=seed-one
+A: {{token}}
+HTTP 200
+[Asserts]
+jsonpath "$.headers.a" == "seed-three"
+
+# Captured without `redact`, it is a plain variable again.
+GET {{host}}/public
+X-T: plain
+HTTP 200
+[Captures]
+token: jsonpath "$.headers['x-t']"
+
+GET {{host}}/c
+A: {{token}}
+HTTP 200
+[Asserts]
+jsonpath "$.headers.a" == "plain"
+"#,
+            ),
+            (
+                "again.hurl",
+                "GET {{host}}/login\nX-T: {{seed}}-two\nHTTP 200\n[Captures]\ninner: jsonpath \"$.headers['x-t']\" redact\n",
+            ),
+            (
+                "fail.hurl",
+                "GET {{host}}/login\nX-T: {{seed}}-four\nHTTP 200\n[Captures]\ntoken: jsonpath \"$.headers['x-t']\" redact\n\n# @after fail.js\nGET {{host}}/d\nA: {{token}}\nHTTP 200\n",
+            ),
+        ],
+    );
+    let secrets = ["seed-one", "seed-two", "seed-three", "seed-four"];
+    let run = |file: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_hurl-runner"))
+            .current_dir(&p.root)
+            .args(["--no-color", "--cache-captures", "--trace", "trace.json"])
+            .args(["--variable", &format!("host={}", p.host)])
+            .args(["--variable", "seed=seed", file])
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        for secret in secrets {
+            assert!(!text.contains(secret), "{secret} printed: {text}");
+        }
+        (out.status.code(), text)
+    };
+    let (code, text) = run("api.hurl");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("token is ***"), "{text}");
+    assert!(text.contains("inner is ***"), "{text}");
+    let env = std::fs::read_to_string(p.root.join(".hurl/.env.cache")).unwrap();
+    assert!(env.contains("token=\"plain\"\n"), "{env}");
+    assert!(!env.contains("***"), "{env}");
+    let (code, text) = run("fail.hurl");
+    assert_eq!(code, Some(4), "{text}");
+    assert!(text.contains("no luck with ***"), "{text}");
+    let env = std::fs::read_to_string(p.root.join(".hurl/.env.cache")).unwrap();
+    assert!(!env.contains("token="), "{env}");
+
+    // A file without hooks saves none of it either.
+    let (code, text) = run("again.hurl");
+    assert_eq!(code, Some(0), "{text}");
+
+    let mut dirs = vec![p.root.join(".hurl")];
+    let mut files = vec![p.root.join("trace.json")];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            match e.path().is_dir() {
+                true => dirs.push(e.path()),
+                false => files.push(e.path()),
+            }
+        }
+    }
+    for file in files {
+        let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+        for secret in secrets {
+            assert!(
+                !text.contains(secret),
+                "{secret} in {}: {text}",
+                file.display()
+            );
+        }
+    }
+}

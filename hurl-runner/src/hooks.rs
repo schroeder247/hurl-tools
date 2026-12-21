@@ -344,6 +344,8 @@ pub struct StageReply {
     pub edits: Vec<Edit>,
     /// Variables that were set.
     pub vars: BTreeMap<String, Value>,
+    /// Secrets that were captured, by name.
+    pub secrets: BTreeMap<String, String>,
     /// The cookie jar before and after requests that ran meanwhile.
     pub cookies: Option<(Vec<JarCookie>, Vec<JarCookie>)>,
 }
@@ -370,6 +372,8 @@ pub struct ScratchOutcome {
     pub events: Vec<Event>,
     /// Variables that captures and hooks set.
     pub set: BTreeMap<String, Value>,
+    /// The secrets it captured, by name. Those in `set` too have their real value there.
+    pub secrets: BTreeMap<String, String>,
     /// The cookie jar before and after.
     pub cookies: (Vec<JarCookie>, Vec<JarCookie>),
 }
@@ -388,6 +392,11 @@ impl Scratch {
     /// Secrets of the session, by name.
     pub fn secrets(&self) -> &BTreeMap<String, String> {
         &self.run.secrets
+    }
+
+    /// Adds a secret that was captured meanwhile.
+    pub fn add_secret(&mut self, name: &str, value: &str) {
+        self.run.secrets.insert(name.to_string(), value.to_string());
     }
 
     /// Hooks run without waiting for a JavaScript debugger.
@@ -417,7 +426,7 @@ impl Scratch {
         run.vars = self.vars.clone();
         run.base_args
             .extend(["--cookie-jar".into(), self.jar.display().to_string()]);
-        let runner = EntryRunner::new(run, &self.file, Vec::new());
+        let mut runner = EntryRunner::new(run, &self.file, Vec::new());
         let binding = Binding {
             script: "console.js".into(),
             line: 0,
@@ -498,6 +507,13 @@ impl Scratch {
             .filter(|(k, v)| self.dynamic.get(*k) != Some(v))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        let secrets = runner
+            .run
+            .secrets
+            .iter()
+            .filter(|(k, v)| self.run.secrets.get(*k) != Some(v))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let after = cookie_jar::read(&self.jar);
         runner.follow(None);
         let events = events.lock().map(|e| e.clone()).unwrap_or_default();
@@ -505,6 +521,7 @@ impl Scratch {
             outcomes,
             events,
             set,
+            secrets,
             cookies: (before, after),
         })
     }
@@ -546,6 +563,8 @@ pub struct EntryRunner {
     auth_requests: Vec<crate::auth::RequestAuth>,
     /// Follows each request step by step, for the debugger.
     follower: Option<Follow>,
+    /// Names defined by `--secrets-file`, which Hurl reads itself.
+    secrets_file_names: Vec<String>,
 }
 
 /// What hooks see as `workspace`: the levels above project `root`, with the variables
@@ -631,6 +650,12 @@ impl EntryRunner {
         let (base_args, jar) = split_args(std::mem::take(&mut run.base_args));
         run.base_args = base_args;
         let has_file_root = run.base_args.iter().any(|a| a == "--file-root");
+        let secrets_file_names = run
+            .base_args
+            .windows(2)
+            .filter(|a| a[0] == "--secrets-file")
+            .flat_map(|a| read_dotenv_files(&[PathBuf::from(&a[1])]).into_keys())
+            .collect();
         let root = project_root(file);
         let shown = |p: &Path| p.display().to_string().replace('\\', "/");
         let abs_file = if file.is_absolute() {
@@ -684,6 +709,7 @@ impl EntryRunner {
             run_info,
             has_file_root,
             follower: None,
+            secrets_file_names,
         }
     }
 
@@ -715,8 +741,85 @@ impl EntryRunner {
 
     /// Sets a variable for the requests that follow.
     pub fn set_variable(&mut self, name: &str, value: Value) {
+        // Over a capture marked `redact` it is a plain variable from here on, as in Hurl.
+        // (Hurl reads `HURL_SECRET_<name>` itself, and that one wins.)
+        let captured = self.run.secrets.get(name).is_some_and(|s| {
+            self.dynamic.get(name).and_then(Value::as_str) == Some(s)
+                && std::env::var_os(format!("HURL_SECRET_{name}")).is_none()
+        });
+        if captured {
+            if let Some(old) = self.run.secrets.remove(name) {
+                self.keep_redacted(&old);
+            }
+        }
         self.vars.insert(name.to_string(), value.clone());
         self.dynamic.insert(name.to_string(), value);
+    }
+
+    /// Sets a variable whose value is redacted everywhere, as a capture marked `redact`.
+    pub fn set_secret(&mut self, name: &str, value: &str) {
+        self.set_variable(name, Value::String(value.to_string()));
+        // Hurl replaces an empty secret between all characters of its output, and refuses
+        // a second secret with a name of its secrets file.
+        if value.is_empty() || self.secrets_file_names.iter().any(|n| n == name) {
+            self.keep_redacted(value);
+            return;
+        }
+        let old = self.run.secrets.insert(name.to_string(), value.to_string());
+        if let Some(old) = old {
+            self.keep_redacted(&old);
+        }
+    }
+
+    /// Has `value` redacted from now on, though no variable stands for it (any more).
+    fn keep_redacted(&mut self, value: &str) {
+        let secrets = &mut self.run.secrets;
+        if value.is_empty() || secrets.values().any(|v| v == value) {
+            return;
+        }
+        let name = (1..)
+            .map(|n| format!("{}{n}", hurl_script::FORMER_SECRET))
+            .find(|n| !secrets.contains_key(n));
+        secrets.extend(name.map(|n| (n, value.to_string())));
+    }
+
+    /// Takes in what Hurl captured, with the real values: its report has them redacted.
+    fn take_captured(&mut self, captured: hurl_embedded::Captured) -> Result<Vec<(String, Value)>> {
+        note_captured(&captured);
+        if let Some(cookies) = &captured.cookies {
+            fs::write(
+                &self.jar,
+                cookie_jar::serialize(&cookie_jar::parse(cookies)),
+            )
+            .context("writing the cookie jar")?;
+        }
+        for (name, value) in &captured.captures {
+            match value {
+                Value::String(s) if captured.redacted.contains(name) => self.set_secret(name, s),
+                _ => self.set_variable(name, value.clone()),
+            }
+        }
+        for secret in &captured.secrets {
+            self.keep_redacted(secret);
+        }
+        Ok(captured.captures)
+    }
+
+    /// Redacts the cookie jar when the file is done, as Hurl does. Until then it holds the
+    /// real values, which the next request sends.
+    fn redact_jar(&self) {
+        // A file that `hurl.run()` runs shares the jar of its caller, which goes on.
+        if self.run.depth > 0 {
+            return;
+        }
+        let mut cookies = cookie_jar::read(&self.jar);
+        let before = cookies.clone();
+        for c in &mut cookies {
+            c.value = redact_secrets(&c.value, &self.run.secrets);
+        }
+        if cookies != before {
+            let _ = fs::write(&self.jar, cookie_jar::serialize(&cookies));
+        }
     }
 
     /// The project hooks see, when the file itself is not in it.
@@ -738,6 +841,18 @@ impl EntryRunner {
         for (k, v) in &reply.vars {
             self.set_variable(k, v.clone());
         }
+        self.take_secrets(&reply.secrets);
+    }
+
+    /// Takes in secrets another run of the session captured.
+    pub fn take_secrets(&mut self, secrets: &BTreeMap<String, String>) {
+        for (k, v) in secrets {
+            if k.starts_with(hurl_script::FORMER_SECRET) {
+                self.keep_redacted(v);
+            } else {
+                self.set_secret(k, v);
+            }
+        }
     }
 
     pub fn entries(&self) -> &[EntryHooks] {
@@ -747,6 +862,11 @@ impl EntryRunner {
     /// Variables set by captures and hooks so far (passed to Hurl as `--variable`).
     pub fn dynamic_variables(&self) -> &BTreeMap<String, Value> {
         &self.dynamic
+    }
+
+    /// Secrets by name, those captured so far included.
+    pub fn secrets(&self) -> &BTreeMap<String, String> {
+        &self.run.secrets
     }
 
     /// Variables a hook or the next request would see now.
@@ -767,7 +887,7 @@ impl EntryRunner {
 
     /// Calls one hook with everything it can read.
     fn call(
-        &self,
+        &mut self,
         binding: &Binding,
         phase: Phase,
         request: &RequestInfo,
@@ -781,7 +901,7 @@ impl EntryRunner {
     /// [`EntryRunner::call`] with the event an `onError` handler gets.
     #[allow(clippy::too_many_arguments)]
     fn call_with(
-        &self,
+        &mut self,
         binding: &Binding,
         phase: Phase,
         request: &RequestInfo,
@@ -806,7 +926,8 @@ impl EntryRunner {
             env: std::env::vars().collect(),
         };
         let path = self.step_path(request_name(&self.entries, request.index), request.index);
-        let at = Some((self.file.as_path(), binding.line));
+        let file = self.file.clone();
+        let at = Some((file.as_path(), binding.line));
         trace::event(
             "hook.enter",
             &path,
@@ -815,13 +936,29 @@ impl EntryRunner {
             serde_json::json!({"phase": phase.as_str()}),
         );
         let started = std::time::Instant::now();
-        let runner = self.nested_runner(&path);
-        let out = match self
+        let found = NestedSecrets::default();
+        let runner = self.nested_runner(&path, found.clone());
+        let result = self
             .run
             .host
-            .run_with(Path::new(&binding.script), &input, Some(runner))
-        {
-            Ok(out) => out,
+            .run_with(Path::new(&binding.script), &input, Some(runner));
+        // The hook has what the files it ran captured, and may have logged it.
+        let found = found.lock().map(|f| f.clone()).unwrap_or_default();
+        for secret in &found {
+            self.keep_redacted(secret);
+        }
+        let out = match result {
+            Ok(mut out) => {
+                if !found.is_empty() {
+                    for log in &mut out.logs {
+                        log.message = redact_secrets(&log.message, &self.run.secrets);
+                    }
+                    for message in out.tests.iter_mut().filter_map(|t| t.message.as_mut()) {
+                        *message = redact_secrets(message, &self.run.secrets);
+                    }
+                }
+                out
+            }
             Err(e) => {
                 let message = redact_secrets(&format!("{e:#}"), &self.run.secrets);
                 tracing::error!(script = %binding.script, line = binding.line, file = %self.file.display(), error = %message, "hook failed");
@@ -858,7 +995,8 @@ impl EntryRunner {
 
     /// Serves `hurl.run()` for a hook of the step at `path`: runs another file with this
     /// run's settings, variables and cookie jar.
-    fn nested_runner(&self, path: &str) -> hurl_script::RunFn {
+    /// `found` gets the secrets it captures.
+    fn nested_runner(&self, path: &str, found: NestedSecrets) -> hurl_script::RunFn {
         let mut run = self.run.clone();
         run.base_args
             .extend(["--cookie-jar".into(), self.jar.display().to_string()]);
@@ -873,6 +1011,7 @@ impl EntryRunner {
                 .unwrap_or_default(),
             root: PathBuf::from(&self.project.root),
             caller_path: path.to_string(),
+            found,
         };
         std::sync::Arc::new(move |request: &str| {
             let call = call.clone();
@@ -897,11 +1036,11 @@ impl EntryRunner {
         let mut note = |level: &str, message: String| {
             logs.push((binding.script.clone(), level.to_string(), message));
         };
-        let at = Some((self.file.as_path(), binding.line));
+        let file = self.file.clone();
+        let at = Some((file.as_path(), binding.line));
         let js = Some(binding.script.as_str());
         for (k, v) in &out.vars {
-            self.vars.insert(k.clone(), v.clone());
-            self.dynamic.insert(k.clone(), v.clone());
+            self.set_variable(k, v.clone());
         }
         if !out.vars.is_empty() {
             let shown: serde_json::Map<String, Value> = out
@@ -909,6 +1048,10 @@ impl EntryRunner {
                 .iter()
                 .map(|(k, v)| (k.clone(), redact_value(v, &self.run.secrets)))
                 .collect();
+            if let Ok(mut noted) = NOTED.lock() {
+                let hidden = out.vars.iter().filter(|(k, v)| shown.get(*k) != Some(*v));
+                noted.hidden.extend(hidden.map(|(k, _)| k.clone()));
+            }
             trace::event("var.set", step, at, js, Value::Object(shown));
         }
         let root = PathBuf::from(&self.project.root);
@@ -1016,9 +1159,11 @@ impl EntryRunner {
         cmd: std::process::Command,
         edited: Option<&request_edit::EditedFile>,
         cookies: &mut Vec<(Vec<JarCookie>, Vec<JarCookie>)>,
-    ) -> Result<(i32, String)> {
+    ) -> Result<(i32, String, hurl_embedded::Captured)> {
+        // Without a follower (a file that `hurl.run()` runs) it goes straight through.
         let Some(mut follow) = self.follower.take() else {
-            anyhow::bail!("nothing follows this run");
+            return hurl_embedded::inspect::run_inspected(cmd, &mut |_| Ok(Vec::new()))
+                .context("running Hurl");
         };
         let mut replies = Vec::new();
         let mut failed = None;
@@ -1159,9 +1304,10 @@ impl EntryRunner {
                     }
                     Err(e) => {
                         records.push(hook_record(Phase::Error, b, Err(&e), &self.run.secrets));
+                        let error = redact_secrets(&format!("{e:#}"), &self.run.secrets);
                         outcome
                             .failures
-                            .push((b.line, format!("{}: {e:#}", b.script)))
+                            .push((b.line, format!("{}: {error}", b.script)))
                     }
                 }
             }
@@ -1195,8 +1341,7 @@ impl EntryRunner {
                 "retry" if attempt < max => {
                     if let Some(vars) = d.get("vars").and_then(Value::as_object) {
                         for (k, v) in vars {
-                            self.vars.insert(k.clone(), v.clone());
-                            self.dynamic.insert(k.clone(), v.clone());
+                            self.set_variable(k, v.clone());
                         }
                         if !vars.is_empty() {
                             let shown: serde_json::Map<String, Value> = vars
@@ -1318,7 +1463,8 @@ impl EntryRunner {
                 Err(e) => {
                     hooks.push(hook_record(Phase::Before, b, Err(&e), &self.run.secrets));
                     before_threw = true;
-                    failures.push((b.line, hook_error(&b.script, &format!("{e:#}"))));
+                    let error = redact_secrets(&format!("{e:#}"), &self.run.secrets);
+                    failures.push((b.line, hook_error(&b.script, &error)));
                 }
             }
         }
@@ -1542,6 +1688,7 @@ impl EntryRunner {
         let renamed = (input != self.file).then(|| input.clone());
         let hold = !entry.on_error.is_empty() || self.run.isolated || renamed.is_some();
         let mut held = String::new();
+        let captures;
         let entry_code = if self.run.isolated {
             let mut cmd =
                 hurl_embedded::self_command().context("locating the hurl-tools executable")?;
@@ -1551,34 +1698,22 @@ impl EntryRunner {
                     text_from
                         .iter()
                         .map(|p| (hurl_embedded::INPUT_TEXT_FROM_ENV, p.as_os_str())),
-                )
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null());
-            if self.follower.is_some() {
-                let mut cookies = Vec::new();
-                let (code, text) = self.run_followed(cmd, edited.as_ref(), &mut cookies)?;
-                held = text;
-                // Hurl wrote the jar it had read before; what the debugger's own requests
-                // changed meanwhile goes on top.
-                if !cookies.is_empty() {
-                    let mut jar = cookie_jar::read(&self.jar);
-                    for (before, after) in &cookies {
-                        jar = cookie_jar::merge_run(&jar, before, after);
-                    }
-                    fs::write(&self.jar, cookie_jar::serialize(&jar))
-                        .context("writing the cookie jar")?;
+                );
+            let mut cookies = Vec::new();
+            let (code, text, captured) = self.run_followed(cmd, edited.as_ref(), &mut cookies)?;
+            held = text;
+            captures = self.take_captured(captured)?;
+            // Hurl wrote the jar it had read before; what the debugger's own requests
+            // changed meanwhile goes on top.
+            if !cookies.is_empty() {
+                let mut jar = cookie_jar::read(&self.jar);
+                for (before, after) in &cookies {
+                    jar = cookie_jar::merge_run(&jar, before, after);
                 }
-                code
-            } else if hold {
-                let out = cmd
-                    .stderr(std::process::Stdio::piped())
-                    .output()
-                    .context("running Hurl")?;
-                held = String::from_utf8_lossy(&out.stderr).into_owned();
-                out.status.code().unwrap_or(3)
-            } else {
-                cmd.status().context("running Hurl")?.code().unwrap_or(3)
+                fs::write(&self.jar, cookie_jar::serialize(&jar))
+                    .context("writing the cookie jar")?;
             }
+            code
         } else if hold {
             for (k, v) in &env_secrets {
                 // SAFETY: as below.
@@ -1588,6 +1723,7 @@ impl EntryRunner {
                 .chain(args.iter().map(std::ffi::OsString::from));
             let (code, text) = hurl_embedded::run_cli_capturing_stderr(args, text_from.as_deref());
             held = text;
+            captures = self.take_captured(hurl_embedded::take_captured())?;
             hurl_embedded::exit_code_to_i32(code)
         } else {
             for (k, v) in &env_secrets {
@@ -1597,10 +1733,12 @@ impl EntryRunner {
             }
             let args = std::iter::once(std::ffi::OsString::from("hurl"))
                 .chain(args.iter().map(std::ffi::OsString::from));
-            hurl_embedded::exit_code_to_i32(match &text_from {
+            let code = match &text_from {
                 Some(p) => hurl_embedded::run_cli_with_text_from(args, p),
                 None => hurl_embedded::run_cli(args),
-            })
+            };
+            captures = self.take_captured(hurl_embedded::take_captured())?;
+            hurl_embedded::exit_code_to_i32(code)
         };
         if !earlier.is_empty() {
             let mut all = earlier;
@@ -1620,17 +1758,6 @@ impl EntryRunner {
             .and_then(|f| f["entries"].as_array())
             .and_then(|e| e.first())
             .cloned();
-        let mut captures = Vec::new();
-        if let Some(ref r) = result_entry {
-            for c in r["captures"].as_array().into_iter().flatten() {
-                if let (Some(name), Some(value)) = (c["name"].as_str(), c.get("value")) {
-                    self.vars.insert(name.to_string(), value.clone());
-                    self.dynamic.insert(name.to_string(), value.clone());
-                    captures.push((name.to_string(), value.clone()));
-                }
-            }
-        }
-
         let response = result_entry
             .as_ref()
             .and_then(|r| response_info(r, &self.run.report_dir));
@@ -1684,7 +1811,8 @@ impl EntryRunner {
                     }
                     Err(e) => {
                         hooks.push(hook_record(Phase::After, b, Err(&e), &self.run.secrets));
-                        failures.push((b.line, hook_error(&b.script, &format!("{e:#}"))))
+                        let error = redact_secrets(&format!("{e:#}"), &self.run.secrets);
+                        failures.push((b.line, hook_error(&b.script, &error)))
                     }
                 }
             }
@@ -1736,8 +1864,43 @@ impl EntryRunner {
 
     /// Merges the per-request results into one result for the file in the report.
     pub fn finish(self) -> Result<()> {
+        self.redact_jar();
         merge_file_results(&self.report, self.start)
     }
+}
+
+/// Secrets that the files a hook ran with `hurl.run()` know, their captures included.
+type NestedSecrets = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
+
+/// What this process's runs captured that must not be saved.
+#[derive(Default)]
+pub(crate) struct Noted {
+    /// Secret values, such as those of captures marked `redact`.
+    pub secrets: std::collections::BTreeSet<String>,
+    /// Names of captures and hook variables that are or contain a secret.
+    pub hidden: std::collections::BTreeSet<String>,
+}
+
+pub(crate) static NOTED: once_cell::sync::Lazy<std::sync::Mutex<Noted>> =
+    once_cell::sync::Lazy::new(Default::default);
+
+/// Remembers the secrets Hurl captured, for what is saved when the run ends.
+pub(crate) fn note_captured(captured: &hurl_embedded::Captured) {
+    if let Ok(mut noted) = NOTED.lock() {
+        noted.secrets.extend(captured.secrets.iter().cloned());
+        noted.hidden.extend(captured.hidden.iter().cloned());
+    }
+}
+
+/// Whether a request of `content` has a capture marked `redact`.
+pub(crate) fn has_redacted_captures(content: &str) -> bool {
+    hurl_core::parser::parse_hurl_file(content).is_ok_and(|f| {
+        f.entries
+            .iter()
+            .filter_map(|e| e.response.as_ref())
+            .flat_map(|r| r.captures())
+            .any(|c| c.redacted)
+    })
 }
 
 /// Numbers the report folders of `hurl.run()` calls.
@@ -1751,6 +1914,8 @@ struct NestedCall {
     caller_dir: PathBuf,
     root: PathBuf,
     caller_path: String,
+    /// Gets the secrets of the run.
+    found: NestedSecrets,
 }
 
 /// `hurl.run()` runs only `.hurl` files inside the workspace (the repository, else the
@@ -1847,14 +2012,20 @@ impl NestedCall {
         let continue_on_error = run.base_args.iter().any(|a| a == "--continue-on-error");
         let mut runner = EntryRunner::new(run, &file, entries.clone());
         runner.dynamic = self.dynamic;
-        runner.dynamic.extend(req.vars);
+        for (name, value) in req.vars {
+            runner.set_variable(&name, value);
+        }
         let mut code = 0;
         let mut captures = serde_json::Map::new();
         let mut steps = Vec::new();
         let mut tests = Vec::new();
         for e in &entries {
             let t = std::time::Instant::now();
-            let o = runner.run_entry(e.index, false)?;
+            let o = runner.run_entry(e.index, false);
+            if let Ok(mut found) = self.found.lock() {
+                found.extend(runner.run.secrets.values().cloned());
+            }
+            let o = o?;
             let own: serde_json::Map<String, Value> = o.captures.iter().cloned().collect();
             captures.extend(own.clone());
             let status = if o.skipped.is_some() {
@@ -1966,7 +2137,9 @@ pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result
     let mut runner = EntryRunner::new(run, file, entries.to_vec());
     let mut code = 0;
     for index in from..=to {
-        let outcome = runner.run_entry(index, index == to)?;
+        let outcome = runner
+            .run_entry(index, index == to)
+            .inspect_err(|_| runner.redact_jar())?;
         eprint!("{}", outcome.stderr);
         for (script, level, message) in &outcome.logs {
             eprintln!("[{script} {level}] {message}");
