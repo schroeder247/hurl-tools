@@ -762,6 +762,29 @@ test("response: a file opened in the response window isn't replaced by the next 
     vim.api.nvim_buf_delete(buf, { force = true })
 end)
 
+test("pick: Neovim's own select gets a menu where <CR> takes the first item", function()
+    local pick = require("hurl.pick")
+    ok(pick.builtin(), "no picker plugin here")
+    local got = "none"
+    local buf, win = pick.select({ "a == 1", "a exists" }, { prompt = "Hurl: add assert" }, function(item)
+        got = item
+    end)
+    eq(win, vim.api.nvim_get_current_win())
+    vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+    eq("a == 1", got)
+    ok(not vim.api.nvim_buf_is_valid(buf) or #vim.fn.win_findbuf(buf) == 0, "the menu closed")
+    pick.select({ "x", "y" }, {}, function(item)
+        got = item
+    end)
+    vim.api.nvim_feedkeys("2", "x", false)
+    eq("y", got)
+    pick.select({ "x" }, {}, function(item)
+        got = item
+    end)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "x", false)
+    eq(nil, got)
+end)
+
 test("events and highlight groups", function()
     setup_project()
     local seen = {}
