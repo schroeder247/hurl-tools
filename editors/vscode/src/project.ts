@@ -20,14 +20,38 @@ export function isValidSecretName(name: string): boolean {
 /** Parses settings JSON text; invalid or missing parts give empty lists. */
 export function parseSettings(text: string): ProjectSettings {
     try {
-        const json = readSettingsJson(text) as { profiles?: Record<string, unknown>; variables?: { requiredSecrets?: unknown } };
-        const required = Array.isArray(json.variables?.requiredSecrets) ? json.variables!.requiredSecrets : [];
+        const json = readSettingsJson(text) as { auth?: unknown; profiles?: Record<string, unknown>; variables?: { requiredSecrets?: unknown } };
+        const required = Array.isArray(json.variables?.requiredSecrets) ? [...json.variables!.requiredSecrets] : [];
+        // Auth values read from secrets (`{ "secret": "name" }`) are needed too, though often
+        // not listed: a fresh clone should ask for them before the first run fails.
+        authSecretRefs(json.auth, required);
+        for (const p of Object.values(json.profiles ?? {})) {
+            authSecretRefs((p as { auth?: unknown } | null)?.auth, required);
+        }
         return {
             profiles: Object.keys(json.profiles ?? {}),
-            requiredSecrets: required.filter((n): n is string => typeof n === 'string' && isValidSecretName(n))
+            requiredSecrets: [...new Set(required.filter((n): n is string => typeof n === 'string' && isValidSecretName(n)))]
         };
     } catch {
         return { profiles: [], requiredSecrets: [] };
+    }
+}
+
+/** Adds to `out` the secret names that `auth` reads with `{ "secret": "name" }`. */
+function authSecretRefs(auth: unknown, out: unknown[]): void {
+    if (!auth || typeof auth !== 'object') {
+        return;
+    }
+    for (const v of Object.values(auth as Record<string, unknown>)) {
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+            const keys = Object.keys(v);
+            const name = (v as { secret?: unknown }).secret;
+            if (keys.length === 1 && typeof name === 'string') {
+                out.push(name);
+            } else {
+                authSecretRefs(v, out);
+            }
+        }
     }
 }
 

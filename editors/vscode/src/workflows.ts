@@ -195,7 +195,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
                 if (entry) {
                     ResponsePanel.show({ file, line: line1, result: entry });
                 } else {
-                    void failedToRun(`Hurl could not run line ${line1}`, result.stderr);
+                    void failedToRun(`Hurl could not run line ${line1}`, result.stderr, file);
                 }
                 return entry;
             }
@@ -203,13 +203,21 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     };
 
     /** Explains a run that produced no result, with a way to the log. */
-    const failedToRun = async (what: string, stderr: string) => {
+    const failedToRun = async (what: string, stderr: string, file?: string) => {
         if (stderr === RESTRICTED_MESSAGE) {
             return; // ensureTrusted already explained it, with a way to trust the folder.
         }
-        const reason = stderr.split('\n').find((l) => l.startsWith('error:'))?.slice(7).trim();
-        const choice = await vscode.window.showErrorMessage(`${what}${reason ? `: ${reason}` : '.'}`, 'Show Log');
-        if (choice) {
+        const reason = stderr.split('\n').find((l) => /^error:/i.test(l))?.slice(6).trim();
+        // A secret this machine has not stored yet, typical of a fresh clone: offer to set it.
+        const secret = /the secret "([^"]+)" is not set/.exec(stderr)?.[1];
+        const setSecret = secret ? `Set Secret ${secret}…` : undefined;
+        const choice = await vscode.window.showErrorMessage(
+            `${what}${secret ? `: the secret ${secret} is not set on this machine.` : reason ? `: ${reason}` : '.'}`,
+            ...(setSecret ? [setSecret] : []), 'Show Log'
+        );
+        if (choice && choice === setSecret) {
+            await vscode.commands.executeCommand('hurl.setSecret', file ? vscode.Uri.file(file) : undefined, secret);
+        } else if (choice) {
             log.show();
         }
     };
@@ -229,7 +237,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         const { requests, failed, time } = summarize(result);
         revealLog(requests === 0 || failed > 0);
         if (requests === 0) {
-            void failedToRun(`${name} did not run`, result.stderr);
+            void failedToRun(`${name} did not run`, result.stderr, file);
             return;
         }
         // Show the first failure, or else the last response that was sent.
