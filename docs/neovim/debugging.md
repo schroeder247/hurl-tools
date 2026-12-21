@@ -9,7 +9,7 @@ itself; there is nothing to configure.
 The quickest way is `<LocalLeader>d`: it runs the file up to the request under the cursor and
 stops there, before sending it.
 
-For more control, set breakpoints on request lines and start with `:Hurl debug`:
+For more control, set breakpoints on any line of a request and start with `:Hurl debug`:
 
 ```lua
 local dap = require("dap")
@@ -31,10 +31,11 @@ back. The next step or continue ends the session. With `"run": { "continueOnErro
 [nvim-dap-ui](https://github.com/rcarriga/nvim-dap-ui) or
 [nvim-dap-view](https://github.com/igorlfs/nvim-dap-view) for panes.
 
-- **Scopes** hold the captured variables, the response with its JSON body as a tree, and the
-  request as it was sent.
+- **Scopes** hold the captured variables, the project's variables with secrets as dots, the
+  response with its JSON body as a tree, and the request as it was sent.
 - **Watches and the REPL** take a JSONPath such as `$.data[0].id`, which reads the last response,
-  or the name of a variable.
+  a variable (`host` or `{{host}}`), `status`, or text with variables such as
+  `{{host}}/users/{{id}}` to see what would be sent.
 
 ![Stopped at a request, with a JSONPath and a variable evaluated in the REPL](../images/nvim-debug.jpg)
 

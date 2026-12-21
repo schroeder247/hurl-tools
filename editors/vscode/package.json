@@ -788,6 +788,12 @@
         "icon": "$(list-tree)"
       },
       {
+        "command": "hurl.vars.openEditor",
+        "title": "Edit Variables",
+        "category": "Hurl",
+        "icon": "$(edit)"
+      },
+      {
         "command": "hurl.vars.showLevels",
         "title": "Show Workspace Levels",
         "category": "Hurl",
@@ -1109,6 +1115,10 @@
           "when": "hurl.workspaceHasHurl"
         },
         {
+          "command": "hurl.vars.openEditor",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
           "command": "hurl.vars.showLevels",
           "when": "hurl.workspaceHasHurl"
         },
@@ -1322,6 +1332,11 @@
           "command": "hurl.showLog",
           "when": "view == hurl.requests",
           "group": "2_log@1"
+        },
+        {
+          "command": "hurl.vars.openEditor",
+          "when": "view == hurl.variables",
+          "group": "navigation@1"
         },
         {
           "command": "hurl.vars.showLevels",
@@ -1649,6 +1664,11 @@
           "command": "hurl.responses.openTrace",
           "when": "view == hurl.responses && viewItem =~ /^hurlHistoryRun/",
           "group": "2_compare@9"
+        },
+        {
+          "command": "hurl.vars.openEditor",
+          "when": "view == hurl.variables && viewItem =~ /^(hurlProject|hurlInherited|hurlLayer\\..*)$/",
+          "group": "1_levels@0"
         },
         {
           "command": "hurl.vars.showLevels",

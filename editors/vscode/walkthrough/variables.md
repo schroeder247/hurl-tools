@@ -2,7 +2,8 @@
 
 **Variables** live in `.hurl/settings.json` or `.hurl/.env`.
 Use them anywhere as `{{host}}`, and hover one to see its value
-and where it comes from.
+and where it comes from. **Edit Variables** shows them all in
+one tab and saves each where it is stored.
 
 **Profiles** switch environments. In `settings.json`:
 

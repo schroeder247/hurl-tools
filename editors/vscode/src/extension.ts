@@ -5,6 +5,8 @@ import * as path from 'path';
 import { ResponsePanel, setWebviewAssetRoot } from './response';
 import { FormPanel, registerFormPanel } from './formPanel';
 import type { RequestSchemas } from './formView';
+import type { VariablesInfo } from './variablesModel';
+import { registerVariablesPanel, VariablesPanel } from './variablesPanel';
 import { describeSource, resolveTool, terminalPathDir, ToolCommand } from './server';
 import { entryFailed, logEnv, projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
@@ -17,6 +19,8 @@ import {
 } from 'vscode-languageclient/node';
 
 let client: LanguageClient | undefined;
+/** Settles when the latest start of the language server ends, well or not. */
+let lspStarted: Promise<boolean> = Promise.resolve(false);
 let outputChannel: vscode.LogOutputChannel;
 let extensionPath = '';
 let workflows: Workflows;
@@ -41,6 +45,8 @@ export interface HurlExtensionApi {
     testTree(): Promise<string>;
     /** The open request form: what it shows, and a change as the form makes it. */
     form(): { state: import('./formView').FormState; apply(op: import('./formModel').FormOp): Promise<boolean>; insertJson(): Promise<void> } | undefined;
+    /** The open variable editor: what it shows, and a message as its page sends it. */
+    variables(): { state: import('./variablesModel').VariablesState | undefined; send(m: import('./variablesView').VariablesMessage): Promise<void> } | undefined;
     /** Switches the current response panel to a tab (`body`, `redirects`, `tls`…), as a click on it does. */
     showResponseTab(tab: string): Promise<boolean>;
 }
@@ -67,7 +73,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
 
     // Start the language server without blocking activation: commands, tests and
     // CodeLens work without it, and a failure only shows a notification.
-    void startLanguageServer(context);
+    lspStarted = startLanguageServer(context);
 
     // A new profile changes which values hovers and checks show.
     context.subscriptions.push(workflows.profiles.onDidChange((root) => {
@@ -79,6 +85,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     // The request form asks the language server which schemas fit a request.
     registerFormPanel(context, async (uri, line) =>
         client?.isRunning() ? client.sendRequest<RequestSchemas>('hurl/requestSchema', { uri: uri.toString(), line }) : undefined);
+
+    // The variable editor asks it which value of each variable is in use.
+    registerVariablesPanel(context, {
+        source: async (root) => {
+            await lspStarted;
+            return client?.isRunning() ? client.sendRequest<VariablesInfo>('hurl/variables', { root }) : undefined;
+        },
+        secrets: workflows.secrets,
+        profiles: workflows.profiles,
+        onDidRun: store.onDidRecord
+    });
 
     // Register commands
     context.subscriptions.push(
@@ -138,6 +155,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
         form: () => {
             const p = FormPanel.active;
             return p ? { state: p.state(), apply: (op) => p.apply(op), insertJson: () => p.insertJson() } : undefined;
+        },
+        variables: () => {
+            const p = VariablesPanel.active;
+            return p ? { state: p.state(), send: (m) => p.handle(m) } : undefined;
         },
         showResponseTab: async (tab) => (await ResponsePanel.current()?.showTab(tab)) ?? false
     };
@@ -278,7 +299,8 @@ async function restartLanguageServer(context: vscode.ExtensionContext): Promise<
             // Already stopped.
         }
     }
-    if (await startLanguageServer(context)) {
+    lspStarted = startLanguageServer(context);
+    if (await lspStarted) {
         vscode.window.setStatusBarMessage('$(check) Hurl language server restarted', 3000);
     }
 }

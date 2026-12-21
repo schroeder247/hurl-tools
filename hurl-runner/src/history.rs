@@ -92,6 +92,7 @@ pub fn record(
         return Ok(None);
     }
     let dir = dir_for(root, cache_path);
+    crate::create_private_dir(&root.join(DIR))?;
     fs::create_dir_all(&dir)?;
     let bodies = root.join(DIR).join(BODIES);
     let mut run = run.clone();

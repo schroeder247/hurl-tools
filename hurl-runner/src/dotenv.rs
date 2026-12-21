@@ -95,6 +95,30 @@ pub fn cache_line(name: &str, value: &str, literal: bool) -> Option<String> {
     })
 }
 
+/// The `name=value` argument of Hurl's `--variable` for a value from settings.json. Hurl
+/// reads a bare number as one, which rewrites `007` as 7 and `1.10` as 1.1: such text is
+/// quoted, so requests get it as it is written.
+pub fn variable_arg(name: &str, value: &str) -> String {
+    if number_loses_text(value) {
+        format!("{name}=\"{value}\"")
+    } else {
+        format!("{name}={value}")
+    }
+}
+
+/// Whether `value` is a number with leading or trailing zeros that reading it would drop.
+fn number_loses_text(value: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = value.strip_prefix('-').unwrap_or(value);
+    let (int, frac) = match unsigned.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (unsigned, None),
+    };
+    digits(int)
+        && frac.is_none_or(digits)
+        && ((int.len() > 1 && int.starts_with('0')) || frac.is_some_and(|f| f.ends_with('0')))
+}
+
 /// The value a `name=…` line of a file written with [`cache_line`] holds, as text.
 pub fn cache_value(raw: &str) -> &str {
     raw.strip_prefix('"')
@@ -131,6 +155,18 @@ mod tests {
         let e = hurl("newUuid=1\n").unwrap_err().to_string();
         assert!(e.contains("newUuid is the name of a Hurl function"), "{e}");
         assert!(hurl("=1\n").is_err());
+    }
+
+    #[test]
+    fn numbers_that_would_lose_zeros_are_quoted() {
+        for v in ["007", "-01", "1.10", "0.0"] {
+            assert_eq!(variable_arg("a", v), format!("a=\"{v}\""));
+        }
+        for v in [
+            "0", "42", "-1.5", "10", "0.5", "1.2.0", "07:30", "", "-", "x0",
+        ] {
+            assert_eq!(variable_arg("a", v), format!("a={v}"));
+        }
     }
 
     #[test]
