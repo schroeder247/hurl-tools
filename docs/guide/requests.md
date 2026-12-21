@@ -157,7 +157,9 @@ Hurl supports every body type, and the editor helps with each:
 ## Formatting
 
 **Format Document** (<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd>) formats `.hurl` files with
-Hurl's own formatter, built in.
+Hurl's own formatter, built in, and then lays out JSON and XML bodies: JSON with two spaces, XML with
+one tag per line. Key order and `{{variables}}` stay as they are, and so do bodies between lines of
+three backticks.
 
 ## Notebooks
 

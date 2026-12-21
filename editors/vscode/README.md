@@ -33,7 +33,7 @@ jsonpath "$.name" == "Ada"
 
 **Write**
 - IntelliSense for methods, headers, sections, asserts, filters and `{{variables}}`, plus JSONPath from your last response and fields from JSON schemas
-- Hover docs, go to definition for variables, diagnostics, formatting (hurlfmt built in)
+- Hover docs, go to definition for variables, diagnostics, formatting (hurlfmt built in, with JSON and XML bodies laid out)
 - **Edit as Form** for headers, query, form and multipart bodies, synced with the text ([guide](https://schroeder247.github.io/hurl-tools/guide/request-form))
 - **Pull from OpenAPI/Swagger** generates one request per operation, with schemas, and keeps them in sync
 
