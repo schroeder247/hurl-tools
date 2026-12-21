@@ -743,7 +743,16 @@ local function open_win(buf)
         vim.cmd((pos == "right" and "botright vertical sbuffer " or "botright sbuffer ") .. buf)
         M.s.win = vim.api.nvim_get_current_win()
         if pos == "right" then
-            vim.api.nvim_win_set_width(M.s.win, math.max(60, math.floor(vim.o.columns * 0.45)))
+            -- Room for the files beside it: each keeps about 60 columns when it can.
+            local others = 0
+            for _, ow in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+                if ow ~= M.s.win and vim.api.nvim_win_get_config(ow).relative == "" then
+                    others = others + 1
+                end
+            end
+            local width = math.floor(vim.o.columns * 0.45)
+            width = math.max(50, math.min(width, vim.o.columns - others * 60))
+            vim.api.nvim_win_set_width(M.s.win, width)
         else
             vim.api.nvim_win_set_height(M.s.win, math.max(12, math.floor(vim.o.lines * 0.4)))
         end
@@ -802,8 +811,20 @@ function M.draw()
         local line = ""
         for _, ch in ipairs(chars) do
             if vim.fn.strdisplaywidth(line .. ch) > width and line ~= "" then
+                -- Break before the last `/`, `?` or `&` when one is in the second half.
+                local cut = 0
+                for i = #line, 2, -1 do
+                    if line:sub(i, i):match("[/?&]") then
+                        cut = i
+                        break
+                    end
+                end
+                local rest = ""
+                if cut > #line / 2 then
+                    line, rest = line:sub(1, cut - 1), line:sub(cut)
+                end
                 table.insert(virt, { { " " .. line, "HurlMuted" } })
-                line = ""
+                line = rest
             end
             line = line .. ch
         end
