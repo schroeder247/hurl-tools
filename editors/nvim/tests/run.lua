@@ -721,7 +721,7 @@ test("response: A offers the asserts that fit, the likeliest first", function()
     local c = response.assert_choices('jsonpath "$.id"', "7", "integer", nil, false)
     eq('jsonpath "$.id" == 7', c[1])
     ok(vim.tbl_contains(c, 'jsonpath "$.id" not exists'), vim.inspect(c))
-    ok(vim.tbl_contains(c, 'jsonpath "$.id" > 7'), vim.inspect(c))
+    ok(vim.tbl_contains(c, 'jsonpath "$.id" >= 7'), vim.inspect(c))
     c = response.assert_choices('jsonpath "$.id"', "7", "integer", nil, true)
     eq('jsonpath "$.id" exists', c[1])
     c = response.assert_choices('jsonpath "$.name"', '"Ann"', "string", nil, false)
@@ -742,6 +742,23 @@ test("response: A offers the asserts that fit, the likeliest first", function()
     local x = response.xpath_at(xml, 6)
     eq("/doc[1]/slide[2]/title[1]", x.path)
     eq("Two", x.text)
+    -- A root tag over several lines, and an attribute under the cursor.
+    xml = {
+        "<?xml version='1.0'?>",
+        "<slideshow",
+        '    title="Sample"',
+        "    >",
+        '  <slide type="all">',
+        "    <title>Wake up</title>",
+        "  </slide>",
+        "</slideshow>",
+    }
+    x = response.xpath_at(xml, 6)
+    eq("/slideshow[1]/slide[1]/title[1]", x.path)
+    eq("Wake up", x.text)
+    x = response.xpath_at(xml, 5, xml[5]:find("type") + 1)
+    eq("/slideshow[1]/slide[1]/@type", x.path)
+    eq("all", x.text)
 end)
 
 test("response: a file opened in the response window isn't replaced by the next response", function()
@@ -758,6 +775,16 @@ test("response: a file opened in the response window isn't replaced by the next 
     vim.cmd("edit " .. vim.fn.fnameescape(file))
     ok(not response.is_open(), "now shows a file")
     eq(nil, response.s.win)
+    vim.cmd("only")
+    -- A response shown in another tab page opens in this one too.
+    vim.api.nvim_win_set_buf(0, buf)
+    response.s.win = vim.api.nvim_get_current_win()
+    vim.cmd("tabnew")
+    response.s.result = response.s.result
+        or { line = 1, calls = { { response = { status = 200, headers = {} } } }, asserts = {}, captures = {} }
+    pcall(response.show, response.s.result)
+    eq(vim.api.nvim_get_current_tabpage(), vim.api.nvim_win_get_tabpage(response.s.win))
+    vim.cmd("tabonly")
     vim.cmd("only")
     vim.api.nvim_buf_delete(buf, { force = true })
 end)

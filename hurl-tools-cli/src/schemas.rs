@@ -12,18 +12,16 @@ use std::path::Path;
 /// Pull schemas from an OpenAPI/Swagger specification.
 pub fn pull_schemas(from: &str, output: &Path) -> Result<()> {
     let content = if from.starts_with("http://") || from.starts_with("https://") {
-        anyhow::bail!(
-            "URL fetching not yet supported. Download the spec first:\n  \
-             curl -o openapi.json {}\n  \
-             hurl-tools schemas pull --from openapi.json",
-            from
-        );
+        crate::sync::fetch(from, &[])
+            .with_context(|| format!("Failed to download OpenAPI spec: {}", from))?
     } else {
         fs::read_to_string(from)
             .with_context(|| format!("Failed to read OpenAPI spec: {}", from))?
     };
 
-    let spec: OpenAPI = if from.ends_with(".yaml") || from.ends_with(".yml") {
+    let yaml =
+        from.ends_with(".yaml") || from.ends_with(".yml") || !content.trim_start().starts_with('{');
+    let spec: OpenAPI = if yaml {
         serde_yaml::from_str(&content)
             .with_context(|| format!("Failed to parse YAML OpenAPI spec: {}", from))?
     } else {
@@ -977,18 +975,13 @@ mod tests {
     }
 
     #[test]
-    fn pull_schemas_url_not_supported() {
+    fn pull_schemas_from_an_unreachable_url_says_it_could_not_download() {
         let dir = tempfile::TempDir::new().unwrap();
         let output_dir = dir.path().join("schemas").join("request");
 
-        let result = pull_schemas("http://example.com/api.json", &output_dir);
-        assert!(result.is_err());
-        let err_msg = format!("{}", result.unwrap_err());
-        assert!(
-            err_msg.contains("URL fetching not yet supported"),
-            "Error should mention URL fetching not yet supported, got: {}",
-            err_msg
-        );
+        let result = pull_schemas("http://127.0.0.1:9/api.json", &output_dir);
+        let err_msg = format!("{:#}", result.unwrap_err());
+        assert!(err_msg.contains("Failed to download"), "{err_msg}");
     }
 
     #[test]
