@@ -197,7 +197,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
                 if (entry) {
                     ResponsePanel.show({ file, line: line1, result: entry });
                 } else {
-                    failedToRun(`Hurl could not run line ${line1}`, result.stderr);
+                    failedToRun(`Hurl could not run line ${line1}`, result.stderr, file);
                 }
                 return entry;
             }
@@ -218,7 +218,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         // A run in a terminal is newer than the editor's last outcome.
         store.onDidRecord((r) => r.outside && outcome.hide())
     );
-    const showOutcome = (ok: boolean, text: string, command?: string, tooltip?: string) => {
+    const showOutcome = (ok: boolean, text: string, command?: string | vscode.Command, tooltip?: string) => {
         clearTimeout(outcomeTimer);
         outcome.text = `$(${ok ? 'pass' : 'error'}) ${text}`;
         outcome.tooltip = tooltip ?? text;
@@ -231,12 +231,20 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     };
 
     /** Explains a run that produced no result, with a way to the log. */
-    const failedToRun = (what: string, stderr: string) => {
+    const failedToRun = (what: string, stderr: string, file?: string) => {
         if (stderr === RESTRICTED_MESSAGE) {
             outcome.hide();
             return; // ensureTrusted already explained it, with a way to trust the folder.
         }
-        const reason = stderr.split('\n').find((l) => l.startsWith('error:'))?.slice(7).trim();
+        // A secret this machine has not stored yet, typical of a fresh clone: offer to set it.
+        const secret = /the secret "([^"]+)" is not set/.exec(stderr)?.[1];
+        if (secret) {
+            const text = `${what}: secret ${secret} is not set`;
+            showOutcome(false, text, { command: 'hurl.setSecret', title: 'Set Secret', arguments: [file ? vscode.Uri.file(file) : undefined, secret] },
+                `${what}: the secret ${secret} is not set on this machine.\nClick to set it.`);
+            return;
+        }
+        const reason = stderr.split('\n').find((l) => /^error:/i.test(l))?.slice(6).trim();
         showOutcome(false, `${what}${reason ? `: ${reason}` : ''}`, 'hurl.showLog', `${what}${reason ? `: ${reason}` : '.'}\nClick to show the log.`);
     };
 
@@ -255,7 +263,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         const { requests, failed, time } = summarize(result);
         revealLog(requests === 0 || failed > 0);
         if (requests === 0) {
-            failedToRun(`${name} did not run`, result.stderr);
+            failedToRun(`${name} did not run`, result.stderr, file);
             return;
         }
         // Show the first failure, or else the last response that was sent.

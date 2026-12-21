@@ -93,3 +93,22 @@ export function setAuth(text: string, auth: unknown, profile?: string): string {
     return applyEdits(base, modify(base, at, auth, jsonEditOptions(base)));
 }
 
+
+/**
+ * The origin (`http://127.0.0.1:<port>`) of a loopback redirect URI, the address to
+ * forward when hurl-tools runs on another machine than the browser. Undefined for other
+ * hosts or a URI without a port.
+ */
+export function loopbackOrigin(redirectUri: string): string | undefined {
+    let u: URL;
+    try {
+        u = new URL(redirectUri);
+    } catch {
+        return undefined;
+    }
+    const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (u.protocol !== 'http:' || !u.port || !['127.0.0.1', 'localhost', '::1'].includes(host)) {
+        return undefined;
+    }
+    return `http://${u.host}`;
+}

@@ -161,6 +161,11 @@ struct Response {
     msg_type: &'static str,
     request_seq: i64,
     success: bool,
+    /// The request's command. The protocol requires it: VS Code relies on it to map
+    /// source paths in responses (stackTrace, setBreakpoints, ...) to the remote machine
+    /// under Remote SSH, WSL, containers and Codespaces. Without it the editor opens
+    /// the path on the local machine and fails.
+    command: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,6 +180,7 @@ impl Response {
             msg_type: "response",
             request_seq,
             success: true,
+            command: String::new(),
             message: None,
             body,
         }
@@ -187,6 +193,7 @@ impl Response {
             msg_type: "response",
             request_seq,
             success: false,
+            command: String::new(),
             message: Some(message),
             body: None,
         }
@@ -895,7 +902,7 @@ impl HurlDebugAdapter {
     fn handle_request(&mut self, request: Request) -> (Response, SmallVec<[Event; 4]>) {
         let mut events = SmallVec::new();
 
-        let response = match request.command.as_str() {
+        let mut response = match request.command.as_str() {
             "initialize" => self.handle_initialize(&request),
             "launch" => self.handle_launch(&request, &mut events),
             "setBreakpoints" => self.handle_set_breakpoints(&request),
@@ -914,6 +921,7 @@ impl HurlDebugAdapter {
             "terminate" => self.handle_terminate(&request, &mut events),
             _ => Response::error(request.seq, format!("Unknown command: {}", request.command)),
         };
+        response.command = request.command;
 
         (response, events)
     }
@@ -1852,6 +1860,26 @@ mod tests {
             responses[4]["success"], true,
             "initialize still works after bad input"
         );
+    }
+
+    #[test]
+    fn responses_name_their_command() {
+        // VS Code maps source paths in responses to the remote machine (Remote SSH, WSL,
+        // containers) by the response's command; without it, stackTrace sources open locally.
+        let mut input = String::new();
+        input += &frame(r#"{"seq":1,"type":"request","command":"initialize","arguments":{}}"#);
+        input += &frame(r#"{"seq":2,"type":"request","command":"threads"}"#);
+        input += &frame(
+            r#"{"seq":3,"type":"request","command":"stackTrace","arguments":{"threadId":1}}"#,
+        );
+        input += &frame(r#"{"seq":4,"type":"request","command":"bogus"}"#);
+        let out = serve_all(&input);
+        let commands: Vec<&str> = out
+            .iter()
+            .filter(|m| m["type"] == "response")
+            .map(|m| m["command"].as_str().unwrap_or("<missing>"))
+            .collect();
+        assert_eq!(commands, ["initialize", "threads", "stackTrace", "bogus"]);
     }
 
     #[test]
