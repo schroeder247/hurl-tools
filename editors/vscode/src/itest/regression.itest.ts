@@ -240,7 +240,7 @@ describe('Regression: realistic workflows', function () {
         const cli = vscode.workspace.getConfiguration('hurl.server').get<string>('path') || process.env.HURL_TOOLS_PATH || 'hurl-tools';
         // Not spawnSync: the mock API answers from this process.
         const code = await new Promise<number | null>((resolve) => spawn(cli, ['run', 'failing.hurl'], { cwd: ws(), stdio: 'ignore' }).on('close', resolve));
-        assert.notStrictEqual(code, 0);
+        assert.ok(typeof code === 'number' && code > 0, `the terminal run fails on its first request (exit ${code}, ${cli})`);
         await eventually('the terminal run in the gutter', () => (api.results(file)[2] === true ? true : undefined), 15000);
         assert.deepStrictEqual(api.results(file), { 2: true, 6: false });
         assert.strictEqual(api.lastRun(), before, 'a terminal run is not an editor run');

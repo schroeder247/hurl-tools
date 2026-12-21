@@ -305,18 +305,29 @@ export class ResultStore {
      */
     watchCache(): vscode.Disposable {
         const watcher = vscode.workspace.createFileSystemWatcher('**/.hurl/cache/**/*.hurl.json');
-        const load = (uri: vscode.Uri) => {
+        const load = (uri: vscode.Uri, tries = 0) => {
             const at = cacheSource(uri.fsPath);
             if (!at) {
                 return;
             }
+            let data: unknown;
             try {
                 if (editorRunWrote(at.root, fs.statSync(uri.fsPath).mtimeMs)) {
                     return;
                 }
-                this.record(cachedRun(at.source, JSON.parse(fs.readFileSync(uri.fsPath, 'utf8'))));
+                data = JSON.parse(fs.readFileSync(uri.fsPath, 'utf8'));
             } catch {
-                // Being written, or not a results file: the next change brings it.
+                // Caught mid-write (the runner writes in place) or gone: the watcher
+                // may not report the end of that write, so look again shortly.
+                if (tries < 5) {
+                    setTimeout(() => load(uri, tries + 1), 200);
+                }
+                return;
+            }
+            try {
+                this.record(cachedRun(at.source, data as Parameters<typeof cachedRun>[1]));
+            } catch {
+                // Not a results file.
             }
         };
         return vscode.Disposable.from(watcher, watcher.onDidChange(load), watcher.onDidCreate(load));
