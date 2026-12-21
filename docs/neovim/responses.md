@@ -77,10 +77,20 @@ Neovim's diff mode, so `]c` goes to the next change. Headers that change on ever
 - `<LocalLeader>h` opens an earlier run of the file.
 - `:Hurl trace` opens everything the last run did, in order: requests, scripts, retries and
   every variable that changed.
-- `:Hurl log` shows Hurl's own output, and what scripts printed with `console.log`.
 - `:Hurl clear-history` deletes the file's history, and `:Hurl clear-history all` the project's.
 
 How many runs are kept is a [project setting](../reference/settings-json).
+
+## The run log
+
+`<LocalLeader>L`, or `:Hurl log`, shows and hides a log at the bottom of the screen. It has every run
+of the session as it happens: Hurl's own output, what scripts printed with `console.log`, and each
+request's result with its failed asserts.
+
+![The run log under a file and its response](../images/nvim-log.jpg)
+
+It follows new output while the cursor is on its last line. `]]` and `[[` go to the next and previous
+run, `C` clears the log, and `q` closes it.
 
 ## Where the window goes
 

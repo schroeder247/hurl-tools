@@ -358,6 +358,9 @@ step over to go to the next request. Scopes show the captures, the response
 (JSON as a tree) and the request as sent. As a watch or in the REPL, type a
 JSONPath such as `$.data[0].id`, or the name of a variable.
 
+When a request fails, the debugger stops on it, so you can look at what came
+back. The next step or continue ends the session.
+
                                                           *hurl-dap-configs*
 A configuration of your own: >lua
     table.insert(require("dap").configurations.hurl, {
@@ -436,8 +439,15 @@ Results ~
                         `timings`), switch the window to it.
 
                                                                    *:Hurl-log*
-:Hurl log               Hurl's own output of the last run, and what scripts
-                        logged.
+:Hurl log [clear]       Show or hide the run log in a split at the bottom:
+                        Hurl's own output, what scripts logged, and each
+                        request's result, for every run of the session, as it
+                        comes. `clear` empties it. (<LocalLeader>L)
+
+                        The log follows new output while the cursor is on its
+                        last line. Its keys: `]]` and `[[` go to the next and
+                        previous run, `C` clears it, `q` closes it, and `g?`
+                        lists these.
 
                                                          *:Hurl-clear-results*
 :Hurl clear-results     Remove the marks and diagnostics of runs.
@@ -579,6 +589,7 @@ keeps for filetype plugins (`\` unless you set |maplocalleader|), so your
     <LocalLeader>g        find a request                <Plug>(hurl-find)
     <LocalLeader>T        the project's results         <Plug>(hurl-tests)
     <LocalLeader>v        the project's variables       <Plug>(hurl-variables)
+    <LocalLeader>L        the run log (toggle)          <Plug>(hurl-log)
     gd                    go to a definition            <Plug>(hurl-definition)
     <LocalLeader>c        copy as cURL                  <Plug>(hurl-copy-curl)
     <LocalLeader>d        debug up to here              <Plug>(hurl-debug)
@@ -911,8 +922,8 @@ A profile for one project, from its own |exrc| ~
 <
 Place the panels with edgy.nvim ~
 
-The plugin's windows set `b:hurl_panel` to "response", "tests" or "variables",
-for layouts and statusline conditions: >lua
+The plugin's windows set `b:hurl_panel` to "response", "tests", "variables" or
+"log", for layouts and statusline conditions: >lua
     require("edgy").setup({
       left = {
         {
