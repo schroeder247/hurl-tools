@@ -401,7 +401,10 @@ function M.sync(from)
                 end
                 tool.run(base, { cwd = root }, function(done)
                     local msg = vim.trim(done.stdout .. "\n" .. done.stderr)
-                    notify(msg ~= "" and msg or "Synced.", done.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR)
+                    notify(
+                        msg ~= "" and msg or "Synced.",
+                        done.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR
+                    )
                     vim.cmd("checktime")
                 end)
             end)
