@@ -235,7 +235,7 @@ test("health: runs", function()
         return text:match("Project") ~= nil
     end, "the health report", 10000)
     ok(text:match("hurl%.nvim"), text)
-    ok(not text:match("ERROR.*Neovim"), text)
+    ok(not text:match("ERROR[^\n]*Neovim"), text)
     vim.cmd("bwipeout!")
 end)
 
@@ -406,18 +406,41 @@ test("run: profiles and secrets reach the run", function()
     }, root .. "/.hurl/settings.json")
     vim.fn.writefile({ "GET {{host}}/users/{{who}}", "Authorization: Bearer {{token}}", "HTTP 200" }, root .. "/s.hurl")
     vim.cmd("edit " .. root .. "/s.hurl")
+    -- A plugin's vim.ui.input (snacks, dressing) can't hide what is typed: a secret is
+    -- asked in the plugin's own popup, drawn as dots, even with one installed.
     local orig = vim.ui.input
-    local masked
-    vim.ui.input = function(o, cb)
-        masked = o.secret
-        cb("s3cret")
+    local used_plugin = false
+    vim.ui.input = function(_, cb)
+        used_plugin = true
+        cb("plain")
     end
+    local masked
+    local timer = vim.uv.new_timer()
+    timer:start(
+        50,
+        50,
+        vim.schedule_wrap(function()
+            local w = vim.api.nvim_get_current_win()
+            if vim.api.nvim_win_get_config(w).relative ~= "" then
+                timer:stop()
+                local b = vim.api.nvim_win_get_buf(w)
+                vim.api.nvim_buf_set_lines(b, 0, -1, false, { "s3cret" })
+                vim.api.nvim_exec_autocmds("TextChanged", { buffer = b })
+                local m = vim.api.nvim_buf_get_extmarks(b, -1, 0, -1, { details = true })[1]
+                masked = m and m[4].virt_text and m[4].virt_text[1][1]
+                vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+            end
+        end)
+    )
     require("hurl").select_profile("alt")
     eq("alt", require("hurl.state").profile(root))
     ok(require("hurl").statusline():match("Hurl: alt"), require("hurl").statusline())
     run_and_wait({ file = root .. "/s.hurl" })
+    timer:stop()
+    timer:close()
     vim.ui.input = orig
-    ok(masked, "a secret is asked for hidden")
+    eq("••••••", masked)
+    ok(not used_plugin, "a secret never goes through vim.ui.input")
     local q = server.requests[#server.requests]
     eq("/users/alt-profile", q.path)
     eq("Bearer s3cret", q.headers.authorization)
@@ -1164,6 +1187,56 @@ test("nav: next/previous request, text objects, project requests", function()
     eq("api.hurl", items[1].rel)
     eq("first: GET /users/{{who}}", items[1].label)
     eq("sub-other.hurl", items[4].rel)
+end)
+
+test("log: every run's output and results, as it happens", function()
+    setup_project()
+    local log = require("hurl.log")
+    log.clear()
+    run_and_wait({ file = root .. "/api.hurl", show = false })
+    local buf = vim.fn.bufnr("hurl://log")
+    ok(buf > 0, "the log buffer")
+    wait(function()
+        local t = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+        return t:find("exit %d+ · %d+ ms") ~= nil
+    end, "the run's last line")
+    local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+    ok(text:match("── %d+:%d+:%d+  api%.hurl"), text)
+    ok(
+        text:find("\n   ✓  200   GET  ", 1, true) and text:find("\n   ✗  500 ", 1, true),
+        "a line per request: " .. text
+    )
+    ok(text:match("✓  200   GET  first  %d+ ms  line %d"), "a named request shows its name: " .. text)
+    -- Colored like the response bar: the status and method as blocks, the mark, the time.
+    local row
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+        if l:find("  first  ", 1, true) then
+            row = i - 1
+        end
+    end
+    local groups = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, { row, 0 }, { row, -1 }, { details = true })) do
+        if m[4].hl_group then
+            groups[m[4].hl_group] = true
+        end
+    end
+    for _, g in ipairs({ "HurlPass", "HurlBadge2xx", "HurlBadgeGet", "HurlHeaderName", "HurlLogTime" }) do
+        ok(groups[g], g .. " on the result line: " .. vim.inspect(groups))
+    end
+    eq("hurl-log", vim.bo[buf].syntax ~= "" and vim.bo[buf].syntax or vim.bo[buf].filetype)
+    -- <CR> on a result opens its request.
+    log.open()
+    vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+    local f, l = log.target()
+    eq(root .. "/api.hurl", f)
+    ok(l and l > 0, "the request's line")
+    vim.cmd("close")
+    -- :Hurl log shows it at the bottom, and again hides it.
+    log.toggle()
+    eq(buf, vim.api.nvim_get_current_buf())
+    eq("log", vim.b.hurl_panel)
+    log.toggle()
+    eq(0, #vim.fn.win_findbuf(buf))
 end)
 
 test("run: from here to the end, a selection, session variables", function()
