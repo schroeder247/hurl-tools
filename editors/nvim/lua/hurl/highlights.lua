@@ -15,7 +15,19 @@ M.groups = {
     HurlViewActive = "TabLineSel", -- the current view
 }
 
+--- The language server's semantic tokens (on top of syntax/hurl.vim or tree-sitter).
+M.tokens = {
+    ["@lsp.type.hurlQuery.hurl"] = "@function",
+    ["@lsp.type.hurlFilter.hurl"] = "@function.method",
+    ["@lsp.type.hurlPredicate.hurl"] = "@keyword.operator",
+    ["@lsp.type.hurlVariable.hurl"] = "@variable.parameter",
+    ["@lsp.type.hurlFunction.hurl"] = "@function.builtin",
+}
+
 function M.setup()
+    for name, link in pairs(M.tokens) do
+        vim.api.nvim_set_hl(0, name, { link = link, default = true })
+    end
     for name, link in pairs(M.groups) do
         vim.api.nvim_set_hl(0, name, { link = link, default = true })
     end

@@ -613,6 +613,11 @@ test("syntax: colors with no parser and no language server", function()
     eq("hurlStatus", at(2, 6))
     eq("hurlSectionHeader", at(3, 1))
     eq("hurlQuery", at(4, 1))
+    -- Each resolves to a real color, and so do the server's tokens.
+    for _, g in ipairs({ "hurlMethod", "hurlKey", "hurlString", "@lsp.type.hurlVariable.hurl" }) do
+        local hl = vim.api.nvim_get_hl(0, { name = g, link = false })
+        ok(hl.fg or hl.bold or hl.underline, g .. " has no color: " .. vim.inspect(hl))
+    end
     vim.cmd("bwipeout!")
 end)
 
