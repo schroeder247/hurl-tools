@@ -1436,20 +1436,10 @@ impl LoadedSchema {
 
         // An enum: a choice of its values (one value: that value).
         if let Some(enum_values) = schema.get("enum").and_then(|v| v.as_array()) {
-            let choices: Vec<String> = enum_values
-                .iter()
-                .filter(|v| !v.is_object() && !v.is_array())
-                .map(|v| {
-                    v.to_string()
-                        .replace('\\', "\\\\")
-                        .replace(',', "\\,")
-                        .replace('|', "\\|")
-                })
-                .collect();
-            if choices.len() > 1 {
-                let i = *idx;
+            let i = *idx;
+            if let Some(choice) = enum_choice(i, enum_values) {
                 *idx += 1;
-                return format!("${{{}|{}|}}", i, choices.join(","));
+                return choice;
             }
             if let Some(first) = enum_values.first() {
                 return self.value_to_snippet(first, idx, indent);
@@ -2131,6 +2121,36 @@ fn xml_template_hints(xml: &str, first_line: usize, lines: &[&str]) -> Vec<Diagn
         });
     }
     out
+}
+
+/// A snippet choice of an enum's values (None with fewer than two). When every value is a
+/// string the quotes go outside the choice, so typing over it still gives a JSON string.
+fn enum_choice(idx: u32, values: &[serde_json::Value]) -> Option<String> {
+    let esc = |t: &str| {
+        t.replace('\\', "\\\\")
+            .replace(',', "\\,")
+            .replace('|', "\\|")
+            .replace('$', "\\$")
+    };
+    let values: Vec<&serde_json::Value> = values
+        .iter()
+        .filter(|v| !v.is_object() && !v.is_array())
+        .collect();
+    if values.len() < 2 {
+        return None;
+    }
+    if values.iter().all(|v| v.is_string()) {
+        let inner: Vec<String> = values
+            .iter()
+            .map(|v| {
+                let json = v.to_string();
+                esc(&json[1..json.len() - 1])
+            })
+            .collect();
+        return Some(format!("\"${{{}|{}|}}\"", idx, inner.join(",")));
+    }
+    let all: Vec<String> = values.iter().map(|v| esc(&v.to_string())).collect();
+    Some(format!("${{{}|{}|}}", idx, all.join(",")))
 }
 
 fn validate_xml_syntax(xml: &str) -> std::result::Result<(), String> {
@@ -8290,9 +8310,10 @@ impl HurlLanguageServer {
                                                 } else {
                                                     (
                                                         format!(
-                                                            "\"{}\": ${{1|{}|}}",
+                                                            "\"{}\": {}",
                                                             prop_name,
-                                                            choices.join(",")
+                                                            enum_choice(1, enum_values)
+                                                                .unwrap_or_default()
                                                         ),
                                                         InsertTextFormat::SNIPPET,
                                                     )
@@ -10971,7 +10992,7 @@ mod tests {
         }}));
         let result = s.generate_snippet(None);
         assert!(
-            result.contains(r#""status": ${2|"available","pending","a\,b"|}"#),
+            result.contains(r#""status": "${2|available,pending,a\,b|}""#),
             "{result}"
         );
         assert!(
