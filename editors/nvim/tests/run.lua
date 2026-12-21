@@ -600,6 +600,22 @@ test("results: a request a hook skipped shows no error", function()
     vim.cmd("bwipeout!")
 end)
 
+test("syntax: colors with no parser and no language server", function()
+    vim.cmd("syntax on")
+    local file = vim.fn.tempname() .. ".hurl"
+    vim.fn.writefile({ "GET {{host}}/a", "HTTP 200", "[Asserts]", 'jsonpath "$.id" == 7' }, file)
+    vim.cmd("edit " .. vim.fn.fnameescape(file))
+    local function at(l, c)
+        return vim.fn.synIDattr(vim.fn.synID(l, c, 1), "name")
+    end
+    eq("hurlMethod", at(1, 1))
+    eq("hurlVariable", at(1, 7))
+    eq("hurlStatus", at(2, 6))
+    eq("hurlSectionHeader", at(3, 1))
+    eq("hurlQuery", at(4, 1))
+    vim.cmd("bwipeout!")
+end)
+
 test("events and highlight groups", function()
     setup_project()
     local seen = {}
