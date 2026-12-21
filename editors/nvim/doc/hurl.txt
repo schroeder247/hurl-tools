@@ -701,7 +701,7 @@ prompt_secrets                                    *hurl-config-prompt_secrets*
 
 ui                                                            *hurl-config-ui*
     "float" opens every choice and prompt in a small popup at the cursor. In
-    a prompt, <CR> takes the text, <C-c> or <Esc><Esc> cancels, and <Tab>
+    a prompt, <CR> takes the text, <Esc> or <C-c> cancels, and <Tab>
     completes a path. A secret shows as dots. In a list, a number or <CR>
     picks and `/` searches.
     "vim" leaves them to |vim.ui.select()| and |vim.ui.input()|. A plugin that

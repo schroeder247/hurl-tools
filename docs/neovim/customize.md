@@ -57,7 +57,7 @@ vim.g.hurl = {
 ## Popups
 
 Choices and prompts, such as the asserts for a value or a missing secret, open in a small popup at
-the cursor. In a prompt, `<CR>` takes the text and `<C-c>` cancels.
+the cursor. In a prompt, `<CR>` takes the text and `<Esc>` cancels.
 
 If you use a plugin that replaces `vim.ui`, such as Telescope's ui-select, dressing, snacks, fzf-lua
 or mini.pick, it is used instead. For Neovim's own command line:
