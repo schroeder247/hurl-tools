@@ -33,19 +33,21 @@ end
 --- The view's lines: one per file (with its tally) and one per request below it.
 function M.build(root, failed_only)
     local lines, rows, marks = {}, {}, {}
-    local totals = { passed = 0, failed = 0, none = 0 }
+    local totals = { passed = 0, failed = 0, skipped = 0, none = 0 }
     for _, f in ipairs(M.files(root)) do
         local file = results.norm(f)
         pcall(results.load_cache, file)
         local ok, text = pcall(vim.fn.readfile, f)
         local entries = ok and project.entries(text) or {}
-        local items, passed, failed = {}, 0, 0
+        local items, passed, failed, skipped = {}, 0, 0, 0
         for _, e in ipairs(entries) do
             local r = result_of(file, e)
             local status, hl
             if r then
                 status, hl = results.summary(r)
-                if results.failed(r) then
+                if r.skipped then
+                    skipped = skipped + 1
+                elseif results.failed(r) then
                     failed = failed + 1
                 else
                     passed = passed + 1
@@ -60,11 +62,16 @@ function M.build(root, failed_only)
         end
         totals.passed = totals.passed + passed
         totals.failed = totals.failed + failed
+        totals.skipped = totals.skipped + skipped
         if not failed_only or failed > 0 then
-            local mark = failed > 0 and "✗" or (passed == #entries and #entries > 0) and "✓" or "○"
+            local mark = failed > 0 and "✗" or (passed + skipped == #entries and passed > 0) and "✓" or "○"
             local hl = failed > 0 and "HurlFail" or mark == "✓" and "HurlPass" or "HurlMuted"
             local rel = file:sub(#results.norm(root) + 2)
-            table.insert(lines, string.format("%s %s  %d/%d", mark, rel, passed, #entries))
+            local tally = string.format("%d/%d", passed, #entries)
+            if skipped > 0 then
+                tally = tally .. " · " .. skipped .. " skipped"
+            end
+            table.insert(lines, string.format("%s %s  %s", mark, rel, tally))
             table.insert(rows, { file = file })
             table.insert(marks, { #lines, hl, #mark })
             for _, it in ipairs(items) do
@@ -80,9 +87,10 @@ function M.build(root, failed_only)
         end
     end
     local head = string.format(
-        "%d passed · %d failed · %d not run%s",
+        "%d passed · %d failed · %d skipped · %d not run%s",
         totals.passed,
         totals.failed,
+        totals.skipped,
         totals.none,
         failed_only and " · failures only (x shows all)" or ""
     )

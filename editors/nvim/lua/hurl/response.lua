@@ -27,8 +27,18 @@ local function notify(msg, level)
     vim.notify(msg, level or vim.log.levels.INFO, { title = "Hurl" })
 end
 
+--- The response window is open: it exists and still shows a response (not a file you
+--- opened in it, which a send would otherwise replace).
 function M.is_open()
-    return M.s.win ~= nil and vim.api.nvim_win_is_valid(M.s.win)
+    if M.s.win == nil or not vim.api.nvim_win_is_valid(M.s.win) then
+        return false
+    end
+    local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(M.s.win))
+    if not name:match("^hurl://") then
+        M.s.win = nil
+        return false
+    end
+    return true
 end
 
 local function header(headers, name)
@@ -796,9 +806,104 @@ end
 local function need_value()
     local m = M.value_at_cursor()
     if not m then
-        notify("Put the cursor on a value in the Body view of a JSON response.", vim.log.levels.WARN)
+        notify(
+            "Put the cursor on a value: in the Body view (JSON or XML), or a header or cookie in Headers.",
+            vim.log.levels.WARN
+        )
     end
     return m
+end
+
+local function cursor_line()
+    if vim.api.nvim_get_current_buf() == M.s.buf then
+        return vim.api.nvim_win_get_cursor(0)[1]
+    end
+    return vim.api.nvim_win_get_cursor(M.s.win)[1]
+end
+
+--- The XPath of the element that starts on line `at` of an XML text, and its text when
+--- it closes on the same line: `{ path = "/a[1]/b[2]", text = "x" }`.
+function M.xpath_at(lines, at)
+    local stack = { { counts = {} } }
+    for i = 1, at do
+        local l = lines[i] or ""
+        for close, name, rest in l:gmatch("<(/?)([%a_][%w:_%.%-]*)([^>]*)>") do
+            local parent = stack[#stack]
+            if close == "/" then
+                if #stack > 1 then
+                    table.remove(stack)
+                end
+            else
+                parent.counts[name] = (parent.counts[name] or 0) + 1
+                local step = name .. "[" .. parent.counts[name] .. "]"
+                local node = { step = step, counts = {} }
+                if i == at then
+                    local path = {}
+                    for k = 2, #stack do
+                        table.insert(path, stack[k].step)
+                    end
+                    table.insert(path, step)
+                    local text = l:match("<" .. vim.pesc(name) .. "[^>]*>([^<]*)</" .. vim.pesc(name) .. ">")
+                    return { path = "/" .. table.concat(path, "/"), text = text }
+                end
+                if not rest:match("/%s*$") then
+                    table.insert(stack, node)
+                end
+            end
+        end
+    end
+    return nil
+end
+
+--- An assert and its query for what is under the cursor outside JSON bodies: a header,
+--- a cookie or the status in Headers, an element of an XML body.
+function M.other_at_cursor()
+    if not M.is_open() or not M.s.result then
+        return nil
+    end
+    local at = cursor_line()
+    local lines = vim.api.nvim_buf_get_lines(M.s.buf, 0, -1, false)
+    local l = lines[at] or ""
+    local lit = project.literal
+    if M.s.view == "headers" then
+        local status = l:match("^HTTP%S*%s+(%d%d%d)$")
+        if status then
+            return "status == " .. status, "status", "status"
+        end
+        local in_cookies = false
+        for i = 1, at do
+            if lines[i] == "Cookies set" then
+                in_cookies = true
+            elseif lines[i] == "TLS certificate" then
+                return nil
+            end
+        end
+        if in_cookies then
+            local name, value = l:match("^(%S+) = (.*)$")
+            if name then
+                local q = "cookie " .. vim.json.encode(name)
+                return q .. " == " .. lit(value), q, name
+            end
+            return nil
+        end
+        local name, value = l:match("^([%w!#$%%&'*+%.^_`|~%-]+): (.*)$")
+        if name then
+            local q = "header " .. vim.json.encode(name)
+            return q .. " == " .. lit(value), q, name:lower():gsub("%-", "_")
+        end
+    elseif M.s.view == "body" and vim.bo[M.s.buf].filetype == "xml" then
+        local x = M.xpath_at(lines, at)
+        if x then
+            if x.text then
+                local q = "xpath " .. vim.json.encode("string(" .. x.path .. ")")
+                local last = x.path:match("([%a_][%w_%-]*)%[%d+%]$") or "value"
+                return q .. " == " .. lit(x.text), q, last
+            end
+            local q = "xpath " .. vim.json.encode(x.path)
+            return q .. " exists", q, (x.path:match("([%a_][%w_%-]*)%[%d+%]$") or "node")
+        end
+    end
+    return nil
 end
 
 function M.copy_path()
@@ -858,20 +963,161 @@ local function insert_into_request(section, text)
     notify("Added to [" .. section .. "]: " .. text)
 end
 
-function M.add_assert()
-    local m = need_value()
-    if m then
-        insert_into_request("Asserts", (M.assert_for(m)))
+--- Whether the cursor is on the key of a `"key": value` line of the Body view.
+local function on_key()
+    if M.s.view ~= "body" then
+        return false
     end
+    local win = vim.api.nvim_get_current_buf() == M.s.buf and 0 or M.s.win
+    local row, col = unpack(vim.api.nvim_win_get_cursor(win))
+    local l = vim.api.nvim_buf_get_lines(M.s.buf, row - 1, row, false)[1] or ""
+    local key_end = select(2, l:find('^%s*"[^"]*"%s*:'))
+    return key_end ~= nil and col < key_end
+end
+
+--- The asserts that fit a value, the likeliest first (so `A<CR>` is quick): on a key,
+--- that it exists; on a value, that it equals what came back. Then the other predicates
+--- that fit: must not exist, differs, contains, starts with, matches, its type, bounds for
+--- numbers, counts and emptiness for lists.
+---@param query string the Hurl query (`jsonpath "$.id"`, `header "X"`, `xpath "…"`)
+---@param literal string|nil the value as a Hurl literal (`"x"`, `3`, `true`, `null`)
+---@param kind "string"|"number"|"integer"|"boolean"|"null"|"array"|"object"|"node"|nil
+---@param count integer|nil items, for an array
+---@param key boolean the cursor is on the key, not the value
+function M.assert_choices(query, literal, kind, count, key)
+    local out = {}
+    local function add(a)
+        if not vim.tbl_contains(out, a) then
+            table.insert(out, a)
+        end
+    end
+    local function value_first()
+        if kind == "array" then
+            add(query .. " count == " .. (count or 0))
+        elseif kind == "object" or kind == "node" or literal == nil then
+            add(query .. " exists")
+        else
+            add(query .. " == " .. literal)
+        end
+    end
+    if key then
+        add(query .. " exists")
+        value_first()
+    else
+        value_first()
+        add(query .. " exists")
+    end
+    add(query .. " not exists")
+    if literal and kind ~= "array" and kind ~= "object" then
+        add(query .. " != " .. literal)
+    end
+    if kind == "string" and literal then
+        local ok, v = pcall(vim.json.decode, literal)
+        v = ok and type(v) == "string" and v or nil
+        add(query .. " isString")
+        add(query .. " contains " .. literal)
+        if v and #v > 0 then
+            add(query .. " startsWith " .. vim.json.encode(v:sub(1, math.min(#v, 8))))
+            add(query .. " matches /^" .. vim.fn.escape(v, [[\/.*+?()[]{}|^$]]) .. "$/")
+            if v:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") then
+                add(query .. " isUuid")
+            end
+            if v:match("^%d%d%d%d%-%d%d%-%d%dT") then
+                add(query .. " isIsoDate")
+            end
+        end
+        add(query .. " not isEmpty")
+    elseif kind == "integer" or kind == "number" then
+        add(query .. (kind == "integer" and " isInteger" or " isFloat"))
+        add(query .. " isNumber")
+        add(query .. " > " .. literal)
+        add(query .. " >= " .. literal)
+        add(query .. " < " .. literal)
+        add(query .. " <= " .. literal)
+    elseif kind == "boolean" then
+        add(query .. " isBoolean")
+        add(query .. " == " .. (literal == "true" and "false" or "true"))
+    elseif kind == "null" then
+        add(query .. " == null")
+    elseif kind == "array" then
+        add(query .. " isList")
+        add(query .. " not isEmpty")
+        add(query .. " isEmpty")
+        add(query .. " count > 0")
+    elseif kind == "object" then
+        add(query .. " isObject")
+    end
+    return out
+end
+
+--- What `A` works on: the query, value, kind and count under the cursor, or nil.
+local function assert_target()
+    local other, oq = M.other_at_cursor()
+    if other then
+        local literal = other:match(" == (.*)$")
+        local kind = literal
+                and (literal:match('^"') and "string" or literal:match("^%-?%d+$") and "integer" or "number")
+            or "node"
+        return { query = oq, literal = literal, kind = kind }
+    end
+    local m = need_value()
+    if not m then
+        return nil
+    end
+    local raw = m.raw
+    local kind = m.kind
+    if kind ~= "array" and kind ~= "object" then
+        if not raw then
+            kind = nil
+        elseif raw:match('^"') then
+            kind = "string"
+        elseif raw:match("^%-?%d+$") then
+            kind = "integer"
+        elseif raw:match("^%-?%d") then
+            kind = "number"
+        elseif raw == "true" or raw == "false" then
+            kind = "boolean"
+        elseif raw == "null" then
+            kind = "null"
+        end
+    end
+    local literal
+    if raw and kind ~= "array" and kind ~= "object" then
+        local plain = M.assert_for(m)
+        literal = plain:match(" == (.*)$")
+    end
+    return { query = "jsonpath " .. vim.json.encode(m.path), literal = literal, kind = kind, count = m.count }
+end
+
+--- `A`: pick the assert for what is under the cursor; the likeliest is first, so `A<CR>`
+--- adds it (on a key: it exists; on a value: it equals what came back).
+function M.add_assert()
+    local t = assert_target()
+    if not t then
+        return
+    end
+    local choices = M.assert_choices(t.query, t.literal, t.kind, t.count, on_key())
+    vim.ui.select(choices, { prompt = "Hurl: add assert" }, function(choice)
+        if choice then
+            insert_into_request("Asserts", choice)
+        end
+    end)
 end
 
 function M.capture()
-    local m = need_value()
-    if not m then
-        return
+    local query, default
+    local _, oq, oname = M.other_at_cursor()
+    if oq then
+        query, default = oq, oname
+    else
+        local m = need_value()
+        if not m then
+            return
+        end
+        _, query = M.assert_for(m)
+        default = M.capture_name(m.path)
     end
-    local _, query = M.assert_for(m)
-    vim.ui.input({ prompt = "Capture as: ", default = M.capture_name(m.path) }, function(name)
+    vim.ui.input({ prompt = "Capture as: ", default = default }, function(name)
         if name and name ~= "" then
             insert_into_request("Captures", name .. ": " .. query)
         end
@@ -946,7 +1192,7 @@ M.help = {
     { "<CR> / gd", "go to the request in its file" },
     { "yp", "copy the JSONPath of the value under the cursor" },
     { "yv", "copy the value under the cursor" },
-    { "A", "add an assert for the value to the request" },
+    { "A", "add an assert: pick from what fits (A<CR>: on a key, it exists; on a value, it equals)" },
     { "C", "capture the value as a variable" },
     { "f / F", "filter the body (JSONPath, or jq) / clear the filter" },
     { "S", "save the body to a file" },

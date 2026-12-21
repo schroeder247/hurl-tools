@@ -346,7 +346,22 @@ test("run: send one request, the response window and its actions", function()
     eq("$.user.name", vim.fn.getreg('"'))
     response.copy_value()
     eq("Ann", vim.fn.getreg('"'))
+    -- A offers a choice, the likeliest first: on the key, that it exists; on the value,
+    -- that it equals.
+    local orig_select = vim.ui.select
+    local offered
+    vim.ui.select = function(items, _, cb)
+        offered = items
+        cb(items[1])
+    end
+    eq(
+        'jsonpath "$.user.name" exists',
+        response.assert_choices('jsonpath "$.user.name"', '"Ann"', "string", nil, true)[1]
+    )
+    vim.api.nvim_win_set_cursor(0, { row, (lines[row]:find('"Ann"', 1, true)) })
     response.add_assert()
+    vim.ui.select = orig_select
+    ok(vim.tbl_contains(offered, 'jsonpath "$.user.name" not exists'), vim.inspect(offered))
     local src = vim.api.nvim_buf_get_lines(vim.fn.bufnr(root .. "/api.hurl"), 0, -1, false)
     eq('jsonpath "$.user.name" == "Ann"', src[8], "added after the last assert")
     -- Capture, with the name the prompt suggests.
@@ -699,6 +714,52 @@ end)
 test("project: a request's name keeps every word", function()
     local entries = require("hurl.project").entries({ "# @name create order", "POST http://h/orders" })
     eq("create order", entries[1].name)
+end)
+
+test("response: A offers the asserts that fit, the likeliest first", function()
+    local response = require("hurl.response")
+    local c = response.assert_choices('jsonpath "$.id"', "7", "integer", nil, false)
+    eq('jsonpath "$.id" == 7', c[1])
+    ok(vim.tbl_contains(c, 'jsonpath "$.id" not exists'), vim.inspect(c))
+    ok(vim.tbl_contains(c, 'jsonpath "$.id" > 7'), vim.inspect(c))
+    c = response.assert_choices('jsonpath "$.id"', "7", "integer", nil, true)
+    eq('jsonpath "$.id" exists', c[1])
+    c = response.assert_choices('jsonpath "$.name"', '"Ann"', "string", nil, false)
+    ok(vim.tbl_contains(c, 'jsonpath "$.name" contains "Ann"'), vim.inspect(c))
+    ok(vim.tbl_contains(c, 'jsonpath "$.name" matches /^Ann$/'), vim.inspect(c))
+    c = response.assert_choices('jsonpath "$.tags"', nil, "array", 2, false)
+    eq('jsonpath "$.tags" count == 2', c[1])
+    local xml = {
+        "<doc>",
+        "  <slide>",
+        "    <title>One</title>",
+        "  </slide>",
+        "  <slide>",
+        "    <title>Two</title>",
+        "  </slide>",
+        "</doc>",
+    }
+    local x = response.xpath_at(xml, 6)
+    eq("/doc[1]/slide[2]/title[1]", x.path)
+    eq("Two", x.text)
+end)
+
+test("response: a file opened in the response window isn't replaced by the next response", function()
+    local response = require("hurl.response")
+    vim.cmd("vsplit")
+    local win = vim.api.nvim_get_current_win()
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_name(buf, "hurl://response-test")
+    vim.api.nvim_win_set_buf(win, buf)
+    response.s.win = win
+    ok(response.is_open(), "shows a response")
+    local file = vim.fn.tempname() .. ".hurl"
+    vim.fn.writefile({ "GET http://h/a" }, file)
+    vim.cmd("edit " .. vim.fn.fnameescape(file))
+    ok(not response.is_open(), "now shows a file")
+    eq(nil, response.s.win)
+    vim.cmd("only")
+    vim.api.nvim_buf_delete(buf, { force = true })
 end)
 
 test("events and highlight groups", function()
