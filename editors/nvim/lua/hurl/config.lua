@@ -53,6 +53,8 @@ M.defaults = {
         format = "<LocalLeader>f",
         find = "<LocalLeader>g",
         watch = "<LocalLeader>w",
+        --- Every file and request of the project with its last result (a test explorer).
+        tests = "<LocalLeader>T",
         --- The requests of the file in the location list, as gO does in help files.
         outline = "gO",
         --- Next / previous request.
