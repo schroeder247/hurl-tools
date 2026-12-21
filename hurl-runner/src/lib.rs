@@ -2870,6 +2870,9 @@ struct EntryCacheResult {
     /// Why a hook or an `onError` handler skipped the request; it then counts as passed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skipped: Option<String>,
+    /// The request as a cURL command line (secrets redacted), for "Copy as cURL" later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    curl: Option<String>,
 }
 
 /// The resolved request of an entry's last call.
@@ -3416,7 +3419,13 @@ fn parse_file_result(
                 .get("skipped")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            let curl = entry
+                .get("curl_cmd")
+                .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string);
             entries.push(EntryCacheResult {
+                curl,
                 index,
                 line,
                 end_line,
@@ -4178,6 +4187,7 @@ mod cache_v2_tests {
             hooks: vec![],
             name: None,
             skipped: None,
+            curl: None,
         };
         let file = |entries: Vec<EntryCacheResult>| HurlFileCache {
             version: CACHE_VERSION,

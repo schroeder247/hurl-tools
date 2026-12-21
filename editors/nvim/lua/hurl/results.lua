@@ -196,10 +196,15 @@ function M.summary(r)
     end
     local text = table.concat(parts, " · ")
     if r.source == "cache" or r.source == "history" then
-        text = text .. " · " .. (r.at and r.at:match("%d+:%d+") or "earlier")
+        local at = r.at and require("hurl.history").local_time(r.at)
+        text = text .. " · " .. (at and at:match("%d+:%d+") or "earlier")
     end
     if failed > 0 then
         return "✗ " .. text .. " · " .. failed .. (failed == 1 and " assert failed" or " asserts failed"), "HurlFail"
+    end
+    -- No `HTTP` line checks the status: an error status isn't a pass, nor a failure.
+    if #r.asserts == 0 and tonumber(resp.status) and tonumber(resp.status) >= 400 then
+        return "● " .. text .. " · no HTTP line checks it", "HurlWarn"
     end
     return "✓ " .. text, "HurlPass"
 end
@@ -423,6 +428,7 @@ function M.from_stored(e, source, at, body_of)
         at = at or e.finished_at,
         name = e.name,
         skipped = type(e.skipped) == "string" and e.skipped or nil,
+        curl = type(e.curl) == "string" and e.curl or nil,
     }
 end
 

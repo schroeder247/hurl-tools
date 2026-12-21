@@ -668,8 +668,10 @@ function M.copy_curl()
     end
     -- Hurl makes the cURL command as it sends the request: don't send one by surprise
     -- (a DELETE, a POST that creates something).
-    vim.ui.select({ "Send it and copy", "Cancel" }, {
-        prompt = project.label(e) .. " hasn't been sent yet; its cURL command comes from sending it",
+    local why = r and " has no saved cURL command (its result is from an earlier version); send it again to get one"
+        or " hasn't been sent yet; its cURL command comes from sending it"
+    require("hurl.pick").select({ "Send it and copy", "Cancel" }, {
+        prompt = project.label(e) .. why,
     }, function(choice)
         if choice ~= "Send it and copy" then
             return
