@@ -264,7 +264,7 @@ function M.entries(lines)
                 current = { index = #entries + 1, line = i, end_line = i, method = m, url = target, captures = {} }
                 local j = i - 1
                 while j >= 1 and vim.trim(lines[j]):sub(1, 1) == "#" do
-                    local name = lines[j]:match("^%s*#%s*@name%s+(%S+)")
+                    local name = lines[j]:match("^%s*#%s*@name%s+(.-)%s*$")
                     if name then
                         current.name = name
                         break
