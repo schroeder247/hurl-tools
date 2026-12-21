@@ -241,16 +241,18 @@ describe('Debugging a file with hooks', function () {
             await sleep(700);
             shot('debug-console-prompt');
             assert.strictEqual(seen.length, before + 1);
+            // `save` keeps the file's own line ends, which are CRLF in a Windows checkout.
+            const saved = fs.readFileSync(file.fsPath, 'utf8').replace(/\r\n/g, '\n');
             assert.ok(
-                fs.readFileSync(file.fsPath, 'utf8').includes(
+                saved.includes(
                     'GET {{host}}/orders/ord_9\nAuthorization: Bearer {{token}}\nHTTP 200\n[Asserts]\njsonpath "$.total" > 40\n\n# @name after\n'
                 ),
-                fs.readFileSync(file.fsPath, 'utf8')
+                saved
             );
             const { session, threadId } = stops[taken - 1];
             const [frame] = (await session.customRequest('stackTrace', { threadId })).stackFrames;
             assert.match(frame.name, /^Entry 5: /);
-            assert.strictEqual(fs.readFileSync(file.fsPath, 'utf8').split('\n')[frame.line - 1], 'GET {{host}}/orders/{{order_id}}');
+            assert.strictEqual(saved.split('\n')[frame.line - 1], 'GET {{host}}/orders/{{order_id}}');
         } finally {
             await vscode.debug.stopDebugging();
             await sessionEnd();
