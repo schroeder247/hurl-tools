@@ -983,7 +983,7 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
                 serde_json::Value::Bool(b) => b.to_string(),
                 _ => continue,
             };
-            builder.option_str("--variable", &format!("{}={}", name, value_str));
+            builder.option_str("--variable", &dotenv::variable_arg(name, &value_str));
         }
     }
     for (name, value) in &config.variables.secrets {
