@@ -19,7 +19,7 @@ scripts, auth) and gives the same result.
   and connection errors become diagnostics, and folder runs fill the quickfix list.
 - **A response window** with Body (formatted JSON that keeps the server's key order), Headers,
   Request (every redirect, and the cURL command), Asserts, Captures and Timings. Put the
-  cursor on a value and press `A` to add an assert for it, `C` to capture it, `yp` to copy its
+  cursor on a value and press `A` to pick an assert for it, `C` to capture it, `yp` to copy its
   JSONPath. Press `f` to filter the body with a JSONPath (`$.items[?(@.price > 10)].id`) or,
   when jq is installed, a jq program.
 - **Move around requests**: `]r`/`[r`, the text objects `ir`/`ar` (`dar` deletes a request,
@@ -145,7 +145,7 @@ In the response window:
 | `<CR>`, `gd` | Go to the request in its file |
 | `f` / `F` | Filter the body (JSONPath, or jq) / clear the filter |
 | `yp` / `yv` | Copy the JSONPath / the value under the cursor |
-| `A` / `C` | Add an assert for the value / capture it |
+| `A` / `C` | Pick an assert for the value, header or cookie and add it / capture it |
 | `R`, `D`, `S`, `E` | Send again, compare with an earlier run, save the body, open it in a buffer |
 | `q`, `g?` | Close, help |
 

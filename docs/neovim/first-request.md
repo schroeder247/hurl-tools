@@ -89,8 +89,9 @@ you repeat.
 
 ## Turn it into a test
 
-Go to the response window (`<C-w>w`), put the cursor on the line with `"name"` and press `A`.
-The request now checks that value:
+Go to the response window (`<C-w>w`), put the cursor on `"GitLab"` in the `"name"`
+line and press `A`. It lists the asserts that fit. Pick the one with `==`, and the request checks
+that value from now on:
 
 ```hurl
 GET {{host}}/projects/gitlab-org%2Fgitlab
