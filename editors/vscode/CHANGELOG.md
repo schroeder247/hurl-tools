@@ -19,6 +19,11 @@ across minor versions. Release tags are `v<version>`; an odd minor version (0.1.
 - **Agents' default host allowlist leaves out placeholder hosts** such as `staging.example.com` from a new project's `staging` profile. Reserved names (`example.com`, `.test`, `.invalid`, `.example`) name no real API. Name one in `mcp.hosts` to allow it.
 
 ### Fixed
+- **Debugging stops at a failed assert**, on the request, with the assert and the value it got, and doesn't send the requests after it, like a run. It used to note the failure in the Debug Console and go on.
+- **Restart, Stop and Pause work while a request runs or a script is paused.** Restart did nothing while VS Code's JavaScript debugger was stopped in a hook.
+- **Debugging uses the project's settings as a run does**: HTTP options (`insecure`, `location`, headers, proxy, certificates), `retry`, secrets, saved cookies and a profile's `insecure`. Only variables, scripts and sign-in were read. The launch options `envFile` and `insecure`, which did nothing, work too.
+- **The debugger shows the project's variables** (secrets as dots) beside the captures, and Watch, hovers and the Debug Console take `host`, `{{host}}`, `{{host}}/users/{{id}}` and `status`. Objects and lists there expand.
+- **What runs save (`.hurl/cache/`, `.hurl/history/`) stays out of git in every project.** Only projects made with New Project ignored it, and cookies and responses can hold tokens.
 - **Editing a variable no longer changes more than its value.** Values with quotes or backslashes were saved in `.env` with escapes that runs don't read; `export` and CRLF line ends were dropped; with a name set twice, the line that has no effect was edited; and `007` or `1.10` became 7 and 1.1, also when a run read them from `settings.json`.
 - **Debugging over Remote SSH, WSL, Dev Containers and Codespaces.** Pausing on a request opened the `.hurl` file's path on your own computer ("The editor could not be opened") instead of the remote one. The debug adapter's replies now carry their `command`, which VS Code needs to map paths to the remote machine.
 - **Browser sign-in over Remote SSH and WSL.** The authorization-code redirect goes to `127.0.0.1` on the machine that runs hurl-tools; the extension now forwards that port to your computer before opening the browser, and warns when it can't.

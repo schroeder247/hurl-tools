@@ -33,6 +33,7 @@ const SCENARIOS: Scenario[] = [
     { name: 'scripting against public APIs', workspace: '../../../../examples/public-apis', suite: 'publicApis.itest.js', trusted: true, copy: true, network: true },
     { name: 'syntax colors', workspace: 'colors', suite: 'colors.itest.js', trusted: true },
     { name: 'start page and sidebar', workspace: 'regression', suite: 'sidebar.itest.js', trusted: true, copy: true },
+    { name: 'debugging', workspace: 'debugging', suite: 'debugging.itest.js', trusted: true, copy: true },
     { name: 'variable editor', workspace: 'variables', suite: 'variables.itest.js', trusted: true, copy: true, env: { HURL_VARIABLE_build_id: 'local-1', HURL_SECRET_shell_token: 'LEAK-shell' } },
     // VS Code's agents only see MCP servers with its AI features on.
     { name: 'AI agents (MCP)', workspace: 'agents', suite: 'agents.itest.js', trusted: true, copy: true, settings: { 'chat.disableAIFeatures': false } }
