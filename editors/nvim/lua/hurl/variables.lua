@@ -8,6 +8,7 @@ local state = require("hurl.state")
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("hurl.variables")
+local ns_full = vim.api.nvim_create_namespace("hurl.variables.full")
 
 ---@type { buf: integer|nil, root: string|nil, data: table|nil, rows: table, overrides: boolean }
 M.s = { rows = {}, overrides = true, show_files = false, width = 64 }
@@ -167,27 +168,31 @@ function M.build(data, root, session)
                     { 0, -1, "HurlSection" },
                 }
             )
+            -- One value column per group so sources line up: as wide as the longest value,
+            -- but leaving room for a source. A cut value shows in full under the cursor.
+            local room = M.s.width - width - 8
+            local vcol = 0
+            for _, it in ipairs(items) do
+                vcol = math.max(vcol, vim.fn.strchars((tostring(it.value or ""):gsub("\n", "⏎"))))
+            end
+            vcol = math.max(math.min(vcol, room - 14), math.min(vcol, 24))
             for _, it in ipairs(folded and {} or items) do
                 local name = it.name .. string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(it.name)))
-                -- Values get the room: the source shrinks to its file name first, then goes.
-                local room = M.s.width - width - 8
+                local value = short(it.value, vcol)
+                local cut = value ~= tostring(it.value or ""):gsub("\n", "⏎")
+                value = value .. string.rep(" ", vcol - vim.fn.strdisplaywidth(value))
                 local wh = it.where
-                local need = vim.fn.strchars(tostring(it.value or "")) + 2
-                if room - vim.fn.strdisplaywidth(wh) < need then
+                if vim.fn.strdisplaywidth(wh) > room - vcol then
                     wh = vim.fn.fnamemodify(wh, ":t")
                 end
-                if
-                    room - vim.fn.strdisplaywidth(wh) < need
-                    and (need <= room or room - vim.fn.strdisplaywidth(wh) < 24)
-                then
-                    wh = "" -- the whole value fits without it (or too little room is left)
+                if vim.fn.strdisplaywidth(wh) > room - vcol + 4 then
+                    wh = ""
                 end
-                local value = short(it.value, math.max(36, room - vim.fn.strdisplaywidth(wh)))
                 local text = "   " .. name .. " = " .. value
                 local where = wh ~= "" and ("  " .. wh) or ""
-                local line = text .. where
+                local line = (text .. where):gsub("%s+$", "")
                 local vstart = #("   " .. name .. " = ")
-                add(line, { kind = "var", item = it, src = it.src }, {
+                add(line, { kind = "var", item = it, src = it.src, cut = cut }, {
                     { 3, 3 + #it.name, "Identifier" },
                     { vstart, vstart + #value, it.src and it.src.secret and "HurlMuted" or "String" },
                     { #text, -1, "HurlMuted" },
@@ -280,6 +285,35 @@ local function request(client, method, params, handler)
     return client.request(method, params, handler)
 end
 
+--- A value cut short in the list shows in full under it while the cursor is on it.
+function M.preview()
+    local buf = M.s.buf
+    if not (buf and vim.api.nvim_buf_is_valid(buf)) then
+        return
+    end
+    vim.api.nvim_buf_clear_namespace(buf, ns_full, 0, -1)
+    local win = vim.fn.win_findbuf(buf)[1]
+    if not win then
+        return
+    end
+    local lnum = vim.api.nvim_win_get_cursor(win)[1]
+    local r = M.s.rows[lnum] or {}
+    if not (r.cut and r.item) then
+        return
+    end
+    local v = tostring(r.item.value or "")
+    local w = math.max(20, vim.api.nvim_win_get_width(win) - 8)
+    local virt = {}
+    for _, l in ipairs(vim.split(v, "\n", { plain = true })) do
+        repeat
+            local part = vim.fn.strcharpart(l, 0, w)
+            table.insert(virt, { { "     " .. part, "String" } })
+            l = vim.fn.strcharpart(l, w)
+        until l == ""
+    end
+    vim.api.nvim_buf_set_extmark(buf, ns_full, lnum - 1, 0, { virt_lines = virt })
+end
+
 function M.render()
     local buf = M.s.buf
     if not (buf and vim.api.nvim_buf_is_valid(buf) and M.s.data) then
@@ -300,6 +334,7 @@ function M.render()
             hl_group = h[4],
         })
     end
+    M.preview()
 end
 
 --- The language server's view of a project's variables (`hurl/variables`), to `cb`.
@@ -734,6 +769,7 @@ function M.open(root)
             callback = later,
         })
         vim.api.nvim_create_autocmd("User", { group = group, pattern = "HurlRunPost", callback = later })
+        vim.api.nvim_create_autocmd("CursorMoved", { group = group, buffer = buf, callback = M.preview })
         state.on_profile(function()
             later()
         end)

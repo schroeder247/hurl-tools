@@ -1352,7 +1352,7 @@ test("variables: every level, what wins and what it overrides, session values", 
     -- A value from the environment has no file (the panel used to fail on it).
     vim.env.HURL_VARIABLE_zone = "z1"
     vim.env.HURL_SECRET_ci_token = "hidden"
-    vim.env.HURL_VARIABLE_long = string.rep("abcdefghij", 4)
+    vim.env.HURL_VARIABLE_long = string.rep("abcdefghij", 8)
     vim.cmd("edit! " .. ws .. "/pets/a.hurl")
     local lsp = require("hurl.lsp")
     wait(function()
@@ -1382,7 +1382,36 @@ test("variables: every level, what wins and what it overrides, session values", 
     ok(t:find("· in profile dev: dev-eu", 1, true), "another profile's value isn't an override: " .. t)
     -- HURL_SECRET_ from the shell is a set secret, not a masked environment value.
     ok(t:find("✓ ci_token  from the shell", 1, true) and not t:find("<secret>", 1, true), t)
-    ok(t:find(string.rep("abcdefghij", 4), 1, true), "values get room: " .. t)
+    -- Sources line up in one column per group, and a cut value shows in full on the cursor.
+    local function col_of(pat)
+        for _, l in ipairs(vim.split(t, "\n")) do
+            if l:find(pat) then
+                return vim.fn.strdisplaywidth(l:sub(1, l:find("system env", 1, true) or 0))
+            end
+        end
+    end
+    ok(col_of("^   long ") and col_of("^   long ") == col_of("^   zone "), "sources line up: " .. t)
+    local pwin = vim.fn.win_findbuf(variables.s.buf)[1]
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(variables.s.buf, 0, -1, false)) do
+        if l:match("^   long ") then
+            vim.api.nvim_win_set_cursor(pwin, { i, 0 })
+        end
+    end
+    variables.preview()
+    local full = vim.api.nvim_buf_get_extmarks(
+        variables.s.buf,
+        vim.api.nvim_get_namespaces()["hurl.variables.full"],
+        0,
+        -1,
+        { details = true }
+    )
+    local shown = ""
+    for _, m in ipairs(full) do
+        for _, vl in ipairs(m[4].virt_lines or {}) do
+            shown = shown .. vim.trim(vl[1][1])
+        end
+    end
+    eq(string.rep("abcdefghij", 8), shown)
     -- s starts from the value under the cursor.
     for i, l in ipairs(vim.api.nvim_buf_get_lines(variables.s.buf, 0, -1, false)) do
         if l:match("^   region ") then
