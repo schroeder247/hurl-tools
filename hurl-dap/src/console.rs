@@ -148,7 +148,8 @@ impl HurlDebugSession {
                 .strip_prefix(&self.root)
                 .unwrap_or(f)
                 .display()
-                .to_string(),
+                .to_string()
+                .replace('\\', "/"),
             None => "environment".to_string(),
         }
     }
