@@ -53,10 +53,14 @@ M.defaults = {
         format = "<LocalLeader>f",
         find = "<LocalLeader>g",
         watch = "<LocalLeader>w",
+        --- Every file and request of the project with its last result (a test explorer).
+        tests = "<LocalLeader>T",
         --- The requests of the file in the location list, as gO does in help files.
         outline = "gO",
         --- Next / previous request.
         next_request = "]r",
+        --- Go to where the {{variable}} under the cursor is set, or to a hook's script.
+        definition = "gd",
         prev_request = "[r",
         --- Text objects: the request (`ir`), with its comments and blank lines after (`ar`).
         inner_request = "ir",

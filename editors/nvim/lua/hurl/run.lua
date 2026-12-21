@@ -593,11 +593,23 @@ function M.run_folder(dir)
     local files = vim.fs.find(function(name)
         return name:match("%.hurl$") ~= nil
     end, { path = dir, type = "file", limit = math.huge })
+    local helpers = 0
     files = vim.tbl_filter(function(f)
-        return not f:find("/%.hurl/") and not f:find("/node_modules/")
+        if f:find("/%.hurl/") or f:find("/node_modules/") then
+            return false
+        end
+        -- Helper files (`_name.hurl`, `# @library`) are for hurl.run(), not runs of their own.
+        if project.is_library(f) then
+            helpers = helpers + 1
+            return false
+        end
+        return true
     end, files)
     if #files == 0 then
-        notify("No .hurl files in " .. dir, vim.log.levels.WARN)
+        notify(
+            "No .hurl files to run in " .. dir .. (helpers > 0 and (" (" .. helpers .. " helper files left out)") or ""),
+            vim.log.levels.WARN
+        )
         return
     end
     table.sort(files)

@@ -19,8 +19,8 @@ history/\n\
 # Generated script types\n\
 types/\n";
 
-/// A new project's settings. `host` lives in .env only: an inline value would override
-/// the .env one people edit.
+/// A new project's settings. `host` lives in .env; the profiles start at the same URL
+/// (picking one changes nothing until you point it at its own server).
 const SETTINGS_JSON: &str = r#"{
   "$schema": "./schemas/settings.schema.json",
   "files": {
@@ -32,12 +32,12 @@ const SETTINGS_JSON: &str = r#"{
   "profiles": {
     "dev": {
       "variables": {
-        "host": "http://localhost:3000"
+        "host": "{{BASE_URL}}"
       }
     },
     "staging": {
       "variables": {
-        "host": "https://staging.example.com"
+        "host": "{{BASE_URL}}"
       }
     }
   }
@@ -74,7 +74,9 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     // Create .hurl/settings.json
     let settings_path = hurl_dir.join("settings.json");
     if !settings_path.exists() {
-        fs::write(&settings_path, SETTINGS_JSON)?;
+        let url = serde_json::to_string(base_url)?;
+        let url = &url[1..url.len() - 1];
+        fs::write(&settings_path, SETTINGS_JSON.replace("{{BASE_URL}}", url))?;
         println!("Created: {}", settings_path.display());
     } else {
         println!("Skipped (exists): {}", settings_path.display());

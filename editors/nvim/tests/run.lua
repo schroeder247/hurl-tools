@@ -635,6 +635,67 @@ test("results: a skip read back from the cache stays a skip", function()
     eq(nil, results.from_stored({ index = 1, line = 1, skipped = vim.NIL }, "cache").skipped)
 end)
 
+test("indent: bodies by their brackets, HTTP back at the margin", function()
+    local nav = require("hurl.nav")
+    local file = vim.fn.tempname() .. ".hurl"
+    vim.fn.writefile({ "POST http://h/a", "{", '"a": [', "1", "]", "}", "  HTTP 200", "[Asserts]" }, file)
+    vim.cmd("edit " .. vim.fn.fnameescape(file))
+    vim.bo.shiftwidth = 2
+    local got = {}
+    for l = 1, 8 do
+        vim.api.nvim_buf_set_lines(
+            0,
+            l - 1,
+            l,
+            false,
+            { string.rep(" ", nav.indentexpr(l)) .. vim.trim(vim.fn.getline(l)) }
+        )
+        table.insert(got, nav.indentexpr(l))
+    end
+    eq({ 0, 0, 2, 4, 2, 0, 0, 0 }, got)
+    vim.cmd("bwipeout!")
+end)
+
+test("response: the winbar's hint goes when the window is narrow", function()
+    local response = require("hurl.response")
+    local saved = response.s.result
+    response.s.result = {
+        line = 1,
+        calls = { { response = { status = 200, headers = {} } } },
+        asserts = {},
+        captures = {},
+        time = 5,
+    }
+    vim.cmd("vsplit")
+    vim.cmd("vertical resize 40")
+    ok(not response.winbar():find("g? help", 1, true), "narrow: no hint")
+    vim.cmd("only")
+    ok(response.winbar():find("g? help", 1, true), "wide: the hint")
+    response.s.result = saved
+end)
+
+test("tests view: files and requests with their results", function()
+    setup_project()
+    run_and_wait({ file = root .. "/api.hurl", show = false })
+    local tests = require("hurl.tests")
+    tests.open(root)
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local text = table.concat(lines, "\n")
+    ok(lines[1]:match("passed"), text)
+    ok(text:match("api%.hurl"), text)
+    ok(text:find("\n  ✓ ", 1, true) or text:find("\n  ✗ ", 1, true), text)
+    -- <CR> on a request opens its file at it.
+    for i, l in ipairs(lines) do
+        if l:match("^  ") then
+            vim.api.nvim_win_set_cursor(0, { i, 0 })
+            break
+        end
+    end
+    tests.open_row()
+    ok(vim.api.nvim_buf_get_name(0):match("api%.hurl$"), vim.api.nvim_buf_get_name(0))
+    vim.cmd("only")
+end)
+
 test("events and highlight groups", function()
     setup_project()
     local seen = {}

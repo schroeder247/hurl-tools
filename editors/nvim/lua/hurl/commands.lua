@@ -244,6 +244,12 @@ M.subcommands = {
             return require("hurl.response").views
         end,
     },
+    tests = {
+        fn = function()
+            require("hurl.tests").open()
+        end,
+        desc = "Every file and request of the project with its last result (a test explorer)",
+    },
     history = {
         fn = function()
             require("hurl.history").pick()
