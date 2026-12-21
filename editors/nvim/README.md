@@ -39,6 +39,8 @@ scripts, auth) and gives the same result.
   and the response as variables, JSONPath watches.
 - **Project commands**: create a project, generate requests from OpenAPI, check the
   configuration, sign in (OAuth 2 and more), paste cURL as Hurl, export as JSON or HTML.
+- **Script hooks**: `:Hurl hook` adds a JavaScript hook to a request and writes the script
+  API's types, so ts_ls or vtsls complete `request`, `response`, `vars`, `expect`, ….
 - `:checkhealth hurl`, `:help hurl`, and the VS Code extension's snippets for LuaSnip.
 
 ## Install
@@ -131,6 +133,7 @@ an earlier run, `f`/`F` filter the body / clear the filter, `q` close, `g?` help
 | `:[range]Hurl send`, `run [file]`, `run-to`, `run-from`, `run-folder [dir]`, `run-all`, `rerun`, `cancel` | Run requests |
 | `:Hurl watch` | Run the file on every save (again: stop) |
 | `:Hurl find`, `scratch` | Jump to any request of the project; the project's scratch file |
+| `:Hurl hook [after\|before\|onError] [script]` | Add a script hook to the request under the cursor (and the script's types for ts_ls/vtsls) |
 | `:Hurl var set\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |
 | `:Hurl response [view]`, `log` | The response window; Hurl's output of the last run |
 | `:Hurl profile [name\|none]` | The project's profile |
@@ -167,6 +170,10 @@ vim.g.hurl = {
   prompt_secrets = true,
 }
 ```
+
+Colors: the plugin's highlight groups (`HurlPass`, `HurlFail`, `HurlSkipped`, …) link to
+standard groups, so set any of them to restyle it (`:help hurl-highlights`). Runs fire
+`User HurlRunPre` and `User HurlRunPost` autocommands with the results (`:help hurl-events`).
 
 Statusline: `require("hurl").statusline()` gives `Hurl: dev`, `(watch)` in watch mode, and a
 spinner while requests run. With lualine:

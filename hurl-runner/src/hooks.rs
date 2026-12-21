@@ -257,14 +257,26 @@ pub struct EntryOutcome {
 
 impl EntryOutcome {
     /// Hurl stops a file at a runtime error; later requests should not run.
-    pub fn stops_file(&self) -> bool {
-        // A hook that threw fails its own request, like a failed assert: later requests
-        // still run (Hurl's errors, such as a refused connection, stop the file).
+    /// Whether the file stops after this request: `hurl.stop()` or `abort()`, or a failure
+    /// (a failed assert or test, a hook that threw, no response), as Hurl stops a file at
+    /// its first failure. With `continue_on_error` (Hurl's `--continue-on-error`,
+    /// `"continueOnError"` in settings) only Hurl's own errors, such as a refused
+    /// connection, stop it; failed asserts and hooks that threw don't.
+    pub fn stops_file(&self, continue_on_error: bool) -> bool {
+        if self.stop.is_some() {
+            return true;
+        }
+        if self.exit_code == 0 || self.skipped.is_some() {
+            return false;
+        }
+        if !continue_on_error {
+            return true;
+        }
         let hook_threw = self
             .hooks
             .iter()
             .any(|h| h.get("error").is_some() && h["phase"] != "onError");
-        self.stop.is_some() || (self.exit_code != 0 && self.exit_code != 4 && !hook_threw)
+        self.exit_code != 4 && !hook_threw
     }
 }
 
@@ -1448,6 +1460,7 @@ impl NestedCall {
         );
         tracing::info!(file = %file.display(), depth = run.depth, "hurl.run()");
         let started = std::time::Instant::now();
+        let continue_on_error = run.base_args.iter().any(|a| a == "--continue-on-error");
         let mut runner = EntryRunner::new(run, &file, entries.clone());
         runner.dynamic = self.dynamic;
         runner.dynamic.extend(req.vars);
@@ -1483,7 +1496,7 @@ impl NestedCall {
                 serde_json::json!({"name": c.name, "passed": c.passed, "message": c.message, "line": c.line})
             }));
             code = worst(code, o.exit_code);
-            if o.stops_file() {
+            if o.stops_file(continue_on_error) {
                 break;
             }
         }
@@ -1565,6 +1578,7 @@ pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result
         .unwrap_or(entries.len() as u32)
         .min(entries.len() as u32);
     let quiet = run.quiet;
+    let continue_on_error = run.base_args.iter().any(|a| a == "--continue-on-error");
     let mut runner = EntryRunner::new(run, file, entries.to_vec());
     let mut code = 0;
     for index in from..=to {
@@ -1606,7 +1620,20 @@ pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result
             }
         }
         code = worst(code, outcome.exit_code);
-        if outcome.stops_file() {
+        if outcome.stops_file(continue_on_error) {
+            if index < to && outcome.stop.is_none() && !quiet {
+                let line = entries
+                    .iter()
+                    .find(|e| e.index == index)
+                    .map_or(0, |e| e.line);
+                let n = to - index;
+                eprintln!(
+                    "note: {}:{line} failed, so the {} after it didn't run (\"continueOnError\": true in .hurl/settings.json runs {})",
+                    file.display(),
+                    if n == 1 { "request".to_string() } else { format!("{n} requests") },
+                    if n == 1 { "it" } else { "them" }
+                );
+            }
             break;
         }
     }

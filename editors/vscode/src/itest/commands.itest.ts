@@ -265,7 +265,12 @@ describe('Every Hurl command', function () {
             run: async () => {
                 await vscode.env.clipboard.writeText('');
                 await open('api.hurl', 2);
+                // A request that hasn't run is sent only after asking.
+                prompts.drain();
+                prompts.answer('Send and Copy');
                 await exec('hurl.copyAsCurl');
+                const { shown } = prompts.drain();
+                assert.ok(shown.every((p) => !p.modal || /hasn't been sent yet/.test(p.text)), JSON.stringify(shown));
                 assert.match(await clip(), /^curl .*\/json/);
                 assert.doesNotMatch(await clip(), /--(max-redirs|connect-timeout|max-time) 0\b/, 'no zero-value flags');
             }

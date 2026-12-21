@@ -110,7 +110,7 @@ Execution options
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `continueOnError` | boolean | `false` | Continue executing even if a request fails |
+| `continueOnError` | boolean | `false` | Run a file's remaining requests after one fails (by default a file stops at its first failure, as Hurl does, also with script hooks) |
 | `delay` | integer | `0` | Delay before each request in milliseconds |
 | `fromEntry` | integer |  | Start execution from entry number (1-based) |
 | `ignoreAsserts` | boolean | `false` | Skip every assert: run the requests only (--no-assert). |
@@ -120,7 +120,7 @@ Execution options
 | `repeat` | integer | `1` | Repeat execution N times (-1 = infinite) |
 | `retry` | integer | `0` | Maximum retry attempts (0 = no retry, -1 = unlimited) |
 | `retryInterval` | integer | `1000` | Interval between retries in milliseconds |
-| `test` | boolean | `true` | Run in test mode (parallel execution, exit codes) |
+| `test` | boolean | `false` | Run in Hurl's test mode (a summary per file instead of the last response body) |
 | `toEntry` | integer |  | Stop execution at entry number (1-based) |
 
 ### `variables`

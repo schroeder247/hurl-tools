@@ -101,7 +101,7 @@ fn workspace(host: &str) -> tempfile::TempDir {
     // retried request that logs on each attempt.
     write(
         &root.join("b/.hurl/settings.json"),
-        r#"{"variables": {"inline": {"who": "project-b"}}}"#,
+        r#"{"variables": {"inline": {"who": "project-b"}}, "run": {"continueOnError": true}}"#,
     );
     write(
         &root.join("b/.hurl/scripts/again.js"),
@@ -212,7 +212,7 @@ fn first_line_project(host: &str) -> tempfile::TempDir {
     write(
         &root.join(".hurl/settings.json"),
         &format!(
-            r#"{{"variables": {{"inline": {{"host": "{host}"}}}}, "scripts": {{"before": ["tag.js"]}}}}"#
+            r#"{{"variables": {{"inline": {{"host": "{host}"}}}}, "scripts": {{"before": ["tag.js"]}}, "run": {{"continueOnError": true}}}}"#
         ),
     );
     write(
@@ -249,6 +249,27 @@ fn a_changed_first_request_is_reported_at_the_real_file_and_line() {
     assert!(!err.contains("edited-"), "{err}");
     let (_, out, _) = run(p.path(), &["--json", "top.hurl"]);
     assert!(!out.contains("edited-"), "{out}");
+}
+
+#[test]
+fn a_failure_stops_a_scripted_file_as_it_stops_hurl_and_says_so() {
+    let host = echo_server();
+    let p = first_line_project(&host);
+    write(
+        &p.path().join(".hurl/settings.json"),
+        &format!(
+            r#"{{"variables": {{"inline": {{"host": "{host}"}}}}, "scripts": {{"before": ["tag.js"]}}}}"#
+        ),
+    );
+    let (code, out, err) = run(p.path(), &["--json", "top.hurl"]);
+    assert_eq!(code, 4, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["files"][0]["entries"].as_array().unwrap().len(), 1, "{out}");
+    let (_, _, err) = run(p.path(), &["top.hurl"]);
+    assert!(
+        err.contains("top.hurl:1 failed, so the 3 requests after it didn't run"),
+        "{err}"
+    );
 }
 
 #[test]

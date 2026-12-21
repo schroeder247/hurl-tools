@@ -42,7 +42,9 @@ local function terminal(args, cwd)
     end
     vim.cmd("botright new")
     vim.api.nvim_win_set_height(0, 14)
+    -- An empty Lua table reaches jobstart() as a list, which it refuses: no env then.
     local env = state.env(cwd)
+    env = next(env) and env or nil
     if vim.fn.has("nvim-0.11") == 1 then
         vim.fn.jobstart(cmd, { cwd = cwd, env = env, term = true })
     else
@@ -387,18 +389,21 @@ function M.sync(from)
             return
         end
         local buf = show_text("hurl://sync-plan", text, "markdown")
+        -- Draw the plan before asking, so it is on screen while the question is.
         vim.schedule(function()
-            local answer = vim.fn.confirm("Apply this sync?", "&Apply\n&Cancel", 2)
-            if vim.api.nvim_buf_is_valid(buf) then
-                pcall(vim.api.nvim_buf_delete, buf, { force = true })
-            end
-            if answer ~= 1 then
-                return
-            end
-            tool.run(base, { cwd = root }, function(done)
-                local msg = vim.trim(done.stdout .. "\n" .. done.stderr)
-                notify(msg ~= "" and msg or "Synced.", done.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR)
-                vim.cmd("checktime")
+            vim.cmd("redraw")
+            vim.ui.select({ "Apply", "Cancel" }, { prompt = "Apply this sync (the plan is shown)?" }, function(choice)
+                if vim.api.nvim_buf_is_valid(buf) then
+                    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+                end
+                if choice ~= "Apply" then
+                    return
+                end
+                tool.run(base, { cwd = root }, function(done)
+                    local msg = vim.trim(done.stdout .. "\n" .. done.stderr)
+                    notify(msg ~= "" and msg or "Synced.", done.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR)
+                    vim.cmd("checktime")
+                end)
             end)
         end)
     end)

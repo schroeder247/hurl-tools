@@ -47,7 +47,10 @@ function M.root(file)
     local dir = is_dir(file) and file or vim.fs.dirname(file)
     local home = vim.fs.normalize(uv.os_homedir() or "")
     for d in vim.fs.parents(dir .. "/x") do
-        if d ~= home and is_dir(vim.fs.joinpath(d, ".hurl")) then
+        -- A folder inside .hurl/ (the scratch file's .hurl/cache/) is never a project, even
+        -- when a run left a .hurl/cache/.hurl/ folder there.
+        local inside = (d .. "/"):find("/.hurl/", 1, true) ~= nil
+        if d ~= home and not inside and is_dir(vim.fs.joinpath(d, ".hurl")) then
             -- A file inside .hurl/ itself (a .env, a script) belongs to the folder above.
             return d
         end
@@ -230,11 +233,17 @@ function M.entries(lines)
     local entries = {}
     local current, section = nil, ""
     local in_fence = false
-    local function close(upto)
+    local function close(upto, next_request)
         if not current then
             return
         end
         local e = upto
+        if next_request then
+            -- The comments right above the next request (`# @name`, `# @before`) are its own.
+            while e > current.line and vim.trim(lines[e] or ""):sub(1, 1) == "#" do
+                e = e - 1
+            end
+        end
         while e > current.line and vim.trim(lines[e] or "") == "" do
             e = e - 1
         end
@@ -251,7 +260,7 @@ function M.entries(lines)
         else
             local m, target = method_line(raw)
             if m then
-                close(i - 1)
+                close(i - 1, true)
                 current = { index = #entries + 1, line = i, end_line = i, method = m, url = target, captures = {} }
                 local j = i - 1
                 while j >= 1 and vim.trim(lines[j]):sub(1, 1) == "#" do

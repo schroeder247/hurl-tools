@@ -372,7 +372,10 @@ export function projectRoot(file: string, exists: (p: string) => boolean = fs.ex
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file))?.uri.fsPath;
     let dir = path.dirname(file);
     for (;;) {
-        if (exists(path.join(dir, '.hurl'))) {
+        // A file inside .hurl/ (a scratch file in .hurl/cache/) belongs to the project above
+        // it, even when a run left a .hurl/cache/.hurl/ folder next to it.
+        const inside = dir.split(/[\\/]/).includes('.hurl');
+        if (!inside && exists(path.join(dir, '.hurl'))) {
             return dir;
         }
         const parent = path.dirname(dir);
