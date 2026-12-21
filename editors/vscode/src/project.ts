@@ -254,7 +254,8 @@ function stepLines(steps: NamedStepBody[]): string[] {
 export function parseDotenv(text: string): Record<string, string> {
     const out: Record<string, string> = {};
     for (const raw of text.split(/\r?\n/)) {
-        const line = raw.trim();
+        // `export NAME=value` is the same variable, as runs read it.
+        const line = raw.trim().replace(/^export\s+/, '');
         const eq = line.indexOf('=');
         if (!line || line.startsWith('#') || eq < 1) {
             continue;

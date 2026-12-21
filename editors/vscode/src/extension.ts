@@ -69,6 +69,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     // CodeLens work without it, and a failure only shows a notification.
     void startLanguageServer(context);
 
+    // A new profile changes which values hovers and checks show.
+    context.subscriptions.push(workflows.profiles.onDidChange((root) => {
+        if (client?.isRunning()) {
+            void client.sendNotification('hurl/activeProfile', { root, profile: workflows.profiles.forRoot(root) ?? null });
+        }
+    }));
+
     // The request form asks the language server which schemas fit a request.
     registerFormPanel(context, async (uri, line) =>
         client?.isRunning() ? client.sendRequest<RequestSchemas>('hurl/requestSchema', { uri: uri.toString(), line }) : undefined);
@@ -202,7 +209,8 @@ async function startLanguageServer(_context: vscode.ExtensionContext): Promise<b
     const clientOptions: LanguageClientOptions = {
         // Run results go to Problems from the extension (source "hurl", code "run");
         // the server's copy from the cache would list each failure twice.
-        initializationOptions: { runDiagnostics: false },
+        // Hovers and checks use the values of the profile each project runs with.
+        initializationOptions: { runDiagnostics: false, activeProfiles: workflows.profiles.all() },
         documentSelector: [
             { scheme: 'file', language: 'hurl' },
             { scheme: 'file', language: 'hurl-env' }
