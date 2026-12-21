@@ -2101,6 +2101,7 @@ fn run_hurl_with_report(
     // A server can echo a secret back (in a body or header). Hurl only redacts what it
     // prints itself, so mask secret values in the report before the cache and `--json`.
     redact_report(&report_dir, &secret_values(&config));
+    curl_with_project_jar(&report_dir, config.cookies.uses_project_jar());
     // Files run by Hurl in one go: their steps, from its report.
     let scripted_paths: Vec<&PathBuf> = scripted.iter().map(|(f, _)| f).collect();
     trace_report_steps(&report_dir, &scripted_paths);
@@ -2430,6 +2431,53 @@ fn secret_values(config: &HurlConfig) -> BTreeMap<String, String> {
         }
     }
     secrets
+}
+
+/// The cURL commands in the report read the run's private copy of the cookie jar, which is
+/// gone once the run ends: point them at the project's jar (run from the project folder),
+/// or drop the option when the project keeps no jar.
+fn curl_with_project_jar(report_dir: &Path, project_jar: bool) {
+    let report = report_dir.join("report.json");
+    let Some(mut doc) = fs::read_to_string(&report)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return;
+    };
+    let copy = report_dir.join("cookies.txt").display().to_string();
+    fn fix(v: &mut Value, copy: &str, project_jar: bool) {
+        match v {
+            Value::Object(map) => {
+                for (k, v) in map.iter_mut() {
+                    match v {
+                        Value::String(s) if k == "curl_cmd" && s.contains(copy) => {
+                            *s = curl_cookie_option(s, copy, project_jar);
+                        }
+                        _ => fix(v, copy, project_jar),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| fix(v, copy, project_jar)),
+            _ => {}
+        }
+    }
+    fix(&mut doc, &copy, project_jar);
+    let _ = fs::write(&report, doc.to_string());
+}
+
+/// `curl` with its `--cookie <copy>` option pointed at the project's jar, or removed.
+fn curl_cookie_option(curl: &str, copy: &str, project_jar: bool) -> String {
+    let quoted = format!("--cookie '{copy}'");
+    let with = if curl.contains(&quoted) {
+        quoted
+    } else {
+        format!("--cookie {copy}")
+    };
+    if project_jar {
+        curl.replace(&with, &format!("--cookie {COOKIE_JAR}"))
+    } else {
+        curl.replace(&format!(" {with}"), "").replace(&with, "")
+    }
 }
 
 /// Replaces secret values with `***` in Hurl's JSON report and the text response bodies
@@ -4162,6 +4210,24 @@ mod redact_tests {
         assert_eq!(
             fs::read_to_string(dir.path().join("store/1.txt")).unwrap(),
             "{\"key\":\"***\"}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod curl_jar_tests {
+    use super::*;
+
+    #[test]
+    fn curl_commands_read_the_project_jar_not_the_runs_copy() {
+        let curl = "curl --header 'A: 1' --cookie /tmp/hurl-runner-x/cookies.txt 'http://h/'";
+        assert_eq!(
+            curl_cookie_option(curl, "/tmp/hurl-runner-x/cookies.txt", true),
+            "curl --header 'A: 1' --cookie .hurl/cache/cookies.txt 'http://h/'"
+        );
+        assert_eq!(
+            curl_cookie_option(curl, "/tmp/hurl-runner-x/cookies.txt", false),
+            "curl --header 'A: 1' 'http://h/'"
         );
     }
 }

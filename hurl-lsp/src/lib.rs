@@ -8637,6 +8637,53 @@ pub async fn diagnose(root: &Path, path: &Path, content: &str) -> Vec<serde_json
         .collect()
 }
 
+/// Ends the process when the client sends `exit`. tower-lsp stops answering then, but
+/// keeps reading standard input until it closes, and editors that keep it open (Neovim's
+/// `:lsp restart`, `vim.lsp.stop_client`) saw a server that never went away. Exits 0 after
+/// `shutdown`, 1 without it, as the protocol says.
+struct ExitOnExit<S> {
+    inner: S,
+    shut_down: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl<S> tower::Service<tower_lsp::jsonrpc::Request> for ExitOnExit<S>
+where
+    S: tower::Service<tower_lsp::jsonrpc::Request>,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = S::Future;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: tower_lsp::jsonrpc::Request) -> Self::Future {
+        use std::sync::atomic::Ordering;
+        match req.method() {
+            "shutdown" => self.shut_down.store(true, Ordering::SeqCst),
+            "exit" => {
+                let code = if self.shut_down.load(Ordering::SeqCst) {
+                    0
+                } else {
+                    1
+                };
+                log("hurl-lsp exiting (exit notification)");
+                // A moment for any response still being written.
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    std::process::exit(code);
+                });
+            }
+            _ => {}
+        }
+        self.inner.call(req)
+    }
+}
+
 #[tokio::main]
 pub async fn main() {
     // Set up panic hook to log panics
@@ -8656,6 +8703,10 @@ pub async fn main() {
         .custom_method("hurl/requestSchema", HurlLanguageServer::request_schema)
         .custom_method("hurl/activeProfile", HurlLanguageServer::active_profile)
         .finish();
+    let service = ExitOnExit {
+        inner: service,
+        shut_down: Default::default(),
+    };
     Server::new(stdin, stdout, socket).serve(service).await;
 
     log("hurl-lsp exiting");

@@ -172,11 +172,11 @@ M.fmt_ms = fmt_ms
 --- The mark for a result: text and highlight group.
 function M.summary(r)
     if r.skipped then
-        return "⊘ skipped: " .. r.skipped, "DiagnosticHint"
+        return "⊘ skipped: " .. r.skipped, "HurlSkipped"
     end
     local resp = M.response(r)
     if not resp then
-        return "✗ not sent", "DiagnosticError"
+        return "✗ not sent", "HurlFail"
     end
     local failed = 0
     for _, a in ipairs(r.asserts) do
@@ -194,9 +194,9 @@ function M.summary(r)
     end
     if failed > 0 then
         return "✗ " .. text .. " · " .. failed .. (failed == 1 and " assert failed" or " asserts failed"),
-            "DiagnosticError"
+            "HurlFail"
     end
-    return "✓ " .. text, "DiagnosticOk"
+    return "✓ " .. text, "HurlPass"
 end
 
 local function buffers_for(file)
@@ -289,7 +289,7 @@ function M.render(buf)
             or running[e.line]
             or ((running.from or running.to) and e.line >= (running.from or 0) and e.line <= (running.to or math.huge))
         then
-            text, hl = "⋯ running", "DiagnosticInfo"
+            text, hl = "⋯ running", "HurlRunning"
         elseif r then
             text, hl = M.summary(r)
         end
