@@ -308,6 +308,8 @@ struct HurlDebugSession {
     /// A request failed (Hurl stops the file there): the session is paused on it so
     /// its error and response can be read, and the next step or continue ends it.
     failed: bool,
+    /// `"run": { "continueOnError": true }` in settings: failed asserts don't stop the file.
+    continue_on_error: bool,
     /// Hurl's error text for the request that failed, for exceptionInfo.
     last_error: String,
     /// Dynamic variable reference counter for nested JSON expansion.
@@ -362,6 +364,7 @@ impl HurlDebugSession {
             launched: false,
             terminated: false,
             failed: false,
+            continue_on_error: false,
             last_error: String::new(),
             next_var_ref: JSON_VAR_REF_START,
             var_ref_paths: HashMap::new(),
@@ -505,6 +508,10 @@ impl HurlDebugSession {
         {
             {
                 if let Some(settings) = settings {
+                    self.continue_on_error = ["/run/continueOnError", "/run/continue_on_error"]
+                        .iter()
+                        .find_map(|p| settings.pointer(p).and_then(Value::as_bool))
+                        .unwrap_or(false);
                     if let Some(scripts) = settings.get("scripts") {
                         match serde_json::from_value::<ScriptsConfig>(scripts.clone()) {
                             Ok(cfg) => self.scripts = cfg,
@@ -777,7 +784,12 @@ impl HurlDebugSession {
             };
             events.push(Event::output(category, format!("[{script}] {message}\n")));
         }
-        if let Some(entry) = &outcome.report_entry {
+        // Failed asserts, when Hurl's own output didn't already show them.
+        if let Some(entry) = outcome
+            .report_entry
+            .as_ref()
+            .filter(|_| outcome.stderr.trim().is_empty())
+        {
             for a in entry["asserts"].as_array().into_iter().flatten() {
                 if a["success"] == Value::Bool(false) {
                     let line = a["line"].as_u64().unwrap_or(0);
@@ -786,7 +798,8 @@ impl HurlDebugSession {
                 }
             }
         }
-        if outcome.stops_file(true) {
+        let stop = outcome.stops_file(self.continue_on_error);
+        if stop {
             events.push(Event::output(
                 "stderr",
                 format!(
@@ -811,7 +824,6 @@ impl HurlDebugSession {
                 .collect();
         }
 
-        let stop = outcome.stops_file(true);
         if stop {
             self.last_error = outcome.stderr.trim().to_string();
         }
@@ -1803,6 +1815,20 @@ fn first_error_line(text: &str) -> Option<String> {
         .map(str::trim)
         .find(|l| !l.is_empty() && !l.starts_with('['))?;
     let first = first.strip_prefix("error: ").unwrap_or(first).to_string();
+    // An assert: `|   actual:   int <500>` and `|   expected: int <200>`.
+    let side = |name: &str| {
+        text.lines().find_map(|l| {
+            let l = l
+                .trim_start()
+                .trim_start_matches(|c: char| c.is_ascii_digit());
+            let l = l.trim_start().strip_prefix('|')?.trim();
+            l.strip_prefix(name)
+                .map(|v| v.trim_start_matches(':').trim().to_string())
+        })
+    };
+    if let (Some(actual), Some(expected)) = (side("actual"), side("expected")) {
+        return Some(format!("{first}: actual {actual}, expected {expected}"));
+    }
     let cause = text
         .lines()
         .find_map(|l| {
@@ -2126,6 +2152,11 @@ mod tests {
             Some("Undefined variable: you must set the variable x")
         );
         assert_eq!(first_error_line("").as_deref(), None);
+        let assert = "error: Assert failure\n  --> a.hurl:5:0\n   |\n 5 | jsonpath \"$.name\" == \"Bo\"\n   |   actual:   string <Leanne>\n   |   expected: string <Bo>\n";
+        assert_eq!(
+            first_error_line(assert).as_deref(),
+            Some("Assert failure: actual string <Leanne>, expected string <Bo>")
+        );
     }
 
     #[test]

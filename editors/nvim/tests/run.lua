@@ -158,6 +158,51 @@ test("project: JSONC settings, profiles, required secrets, root", function()
     ok(not project.is_env_file(root .. "/.env"))
 end)
 
+test("project: required secrets come from workspace levels; only a run that uses one asks", function()
+    local project = require("hurl.project")
+    local ws = vim.uv.fs_realpath(vim.fn.tempname()) or ""
+    if ws == "" then
+        local t = vim.fn.tempname()
+        vim.fn.mkdir(t, "p")
+        ws = vim.uv.fs_realpath(t)
+    end
+    vim.fn.mkdir(ws .. "/shop/orders/.hurl", "p")
+    vim.fn.mkdir(ws .. "/shop/.hurl/scripts", "p")
+    vim.fn.writefile(
+        { '{ "variables": { "requiredSecrets": ["shop_token", "signing_key"] } }' },
+        ws .. "/shop/.hurl/settings.json"
+    )
+    vim.fn.writefile(
+        { '{ "variables": { "requiredSecrets": ["orders_key"] } }' },
+        ws .. "/shop/orders/.hurl/settings.json"
+    )
+    vim.fn.writefile({ "module.exports = () => secrets.get('signing_key')" }, ws .. "/shop/.hurl/scripts/sign.js")
+    local root = ws .. "/shop/orders"
+    eq({ root, ws .. "/shop" }, project.levels(root))
+    eq({ "orders_key", "shop_token", "signing_key" }, project.required_secrets(root))
+    vim.fn.writefile({ "GET http://h/orders?token={{shop_token}}" }, root .. "/orders.hurl")
+    vim.fn.writefile({ "GET http://h/ping" }, root .. "/ping.hurl")
+    ok(project.secret_used(root, "shop_token", { root .. "/orders.hurl" }), "the file names it")
+    ok(not project.secret_used(root, "shop_token", { root .. "/ping.hurl" }), "ping doesn't use it")
+    ok(project.secret_used(root, "signing_key", { root .. "/ping.hurl" }), "a hook script names it")
+    -- Running ping.hurl asks only for what it can use.
+    local asked = {}
+    local pick = require("hurl.pick")
+    local orig = pick.input
+    pick.input = function(o, cb)
+        table.insert(asked, o.prompt)
+        cb("v")
+    end
+    local done
+    require("hurl.run").ensure_secrets(root, function(r)
+        done = r
+    end, { root .. "/ping.hurl" })
+    pick.input = orig
+    eq(true, done)
+    eq(1, #asked)
+    ok(asked[1]:find("signing_key", 1, true), asked[1])
+end)
+
 test("results: Hurl's error blocks become one-line messages", function()
     local results = require("hurl.results")
     local errs = results.parse_stderr(table.concat({
