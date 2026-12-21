@@ -396,7 +396,13 @@ interface HurlExpectation {
     toContain(item: unknown): void;
     toMatch(pattern: RegExp | string): void;
     toHaveLength(n: number): void;
-    toHaveProperty(key: string): void;
+    /** A key, a dotted path (`"data.items.0.id"`) or an array of keys; with `value`, the property must equal it. */
+    toHaveProperty(path: string | Array<string | number>, value?: unknown): void;
+    /** Every property of `expected` is in the value, compared deeply; other properties may be there too. */
+    toMatchObject(expected: object): void;
+    /** Within `10^-digits / 2` of `n` (default 2 digits), for floating-point values. */
+    toBeCloseTo(n: number, digits?: number): void;
+    toBeNaN(): void;
 }
 
 interface HurlContext {

@@ -143,7 +143,9 @@ vars.set("order_id", order.id);   // {{order_id}} in later requests
 
 `expect` has `toBe`, `toEqual`, `toContain`, `toMatch`, `toHaveLength`, `toHaveProperty`,
 `toBeTruthy`, `toBeFalsy`, `toBeDefined`, `toBeUndefined`, `toBeNull`, `toBeGreaterThan`,
-`toBeLessThan` (and the `OrEqual` forms), each with a `.not` form.
+`toBeLessThan` (and the `OrEqual` forms), `toMatchObject` (a partial, deep match),
+`toBeCloseTo` and `toBeNaN`, each with a `.not` form. `toHaveProperty` takes a dotted path
+(`"data.items.0.id"`) and an optional value to compare.
 
 ### Read other requests
 

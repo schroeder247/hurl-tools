@@ -258,7 +258,13 @@ pub struct EntryOutcome {
 impl EntryOutcome {
     /// Hurl stops a file at a runtime error; later requests should not run.
     pub fn stops_file(&self) -> bool {
-        self.stop.is_some() || (self.exit_code != 0 && self.exit_code != 4)
+        // A hook that threw fails its own request, like a failed assert: later requests
+        // still run (Hurl's errors, such as a refused connection, stop the file).
+        let hook_threw = self
+            .hooks
+            .iter()
+            .any(|h| h.get("error").is_some() && h["phase"] != "onError");
+        self.stop.is_some() || (self.exit_code != 0 && self.exit_code != 4 && !hook_threw)
     }
 }
 
@@ -762,6 +768,7 @@ impl EntryRunner {
             let (request, _) = self.written(&entry);
             let mut decision: Option<(Value, Binding)> = None;
             let mut logs = Vec::new();
+            let mut records = Vec::new();
             for b in &entry.on_error {
                 let steps: Vec<StepInfo> = self.steps.values().cloned().collect();
                 match self.call_with(
@@ -774,6 +781,7 @@ impl EntryRunner {
                     Some(event.clone()),
                 ) {
                     Ok(out) => {
+                        records.push(hook_record(Phase::Error, b, Ok(&out), &self.run.secrets));
                         self.absorb(&step, b, &out, &mut logs);
                         let d = out
                             .decision
@@ -784,9 +792,19 @@ impl EntryRunner {
                             break;
                         }
                     }
-                    Err(e) => outcome
-                        .failures
-                        .push((b.line, format!("{}: {e:#}", b.script))),
+                    Err(e) => {
+                        records.push(hook_record(Phase::Error, b, Err(&e), &self.run.secrets));
+                        outcome
+                            .failures
+                            .push((b.line, format!("{}: {e:#}", b.script)))
+                    }
+                }
+            }
+            // The handlers that ran show with the request's other hooks.
+            if !records.is_empty() {
+                outcome.hooks.extend(records);
+                if let Some(entry_json) = attach_hooks_to_last(&self.report, &outcome.hooks)? {
+                    outcome.report_entry = Some(entry_json);
                 }
             }
             outcome.logs.extend(logs);
@@ -857,6 +875,8 @@ impl EntryRunner {
                         .to_string();
                     outcome.exit_code = 0;
                     outcome.skipped = Some(reason.clone());
+                    outcome.stderr =
+                        format!("{earlier_stderr}{}", as_skipped(&attempt_stderr, &b.script));
                     mark_last_skipped(&self.report, &reason)?;
                     return Ok(outcome);
                 }
@@ -1142,7 +1162,10 @@ impl EntryRunner {
         // they retry is shown as a retry, not as an error (see `run_entry`).
         // An isolated run's caller (the debug adapter) shows it itself: its own standard
         // error reaches no one.
-        let hold = !entry.on_error.is_empty() || self.run.isolated;
+        // A copy Hurl runs under its own name (its lines didn't fit the real file's numbers)
+        // gets its messages rewritten to the real file, so they are held too.
+        let renamed = (input != self.file).then(|| input.clone());
+        let hold = !entry.on_error.is_empty() || self.run.isolated || renamed.is_some();
         let mut held = String::new();
         let entry_code = if self.run.isolated {
             let mut cmd =
@@ -1195,7 +1218,10 @@ impl EntryRunner {
             write_report(&self.report, &all)?;
         }
         if let Some(e) = &edited {
-            restore_file(&self.report, &self.file, e)?;
+            restore_file(&self.report, &self.file, renamed.as_deref(), e)?;
+            if let Some(copy) = &renamed {
+                held = point_at_real_file(&held, copy, &self.file, e);
+            }
         }
 
         let results = read_report(&self.report);
@@ -1485,6 +1511,21 @@ impl NestedCall {
 /// Hurl's error output for an attempt an `onError` handler retried: each `error:` becomes
 /// `retry:`, says which attempt it was and who retried it, and red turns yellow.
 fn as_retry(stderr: &str, attempt: u32, script: &str) -> String {
+    relabel(
+        stderr,
+        "retry",
+        &format!("attempt {attempt}, retried by {script}"),
+    )
+}
+
+/// Hurl's error output for a failure an onError handler skipped: shown as skipped, not as
+/// an error.
+fn as_skipped(stderr: &str, script: &str) -> String {
+    relabel(stderr, "skipped", &format!("skipped by {script}"))
+}
+
+/// Turns Hurl's `error:` lines into `<label>:` lines ending with `(<note>)`, in yellow.
+fn relabel(stderr: &str, label_text: &str, note: &str) -> String {
     const RED: &str = "\x1b[1;31m";
     const YELLOW: &str = "\x1b[1;33m";
     let mut out = String::with_capacity(stderr.len() + 64);
@@ -1500,13 +1541,11 @@ fn as_retry(stderr: &str, attempt: u32, script: &str) -> String {
         match rest {
             Some(rest) => {
                 let label = if colored {
-                    format!("{YELLOW}retry\x1b[0m:")
+                    format!("{YELLOW}{label_text}\x1b[0m:")
                 } else {
-                    "retry:".to_string()
+                    format!("{label_text}:")
                 };
-                out.push_str(&format!(
-                    "{label}{rest} (attempt {attempt}, retried by {script}){end}"
-                ));
+                out.push_str(&format!("{label}{rest} ({note}){end}"));
             }
             None => {
                 out.push_str(&text.replace(RED, YELLOW));
@@ -1663,13 +1702,18 @@ fn edit_info(info: &mut RequestInfo, e: &RequestEdits) {
 }
 
 /// Points the report of an edited copy back at the real file and its lines.
-fn restore_file(report: &Path, file: &Path, edited: &request_edit::EditedFile) -> Result<()> {
+fn restore_file(
+    report: &Path,
+    file: &Path,
+    copy: Option<&Path>,
+    edited: &request_edit::EditedFile,
+) -> Result<()> {
     let mut files = read_report(report);
     let Some(last) = files.last_mut() else {
         return Ok(());
     };
     last["filename"] = Value::String(file.display().to_string());
-    fn fix(v: &mut Value, e: &request_edit::EditedFile) {
+    fn fix(v: &mut Value, e: &request_edit::EditedFile, files: Option<(&Path, &Path)>) {
         match v {
             Value::Object(map) => {
                 for (k, v) in map.iter_mut() {
@@ -1677,17 +1721,68 @@ fn restore_file(report: &Path, file: &Path, edited: &request_edit::EditedFile) -
                         if let Some(n) = v.as_u64() {
                             *v = (e.original_line(n as usize) as u64).into();
                         }
+                    } else if let (Value::String(text), Some((copy, file))) = (&mut *v, files) {
+                        *text = point_at_real_file(text, copy, file, e);
                     } else {
-                        fix(v, e);
+                        fix(v, e, files);
                     }
                 }
             }
-            Value::Array(items) => items.iter_mut().for_each(|v| fix(v, e)),
+            Value::Array(items) => items.iter_mut().for_each(|v| fix(v, e, files)),
             _ => {}
         }
     }
-    fix(&mut last["entries"], edited);
+    fix(&mut last["entries"], edited, copy.map(|c| (c, file)));
     write_report(report, &files)
+}
+
+/// Rewrites Hurl's messages about the edited copy `copy` so they name the real `file` and
+/// its line numbers: the `--> path:line:column` line and the line numbers in the margin.
+fn point_at_real_file(
+    text: &str,
+    copy: &Path,
+    file: &Path,
+    edited: &request_edit::EditedFile,
+) -> String {
+    static WHERE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(?m)^(?P<pre>(?:\x1b\[[0-9;]*m|\s)*-->(?:\x1b\[[0-9;]*m|\s)*)(?P<path>.+?):(?P<line>\d+):(?P<col>\d+)").unwrap()
+    });
+    static MARGIN: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(
+            r"(?m)^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<num> *\d+)(?P<rest>(?:\x1b\[[0-9;]*m)* \|)",
+        )
+        .unwrap()
+    });
+    let copy_name = copy.display().to_string();
+    if !text.contains(&copy_name) {
+        return text.to_string();
+    }
+    let real = file.display().to_string();
+    let text = WHERE.replace_all(text, |c: &regex::Captures| {
+        if &c["path"] != copy_name {
+            return c[0].to_string();
+        }
+        let line: usize = c["line"].parse().unwrap_or(0);
+        format!(
+            "{}{real}:{}:{}",
+            &c["pre"],
+            edited.original_line(line),
+            &c["col"]
+        )
+    });
+    MARGIN
+        .replace_all(&text, |c: &regex::Captures| {
+            let num = &c["num"];
+            let n: usize = num.trim().parse().unwrap_or(0);
+            format!(
+                "{}{:>width$}{}",
+                &c["color"],
+                edited.original_line(n),
+                &c["rest"],
+                width = num.len()
+            )
+        })
+        .into_owned()
 }
 
 /// What Hurl sent for an entry of its JSON report (its last call, after redirects).
