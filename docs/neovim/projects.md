@@ -51,8 +51,9 @@ comes from: this session, the profile, the files, this project, each
 - `s` tries another value for this session only, and `x` removes it.
 - The secrets your files use are at the end. `S` sets a missing one.
 
-The panel stays current as you save files, run requests and switch profiles. Values
-set in `.hurl` files, such as captures, are folded; `<CR>` on their heading shows them.
+A value too long for the panel shows in full while the cursor is on it. The panel stays current as
+you save files, run requests and switch profiles. Values set in `.hurl` files, such as captures,
+are folded; `<CR>` on their heading shows them.
 [All its keys](./reference#in-the-variables-panel).
 
 ## Secrets
