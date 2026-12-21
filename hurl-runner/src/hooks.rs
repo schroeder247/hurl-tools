@@ -955,7 +955,7 @@ impl EntryRunner {
                 Err(e) => {
                     hooks.push(hook_record(Phase::Before, b, Err(&e), &self.run.secrets));
                     before_threw = true;
-                    failures.push((b.line, format!("{}: {e:#}", b.script)));
+                    failures.push((b.line, hook_error(&b.script, &format!("{e:#}"))));
                 }
             }
         }
@@ -1300,7 +1300,7 @@ impl EntryRunner {
                     }
                     Err(e) => {
                         hooks.push(hook_record(Phase::After, b, Err(&e), &self.run.secrets));
-                        failures.push((b.line, format!("{}: {e:#}", b.script)))
+                        failures.push((b.line, hook_error(&b.script, &format!("{e:#}"))))
                     }
                 }
             }
@@ -1883,6 +1883,27 @@ pub fn persist_variable(root: &Path, name: &str, value: &Value, local: bool) -> 
     out.push('\n');
     fs::write(&path, out).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
+}
+
+/// A hook's error, led by where in the script it came from (`x.js:4:1: TypeError: …`) when
+/// V8 says, so editors that show one line keep the place; the stack stays below.
+fn hook_error(script: &str, error: &str) -> String {
+    static AT: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(?m)^\s*at (?:.*\()?file://\S*?/([^/\s()]+):(\d+):(\d+)\)?\s*$")
+            .unwrap()
+    });
+    let name = Path::new(script)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let place = AT
+        .captures_iter(error)
+        .find(|c| c[1] == *name)
+        .map(|c| format!("{script}:{}:{}", &c[2], &c[3]));
+    match place {
+        Some(place) => format!("{place}: {error}"),
+        None => format!("{script}: {error}"),
+    }
 }
 
 fn test_message(script: &str, t: &hurl_script::TestOutcome) -> String {
@@ -2490,5 +2511,19 @@ mod persist_tests {
         persist_variable(root, "q", &Value::String(r#"say "hi""#.into()), false).unwrap();
         let text = fs::read_to_string(root.join(".hurl/.env")).unwrap();
         assert_eq!(text, "q=\"say \"hi\"\"\n");
+    }
+}
+
+#[cfg(test)]
+mod hook_error_tests {
+    use super::*;
+
+    #[test]
+    fn a_hook_error_leads_with_the_script_line() {
+        let e = "TypeError: x\n    at file:///p/.hurl/scripts/boom.js:4:1";
+        assert_eq!(hook_error("boom.js", e), format!("boom.js:4:1: {e}"));
+        let e = "TypeError: x\n    at helper (file:///p/.hurl/scripts/lib/h.js:2:3)\n    at file:///p/.hurl/scripts/sub/boom.js:7:5";
+        assert!(hook_error("sub/boom.js", e).starts_with("sub/boom.js:7:5: TypeError"));
+        assert_eq!(hook_error("a.js", "no stack"), "a.js: no stack");
     }
 }

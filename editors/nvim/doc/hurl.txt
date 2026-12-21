@@ -342,8 +342,6 @@ win. These are the defaults: >lua
       mappings = { send = { "<CR>", "<LocalLeader>s" }, ... },  -- or false
       folds = true,           -- a fold per request
       codelens = false,       -- the server's Run / Debug lenses
-      folding = true,         -- fold requests and sections (Neovim 0.11+,
-                              -- when 'foldmethod' is still manual)
       results = {
         virtual_text = true,  -- marks at the end of request lines
         diagnostics = true,   -- failed asserts as diagnostics

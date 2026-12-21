@@ -169,7 +169,7 @@ fn steps_carry_captures_cookies_and_hooks() {
         .collect();
     assert!(output.contains("[sign.js] signed"), "{output}");
     assert!(
-        output.contains("check.js: test 'status' failed"),
+        output.contains("check.js:2: test 'status' failed"),
         "{output}"
     );
     assert!(!events.iter().any(|e| e["event"] == "terminated"));
