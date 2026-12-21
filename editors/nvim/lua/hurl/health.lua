@@ -50,7 +50,7 @@ function M.check()
         h.ok("tree-sitter hurl parser and highlights")
     else
         h.info(
-            "no tree-sitter hurl parser: the language server's semantic highlighting colors .hurl files. For tree-sitter, install the parser with nvim-treesitter (:TSInstall hurl)"
+            "no tree-sitter hurl parser: the plugin's syntax file colors .hurl files, and the language server adds variables, queries, filters and predicates. For tree-sitter, install the parser with nvim-treesitter (:TSInstall hurl)"
         )
     end
 
