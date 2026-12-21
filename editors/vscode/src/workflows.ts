@@ -82,6 +82,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
 
     context.subscriptions.push(
         store,
+        store.watchCache(),
         secrets,
         profiles,
         auth,
@@ -185,6 +186,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         }
         const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file);
         await doc?.save();
+        outcome.hide();
         return vscode.window.withProgress(
             { location: vscode.ProgressLocation.Window, title, cancellable: true },
             async (_p, token) => {
@@ -195,31 +197,55 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
                 if (entry) {
                     ResponsePanel.show({ file, line: line1, result: entry });
                 } else {
-                    void failedToRun(`Hurl could not run line ${line1}`, result.stderr);
+                    failedToRun(`Hurl could not run line ${line1}`, result.stderr);
                 }
                 return entry;
             }
         );
     };
 
-    /** Explains a run that produced no result, with a way to the log. */
-    const failedToRun = async (what: string, stderr: string) => {
-        if (stderr === RESTRICTED_MESSAGE) {
-            return; // ensureTrusted already explained it, with a way to trust the folder.
-        }
-        const reason = stderr.split('\n').find((l) => l.startsWith('error:'))?.slice(7).trim();
-        const choice = await vscode.window.showErrorMessage(`${what}${reason ? `: ${reason}` : '.'}`, 'Show Log');
-        if (choice) {
-            log.show();
+    /**
+     * The outcome of the last run in the status bar. A notification can't be taken back, so
+     * a failure shown as one stayed beside the next run's success; this one is replaced by
+     * the next run. A failure stays until then, a pass for a few seconds.
+     */
+    const outcome = vscode.window.createStatusBarItem('hurl.runOutcome', vscode.StatusBarAlignment.Left, 1000);
+    outcome.name = 'Hurl: Last Run';
+    let outcomeTimer: NodeJS.Timeout | undefined;
+    context.subscriptions.push(
+        outcome,
+        { dispose: () => clearTimeout(outcomeTimer) },
+        // A run in a terminal is newer than the editor's last outcome.
+        store.onDidRecord((r) => r.outside && outcome.hide())
+    );
+    const showOutcome = (ok: boolean, text: string, command?: string, tooltip?: string) => {
+        clearTimeout(outcomeTimer);
+        outcome.text = `$(${ok ? 'pass' : 'error'}) ${text}`;
+        outcome.tooltip = tooltip ?? text;
+        outcome.backgroundColor = ok ? undefined : new vscode.ThemeColor('statusBarItem.errorBackground');
+        outcome.command = command;
+        outcome.show();
+        if (ok) {
+            outcomeTimer = setTimeout(() => outcome.hide(), 5000);
         }
     };
 
-    let passedMessage: vscode.Disposable | undefined;
+    /** Explains a run that produced no result, with a way to the log. */
+    const failedToRun = (what: string, stderr: string) => {
+        if (stderr === RESTRICTED_MESSAGE) {
+            outcome.hide();
+            return; // ensureTrusted already explained it, with a way to trust the folder.
+        }
+        const reason = stderr.split('\n').find((l) => l.startsWith('error:'))?.slice(7).trim();
+        showOutcome(false, `${what}${reason ? `: ${reason}` : ''}`, 'hurl.showLog', `${what}${reason ? `: ${reason}` : '.'}\nClick to show the log.`);
+    };
+
     /** Runs every request in `file` and reports the outcome. */
     const runFile = async (file: string, explicitProfile?: string) => {
         const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file);
         await doc?.save();
         const name = path.basename(file);
+        outcome.hide();
         const result = await vscode.window.withProgress(
             { location: vscode.ProgressLocation.Notification, title: `Running ${name}`, cancellable: true },
             (_p, token) => runHurl(tool(), file, { profile: explicitProfile ?? profile(file) }, token)
@@ -229,7 +255,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         const { requests, failed, time } = summarize(result);
         revealLog(requests === 0 || failed > 0);
         if (requests === 0) {
-            void failedToRun(`${name} did not run`, result.stderr);
+            failedToRun(`${name} did not run`, result.stderr);
             return;
         }
         // Show the first failure, or else the last response that was sent.
@@ -238,21 +264,11 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             ResponsePanel.show({ file, line: shown.line, result: shown });
         }
         const message = `${name}: ${requests} request${requests === 1 ? '' : 's'}, ${failed ? `${failed} failed` : 'all passed'} (${time} ms)`;
-        // A newer run replaces the last "all passed", so it never sits beside a failure.
-        passedMessage?.dispose();
-        passedMessage = undefined;
         if (!failed) {
-            passedMessage = vscode.window.setStatusBarMessage(`$(pass) ${message}`, 5000);
+            showOutcome(true, message);
             return;
         }
-        // Not awaited: the command finishes with the run, not when the message closes.
-        void vscode.window.showErrorMessage(message, 'Show Problems', 'Show Log').then((pick) => {
-            if (pick === 'Show Problems') {
-                void vscode.commands.executeCommand('workbench.actions.view.problems');
-            } else if (pick === 'Show Log') {
-                log.show();
-            }
-        });
+        showOutcome(false, message, 'workbench.actions.view.problems', `${message}\nClick to show the failures in Problems.`);
     };
 
     /** The .hurl file a command targets: a view item, an explorer file, or the active editor. */

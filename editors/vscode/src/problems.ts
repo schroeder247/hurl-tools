@@ -35,6 +35,12 @@ export class RunDiagnostics implements vscode.Disposable {
                 const e = entries.find((x) => x.line === l);
                 return [l, e ? e.endLine : l];
             });
+        // A whole-file (or up-to-a-line) run also covers the requests it didn't reach.
+        if (run.ran && run.ran.atLine === undefined) {
+            const to = run.ran.toLine;
+            const last = to === undefined ? Number.MAX_SAFE_INTEGER : entries.find((e) => e.line <= to - 1 && to - 1 <= e.endLine)?.endLine ?? to - 1;
+            covered.push([0, last]);
+        }
         const inRun = (line: number) => covered.some(([a, b]) => line >= a && line <= b);
 
         const kept = (this.collection.get(uri) ?? []).filter((d) => !inRun(d.range.start.line));

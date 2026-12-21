@@ -4,7 +4,7 @@ import { entryLabel, parseEntries } from './model';
 import { formatRun } from './logFormat';
 import { findHurlFiles, isLibraryFile } from './discovery';
 import { calledHelpers } from './helpers';
-import { firstError, HurlEntryResult, projectRoot, ResultStore, runHurl, RunResult } from './run';
+import { entryFailed, firstError, HurlEntryResult, projectRoot, ResultStore, runHurl, RunResult } from './run';
 import { inheritedLevels, levelValueCount } from './project';
 import { ToolCommand } from './server';
 import { ensureTrusted, RESTRICTED_MESSAGE } from './trust';
@@ -353,13 +353,16 @@ export class HurlTestController implements vscode.Disposable {
                 continue;
             }
             const ran = new Set(f.entries.map((e) => e.line));
+            // A run of the whole file (or up to a line) also covers the requests it didn't reach.
+            const upTo = result.ran && result.ran.atLine === undefined ? result.ran.toLine ?? Infinity : -1;
             const targets: vscode.TestItem[] = [];
             file.children.forEach((c) => {
-                if (ran.has((c.range?.start.line ?? -1) + 1)) {
+                const line1 = (c.range?.start.line ?? -1) + 1;
+                if (ran.has(line1) || (line1 > 0 && line1 <= upTo)) {
                     targets.push(c);
                 }
             });
-            const run = this.controller.createTestRun(new vscode.TestRunRequest([file]), `Editor run: ${path.basename(uri.fsPath)}`, true);
+            const run = this.controller.createTestRun(new vscode.TestRunRequest([file]), `${result.outside ? 'Terminal run' : 'Editor run'}: ${path.basename(uri.fsPath)}`, true);
             targets.forEach((t) => run.started(t));
             run.appendOutput(formatRun({ ...result, files: [f] }, path.basename(uri.fsPath)).replace(/\r?\n/g, '\r\n'), undefined, file);
             this.report(run, file, targets, { ...result, files: [f] });
@@ -400,8 +403,13 @@ export class HurlTestController implements vscode.Disposable {
             const line1 = (t.range?.start.line ?? 0) + 1;
             const entry = byLine.get(line1);
             if (!entry) {
-                // Hurl stopped before this entry: parse error, runtime error upstream, or an
-                // earlier failure.
+                // Hurl stopped before this entry: an earlier request failed (the entry is
+                // skipped, not failed), or a parse or runtime error stopped the whole run.
+                if (byLine.size > 0 && [...byLine.values()].some(entryFailed)) {
+                    run.appendOutput(`Not run (line ${line1}): an earlier request failed\r\n`, new vscode.Location(uri, new vscode.Position(line1 - 1, 0)), t);
+                    run.skipped(t);
+                    continue;
+                }
                 const msg = new vscode.TestMessage(firstError(result.stderr) ?? 'Entry did not run');
                 msg.location = new vscode.Location(uri, new vscode.Position(line1 - 1, 0));
                 run.errored(t, msg);

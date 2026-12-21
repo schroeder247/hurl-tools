@@ -15,6 +15,20 @@ function secretEnvName(name: string): string {
     return name.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
 }
 
+/**
+ * The CI name of a project: `api-tests-<project>`, or the project's own name when it already
+ * says it holds API tests (`api-tests`, `api_tests`), so no name reads `api-tests-api-tests`.
+ */
+export function ciName(project: string): string {
+    const slug = project.replace(/[^A-Za-z0-9_-]/g, '-');
+    return /^api[-_]?tests?(?:$|[-_])/i.test(slug) ? slug : `api-tests-${slug}`;
+}
+
+/** The GitHub Actions workflow file for a project, under `.github/workflows/`. */
+export function workflowFile(project: string): string {
+    return `${ciName(project)}.yml`;
+}
+
 /** A GitHub Actions workflow for the project at `dir` (relative to the repo root, `.` for the root). */
 export function githubWorkflow(project: string, dir: string, secrets: string[], version?: string): string {
     const env = secrets.length
@@ -45,7 +59,7 @@ export function githubWorkflow(project: string, dir: string, secrets: string[], 
 /** A GitLab CI job for the project at `dir`. */
 export function gitlabJob(project: string, dir: string, secrets: string[], version?: string): string {
     return [
-        `api-tests-${project.replace(/[^A-Za-z0-9_-]/g, '-')}:`,
+        `${ciName(project)}:`,
         '  image: ubuntu:24.04',
         '  before_script:',
         '    - apt-get update && apt-get install -y curl ca-certificates',

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { perLine } from './assertText';
 import { joinCells, parseEntries, splitCells } from './model';
 import { bodyKind, formatBytes } from './responseBody';
 import { HurlCall, ResultStore, runHurl } from './run';
@@ -85,7 +86,8 @@ class HurlNotebookController implements vscode.Disposable {
             }
             const res = r.calls.at(-1)?.response;
             const failed = r.asserts.filter((a) => !a.success);
-            const summary = `**${res?.status ?? 'no response'}** · ${r.time} ms · ${r.asserts.length - failed.length}/${r.asserts.length} asserts passed`
+            const checked = perLine(r.asserts);
+            const summary = `**${res?.status ?? 'no response'}** · ${r.time} ms · ${checked.filter((a) => a.success).length}/${checked.length} asserts passed`
                 + (r.captures.length ? ` · captured ${r.captures.map((c) => `\`${c.name}\``).join(', ')}` : '');
             outputs.push(new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.text(summary, 'text/markdown')]));
             if (failed.length) {
