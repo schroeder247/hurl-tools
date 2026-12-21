@@ -745,7 +745,9 @@ test("response: the header shows the request and what came back, the views under
     ok(bar:find(" 500 ", 1, true) and bar:find("/pet/findByStatus", 1, true), bar)
     ok(not bar:find("status=sold", 1, true), "no query in the bar: " .. bar)
     -- The whole URL is the line under the bar.
+    vim.o.number = true
     response.show(response.s.result)
+    ok(vim.go.number, "opening the response window leaves the global 'number' alone")
     local rwin = response.s.win
     local virt = {}
     for _, m in ipairs(vim.api.nvim_buf_get_extmarks(response.s.buf, -1, 0, 0, { details = true })) do
@@ -753,12 +755,13 @@ test("response: the header shows the request and what came back, the views under
             table.insert(virt, l[1][1])
         end
     end
-    ok(vim.tbl_contains(virt, " GET http://x/pet/findByStatus?status=sold"), vim.inspect(virt))
+    ok(vim.tbl_contains(virt, " http://x/pet/findByStatus?status=sold"), vim.inspect(virt))
     -- A file opened in the response window gets a normal window back.
     vim.api.nvim_set_current_win(rwin)
     vim.cmd("edit " .. vim.fn.tempname() .. ".hurl")
     eq("", vim.wo[rwin].winbar)
     ok(not vim.wo[rwin].winfixwidth and not vim.w[rwin].hurl_response, "released")
+    ok(vim.go.number == vim.wo[rwin].number, "the window's options are the user's again")
     vim.cmd("only")
     -- Cache timestamps ("2026-12-21 18:53:36 UTC") are shown in local time too.
     local h = require("hurl.history")

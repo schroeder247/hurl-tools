@@ -682,11 +682,18 @@ local function ensure_buf()
             local win = vim.api.nvim_get_current_win()
             if ev.buf ~= M.s.buf and vim.w[win].hurl_response then
                 vim.w[win].hurl_response = nil
-                vim.wo[win].winbar = ""
-                vim.wo[win].winfixwidth = false
-                vim.wo[win].winfixheight = false
-                for _, o in ipairs({ "number", "relativenumber", "signcolumn", "foldcolumn", "wrap", "list" }) do
-                    vim.wo[win][o] = vim.go[o]
+                for _, o in ipairs({
+                    "winbar",
+                    "winfixwidth",
+                    "winfixheight",
+                    "number",
+                    "relativenumber",
+                    "signcolumn",
+                    "foldcolumn",
+                    "wrap",
+                    "list",
+                }) do
+                    vim.api.nvim_set_option_value(o, vim.go[o], { scope = "local", win = win })
                 end
                 if M.s.win == win then
                     M.s.win = nil
@@ -742,15 +749,24 @@ local function open_win(buf)
         end
     end
     local w = M.s.win
-    vim.wo[w].number = false
-    vim.wo[w].relativenumber = false
-    vim.wo[w].signcolumn = "no"
-    vim.wo[w].foldcolumn = "0"
-    vim.wo[w].wrap = false
-    vim.wo[w].list = false
-    vim.wo[w].winfixwidth = pos == "right"
-    vim.wo[w].winfixheight = pos == "below"
-    vim.wo[w].winbar = "%{%v:lua.require'hurl.response'.winbar()%}"
+    -- Local to this window (vim.wo[w].x would also change the global value, which every
+    -- window opened later starts from).
+    local function set(name, value)
+        vim.api.nvim_set_option_value(name, value, { scope = "local", win = w })
+    end
+    set("number", false)
+    set("relativenumber", false)
+    set("signcolumn", "no")
+    set("foldcolumn", "0")
+    set("wrap", false)
+    set("list", false)
+    set("winfixwidth", pos == "right")
+    set("winfixheight", pos == "below")
+    set("winbar", "%{%v:lua.require'hurl.response'.winbar()%}")
+    if pos == "right" or pos == "below" then
+        -- The other windows share what's left evenly.
+        vim.cmd("wincmd =")
+    end
     vim.w[w].hurl_response = true
     if config.options.response.stay and pos ~= "tab" and vim.api.nvim_win_is_valid(prev) then
         vim.api.nvim_set_current_win(prev)
@@ -780,7 +796,18 @@ function M.draw()
     local virt = {}
     local hd = M.header()
     if hd.url then
-        table.insert(virt, { { " " .. vim.trim(hd.method[1]) .. " " .. hd.url, "HurlMuted" } })
+        -- The whole URL, wrapped to the window (virtual lines don't wrap by themselves).
+        local width = (M.is_open() and vim.api.nvim_win_get_width(M.s.win) or 80) - 2
+        local chars = vim.fn.split(hd.url, "\\zs")
+        local line = ""
+        for _, ch in ipairs(chars) do
+            if vim.fn.strdisplaywidth(line .. ch) > width and line ~= "" then
+                table.insert(virt, { { " " .. line, "HurlMuted" } })
+                line = ""
+            end
+            line = line .. ch
+        end
+        table.insert(virt, { { " " .. line, "HurlMuted" } })
     end
     table.insert(virt, M.tabs())
     if #meta.notes > 0 then
