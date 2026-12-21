@@ -323,11 +323,13 @@ M.subcommands = {
         desc = "Clear the marks and diagnostics of runs",
     },
     log = {
-        fn = function()
-            local log = run().last_log
-            require("hurl.cli").show_text("hurl://log", log ~= "" and log or "(the last run wrote nothing)", "hurl-log")
+        fn = function(a)
+            if a[1] == "clear" then
+                return require("hurl.log").clear()
+            end
+            require("hurl.log").toggle()
         end,
-        desc = "Show Hurl's output of the last run",
+        desc = "Show or hide the run log: Hurl's and the hooks' output of every run",
     },
     profile = {
         fn = function(a)
