@@ -48,6 +48,9 @@ fn entries(kind: &str) -> Vec<(String, String, Value)> {
                 put(&mut o, "example", p.example);
                 o.insert("takesValue".into(), Value::Bool(p.takes_value));
                 o.insert("negate".into(), Value::String(format!("not {}", p.name)));
+                if let Some(r) = p.replaced_by {
+                    put(&mut o, "replacedBy", r);
+                }
                 (p.name.into(), p.summary.into(), Value::Object(o))
             })
             .collect(),

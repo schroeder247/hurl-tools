@@ -1,11 +1,12 @@
 import * as assert from 'assert';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { HurlExtensionApi } from '../extension';
 import type { HurlEntryResult, RunResult } from '../run';
 import { eventually, eventuallyAsync, within } from './helpers';
+import { resolveTool } from '../server';
 import { startMockApi } from './mockApi';
 import { Prompts } from './prompts';
 
@@ -214,6 +215,43 @@ describe('Regression: realistic workflows', function () {
         assert.ok(left.includes(9), `the wrong body is reported once the first request passes: ${JSON.stringify(left)}`);
         await ed.edit((e) => e.replace(new vscode.Range(2, 0, 2, 8), 'HTTP 201'));
         await ed.document.save();
+    });
+
+    it('clears the marks of requests a run did not reach, and shows a run from a terminal', async () => {
+        await closeAll();
+        const file = f('failing.hurl');
+        const ed = await open('failing.hurl');
+        const setStatus = async (status: string) => {
+            await ed.edit((e) => e.replace(new vscode.Range(2, 0, 2, 8), `HTTP ${status}`));
+            await ed.document.save();
+        };
+        // Both requests run: the first passes, the second fails on its body.
+        await setStatus('200');
+        await newRun(() => exec('hurl.runFile'));
+        assert.deepStrictEqual(api.results(file), { 2: true, 6: false });
+        // The first fails: the run stops there, and the second keeps no older mark.
+        await setStatus('201');
+        await newRun(() => exec('hurl.runFile'));
+        assert.deepStrictEqual(api.results(file), { 2: false });
+        await shot('21-unreached-cleared');
+
+        // The same file run in a terminal: the editor shows that run's results.
+        await setStatus('200');
+        const before = api.lastRun();
+        // The CLI the extension runs: the setting, the binary bundled in the VSIX, or PATH.
+        const ext = vscode.extensions.getExtension<HurlExtensionApi>('schroeder247.hurl')!;
+        const cli = resolveTool('run', ext.extensionPath, vscode.workspace.getConfiguration('hurl'));
+        // Not spawnSync: the mock API answers from this process.
+        const code = await new Promise<number | string>((resolve) =>
+            spawn(cli.command, [...cli.args, 'failing.hurl'], { cwd: ws(), stdio: 'ignore' })
+                .on('error', (e) => resolve(e.message))
+                .on('close', (c) => resolve(c ?? 'killed')));
+        assert.ok(typeof code === 'number' && code > 0, `the terminal run fails on its first request (exit ${code}, ${cli.command})`);
+        await eventually('the terminal run in the gutter', () => (api.results(file)[2] === true ? true : undefined), 15000);
+        assert.deepStrictEqual(api.results(file), { 2: true, 6: false });
+        assert.strictEqual(api.lastRun(), before, 'a terminal run is not an editor run');
+        await shot('22-terminal-run-shown');
+        await setStatus('201');
     });
 
     it('logs in, keeps the cookie, and adds a bearer token from a hook', async () => {

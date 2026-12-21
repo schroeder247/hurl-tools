@@ -1,0 +1,86 @@
+{
+  "version": 3,
+  "hurl_version": "8.1.0",
+  "file": "/home/user/hurl-tools/editors/vscode/src/itest/fixture/secret.hurl",
+  "timestamp": "2026-12-21 14:02:07 UTC",
+  "success": true,
+  "time_ms": 4,
+  "entries": [
+    {
+      "index": 1,
+      "line": 1,
+      "end_line": 4,
+      "content_hash": "bafff1cf0b9cef84",
+      "request": "GET http://127.0.0.1:35633/secret",
+      "success": true,
+      "status": 200,
+      "time_ms": 4,
+      "asserts": [
+        {
+          "line": 3,
+          "success": true
+        },
+        {
+          "line": 3,
+          "success": true
+        }
+      ],
+      "captures": [],
+      "response": {
+        "headers": [
+          {
+            "name": "Date",
+            "value": "Mon, 21 Dec 2026 14:02:07 GMT"
+          },
+          {
+            "name": "Connection",
+            "value": "keep-alive"
+          },
+          {
+            "name": "Keep-Alive",
+            "value": "timeout=5"
+          },
+          {
+            "name": "Content-Length",
+            "value": "2"
+          }
+        ],
+        "body_ref": "94e12d83d4ec08a8"
+      },
+      "started_at": "2026-12-21T14:02:07.067170Z",
+      "finished_at": "2026-12-21T14:02:07.071465Z",
+      "sent": {
+        "method": "GET",
+        "url": "http://127.0.0.1:35633/secret",
+        "headers": [
+          {
+            "name": "Host",
+            "value": "127.0.0.1:35633"
+          },
+          {
+            "name": "Accept",
+            "value": "*/*"
+          },
+          {
+            "name": "X-Token",
+            "value": "***"
+          },
+          {
+            "name": "User-Agent",
+            "value": "hurl/8.1.0"
+          }
+        ]
+      },
+      "variables": [
+        {
+          "name": "host",
+          "source": "env HURL_VARIABLE_host"
+        },
+        {
+          "name": "token",
+          "source": "secret"
+        }
+      ]
+    }
+  ]
+}

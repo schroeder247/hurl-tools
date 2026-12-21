@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { applyEdits, modify } from 'jsonc-parser';
-import { githubWorkflow, gitlabJob, npmScript } from './ciTemplates';
+import { githubWorkflow, gitlabJob, npmScript, workflowFile } from './ciTemplates';
 import { readSettings } from './project';
 import { jsonEditOptions, readSettingsJson } from './projectEdit';
 import { findProjects, readText, writeText } from './sidebar';
@@ -37,7 +37,7 @@ export async function addCi(): Promise<void> {
     const pkg = findPackageJson(root, repo);
 
     const choice = await vscode.window.showQuickPick([
-        { label: '$(github) GitHub Actions workflow', id: 'github', detail: `.github/workflows/api-tests-${name}.yml` },
+        { label: '$(github) GitHub Actions workflow', id: 'github', detail: `.github/workflows/${workflowFile(name)}` },
         { label: '$(gitlab) GitLab CI job', id: 'gitlab', detail: '.gitlab-ci.yml' },
         ...(pkg ? [{ label: '$(package) npm script "test:api"', id: 'npm', detail: vscode.workspace.asRelativePath(pkg, true) }] : [])
     ], { title: `Run ${name}'s requests as tests` });
@@ -48,7 +48,7 @@ export async function addCi(): Promise<void> {
 
     let target: string;
     if (choice.id === 'github') {
-        target = path.join(repo, '.github', 'workflows', `api-tests-${name}.yml`);
+        target = path.join(repo, '.github', 'workflows', workflowFile(name));
         if (fs.existsSync(target) && (await vscode.window.showWarningMessage(`${path.basename(target)} exists. Replace it?`, { modal: true }, 'Replace')) !== 'Replace') {
             return;
         }

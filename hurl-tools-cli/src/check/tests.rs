@@ -260,3 +260,26 @@ fn dotenv_names_of_hurl_functions_are_refused() {
     let got: Vec<(&str, u32)> = out.iter().map(|f| (f.code, f.line)).collect();
     assert_eq!(got, vec![("env-reserved", 0)]);
 }
+
+#[test]
+fn request_files_that_do_not_parse_are_errors() {
+    let dir = project(&[
+        ("ok.hurl", "GET http://x\nHTTP 200\n"),
+        (
+            "api/bad.hurl",
+            "GET http://x\nHTTP 200\n[Asserts]\njsonpath \"$.a\" equalz 1\n",
+        ),
+        (".hurl/history/x.hurl", "not hurl"),
+        ("node_modules/pkg/y.hurl", "not hurl"),
+        ("nested/.hurl/settings.json", "{}"),
+        ("nested/z.hurl", "not hurl"),
+    ]);
+    let found = check_project(dir.path());
+    assert_eq!(
+        codes(&found),
+        vec![("api/bad.hurl".to_string(), SYNTAX_CODE, 3)],
+        "{found:?}"
+    );
+    assert_eq!(found[0].severity, Severity::Error);
+    assert_eq!(found[0].column, 15, "{found:?}");
+}

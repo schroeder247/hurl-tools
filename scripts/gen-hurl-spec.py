@@ -117,7 +117,10 @@ EXTRA_PREDICATES = {
     # In the 8.1 parser (and the grammar) but missing from the predicate table of the docs.
     "isCollection": ("Query returns a collection (list or object).", 'jsonpath "$.books" isCollection'),
     "isDate": ("Query returns a date (from `toDate`, or a certificate date).", 'certificate "Expire-Date" isDate'),
-    "includes": ("Query returns a collection that includes the predicate value.", 'jsonpath "$.nums" includes 1'),
+}
+DEPRECATED_PREDICATES = {
+    # Older names the 8.1 parser still accepts (Hurl warns when it runs them).
+    "includes": ("contains", 'jsonpath "$.nums" includes 1'),
 }
 
 # Filters: name -> snippet with arguments
@@ -222,12 +225,16 @@ def main():
         name, desc, ex = m.group(1), clean(m.group(2)), clean(m.group(3))
         ex = "\n".join(x.strip().strip("`") for x in ex.splitlines() if x.strip())
         snippet = PREDICATE_SNIPPETS.get(name, name + (" $1" if PREDICATE_ARGS.get(name) else ""))
-        predicates.append((name, snippet, desc, ex, bool(PREDICATE_ARGS.get(name))))
+        predicates.append((name, snippet, desc, ex, bool(PREDICATE_ARGS.get(name)), None))
         seen.add(name)
     for name, (desc, ex) in EXTRA_PREDICATES.items():
         if name not in seen:
             snippet = PREDICATE_SNIPPETS.get(name, name + (" $1" if PREDICATE_ARGS.get(name) else ""))
-            predicates.append((name, snippet, desc, ex, bool(PREDICATE_ARGS.get(name))))
+            predicates.append((name, snippet, desc, ex, bool(PREDICATE_ARGS.get(name)), None))
+    for name, (new, ex) in DEPRECATED_PREDICATES.items():
+        if name not in seen:
+            predicates.append((name, PREDICATE_SNIPPETS[name], f"Deprecated: use `{new}`.", ex,
+                               bool(PREDICATE_ARGS.get(name)), new))
 
     # Filters
     fl = read("filters.md")
@@ -305,8 +312,9 @@ def main():
         for n, s, short, doc, ex, url in queries:
             w(f"    QuerySpec {{ name: {rs(n)}, snippet: {rs(s)}, summary: {rs(short)}, doc: {rs(doc)}, example: {rs(ex)}, url: {rs(url)} }},\n")
         w("];\n\npub const PREDICATES: &[PredicateSpec] = &[\n")
-        for n, s, desc, ex, arg in predicates:
-            w(f"    PredicateSpec {{ name: {rs(n)}, snippet: {rs(s)}, summary: {rs(desc)}, example: {rs(ex)}, takes_value: {str(arg).lower()} }},\n")
+        for n, s, desc, ex, arg, dep in predicates:
+            dep_rs = f"Some({rs(dep)})" if dep else "None"
+            w(f"    PredicateSpec {{ name: {rs(n)}, snippet: {rs(s)}, summary: {rs(desc)}, example: {rs(ex)}, takes_value: {str(arg).lower()}, replaced_by: {dep_rs} }},\n")
         w("];\n\npub const FILTERS: &[FilterSpec] = &[\n")
         for n, s, desc, inp, out, ex, url, dep in filters:
             dep_rs = f"Some({rs(dep)})" if dep else "None"

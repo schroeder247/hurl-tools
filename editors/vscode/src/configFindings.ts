@@ -30,6 +30,10 @@ export function parseFindings(stdout: string): ConfigFinding[] {
  * comes from here.
  */
 export function shown(f: ConfigFinding, openAsJson: boolean): boolean {
+    // The language server already reports a .hurl file that doesn't parse, as you type.
+    if (f.code === 'hurl-syntax') {
+        return false;
+    }
     // A did-you-mean adds a quick fix VS Code doesn't offer, so it shows either way.
     return !(f.kind === 'schema' && openAsJson && !f.suggestion);
 }

@@ -472,3 +472,84 @@ export function newRequestTemplate(root: string): string {
     const base = ['host', 'HOST', 'base', 'base_url', 'baseUrl', 'BASE_URL'].find((n) => names.has(n));
     return base ? `GET {{${base}}}\nHTTP 200\n` : 'GET https://example.org\nHTTP 200\n';
 }
+
+/**
+ * What Paste cURL as Hurl fits a request to: the base URL variables of the project and the
+ * levels it inherits (`.env`, then settings' inline variables, nearest level last so it
+ * wins), and whether its settings follow redirects.
+ */
+export function curlImportContext(root: string): { urls: Record<string, string>; followsRedirects: boolean } {
+    const urls: Record<string, string> = {};
+    let followsRedirects = true;
+    for (const dir of [...inheritedLevels(root), root]) {
+        try {
+            Object.assign(urls, parseDotenv(fs.readFileSync(path.join(dir, '.hurl', '.env'), 'utf8')));
+        } catch {
+            // No .env.
+        }
+        try {
+            const json = readSettingsJson(fs.readFileSync(path.join(dir, '.hurl', 'settings.json'), 'utf8')) as { variables?: { inline?: Record<string, unknown> }; http?: { location?: unknown } };
+            for (const [name, value] of Object.entries(json.variables?.inline ?? {})) {
+                if (typeof value === 'string') {
+                    urls[name] = value;
+                }
+            }
+            if (typeof json.http?.location === 'boolean') {
+                followsRedirects = json.http.location;
+            }
+        } catch {
+            // No settings.
+        }
+    }
+    for (const name of Object.keys(urls)) {
+        if (!/^https?:\/\//.test(urls[name].trim())) {
+            delete urls[name];
+        }
+    }
+    return { urls, followsRedirects };
+}
+
+/** The profiles of the project at `root` and the levels it inherits, as settings define them (nearest wins). */
+export function profileDefinitions(root: string): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const dir of [...inheritedLevels(root), root]) {
+        try {
+            const json = readSettingsJson(fs.readFileSync(path.join(dir, '.hurl', 'settings.json'), 'utf8')) as { profiles?: Record<string, unknown> };
+            Object.assign(out, json.profiles ?? {});
+        } catch {
+            // No settings.
+        }
+    }
+    return out;
+}
+
+/**
+ * What a profile changes, in a line: its variables (a URL with its value, as `host →
+ * http://localhost:3000`, other values by name only, as they may be private) and the other
+ * settings it sets (`insecure`, `http.proxy`).
+ */
+export function profileSummary(profile: unknown): string {
+    if (!profile || typeof profile !== 'object') {
+        return '';
+    }
+    const parts: string[] = [];
+    const settings = profile as Record<string, unknown>;
+    const vars = settings.variables && typeof settings.variables === 'object' ? settings.variables as Record<string, unknown> : {};
+    for (const [name, value] of Object.entries(vars)) {
+        parts.push(typeof value === 'string' && /^https?:\/\//.test(value) ? `${name} → ${value}` : name);
+    }
+    const walk = (obj: Record<string, unknown>, prefix: string) => {
+        for (const [key, value] of Object.entries(obj)) {
+            if (!prefix && key === 'variables') {
+                continue;
+            }
+            if (value && typeof value === 'object' && !Array.isArray(value)) {
+                walk(value as Record<string, unknown>, `${prefix}${key}.`);
+            } else {
+                parts.push(value === true ? `${prefix}${key}` : value === false ? `no ${prefix}${key}` : `${prefix}${key}`);
+            }
+        }
+    };
+    walk(settings, '');
+    return parts.join(', ');
+}
