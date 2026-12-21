@@ -2,7 +2,8 @@ name: Neovim mirror
 
 # Publishes editors/nvim to the read-only schroeder247/hurl-tools.nvim repository, so plugin
 # managers can install the plugin from a repo root ({ "schroeder247/hurl-tools.nvim" }).
-# The mirror gets the plugin, the shared snippets (snippets/hurl.json) and the license;
+# The mirror gets the plugin, the shared snippets (snippets/hurl.json), the script API's
+# types (types/hurl.d.ts, for hook IntelliSense) and the license;
 # each mirror commit names the hurl-tools commit it came from. Changes go through
 # hurl-tools pull requests: anything pushed to the mirror directly is overwritten.
 #
@@ -15,7 +16,7 @@ name: Neovim mirror
 on:
   push:
     branches: [main]
-    paths: ['editors/nvim/**', 'editors/vscode/snippets/hurl.json', 'LICENSE', '.github/workflows/nvim-mirror.yml']
+    paths: ['editors/nvim/**', 'editors/vscode/snippets/hurl.json', 'editors/vscode/types/hurl.d.ts', 'LICENSE', '.github/workflows/nvim-mirror.yml']
   workflow_dispatch:
     inputs:
       tag:
@@ -55,6 +56,8 @@ jobs:
           rsync -a --exclude tests --exclude .gitignore --exclude doc/tags src/editors/nvim/ tree/
           mkdir -p tree/snippets
           cp src/editors/vscode/snippets/hurl.json tree/snippets/hurl.json
+          mkdir -p tree/types
+          cp src/editors/vscode/types/hurl.d.ts tree/types/hurl.d.ts
           cp src/LICENSE tree/LICENSE
           printf 'doc/tags\n' > tree/.gitignore
           find tree -type f | sort

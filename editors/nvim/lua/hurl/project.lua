@@ -47,7 +47,10 @@ function M.root(file)
     local dir = is_dir(file) and file or vim.fs.dirname(file)
     local home = vim.fs.normalize(uv.os_homedir() or "")
     for d in vim.fs.parents(dir .. "/x") do
-        if d ~= home and is_dir(vim.fs.joinpath(d, ".hurl")) then
+        -- A folder inside .hurl/ (the scratch file's .hurl/cache/) is never a project, even
+        -- when a run left a .hurl/cache/.hurl/ folder there.
+        local inside = (d .. "/"):find("/.hurl/", 1, true) ~= nil
+        if d ~= home and not inside and is_dir(vim.fs.joinpath(d, ".hurl")) then
             -- A file inside .hurl/ itself (a .env, a script) belongs to the folder above.
             return d
         end
@@ -190,12 +193,77 @@ function M.profiles(root)
     return names
 end
 
---- Secret names the project asks for (`variables.requiredSecrets`).
+--- The project's levels, nearest first: its own root, then each workspace level above
+--- (a parent .hurl/) up to the repository root, unless a level says `"inherit": false`.
+function M.levels(root)
+    local out = { root }
+    local cur = root
+    while true do
+        local s = M.settings(cur)
+        local parent = vim.fs.dirname(cur)
+        if not parent or parent == cur or uv.fs_stat(vim.fs.joinpath(cur, ".git")) or s.inherit == false then
+            break
+        end
+        local up = M.root(parent)
+        if up == cur or not M.has_project(up) or #up >= #cur then
+            break
+        end
+        table.insert(out, up)
+        cur = up
+    end
+    return out
+end
+
+--- Secret names the project asks for (`variables.requiredSecrets`), its own and those of
+--- the workspace levels above it.
 function M.required_secrets(root)
-    local s = M.settings(root)
-    local v = type(s.variables) == "table" and s.variables or {}
-    local list = v.requiredSecrets or v.required_secrets
-    return type(list) == "table" and list or {}
+    local names = {}
+    for _, level in ipairs(M.levels(root)) do
+        local s = M.settings(level)
+        local v = type(s.variables) == "table" and s.variables or {}
+        local list = v.requiredSecrets or v.required_secrets
+        for _, n in ipairs(type(list) == "table" and list or {}) do
+            if type(n) == "string" and not vim.tbl_contains(names, n) then
+                table.insert(names, n)
+            end
+        end
+    end
+    return names
+end
+
+--- Whether a run of `files` can use secret `name`: a file names it, or a level's hook
+--- scripts or settings (sign-in, `{{name}}`) do. A run that can't use it isn't asked for it.
+function M.secret_used(root, name, files)
+    local function has(path, needle)
+        local f = io.open(path, "r")
+        if not f then
+            return false
+        end
+        local text = f:read("*a")
+        f:close()
+        return text:find(needle, 1, true) ~= nil
+    end
+    for _, f in ipairs(files or {}) do
+        local buf = vim.fn.bufnr(f)
+        if buf > 0 and vim.api.nvim_buf_is_loaded(buf) then
+            if table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"):find(name, 1, true) then
+                return true
+            end
+        elseif has(f, name) then
+            return true
+        end
+    end
+    for _, level in ipairs(M.levels(root)) do
+        if has(vim.fs.joinpath(level, ".hurl", "settings.json"), "{{" .. name .. "}}") then
+            return true
+        end
+        for entry in vim.fs.dir(vim.fs.joinpath(level, ".hurl", "scripts"), { depth = 3 }) do
+            if has(vim.fs.joinpath(level, ".hurl", "scripts", entry), name) then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 -- ---------------------------------------------------------------------------
@@ -230,11 +298,17 @@ function M.entries(lines)
     local entries = {}
     local current, section = nil, ""
     local in_fence = false
-    local function close(upto)
+    local function close(upto, next_request)
         if not current then
             return
         end
         local e = upto
+        if next_request then
+            -- The comments right above the next request (`# @name`, `# @before`) are its own.
+            while e > current.line and vim.trim(lines[e] or ""):sub(1, 1) == "#" do
+                e = e - 1
+            end
+        end
         while e > current.line and vim.trim(lines[e] or "") == "" do
             e = e - 1
         end
@@ -251,11 +325,11 @@ function M.entries(lines)
         else
             local m, target = method_line(raw)
             if m then
-                close(i - 1)
+                close(i - 1, true)
                 current = { index = #entries + 1, line = i, end_line = i, method = m, url = target, captures = {} }
                 local j = i - 1
                 while j >= 1 and vim.trim(lines[j]):sub(1, 1) == "#" do
-                    local name = lines[j]:match("^%s*#%s*@name%s+(%S+)")
+                    local name = lines[j]:match("^%s*#%s*@name%s+(.-)%s*$")
                     if name then
                         current.name = name
                         break
@@ -380,6 +454,82 @@ function M.section_insertion(lines, e, section, text, status)
         end
     end
     return after, { text }
+end
+
+--- A file of requests for `hurl.run()`, not a test (as hurl-tools decides): its name
+--- starts with `_`, or a `# @library` comment comes before its first request.
+function M.is_library(file)
+    if vim.fs.basename(file):sub(1, 1) == "_" then
+        return true
+    end
+    local ok, lines = pcall(vim.fn.readfile, file, "", 200)
+    if not ok then
+        return false
+    end
+    for _, l in ipairs(lines) do
+        if l:match("^%s*#%s*@library%f[%W]") then
+            return true
+        end
+        if l:match("^%s*%u+%s+%S") then
+            return false
+        end
+    end
+    return false
+end
+
+--- Opens `file` (at `line`, 1-based) from a panel, as quickfix and netrw do: in the window
+--- used before the panel, or with `how` = "split" / "vsplit" / "tab" (<C-x>, <C-v>, <C-t>
+--- in the panels). 'switchbuf' is honoured: with useopen (or usetab) a window already
+--- showing the file is used.
+---@param file string
+---@param line? integer
+---@param how? "split"|"vsplit"|"tab"
+function M.open_file(file, line, how)
+    local here = vim.api.nvim_get_current_win()
+    local sb = vim.o.switchbuf
+    local found
+    if not how and (sb:find("useopen", 1, true) or sb:find("usetab", 1, true)) then
+        local want = M.real(file)
+        local wins = sb:find("usetab", 1, true) and vim.api.nvim_list_wins() or vim.api.nvim_tabpage_list_wins(0)
+        for _, w in ipairs(wins) do
+            local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w))
+            if name ~= "" and M.real(name) == want then
+                found = w
+                break
+            end
+        end
+    end
+    if found then
+        vim.api.nvim_set_current_win(found)
+    elseif how == "tab" then
+        vim.cmd("tabedit " .. vim.fn.fnameescape(file))
+    else
+        -- The window used before the panel; else any window with a normal buffer.
+        vim.cmd("wincmd p")
+        local function normal(w)
+            return vim.bo[vim.api.nvim_win_get_buf(w)].buftype == "" and vim.api.nvim_win_get_config(w).relative == ""
+        end
+        if vim.api.nvim_get_current_win() == here or not normal(0) then
+            for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+                if normal(w) then
+                    vim.api.nvim_set_current_win(w)
+                    break
+                end
+            end
+        end
+        if not normal(0) then
+            -- Only panels in this tab: open beside them.
+            vim.api.nvim_set_current_win(here)
+            vim.cmd("leftabove vsplit")
+        elseif how == "split" or how == "vsplit" or (vim.bo.modified and not vim.o.hidden) then
+            vim.cmd(how == "vsplit" and "vsplit" or "split")
+        end
+        vim.cmd("edit " .. vim.fn.fnameescape(file))
+    end
+    if line then
+        pcall(vim.api.nvim_win_set_cursor, 0, { line, 0 })
+        pcall(vim.cmd, "normal! zv")
+    end
 end
 
 return M

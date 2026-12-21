@@ -379,7 +379,7 @@ fn before_hooks_skip_requests_and_stop_the_file() {
     assert_eq!(first.exit_code, 0);
     assert_eq!(first.skipped.as_deref(), Some("feature off"));
     assert!(first.response.is_none());
-    assert!(!first.stops_file());
+    assert!(!first.stops_file(false));
     let second = runner.run_entry(2, false).unwrap();
     assert_eq!(second.stop.as_deref(), Some("enough"));
     assert!(
@@ -388,7 +388,7 @@ fn before_hooks_skip_requests_and_stop_the_file() {
         second.exit_code,
         second.failures
     );
-    assert!(second.stops_file());
+    assert!(second.stops_file(false));
     runner.finish().unwrap();
     let report: Value =
         serde_json::from_str(&std::fs::read_to_string(p.root.join("report/report.json")).unwrap())
@@ -444,7 +444,7 @@ fn on_error_handlers_retry_skip_and_abort() {
 
     let aborted = runner.run_entry(4, false).unwrap();
     assert!(aborted.stop.as_deref().unwrap().starts_with("gave up at"));
-    assert!(aborted.stops_file());
+    assert!(aborted.stops_file(false));
     runner.finish().unwrap();
     let report: Value =
         serde_json::from_str(&std::fs::read_to_string(p.root.join("report/report.json")).unwrap())

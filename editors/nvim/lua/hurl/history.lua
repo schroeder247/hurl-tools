@@ -84,9 +84,42 @@ local function outcome(doc)
     return s
 end
 
-local function label(run)
-    return (run.doc.timestamp or vim.fn.fnamemodify(run.path, ":t:r")) .. "  " .. outcome(run.doc)
+--- An RFC 3339 time (UTC) as local time, "Dec 21 14:52:03"; else the text as it is.
+function M.local_time(ts)
+    local y, mo, d, h, mi, sec = tostring(ts or ""):match("^(%d+)-(%d+)-(%d+)[T ](%d+):(%d+):(%d+)")
+    if not y then
+        return ts
+    end
+    local t = os.time({ year = y, month = mo, day = d, hour = h, min = mi, sec = sec, isdst = false })
+    local now = os.time()
+    local offset = os.difftime(now, os.time(os.date("!*t", now)))
+    return os.date("%b %d %H:%M:%S", t + offset)
 end
+
+--- What a run sent: the request's name or method and path when it was one request.
+local function what(doc)
+    local entries = doc.entries or {}
+    if #entries ~= 1 then
+        return nil
+    end
+    local e = entries[1]
+    if type(e.name) == "string" then
+        return e.name
+    end
+    local method, url = tostring(e.request or ""):match("^(%S+)%s+(%S+)")
+    if not method then
+        return nil
+    end
+    return method .. " " .. (url:match("^%a[%w+.-]*://[^/]+(/.*)$") or url)
+end
+
+local function label(run)
+    local at = run.doc.timestamp and M.local_time(run.doc.timestamp) or vim.fn.fnamemodify(run.path, ":t:r")
+    local sent = what(run.doc)
+    return at .. "  " .. (sent and (sent .. "  ") or "") .. outcome(run.doc)
+end
+
+M.label = label
 
 --- Picks an earlier run of the current file and shows its result for the request under
 --- the cursor (or its first failure).
@@ -103,7 +136,7 @@ function M.pick()
     end
     local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
     local at = project.entry_at(project.entries(lines), lines, vim.api.nvim_win_get_cursor(0)[1])
-    vim.ui.select(
+    require("hurl.pick").select(
         runs,
         { prompt = "Hurl: runs of " .. vim.fn.fnamemodify(file, ":t"), format_item = label },
         function(run)
@@ -223,11 +256,11 @@ function M.compare(r)
         notify("No earlier run of this request to compare with.", vim.log.levels.WARN)
         return
     end
-    vim.ui.select(choices, {
+    require("hurl.pick").select(choices, {
         prompt = "Hurl: compare with",
         format_item = function(c)
             local text = results.summary(vim.tbl_extend("force", c.result, { source = "run" }))
-            return (c.run.doc.timestamp or "?") .. "  " .. text
+            return M.local_time(c.run.doc.timestamp or "?") .. "  " .. text
         end,
     }, function(c)
         if c then

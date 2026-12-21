@@ -52,7 +52,9 @@ function M.set_profile(root, name)
     vim.fn.mkdir(vim.fs.dirname(path), "p")
     local f = io.open(path, "w")
     if f then
-        f:write(vim.json.encode(profiles))
+        local text = vim.json.encode(profiles)
+        local out = require("hurl.json").format(text)
+        f:write(out and (table.concat(out, "\n") .. "\n") or text)
         f:close()
     end
     for _, fn in ipairs(listeners) do

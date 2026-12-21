@@ -379,7 +379,9 @@ struct RunConfig {
     retry: i32,
     #[serde(default = "default_retry_interval", alias = "retry_interval")]
     retry_interval: u64,
-    #[serde(default = "default_true")]
+    /// Hurl's `--test` mode. Off unless asked for, also when other `run` options are set
+    /// (it used to switch on with any of them).
+    #[serde(default)]
     test: bool,
     #[serde(alias = "to_entry")]
     to_entry: Option<u32>,
@@ -455,6 +457,13 @@ impl CookiesConfig {
 /// The project's cookie jar (Netscape format, as Hurl reads and writes it). Under
 /// `.hurl/cache/`, so it is never committed and Clear Cache leaves it alone.
 pub const COOKIE_JAR: &str = ".hurl/cache/cookies.txt";
+
+/// Whether `dir` is a project folder: it has `.hurl/` and is not itself inside one. A file
+/// kept in `.hurl/` (the scratch file in `.hurl/cache/`) belongs to the project above, even
+/// once its results were cached in a `.hurl/cache/.hurl/` of their own.
+pub fn is_project_dir(dir: &Path) -> bool {
+    dir.join(".hurl").is_dir() && !dir.components().any(|c| c.as_os_str() == ".hurl")
+}
 
 /// File handling configuration.
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -1290,7 +1299,12 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
     }
 
     // Override color from CLI
-    if args.no_color {
+    // Like Hurl: no color when asked (`--no-color`, `NO_COLOR`) or when standard error
+    // isn't a terminal (a pipe, a file, an editor reading the output).
+    if args.no_color
+        || std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+        || !std::io::IsTerminal::is_terminal(&std::io::stderr())
+    {
         config.output.color = false;
     }
 
@@ -1466,7 +1480,7 @@ pub fn auth_command(
         Some(r) => absolute(r, &cwd),
         None => cwd
             .ancestors()
-            .find(|d| d.join(".hurl").is_dir())
+            .find(|d| is_project_dir(d))
             .map(Path::to_path_buf)
             .unwrap_or_else(|| cwd.clone()),
     };
@@ -1768,7 +1782,7 @@ fn file_project(file: &Path, cwd: &Path) -> PathBuf {
     };
     abs.ancestors()
         .skip(1)
-        .find(|d| d.join(".hurl").is_dir())
+        .find(|d| is_project_dir(d))
         .map(Path::to_path_buf)
         .unwrap_or_else(|| cwd.to_path_buf())
 }
@@ -2096,6 +2110,8 @@ fn run_hurl_with_report(
     // A server can echo a secret back (in a body or header). Hurl only redacts what it
     // prints itself, so mask secret values in the report before the cache and `--json`.
     redact_report(&report_dir, &secret_values(&config));
+    curl_with_project_jar(&report_dir, config.cookies.uses_project_jar());
+    flag_failed_captures(&report_dir);
     // Files run by Hurl in one go: their steps, from its report.
     let scripted_paths: Vec<&PathBuf> = scripted.iter().map(|(f, _)| f).collect();
     trace_report_steps(&report_dir, &scripted_paths);
@@ -2177,10 +2193,30 @@ fn run_hurl_with_report(
                 );
             }
 
-            // Collect captures
+            // Collect captures, and the variables hooks set (`vars.set`), so a request sent
+            // on its own later sees them too, as it sees captures.
             for entry in &file_results.entries {
                 for capture in &entry.captures {
                     all_captures.push(capture.clone());
+                }
+                for hook in &entry.hooks {
+                    let Some(vars) = hook["vars"].as_object() else {
+                        continue;
+                    };
+                    for (name, value) in vars {
+                        // Secrets come redacted and stay out of the cache.
+                        if value.as_str() == Some("***") || value.is_null() {
+                            continue;
+                        }
+                        all_captures.push(CaptureResult {
+                            name: name.clone(),
+                            value: match value {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            },
+                            literal: value.is_number() || value.is_boolean(),
+                        });
+                    }
                 }
             }
         }
@@ -2405,6 +2441,171 @@ fn secret_values(config: &HurlConfig) -> BTreeMap<String, String> {
         }
     }
     secrets
+}
+
+/// The cURL commands in the report read the run's private copy of the cookie jar, which is
+/// gone once the run ends: point them at the project's jar (run from the project folder),
+/// or drop the option when the project keeps no jar.
+fn curl_with_project_jar(report_dir: &Path, project_jar: bool) {
+    let report = report_dir.join("report.json");
+    let Some(mut doc) = fs::read_to_string(&report)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return;
+    };
+    let copy = report_dir.join("cookies.txt").display().to_string();
+    // Absolute, so the copied command works from any folder.
+    let jar = project_jar.then(|| {
+        fs::canonicalize(COOKIE_JAR)
+            .unwrap_or_else(|_| PathBuf::from(COOKIE_JAR))
+            .display()
+            .to_string()
+    });
+    fn fix(v: &mut Value, copy: &str, jar: Option<&str>) {
+        match v {
+            Value::Object(map) => {
+                for (k, v) in map.iter_mut() {
+                    match v {
+                        Value::String(s) if k == "curl_cmd" && s.contains(copy) => {
+                            *s = curl_cookie_option(s, copy, jar);
+                        }
+                        _ => fix(v, copy, jar),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| fix(v, copy, jar)),
+            _ => {}
+        }
+    }
+    fix(&mut doc, &copy, jar.as_deref());
+    let _ = fs::write(&report, doc.to_string());
+}
+
+/// Hurl's report has no record of a capture that failed (say, a header the response
+/// didn't have): the request shows its asserts as passed and the file just stops. So each
+/// capture a request declares but didn't get, in a file that failed, becomes a failed
+/// check on its line, and editors and `--json` show the request as failed and why.
+fn flag_failed_captures(report_dir: &Path) {
+    let report = report_dir.join("report.json");
+    let Some(mut doc) = fs::read_to_string(&report)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return;
+    };
+    let mut changed = false;
+    for file in doc.as_array_mut().into_iter().flatten() {
+        if file["success"] != Value::Bool(false) {
+            continue;
+        }
+        let Some(text) = file["filename"]
+            .as_str()
+            .and_then(|f| fs::read_to_string(f).ok())
+        else {
+            continue;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        for entry in file["entries"].as_array_mut().into_iter().flatten() {
+            let Some(start) = entry["line"].as_u64().map(|l| l as usize) else {
+                continue;
+            };
+            let got: Vec<String> = entry["captures"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["name"].as_str().map(str::to_string))
+                .collect();
+            let missing: Vec<(usize, String, String)> = declared_captures(&lines, start)
+                .into_iter()
+                .filter(|(_, name, _)| !got.contains(name))
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let asserts = entry.as_object_mut().map(|e| {
+                e.entry("asserts")
+                    .or_insert_with(|| Value::Array(Vec::new()))
+            });
+            let Some(Value::Array(asserts)) = asserts else {
+                continue;
+            };
+            for (line, name, query) in missing {
+                asserts.push(serde_json::json!({
+                    "line": line,
+                    "success": false,
+                    "message": format!("Capture {name} failed: {query} found no value, so the requests after it didn't run"),
+                }));
+            }
+            changed = true;
+            // Hurl stops at the first failed capture: the requests after it didn't run.
+            break;
+        }
+    }
+    if changed {
+        let _ = fs::write(&report, doc.to_string());
+    }
+}
+
+/// The captures (line, name, query) in the `[Captures]` section of the request that
+/// starts on line `start` (1-based), up to the next request.
+fn declared_captures(lines: &[&str], start: usize) -> Vec<(usize, String, String)> {
+    static CAPTURE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.+?)\s*$").unwrap());
+    static REQUEST: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[A-Z]+\s+\S").unwrap());
+    let mut out = Vec::new();
+    let mut in_captures = false;
+    for (i, raw) in lines.iter().enumerate().skip(start) {
+        let t = raw.trim();
+        if t.starts_with("HTTP") {
+            in_captures = false;
+            continue;
+        }
+        if REQUEST.is_match(t) {
+            break;
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            in_captures = t == "[Captures]";
+            continue;
+        }
+        if in_captures && !t.starts_with('#') {
+            if let Some(c) = CAPTURE.captures(t) {
+                out.push((i + 1, c[1].to_string(), c[2].to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// `curl` with its `--cookie <copy>` option pointed at the project's jar, or removed.
+/// When Hurl already put the cookies it sent inline (`--cookie 'name=value'`), the
+/// file is dropped too: reading it as well would send each cookie twice.
+fn curl_cookie_option(curl: &str, copy: &str, jar: Option<&str>) -> String {
+    let quoted = format!("--cookie '{copy}'");
+    let with = if curl.contains(&quoted) {
+        quoted
+    } else {
+        format!("--cookie {copy}")
+    };
+    let without = curl.replace(&format!(" {with}"), "").replace(&with, "");
+    match jar {
+        Some(jar) if !without.contains("--cookie ") => {
+            curl.replace(&with, &format!("--cookie {}", shell_quote(jar)))
+        }
+        _ => without,
+    }
+}
+
+/// `s` as one shell word.
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-+:@%".contains(&b))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
 }
 
 /// Replaces secret values with `***` in Hurl's JSON report and the text response bodies
@@ -2669,6 +2870,9 @@ struct EntryCacheResult {
     /// Why a hook or an `onError` handler skipped the request; it then counts as passed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skipped: Option<String>,
+    /// The request as a cURL command line (secrets redacted), for "Copy as cURL" later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    curl: Option<String>,
 }
 
 /// The resolved request of an entry's last call.
@@ -3215,7 +3419,13 @@ fn parse_file_result(
                 .get("skipped")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            let curl = entry
+                .get("curl_cmd")
+                .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string);
             entries.push(EntryCacheResult {
+                curl,
                 index,
                 line,
                 end_line,
@@ -3977,6 +4187,7 @@ mod cache_v2_tests {
             hooks: vec![],
             name: None,
             skipped: None,
+            curl: None,
         };
         let file = |entries: Vec<EntryCacheResult>| HurlFileCache {
             version: CACHE_VERSION,
@@ -4142,6 +4353,49 @@ mod redact_tests {
 }
 
 #[cfg(test)]
+mod curl_jar_tests {
+    use super::*;
+
+    #[test]
+    fn curl_commands_read_the_project_jar_not_the_runs_copy() {
+        let curl = "curl --header 'A: 1' --cookie /tmp/hurl-runner-x/cookies.txt 'http://h/'";
+        assert_eq!(
+            curl_cookie_option(
+                curl,
+                "/tmp/hurl-runner-x/cookies.txt",
+                Some("/p/.hurl/cache/cookies.txt")
+            ),
+            "curl --header 'A: 1' --cookie /p/.hurl/cache/cookies.txt 'http://h/'"
+        );
+        assert_eq!(
+            curl_cookie_option(
+                curl,
+                "/tmp/hurl-runner-x/cookies.txt",
+                Some("/my p/cookies.txt")
+            ),
+            "curl --header 'A: 1' --cookie '/my p/cookies.txt' 'http://h/'"
+        );
+        assert_eq!(
+            curl_cookie_option(curl, "/tmp/hurl-runner-x/cookies.txt", None),
+            "curl --header 'A: 1' 'http://h/'"
+        );
+    }
+
+    #[test]
+    fn cookies_hurl_put_inline_are_not_sent_twice() {
+        let curl = "curl --cookie 'session=abc123' --cookie /tmp/r/cookies.txt 'http://h/'";
+        assert_eq!(
+            curl_cookie_option(
+                curl,
+                "/tmp/r/cookies.txt",
+                Some("/p/.hurl/cache/cookies.txt")
+            ),
+            "curl --cookie 'session=abc123' 'http://h/'"
+        );
+    }
+}
+
+#[cfg(test)]
 mod env_cache_tests {
     use super::*;
 
@@ -4297,5 +4551,43 @@ mod workspace_tests {
             vec![ws.join(".hurl/scripts")]
         );
         assert!(levels::inherited_script_dirs(&ws).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod failed_capture_tests {
+    use super::*;
+
+    #[test]
+    fn a_capture_that_got_nothing_fails_its_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.hurl");
+        fs::write(
+            &file,
+            "GET http://h/a\nHTTP 200\n\nGET http://h/b\nHTTP 200\n[Captures]\nid: jsonpath \"$.id\"\netag: header \"ETag\"\n\nGET http://h/c\nHTTP 200\n",
+        )
+        .unwrap();
+        let report = serde_json::json!([{
+            "filename": file.display().to_string(),
+            "success": false,
+            "entries": [
+                {"index": 1, "line": 1, "captures": [], "asserts": [{"line": 2, "success": true}]},
+                {"index": 2, "line": 4, "captures": [{"name": "id", "value": 1}], "asserts": [{"line": 5, "success": true}]}
+            ]
+        }]);
+        fs::write(dir.path().join("report.json"), report.to_string()).unwrap();
+        flag_failed_captures(dir.path());
+        let doc: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("report.json")).unwrap())
+                .unwrap();
+        let asserts = doc[0]["entries"][1]["asserts"].as_array().unwrap();
+        assert_eq!(asserts.len(), 2, "{asserts:?}");
+        assert_eq!(asserts[1]["line"], 8);
+        assert_eq!(asserts[1]["success"], false);
+        assert!(asserts[1]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Capture etag failed"));
+        assert_eq!(doc[0]["entries"][0]["asserts"].as_array().unwrap().len(), 1);
     }
 }

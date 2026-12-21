@@ -50,7 +50,7 @@ function M.check()
         h.ok("tree-sitter hurl parser and highlights")
     else
         h.info(
-            "no tree-sitter hurl parser: the language server's semantic highlighting colors .hurl files. For tree-sitter, install the parser with nvim-treesitter (:TSInstall hurl)"
+            "no tree-sitter hurl parser: the plugin's syntax file colors .hurl files, and the language server adds variables, queries, filters and predicates. For tree-sitter, install the parser with nvim-treesitter (:TSInstall hurl)"
         )
     end
 
@@ -76,6 +76,48 @@ function M.check()
         h.ok(#snippets.load() .. " snippets for LuaSnip")
     else
         h.info("LuaSnip isn't installed: snippets need it (completion from the language server works without)")
+    end
+
+    h.start("Companions (optional)")
+    local function loaded(...)
+        for _, m in ipairs({ ... }) do
+            if package.loaded[m] or pcall(require, m) then
+                return m
+            end
+        end
+    end
+    local config = require("hurl.config").options
+    local picker = loaded("telescope", "fzf-lua", "snacks", "mini.pick", "dressing")
+    if picker then
+        h.ok(picker .. " is installed: lists that go through vim.ui.select use it when it replaces vim.ui.select")
+    else
+        h.ok(
+            "choices and prompts open as the plugin's own popups"
+                .. (config.ui == "vim" and " (off: ui = 'vim')" or "")
+                .. ". A picker (telescope, fzf-lua, snacks) adds fuzzy search to the request finder"
+        )
+    end
+    local completion = loaded("blink.cmp", "cmp", "coq")
+    if completion then
+        h.ok(completion .. " shows the language server's suggestions")
+    elseif config.completion and vim.fn.has("nvim-0.11") == 1 then
+        h.ok("suggestions pop up as you type through Neovim's own completion (completion = true)")
+    else
+        h.info(
+            "suggestions show on <C-x><C-o>: set completion = true (Neovim 0.11+) or add blink.cmp / nvim-cmp to get them as you type"
+        )
+    end
+    if loaded("which-key") then
+        h.ok('which-key shows the <LocalLeader> keys of .hurl files under "Hurl"')
+    else
+        h.info("which-key isn't installed: g? in each panel, and :map <LocalLeader> in a .hurl file, list the keys")
+    end
+    if loaded("lualine") then
+        h.info(
+            "lualine: add the profile and last result with sections = { lualine_x = { require('hurl').statusline } }"
+        )
+    else
+        h.info("statusline: %{v:lua.require'hurl'.statusline()} shows the profile and last result")
     end
 
     h.start("Project")

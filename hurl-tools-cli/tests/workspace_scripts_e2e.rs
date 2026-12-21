@@ -101,7 +101,7 @@ fn workspace(host: &str) -> tempfile::TempDir {
     // retried request that logs on each attempt.
     write(
         &root.join("b/.hurl/settings.json"),
-        r#"{"variables": {"inline": {"who": "project-b"}}}"#,
+        r#"{"variables": {"inline": {"who": "project-b"}}, "run": {"continueOnError": true}}"#,
     );
     write(
         &root.join("b/.hurl/scripts/again.js"),
@@ -201,4 +201,132 @@ fn reports_and_traces_cover_every_project_with_one_test_per_file() {
         "{trace}"
     );
     assert_eq!(trace["run"]["exitCode"], 4);
+}
+
+/// A project whose hooks change a request on the file's first line (no comment lines
+/// above it to make room), throw, or are handled by an onError skip.
+fn first_line_project(host: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    write(
+        &root.join(".hurl/settings.json"),
+        &format!(
+            r#"{{"variables": {{"inline": {{"host": "{host}"}}}}, "scripts": {{"before": ["tag.js"]}}, "run": {{"continueOnError": true}}}}"#
+        ),
+    );
+    write(
+        &root.join(".hurl/scripts/tag.js"),
+        r#"request.headers.set("X-A", "1"); request.headers.set("X-B", "2");"#,
+    );
+    write(&root.join(".hurl/scripts/throws.js"), "undefined.boom;\n");
+    write(
+        &root.join(".hurl/scripts/tolerate.js"),
+        "skip(`tolerated ${event.status}`);\n",
+    );
+    write(
+        &root.join(".hurl/scripts/keep.js"),
+        r#"vars.set("kept", "from-a-hook");"#,
+    );
+    write(
+        &root.join("top.hurl"),
+        "GET {{host}}/status/500\nHTTP 200\n\n# @before throws.js\nGET {{host}}/a\nHTTP 200\n\n# @onError tolerate.js\nGET {{host}}/status/404\nHTTP 200\n\nGET {{host}}/last\nHTTP 200\n",
+    );
+    write(
+        &root.join("keep.hurl"),
+        "# @after keep.js\nGET {{host}}/a\nHTTP 200\n\nGET {{host}}/b?k={{kept}}\nHTTP 200\n[Asserts]\njsonpath \"$.target\" == \"/b?k=from-a-hook\"\n",
+    );
+    tmp
+}
+
+#[test]
+fn a_changed_first_request_is_reported_at_the_real_file_and_line() {
+    let host = echo_server();
+    let p = first_line_project(&host);
+    let (_, _, err) = run(p.path(), &["top.hurl"]);
+    assert!(err.contains("top.hurl:2:6"), "{err}");
+    assert!(err.contains(" 2 | HTTP 200"), "{err}");
+    assert!(!err.contains("edited-"), "{err}");
+    let (_, out, _) = run(p.path(), &["--json", "top.hurl"]);
+    assert!(!out.contains("edited-"), "{out}");
+}
+
+#[test]
+fn a_failure_stops_a_scripted_file_as_it_stops_hurl_and_says_so() {
+    let host = echo_server();
+    let p = first_line_project(&host);
+    write(
+        &p.path().join(".hurl/settings.json"),
+        &format!(
+            r#"{{"variables": {{"inline": {{"host": "{host}"}}}}, "scripts": {{"before": ["tag.js"]}}}}"#
+        ),
+    );
+    let (code, out, err) = run(p.path(), &["--json", "top.hurl"]);
+    assert_eq!(code, 4, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["files"][0]["entries"].as_array().unwrap().len(),
+        1,
+        "{out}"
+    );
+    let (_, _, err) = run(p.path(), &["top.hurl"]);
+    assert!(
+        err.contains("top.hurl:1 failed, so the 3 requests after it didn't run"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_hook_that_throws_fails_its_request_and_the_file_goes_on() {
+    let host = echo_server();
+    let p = first_line_project(&host);
+    let (code, out, err) = run(p.path(), &["--json", "top.hurl"]);
+    assert_ne!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let entries = v["files"][0]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "every request ran: {out}");
+    // The onError handler that skipped request 3 shows with its hooks, and as skipped.
+    assert_eq!(entries[2]["skipped"], "tolerated 404");
+    assert!(
+        entries[2]["hooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["phase"] == "onError" && h["script"] == "tolerate.js"),
+        "{}",
+        entries[2]
+    );
+    let (_, _, err) = run(p.path(), &["top.hurl"]);
+    assert!(
+        err.contains("skipped: Assert status code (skipped by tolerate.js)"),
+        "{err}"
+    );
+}
+
+#[test]
+fn variables_hooks_set_are_cached_for_a_request_sent_on_its_own() {
+    let host = echo_server();
+    let p = first_line_project(&host);
+    let (code, _, err) = run(p.path(), &["--cache-captures", "keep.hurl"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(p.path(), &["--at-line", "5", "keep.hurl"]);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn a_file_kept_in_the_hurl_folder_stays_in_its_project_after_runs() {
+    let host = echo_server();
+    let p = first_line_project(&host);
+    let root = p.path();
+    write(
+        &root.join(".hurl/cache/scratch.hurl"),
+        "GET {{host}}/a\nHTTP 200\n[Captures]\nscratched: jsonpath \"$.target\"\n",
+    );
+    for _ in 0..2 {
+        let (code, _, err) = run(root, &["--cache-captures", ".hurl/cache/scratch.hurl"]);
+        assert_eq!(code, 0, "{err}");
+    }
+    let cache = std::fs::read_to_string(root.join(".hurl/.env.cache")).unwrap_or_default();
+    assert!(cache.contains("scratched"), "{cache}");
+    assert!(!root.join(".hurl/cache/.hurl/.env.cache").exists());
 }

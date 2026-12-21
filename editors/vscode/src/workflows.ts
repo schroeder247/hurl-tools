@@ -392,7 +392,21 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         if (!t) {
             return;
         }
-        const entry = store.get(t.file, t.line1) ?? await execute(t.file, t.line1, { atLine: t.line1 }, 'Hurl: resolving request');
+        let entry = store.get(t.file, t.line1);
+        if (!entry) {
+            // Hurl makes the cURL command as it sends the request: don't send one by
+            // surprise (a DELETE, a POST that creates something).
+            const send = 'Send and Copy';
+            const pick = await vscode.window.showWarningMessage(
+                "This request hasn't been sent yet. Its cURL command comes from sending it.",
+                { modal: true },
+                send
+            );
+            if (pick !== send) {
+                return;
+            }
+            entry = await execute(t.file, t.line1, { atLine: t.line1 }, 'Hurl: resolving request');
+        }
         if (entry?.curl_cmd) {
             await vscode.env.clipboard.writeText(entry.curl_cmd);
             vscode.window.setStatusBarMessage('Copied cURL command', 2000);

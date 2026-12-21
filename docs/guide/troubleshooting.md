@@ -99,6 +99,17 @@ Run **Hurl: Restart Language Server**, then check **Output → Hurl Language Ser
 `hurl.server.path` is set, make sure it points to a working `hurl-tools` binary, or clear it
 to use the bundled one.
 
+### macOS says "hurl-tools" can't be opened
+
+The release binaries aren't signed by Apple yet, and macOS blocks a program a browser
+downloaded. `install.sh`, `:Hurl install` in Neovim and the VS Code extension's bundled copy
+aren't affected. For a release archive you downloaded in a browser, clear the download mark
+once:
+
+```bash
+xattr -d com.apple.quarantine hurl-tools hurl-lsp hurl-dap hurl-runner
+```
+
 ## Still stuck?
 
 The [FAQ](https://github.com/schroeder247/hurl-tools/wiki/FAQ) answers the most common

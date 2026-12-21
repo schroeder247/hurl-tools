@@ -158,6 +158,51 @@ test("project: JSONC settings, profiles, required secrets, root", function()
     ok(not project.is_env_file(root .. "/.env"))
 end)
 
+test("project: required secrets come from workspace levels; only a run that uses one asks", function()
+    local project = require("hurl.project")
+    local ws = vim.uv.fs_realpath(vim.fn.tempname()) or ""
+    if ws == "" then
+        local t = vim.fn.tempname()
+        vim.fn.mkdir(t, "p")
+        ws = vim.uv.fs_realpath(t)
+    end
+    vim.fn.mkdir(ws .. "/shop/orders/.hurl", "p")
+    vim.fn.mkdir(ws .. "/shop/.hurl/scripts", "p")
+    vim.fn.writefile(
+        { '{ "variables": { "requiredSecrets": ["shop_token", "signing_key"] } }' },
+        ws .. "/shop/.hurl/settings.json"
+    )
+    vim.fn.writefile(
+        { '{ "variables": { "requiredSecrets": ["orders_key"] } }' },
+        ws .. "/shop/orders/.hurl/settings.json"
+    )
+    vim.fn.writefile({ "module.exports = () => secrets.get('signing_key')" }, ws .. "/shop/.hurl/scripts/sign.js")
+    local root = ws .. "/shop/orders"
+    eq({ root, ws .. "/shop" }, project.levels(root))
+    eq({ "orders_key", "shop_token", "signing_key" }, project.required_secrets(root))
+    vim.fn.writefile({ "GET http://h/orders?token={{shop_token}}" }, root .. "/orders.hurl")
+    vim.fn.writefile({ "GET http://h/ping" }, root .. "/ping.hurl")
+    ok(project.secret_used(root, "shop_token", { root .. "/orders.hurl" }), "the file names it")
+    ok(not project.secret_used(root, "shop_token", { root .. "/ping.hurl" }), "ping doesn't use it")
+    ok(project.secret_used(root, "signing_key", { root .. "/ping.hurl" }), "a hook script names it")
+    -- Running ping.hurl asks only for what it can use.
+    local asked = {}
+    local pick = require("hurl.pick")
+    local orig = pick.input
+    pick.input = function(o, cb)
+        table.insert(asked, o.prompt)
+        cb("v")
+    end
+    local done
+    require("hurl.run").ensure_secrets(root, function(r)
+        done = r
+    end, { root .. "/ping.hurl" })
+    pick.input = orig
+    eq(true, done)
+    eq(1, #asked)
+    ok(asked[1]:find("signing_key", 1, true), asked[1])
+end)
+
 test("results: Hurl's error blocks become one-line messages", function()
     local results = require("hurl.results")
     local errs = results.parse_stderr(table.concat({
@@ -235,7 +280,7 @@ test("health: runs", function()
         return text:match("Project") ~= nil
     end, "the health report", 10000)
     ok(text:match("hurl%.nvim"), text)
-    ok(not text:match("ERROR.*Neovim"), text)
+    ok(not text:match("ERROR[^\n]*Neovim"), text)
     vim.cmd("bwipeout!")
 end)
 
@@ -346,7 +391,22 @@ test("run: send one request, the response window and its actions", function()
     eq("$.user.name", vim.fn.getreg('"'))
     response.copy_value()
     eq("Ann", vim.fn.getreg('"'))
+    -- A offers a choice, the likeliest first: on the key, that it exists; on the value,
+    -- that it equals.
+    local orig_select = vim.ui.select
+    local offered
+    vim.ui.select = function(items, _, cb)
+        offered = items
+        cb(items[1])
+    end
+    eq(
+        'jsonpath "$.user.name" exists',
+        response.assert_choices('jsonpath "$.user.name"', '"Ann"', "string", nil, true)[1]
+    )
+    vim.api.nvim_win_set_cursor(0, { row, (lines[row]:find('"Ann"', 1, true)) })
     response.add_assert()
+    vim.ui.select = orig_select
+    ok(vim.tbl_contains(offered, 'jsonpath "$.user.name" not exists'), vim.inspect(offered))
     local src = vim.api.nvim_buf_get_lines(vim.fn.bufnr(root .. "/api.hurl"), 0, -1, false)
     eq('jsonpath "$.user.name" == "Ann"', src[8], "added after the last assert")
     -- Capture, with the name the prompt suggests.
@@ -391,15 +451,41 @@ test("run: profiles and secrets reach the run", function()
     }, root .. "/.hurl/settings.json")
     vim.fn.writefile({ "GET {{host}}/users/{{who}}", "Authorization: Bearer {{token}}", "HTTP 200" }, root .. "/s.hurl")
     vim.cmd("edit " .. root .. "/s.hurl")
-    local orig = vim.fn.inputsecret
-    vim.fn.inputsecret = function()
-        return "s3cret"
+    -- A plugin's vim.ui.input (snacks, dressing) can't hide what is typed: a secret is
+    -- asked in the plugin's own popup, drawn as dots, even with one installed.
+    local orig = vim.ui.input
+    local used_plugin = false
+    vim.ui.input = function(_, cb)
+        used_plugin = true
+        cb("plain")
     end
+    local masked
+    local timer = vim.uv.new_timer()
+    timer:start(
+        50,
+        50,
+        vim.schedule_wrap(function()
+            local w = vim.api.nvim_get_current_win()
+            if vim.api.nvim_win_get_config(w).relative ~= "" then
+                timer:stop()
+                local b = vim.api.nvim_win_get_buf(w)
+                vim.api.nvim_buf_set_lines(b, 0, -1, false, { "s3cret" })
+                vim.api.nvim_exec_autocmds("TextChanged", { buffer = b })
+                local m = vim.api.nvim_buf_get_extmarks(b, -1, 0, -1, { details = true })[1]
+                masked = m and m[4].virt_text and m[4].virt_text[1][1]
+                vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+            end
+        end)
+    )
     require("hurl").select_profile("alt")
     eq("alt", require("hurl.state").profile(root))
     ok(require("hurl").statusline():match("Hurl: alt"), require("hurl").statusline())
     run_and_wait({ file = root .. "/s.hurl" })
-    vim.fn.inputsecret = orig
+    timer:stop()
+    timer:close()
+    vim.ui.input = orig
+    eq("••••••", masked)
+    ok(not used_plugin, "a secret never goes through vim.ui.input")
     local q = server.requests[#server.requests]
     eq("/users/alt-profile", q.path)
     eq("Bearer s3cret", q.headers.authorization)
@@ -559,6 +645,504 @@ test("run: parse errors are left to the language server", function()
     ok(last_note():match("Parsing"), last_note())
 end, { tool = true })
 
+test("results: failed asserts say what they got and expected", function()
+    local results = require("hurl.results")
+    local msg = table.concat({
+        "Assert failure",
+        "  --> api.hurl:5:0",
+        "   |",
+        ' 5 | jsonpath "$.id" == 7',
+        "   |   actual:   int <8>",
+        "   |   expected: int <7>",
+        "   |",
+    }, "\n")
+    eq("Assert failure: actual int <8>, expected int <7>", results.short_message(msg))
+    eq(
+        "Assert status code: actual value is <500>",
+        results.short_message(
+            "Assert status code\n  --> a.hurl:2:6\n   |\n 2 | HTTP 200\n   |      ^^^ actual value is <500>\n   |"
+        )
+    )
+end)
+
+test("results: a request a hook skipped shows no error", function()
+    local results = require("hurl.results")
+    local file = vim.fn.tempname() .. ".hurl"
+    vim.fn.writefile({ "GET http://h/a", "HTTP 200", "", "GET http://h/b", "HTTP 200" }, file)
+    vim.cmd("edit " .. vim.fn.fnameescape(file))
+    local buf = vim.api.nvim_get_current_buf()
+    local key = results.norm(file)
+    local failed = { { line = 2, success = false, message = "Assert status code" } }
+    results.by_file[key] = {
+        [1] = { line = 1, calls = {}, asserts = failed, skipped = "server is down" },
+        [4] = { line = 4, calls = {}, asserts = { { line = 5, success = false, message = "Assert status code" } } },
+    }
+    results.errors[key] = { { line = 2, col = 6, message = "HTTP connection" } }
+    results.render(buf)
+    local diags = vim.diagnostic.get(buf, { namespace = results.ns_diag })
+    eq(1, #diags)
+    eq(4, diags[1].lnum)
+    results.by_file[key], results.errors[key] = nil, nil
+    vim.cmd("bwipeout!")
+end)
+
+test("syntax: colors with no parser and no language server", function()
+    vim.cmd("syntax on")
+    local file = vim.fn.tempname() .. ".hurl"
+    vim.fn.writefile({ "GET {{host}}/a", "HTTP 200", "[Asserts]", 'jsonpath "$.id" == 7' }, file)
+    vim.cmd("edit " .. vim.fn.fnameescape(file))
+    local function at(l, c)
+        return vim.fn.synIDattr(vim.fn.synID(l, c, 1), "name")
+    end
+    eq("hurlMethod", at(1, 1))
+    eq("hurlVariable", at(1, 7))
+    eq("hurlStatus", at(2, 6))
+    eq("hurlSectionHeader", at(3, 1))
+    eq("hurlQuery", at(4, 1))
+    -- Each resolves to a real color, and so do the server's tokens.
+    for _, g in ipairs({ "hurlMethod", "hurlKey", "hurlString", "@lsp.type.hurlVariable.hurl" }) do
+        local hl = vim.api.nvim_get_hl(0, { name = g, link = false })
+        ok(hl.fg or hl.bold or hl.underline, g .. " has no color: " .. vim.inspect(hl))
+    end
+    vim.cmd("bwipeout!")
+end)
+
+test("results: a skip read back from the cache stays a skip", function()
+    local results = require("hurl.results")
+    local r = results.from_stored({
+        index = 1,
+        line = 1,
+        status = 503,
+        asserts = { { line = 2, success = false, message = "Assert status code" } },
+        skipped = "server is down",
+    }, "cache")
+    eq("server is down", r.skipped)
+    eq(false, results.failed(r))
+    eq(nil, results.from_stored({ index = 1, line = 1, skipped = vim.NIL }, "cache").skipped)
+end)
+
+test("indent: bodies by their brackets, HTTP back at the margin", function()
+    local nav = require("hurl.nav")
+    local file = vim.fn.tempname() .. ".hurl"
+    vim.fn.writefile({ "POST http://h/a", "{", '"a": [', "1", "]", "}", "  HTTP 200", "[Asserts]" }, file)
+    vim.cmd("edit " .. vim.fn.fnameescape(file))
+    vim.bo.shiftwidth = 2
+    local got = {}
+    for l = 1, 8 do
+        vim.api.nvim_buf_set_lines(
+            0,
+            l - 1,
+            l,
+            false,
+            { string.rep(" ", nav.indentexpr(l)) .. vim.trim(vim.fn.getline(l)) }
+        )
+        table.insert(got, nav.indentexpr(l))
+    end
+    eq({ 0, 0, 2, 4, 2, 0, 0, 0 }, got)
+    vim.cmd("bwipeout!")
+end)
+
+test("response: the winbar's hint goes when the window is narrow", function()
+    local response = require("hurl.response")
+    local saved = response.s.result
+    response.s.result = {
+        line = 1,
+        calls = { { response = { status = 200, headers = {} } } },
+        asserts = {},
+        captures = {},
+        time = 5,
+    }
+    vim.cmd("vsplit")
+    vim.cmd("vertical resize 40")
+    ok(not response.winbar():find("g? help", 1, true), "narrow: no hint")
+    vim.cmd("only")
+    ok(response.winbar():find("g? help", 1, true), "wide: the hint")
+    response.s.result = saved
+end)
+
+test("response: the header shows the request and what came back, the views under it", function()
+    local response = require("hurl.response")
+    local saved = response.s.result
+    response.s.result = {
+        line = 1,
+        calls = {
+            {
+                request = { method = "POST", url = "http://x/p" },
+                response = { status = 201, headers = {}, bodyText = string.rep("x", 2048) },
+            },
+        },
+        asserts = { { success = false } },
+        captures = {},
+        time = 42,
+    }
+    local saved_view = response.s.view
+    response.s.view = "body"
+    vim.cmd("only")
+    local function plain()
+        return (response.winbar():gsub("%%#[^#]*#", ""):gsub("%%%*", ""))
+    end
+    local bar = plain()
+    for _, want in ipairs({ " POST ", " /p ", " 201 Created ", "✗ 1 failed · 42 ms · 2.0 KB", "Body " }) do
+        ok(bar:find(want, 1, true), want .. " in " .. bar)
+    end
+    ok(response.winbar():find("%#HurlBadgePost# POST ", 1, true), "the method as a colored block")
+    ok(response.winbar():find("%#HurlBadge2xx# 201", 1, true), "the status as a colored block")
+    local tabs = {}
+    for _, c in ipairs(response.tabs()) do
+        table.insert(tabs, c[1])
+    end
+    ok(table.concat(tabs):find("Asserts ✗1", 1, true), table.concat(tabs))
+    vim.cmd("vsplit")
+    vim.cmd("vertical resize 40")
+    bar = plain()
+    ok(
+        bar:find(" POST ", 1, true) and bar:find(" 201 ", 1, true) and bar:find("✗ 1 failed", 1, true),
+        "narrow: " .. bar
+    )
+    vim.cmd("only")
+    -- An error status that nothing checks isn't a pass.
+    response.s.result = {
+        line = 1,
+        calls = { { request = { method = "GET", url = "http://x/p" }, response = { status = 500, headers = {} } } },
+        asserts = {},
+        captures = {},
+        time = 1,
+    }
+    bar = plain()
+    ok(bar:find(" 500 Internal Server Error ", 1, true) and bar:find("● unchecked", 1, true), bar)
+    -- A long status gives way to the path; the query stays out of the bar.
+    response.s.result.calls[1].request.url = "http://x/pet/findByStatus?status=sold"
+    bar = plain()
+    ok(bar:find(" 500 ", 1, true) and bar:find("/pet/findByStatus", 1, true), bar)
+    ok(not bar:find("status=sold", 1, true), "no query in the bar: " .. bar)
+    -- The whole URL is the line under the bar.
+    vim.o.number = true
+    response.show(response.s.result)
+    ok(vim.go.number, "opening the response window leaves the global 'number' alone")
+    local rwin = response.s.win
+    local virt = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(response.s.buf, -1, 0, 0, { details = true })) do
+        for _, l in ipairs(m[4].virt_lines or {}) do
+            table.insert(virt, l[1][1])
+        end
+    end
+    ok(vim.tbl_contains(virt, " http://x/pet/findByStatus?status=sold"), vim.inspect(virt))
+    -- A long URL wraps before a `?`, `&` or `/`.
+    local width = vim.api.nvim_win_get_width(rwin)
+    local long = "http://x/" .. string.rep("a", width - 16) .. "?status=sold&tags=one"
+    response.s.result.calls[1].request.url = long
+    response.draw()
+    virt = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(response.s.buf, -1, 0, 0, { details = true })) do
+        for _, l in ipairs(m[4].virt_lines or {}) do
+            table.insert(virt, l[1][1])
+        end
+    end
+    ok(vim.tbl_contains(virt, " ?status=sold&tags=one"), vim.inspect(virt))
+    -- A file opened in the response window gets a normal window back.
+    vim.api.nvim_set_current_win(rwin)
+    vim.cmd("edit " .. vim.fn.tempname() .. ".hurl")
+    eq("", vim.wo[rwin].winbar)
+    ok(not vim.wo[rwin].winfixwidth and not vim.w[rwin].hurl_response, "released")
+    ok(vim.go.number == vim.wo[rwin].number, "the window's options are the user's again")
+    vim.cmd("only")
+    -- Cache timestamps ("2026-12-21 18:53:36 UTC") are shown in local time too.
+    local h = require("hurl.history")
+    eq(h.local_time("2026-12-21T18:53:36Z"), h.local_time("2026-12-21 18:53:36 UTC"))
+    -- A request that wasn't sent: method and URL from the file.
+    local f = vim.fn.tempname() .. ".hurl"
+    vim.fn.writefile({ "GET {{host}}/pets/1", "HTTP 200" }, f)
+    eq({ "GET", "{{host}}/pets/1" }, { response.request_of({ file = f, line = 1, calls = {} }) })
+    -- A named request shows its name instead of the path.
+    vim.fn.writefile({ "# @name list sold pets", "GET {{host}}/pets?status=sold", "HTTP 200" }, f)
+    eq("list sold pets", response.request_name({ file = f, line = 2 }))
+    response.s.result = saved
+    response.s.view = saved_view
+end)
+
+test("problems: every failure of the project, open or not; 500s unchecked", function()
+    local results = require("hurl.results")
+    local tests = require("hurl.tests")
+    local dir = vim.uv.fs_realpath(vim.fn.tempname()) or vim.fn.tempname()
+    vim.fn.mkdir(dir .. "/.hurl", "p")
+    vim.fn.writefile({ "GET http://x/a", "HTTP 200" }, dir .. "/a.hurl")
+    vim.fn.writefile({ "GET http://x/b" }, dir .. "/b.hurl")
+    results.record(dir .. "/a.hurl", {
+        {
+            line = 1,
+            calls = { { response = { status = 404, headers = {} } } },
+            asserts = { { success = false, line = 2, message = "status 200 expected, 404 got" } },
+            captures = {},
+            time = 3,
+        },
+    })
+    results.record(dir .. "/b.hurl", {
+        { line = 1, calls = { { response = { status = 500, headers = {} } } }, asserts = {}, captures = {}, time = 3 },
+    })
+    local items = tests.problem_items(dir)
+    eq(2, #items)
+    eq({ "E", 2 }, { items[1].type, items[1].lnum })
+    eq({ "W", 1 }, { items[2].type, items[2].lnum })
+    local lines = tests.build(dir)
+    local text = table.concat(lines, "\n")
+    ok(lines[1]:find("0 passed · 1 failed · 0 skipped · 1 unchecked", 1, true), text)
+    ok(text:find("● b.hurl  0/1 · 1 unchecked", 1, true), text)
+    local choices = require("hurl.response").assert_choices('jsonpath "$"', nil, "object")
+    ok(not vim.tbl_contains(choices, 'jsonpath "$" not exists'), vim.inspect(choices))
+end)
+
+test("tests view: files and requests with their results", function()
+    setup_project()
+    run_and_wait({ file = root .. "/api.hurl", show = false })
+    local tests = require("hurl.tests")
+    tests.open(root)
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local text = table.concat(lines, "\n")
+    ok(lines[1]:match("passed"), text)
+    ok(text:match("api%.hurl"), text)
+    ok(text:find("\n  ✓ ", 1, true) or text:find("\n  ✗ ", 1, true), text)
+    -- <CR> on a request opens its file at it.
+    for i, l in ipairs(lines) do
+        if l:match("^  ") then
+            vim.api.nvim_win_set_cursor(0, { i, 0 })
+            break
+        end
+    end
+    tests.open_row()
+    ok(vim.api.nvim_buf_get_name(0):match("api%.hurl$"), vim.api.nvim_buf_get_name(0))
+    vim.cmd("only")
+end)
+
+test("tests view: the whole workspace, one heading per project", function()
+    local ws = vim.uv.fs_realpath(vim.fn.tempname()) or ""
+    if ws == "" then
+        ws = vim.fn.tempname()
+        vim.fn.mkdir(ws, "p")
+        ws = vim.uv.fs_realpath(ws)
+    end
+    for _, d in ipairs({ ws .. "/.hurl", ws .. "/shop/.hurl", ws .. "/shop/orders/.hurl", ws .. "/pets/.hurl" }) do
+        vim.fn.mkdir(d, "p")
+    end
+    vim.fn.writefile({ "GET http://h/health" }, ws .. "/ping.hurl")
+    vim.fn.writefile(
+        { "# @name all orders", "GET http://h/orders", "", "GET http://h/orders/1?expand=items&sort=desc" },
+        ws .. "/shop/orders/list.hurl"
+    )
+    vim.fn.writefile({ "GET http://h/pets" }, ws .. "/pets/list.hurl")
+    local tests = require("hurl.tests")
+    eq(ws, tests.workspace(ws .. "/shop/orders"))
+    local lines = tests.build(ws, false, true)
+    local text = table.concat(lines, "\n")
+    local name = vim.fn.fnamemodify(ws, ":t")
+    ok(lines[1]:find("Workspace · 3 projects", 1, true), text)
+    ok(text:find("○ " .. name .. " (workspace)  0/1\n  ○ ping.hurl", 1, true), text)
+    ok(text:find("○ " .. name .. "/shop/orders  0/2\n  ○ list.hurl  0/2\n    ○ ", 1, true), text)
+    ok(text:find("○ " .. name .. "/pets  0/1", 1, true), text)
+    -- Rows stay short: the request's name, or its path without the query.
+    ok(text:find("○ all orders · GET\n", 1, true) and text:find("○ GET /orders/1?…", 1, true), text)
+    -- w switches the panel to the workspace; <CR> on a project shows only it.
+    tests.open(ws .. "/pets")
+    vim.api.nvim_feedkeys("w", "x", false)
+    local shown = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local at
+    for i, l in ipairs(shown) do
+        if l:find("/shop/orders", 1, true) and not l:match("^ ") then
+            at = i
+        end
+    end
+    ok(at, table.concat(shown, "\n"))
+    vim.api.nvim_win_set_cursor(0, { at, 0 })
+    tests.open_row()
+    shown = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    ok(not shown[1]:find("Workspace", 1, true) and shown[2]:find("list.hurl", 1, true), table.concat(shown, "\n"))
+    vim.cmd("only")
+end)
+
+test("project: a request's name keeps every word", function()
+    local entries = require("hurl.project").entries({ "# @name create order", "POST http://h/orders" })
+    eq("create order", entries[1].name)
+end)
+
+test("response: A offers the asserts that fit, the likeliest first", function()
+    local response = require("hurl.response")
+    local c = response.assert_choices('jsonpath "$.id"', "7", "integer", nil, false)
+    eq('jsonpath "$.id" == 7', c[1])
+    ok(vim.tbl_contains(c, 'jsonpath "$.id" not exists'), vim.inspect(c))
+    ok(vim.tbl_contains(c, 'jsonpath "$.id" >= 7'), vim.inspect(c))
+    c = response.assert_choices('jsonpath "$.id"', "7", "integer", nil, true)
+    eq('jsonpath "$.id" exists', c[1])
+    c = response.assert_choices('jsonpath "$.name"', '"Ann"', "string", nil, false)
+    ok(vim.tbl_contains(c, 'jsonpath "$.name" contains "Ann"'), vim.inspect(c))
+    ok(vim.tbl_contains(c, 'jsonpath "$.name" matches /^Ann$/'), vim.inspect(c))
+    c = response.assert_choices('jsonpath "$.tags"', nil, "array", 2, false)
+    eq('jsonpath "$.tags" count == 2', c[1])
+    local xml = {
+        "<doc>",
+        "  <slide>",
+        "    <title>One</title>",
+        "  </slide>",
+        "  <slide>",
+        "    <title>Two</title>",
+        "  </slide>",
+        "</doc>",
+    }
+    local x = response.xpath_at(xml, 6)
+    eq("/doc[1]/slide[2]/title[1]", x.path)
+    eq("Two", x.text)
+    -- A root tag over several lines, and an attribute under the cursor.
+    xml = {
+        "<?xml version='1.0'?>",
+        "<slideshow",
+        '    title="Sample"',
+        "    >",
+        '  <slide type="all">',
+        "    <title>Wake up</title>",
+        "  </slide>",
+        "</slideshow>",
+    }
+    x = response.xpath_at(xml, 6)
+    eq("/slideshow[1]/slide[1]/title[1]", x.path)
+    eq("Wake up", x.text)
+    x = response.xpath_at(xml, 5, xml[5]:find("type") + 1)
+    eq("/slideshow[1]/slide[1]/@type", x.path)
+    eq("all", x.text)
+end)
+
+test("response: a file opened in the response window isn't replaced by the next response", function()
+    local response = require("hurl.response")
+    vim.cmd("vsplit")
+    local win = vim.api.nvim_get_current_win()
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_name(buf, "hurl://response-test")
+    vim.api.nvim_win_set_buf(win, buf)
+    response.s.win = win
+    ok(response.is_open(), "shows a response")
+    local file = vim.fn.tempname() .. ".hurl"
+    vim.fn.writefile({ "GET http://h/a" }, file)
+    vim.cmd("edit " .. vim.fn.fnameescape(file))
+    ok(not response.is_open(), "now shows a file")
+    eq(nil, response.s.win)
+    vim.cmd("only")
+    -- A response shown in another tab page opens in this one too.
+    vim.api.nvim_win_set_buf(0, buf)
+    response.s.win = vim.api.nvim_get_current_win()
+    vim.cmd("tabnew")
+    response.s.result = response.s.result
+        or { line = 1, calls = { { response = { status = 200, headers = {} } } }, asserts = {}, captures = {} }
+    pcall(response.show, response.s.result)
+    eq(vim.api.nvim_get_current_tabpage(), vim.api.nvim_win_get_tabpage(response.s.win))
+    vim.cmd("tabonly")
+    vim.cmd("only")
+    vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+test("pick: Neovim's own select gets a menu where <CR> takes the first item", function()
+    local pick = require("hurl.pick")
+    ok(pick.builtin(), "no picker plugin here")
+    local got = "none"
+    local buf, win = pick.select({ "a == 1", "a exists" }, { prompt = "Hurl: add assert" }, function(item)
+        got = item
+    end)
+    eq(win, vim.api.nvim_get_current_win())
+    vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+    eq("a == 1", got)
+    ok(not vim.api.nvim_buf_is_valid(buf) or #vim.fn.win_findbuf(buf) == 0, "the menu closed")
+    pick.select({ "x", "y" }, {}, function(item)
+        got = item
+    end)
+    vim.api.nvim_feedkeys("2", "x", false)
+    eq("y", got)
+    pick.select({ "x" }, {}, function(item)
+        got = item
+    end)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "x", false)
+    eq(nil, got)
+    -- Items that are tables show through format_item (where a new variable goes).
+    local mbuf = pick.select({ { label = ".hurl/.env" } }, {
+        format_item = function(t)
+            return t.label
+        end,
+    }, function(item)
+        got = item
+    end)
+    eq({ " 1  .hurl/.env " }, vim.api.nvim_buf_get_lines(mbuf, 0, -1, false))
+    vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+    eq(".hurl/.env", got.label)
+    -- Prompts are popups too: titled, prefilled, <CR> takes the text, <Esc> cancels.
+    ok(pick.builtin_input(), "no input plugin here")
+    local ibuf, iwin = pick.input({ prompt = "Session value for team: ", default = "core" }, function(v)
+        got = v
+    end)
+    eq(iwin, vim.api.nvim_get_current_win())
+    eq(" Session value for team ", vim.api.nvim_win_get_config(iwin).title[1][1])
+    eq({ "core" }, vim.api.nvim_buf_get_lines(ibuf, 0, -1, false))
+    vim.api.nvim_feedkeys(vim.keycode("A-x<CR>"), "x", false)
+    vim.wait(200, function()
+        return got == "core-x"
+    end)
+    eq("core-x", got)
+    got = "none"
+    pick.input({ prompt = "Name: " }, function(v)
+        got = v
+    end)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "x", false)
+    vim.wait(200, function()
+        return got ~= "none"
+    end)
+    eq(nil, got)
+    -- A secret is drawn as dots over the text.
+    local sbuf, swin = pick.input({ prompt = "Secret: ", secret = true }, function(v)
+        got = v
+    end)
+    vim.api.nvim_buf_set_lines(sbuf, 0, -1, false, { "abc" })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = sbuf })
+    local m = vim.api.nvim_buf_get_extmarks(sbuf, -1, 0, -1, { details = true })[1]
+    eq("•••", m and m[4].virt_text[1][1])
+    vim.api.nvim_win_close(swin, true)
+    -- ui = "vim" leaves choices and prompts to vim.ui.
+    require("hurl.config").options.ui = "vim"
+    ok(not pick.builtin() and not pick.builtin_input(), "ui = vim")
+    require("hurl.config").options.ui = "float"
+end)
+
+test("events and highlight groups", function()
+    setup_project()
+    local seen = {}
+    local id = vim.api.nvim_create_autocmd("User", {
+        pattern = { "HurlRunPre", "HurlRunPost" },
+        callback = function(ev)
+            table.insert(seen, { ev.match, ev.data })
+        end,
+    })
+    run_and_wait({ file = root .. "/api.hurl", show = false })
+    vim.api.nvim_del_autocmd(id)
+    eq("HurlRunPre", seen[1][1])
+    eq("HurlRunPost", seen[#seen][1])
+    eq(2, seen[#seen][2].requests, "the file stops at its failure")
+    eq(1, seen[#seen][2].failed)
+    local hl = vim.api.nvim_get_hl(0, { name = "HurlPass" })
+    eq("DiagnosticOk", hl.link, "linked by default")
+end)
+
+test("scripts: :Hurl hook adds a hook, its script and the types", function()
+    setup_project()
+    vim.cmd("edit! " .. root .. "/api.hurl")
+    vim.api.nvim_win_set_cursor(0, { 9, 0 })
+    vim.cmd("Hurl hook after check.js")
+    eq(root .. "/.hurl/scripts/check.js", vim.api.nvim_buf_get_name(0), "opens the script")
+    ok(vim.api.nvim_buf_get_lines(0, 0, 1, false)[1]:match("^// Runs after"), "from the template")
+    vim.cmd("wincmd p")
+    eq("# @after check.js", vim.api.nvim_buf_get_lines(0, 8, 9, false)[1], "above the request")
+    eq(1, vim.fn.filereadable(root .. "/.hurl/jsconfig.json"))
+    eq(1, vim.fn.filereadable(root .. "/.hurl/types/hurl.d.ts"))
+    ok(table.concat(vim.fn.readfile(root .. "/.hurl/.gitignore"), "\n"):match("types/"), "types are ignored")
+    -- The hook runs.
+    run_and_wait({ file = root .. "/api.hurl", at_line = 10, show = false })
+    local r = require("hurl.results").get(root .. "/api.hurl", 10)
+    ok(r ~= nil, "a result for the request")
+    vim.cmd("edit! " .. root .. "/api.hurl")
+end)
+
 test("jsonpath: the subset the body filter takes", function()
     local jp = require("hurl.jsonpath")
     local d = vim.json.decode(
@@ -625,12 +1209,79 @@ test("nav: next/previous request, text objects, project requests", function()
     local around = vim.split(vim.fn.getreg("a"), "\n")
     eq("# @name first", around[1], "ar takes the comments above")
     eq("", around[#around - 1], "and the blank line after")
+    -- `dar` leaves the next request's comments (its # @name) alone.
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+        "GET {{host}}/a",
+        "HTTP 200",
+        "",
+        "# @name second",
+        "# @before b.js",
+        "GET {{host}}/b",
+        "HTTP 200",
+    })
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.cmd("normal dar")
+    eq(
+        { "# @name second", "# @before b.js", "GET {{host}}/b", "HTTP 200" },
+        vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    )
+    vim.cmd("edit! " .. root .. "/api.hurl")
     vim.fn.writefile({ "GET {{host}}/other", "HTTP 200" }, root .. "/sub-other.hurl")
     local items = nav.project_requests(root)
     eq(4, #items)
     eq("api.hurl", items[1].rel)
     eq("first: GET /users/{{who}}", items[1].label)
     eq("sub-other.hurl", items[4].rel)
+end)
+
+test("log: every run's output and results, as it happens", function()
+    setup_project()
+    local log = require("hurl.log")
+    log.clear()
+    run_and_wait({ file = root .. "/api.hurl", show = false })
+    local buf = vim.fn.bufnr("hurl://log")
+    ok(buf > 0, "the log buffer")
+    wait(function()
+        local t = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+        return t:find("exit %d+ · %d+ ms") ~= nil
+    end, "the run's last line")
+    local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+    ok(text:match("── %d+:%d+:%d+  api%.hurl"), text)
+    ok(
+        text:find("\n   ✓  200   GET  ", 1, true) and text:find("\n   ✗  500 ", 1, true),
+        "a line per request: " .. text
+    )
+    ok(text:match("✓  200   GET  first  %d+ ms  line %d"), "a named request shows its name: " .. text)
+    -- Colored like the response bar: the status and method as blocks, the mark, the time.
+    local row
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+        if l:find("  first  ", 1, true) then
+            row = i - 1
+        end
+    end
+    local groups = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, { row, 0 }, { row, -1 }, { details = true })) do
+        if m[4].hl_group then
+            groups[m[4].hl_group] = true
+        end
+    end
+    for _, g in ipairs({ "HurlPass", "HurlBadge2xx", "HurlBadgeGet", "HurlHeaderName", "HurlLogTime" }) do
+        ok(groups[g], g .. " on the result line: " .. vim.inspect(groups))
+    end
+    eq("hurl-log", vim.bo[buf].syntax ~= "" and vim.bo[buf].syntax or vim.bo[buf].filetype)
+    -- <CR> on a result opens its request.
+    log.open()
+    vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+    local f, l = log.target()
+    eq(root .. "/api.hurl", f)
+    ok(l and l > 0, "the request's line")
+    vim.cmd("close")
+    -- :Hurl log shows it at the bottom, and again hides it.
+    log.toggle()
+    eq(buf, vim.api.nvim_get_current_buf())
+    eq("log", vim.b.hurl_panel)
+    log.toggle()
+    eq(0, #vim.fn.win_findbuf(buf))
 end)
 
 test("run: from here to the end, a selection, session variables", function()
@@ -731,6 +1382,11 @@ test("cli: the scratch file", function()
     eq("hurl", vim.bo.filetype)
     eq(root, require("hurl.project").root(vim.api.nvim_buf_get_name(0)), "uses the project")
     ok(vim.tbl_contains(vim.api.nvim_buf_get_lines(0, 0, -1, false), "GET {{host}}"), "base URL variable")
+    -- A send from the scratch file caches its result under .hurl/cache/.hurl/cache/: the
+    -- scratch file still belongs to the project (its profile, variables and secrets).
+    run_and_wait({ file = root .. "/.hurl/cache/scratch.hurl", at_line = 4, show = false })
+    eq(1, vim.fn.isdirectory(root .. "/.hurl/cache/.hurl"), "the run left .hurl/cache/.hurl")
+    eq(root, require("hurl.project").root(vim.api.nvim_buf_get_name(0)), "still the project")
 end)
 
 test("keys: <CR> sends and . sends again, <LocalLeader> keys, folds, gO", function()
@@ -864,6 +1520,162 @@ test("cli: check, export, paste cURL", function()
     ok(vim.tbl_contains(lines, "POST {{host}}/things"), vim.inspect(lines))
 end, { tool = true })
 
+test("edit: .env values read back as written; secrets never go to a file", function()
+    local edit = require("hurl.edit")
+    -- Runs read values raw (no escapes) and type bare ones: quote rather than escape.
+    eq('say "hi"', edit.dotenv_value('say "hi"'):sub(2, -2))
+    eq('"007"', edit.dotenv_value("007"))
+    eq("42", edit.dotenv_value("42"))
+    eq("http://x/a", edit.dotenv_value("http://x/a"))
+    eq(nil, (edit.dotenv_value("a\nb")))
+    -- The line that counts is the last; export and CRLF are kept.
+    eq("a=1\r\nexport a=3\r\nb=2\r\n", edit.dotenv_set("a=1\r\nexport a=2\r\nb=2\r\n", "a", "3"))
+    eq("b=2\n", edit.dotenv_remove("a=1\nb=2\nexport a=3\n", "a"))
+    -- A secret (requiredSecrets, secrets file) has no file target.
+    local variables = require("hurl.variables")
+    eq(nil, variables.target_of({ kind = "secret", secret = true, file = "/p/.hurl/settings.json" }, "t", "/p"))
+end)
+
+test("variables: every level, what wins and what it overrides, session values", function()
+    local ws = require("hurl.project").real(vim.fn.tempname())
+    vim.fn.mkdir(ws .. "/.git", "p")
+    vim.fn.mkdir(ws .. "/.hurl", "p")
+    vim.fn.mkdir(ws .. "/pets/.hurl", "p")
+    vim.fn.writefile({ "host=http://ws", "region=eu" }, ws .. "/.hurl/.env")
+    vim.fn.writefile({ "host=http://pets" }, ws .. "/pets/.hurl/.env")
+    vim.fn.writefile({ "GET {{host}}/x?r={{region}}" }, ws .. "/pets/a.hurl")
+    vim.fn.writefile({
+        "{",
+        "  // kept",
+        '  "profiles": { "dev": { "variables": { "region": "dev-eu" } } },',
+        '  "variables": { "inline": { "team": "core" } }',
+        "}",
+    }, ws .. "/pets/.hurl/settings.json")
+    -- A value from the environment has no file (the panel used to fail on it).
+    vim.env.HURL_VARIABLE_zone = "z1"
+    vim.env.HURL_SECRET_ci_token = "hidden"
+    vim.env.HURL_VARIABLE_long = string.rep("abcdefghij", 8)
+    vim.cmd("edit! " .. ws .. "/pets/a.hurl")
+    local lsp = require("hurl.lsp")
+    wait(function()
+        return #lsp.clients({ bufnr = 0 }) > 0 and lsp.clients({ bufnr = 0 })[1].initialized
+    end, "the language server")
+    local variables = require("hurl.variables")
+    variables.open(ws .. "/pets")
+    local function text()
+        return table.concat(vim.api.nvim_buf_get_lines(variables.s.buf, 0, -1, false), "\n")
+    end
+    wait(function()
+        return text():find("This project", 1, true) ~= nil
+    end, "the variables panel")
+    local t = text()
+    local wsn = vim.fn.fnamemodify(ws, ":t")
+    ok(t:find("Levels, nearest first: " .. wsn .. "/pets → " .. wsn .. " (workspace)", 1, true), t)
+    ok(t:find("This project · " .. vim.pesc(wsn) .. "/pets/.hurl\n   host%s+= http://pets") ~= nil, t)
+    ok(t:find("↳ overrides http://ws", 1, true), t)
+    ok(t:find("Inherited from " .. vim.fn.fnamemodify(ws, ":t") .. "/.hurl %(workspace%)\n   region%s+= eu") ~= nil, t)
+    -- A session value wins over every level.
+    require("hurl.state").set_variable(ws .. "/pets", "host", "http://mine")
+    variables.render()
+    t = text()
+    ok(t:find("Session %(:Hurl var, this Neovim only%)\n   host%s+= http://mine") ~= nil, t)
+    require("hurl.state").remove_variable(ws .. "/pets", "host")
+    ok(t:find("Environment (HURL_VARIABLE_*)", 1, true), t)
+    ok(t:find("· in profile dev: dev-eu", 1, true), "another profile's value isn't an override: " .. t)
+    -- HURL_SECRET_ from the shell is a set secret, not a masked environment value.
+    ok(t:find("✓ ci_token  from the shell", 1, true) and not t:find("<secret>", 1, true), t)
+    -- Sources line up in one column per group, and a cut value shows in full on the cursor.
+    local function col_of(pat)
+        for _, l in ipairs(vim.split(t, "\n")) do
+            if l:find(pat) then
+                return vim.fn.strdisplaywidth(l:sub(1, l:find("system env", 1, true) or 0))
+            end
+        end
+    end
+    ok(col_of("^   long ") and col_of("^   long ") == col_of("^   zone "), "sources line up: " .. t)
+    local pwin = vim.fn.win_findbuf(variables.s.buf)[1]
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(variables.s.buf, 0, -1, false)) do
+        if l:match("^   long ") then
+            vim.api.nvim_win_set_cursor(pwin, { i, 0 })
+        end
+    end
+    variables.preview()
+    local full = vim.api.nvim_buf_get_extmarks(
+        variables.s.buf,
+        vim.api.nvim_get_namespaces()["hurl.variables.full"],
+        0,
+        -1,
+        { details = true }
+    )
+    local shown = ""
+    for _, m in ipairs(full) do
+        for _, vl in ipairs(m[4].virt_lines or {}) do
+            shown = shown .. vim.trim(vl[1][1])
+        end
+    end
+    eq(string.rep("abcdefghij", 8), shown)
+    -- s starts from the value under the cursor.
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(variables.s.buf, 0, -1, false)) do
+        if l:match("^   region ") then
+            vim.api.nvim_win_set_cursor(vim.fn.win_findbuf(variables.s.buf)[1], { i, 0 })
+        end
+    end
+    local input = vim.ui.input
+    local asked
+    vim.ui.input = function(o)
+        asked = o
+    end
+    variables.set_session()
+    vim.ui.input = input
+    eq("eu", asked and asked.default)
+    -- Editing writes where the value is stored, keeping the file's formatting.
+    local pets = ws .. "/pets"
+    local function find(name)
+        for _, v in ipairs(variables.s.data.variables) do
+            if v.name == name then
+                return v.sources[1]
+            end
+        end
+    end
+    ok(variables.write(variables.target_of(find("host"), "host", pets), "host", "http://new"))
+    eq({ "host=http://new" }, vim.fn.readfile(pets .. "/.hurl/.env"))
+    ok(variables.write(variables.target_of(find("team"), "team", pets), "team", "platform"))
+    local settings = table.concat(vim.fn.readfile(pets .. "/.hurl/settings.json"), "\n")
+    ok(settings:find('"inline": { "team": "platform" }', 1, true) and settings:find("// kept", 1, true), settings)
+    -- A new variable goes where it is placed: here the dev profile.
+    local target
+    for _, tg in ipairs(variables.targets(pets, variables.s.data.levels)) do
+        if tg.label:find("profile dev", 1, true) then
+            target = vim.tbl_extend("force", tg, { path = { "profiles", "dev", "variables", "timeout" } })
+        end
+    end
+    ok(variables.write(target, "timeout", "30"))
+    settings = table.concat(vim.fn.readfile(pets .. "/.hurl/settings.json"), "\n")
+    ok(settings:find('"variables": { "timeout": 30, "region": "dev-eu" }', 1, true), settings)
+    -- :Hurl var set NAME VALUE writes where NAME is stored (the workspace's region).
+    variables.set_stored(pets, "region", "us")
+    wait(function()
+        return vim.fn.readfile(ws .. "/.hurl/.env")[2] == "region=us"
+    end, "region written to the workspace's .env")
+    vim.env.HURL_VARIABLE_zone = nil
+    vim.env.HURL_SECRET_ci_token = nil
+    vim.env.HURL_VARIABLE_long = nil
+    variables.refresh()
+    wait(function()
+        return text():find("region%s+= us") ~= nil
+    end, "the panel shows the new value")
+    -- <CR> on a value goes to where it is set.
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(variables.s.buf, 0, -1, false)) do
+        if l:match("^   region") then
+            vim.api.nvim_win_set_cursor(0, { i, 0 })
+        end
+    end
+    variables.goto_row()
+    eq(ws .. "/.hurl/.env", vim.api.nvim_buf_get_name(0))
+    eq(2, vim.api.nvim_win_get_cursor(0)[1])
+    vim.cmd("only")
+end)
+
 test("lsp: starts, completes and hovers", function()
     setup_project()
     vim.cmd("edit! " .. root .. "/api.hurl")
@@ -873,11 +1685,39 @@ test("lsp: starts, completes and hovers", function()
     end, "the language server")
     local c = lsp.clients({ bufnr = 0 })[1]
     eq(vim.fs.normalize(root), c.config.root_dir)
+    -- Suggestions pop up as you type, with no completion plugin.
+    if vim.lsp.completion then
+        eq("o", vim.bo.complete)
+        if vim.fn.exists("+autocomplete") == 1 then
+            eq(true, vim.bo.autocomplete)
+        end
+    end
     -- Hover on {{host}} shows where it comes from.
     local params = { textDocument = { uri = vim.uri_from_bufnr(0) }, position = { line = 1, character = 7 } }
     local res = vim.lsp.buf_request_sync(0, "textDocument/hover", params, 10000)
     local text = vim.inspect(res)
     ok(text:match("127%.0%.0%.1"), text)
+    -- Folding ranges, and quick fixes for a misspelled variable.
+    local folds = vim.lsp.buf_request_sync(
+        0,
+        "textDocument/foldingRange",
+        { textDocument = { uri = vim.uri_from_bufnr(0) } },
+        10000
+    )
+    local _, fres = next(folds or {})
+    ok(fres and fres.result and #fres.result > 0, vim.inspect(folds))
+    vim.api.nvim_buf_set_lines(0, 1, 2, false, { "GET {{hots}}/users/{{who}}" })
+    local diag = {
+        range = { start = { line = 1, character = 4 }, ["end"] = { line = 1, character = 12 } },
+        message = "Variable `hots` is used but not defined.",
+    }
+    local actions = vim.lsp.buf_request_sync(0, "textDocument/codeAction", {
+        textDocument = { uri = vim.uri_from_bufnr(0) },
+        range = diag.range,
+        context = { diagnostics = { diag } },
+    }, 10000)
+    ok(vim.inspect(actions):match("Change to {{host}}"), vim.inspect(actions))
+    vim.cmd("edit! " .. root .. "/api.hurl")
     -- The .env file gets the server too.
     vim.cmd("edit " .. root .. "/.hurl/.env")
     wait(function()

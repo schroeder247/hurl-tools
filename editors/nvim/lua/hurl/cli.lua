@@ -42,7 +42,9 @@ local function terminal(args, cwd)
     end
     vim.cmd("botright new")
     vim.api.nvim_win_set_height(0, 14)
+    -- An empty Lua table reaches jobstart() as a list, which it refuses: no env then.
     local env = state.env(cwd)
+    env = next(env) and env or nil
     if vim.fn.has("nvim-0.11") == 1 then
         vim.fn.jobstart(cmd, { cwd = cwd, env = env, term = true })
     else
@@ -75,7 +77,7 @@ function M.init(dir)
         end)
     end
     local function ask_url(path)
-        vim.ui.input({ prompt = "API base URL (empty for an example): " }, function(url)
+        require("hurl.pick").input({ prompt = "API base URL (empty for an example): " }, function(url)
             if url == nil then
                 return
             end
@@ -85,11 +87,14 @@ function M.init(dir)
     if dir and dir ~= "" then
         return ask_url(vim.fn.fnamemodify(dir, ":p"))
     end
-    vim.ui.input({ prompt = "Project folder: ", default = vim.fn.getcwd(), completion = "dir" }, function(path)
-        if path and path ~= "" then
-            ask_url(vim.fn.fnamemodify(vim.fn.expand(path), ":p"))
+    require("hurl.pick").input(
+        { prompt = "Project folder: ", default = vim.fn.getcwd(), completion = "dir" },
+        function(path)
+            if path and path ~= "" then
+                ask_url(vim.fn.fnamemodify(vim.fn.expand(path), ":p"))
+            end
         end
-    end)
+    )
 end
 
 --- The project's base URL variable (`host`, `base_url`, …), if it has one.
@@ -158,7 +163,8 @@ function M.new_request(name)
         end
         local path = n:match("^/") and n or vim.fs.joinpath(dir, n)
         if vim.fn.filereadable(path) == 1 then
-            notify(vim.fs.basename(path) .. " already exists.", vim.log.levels.WARN)
+            vim.cmd("edit " .. vim.fn.fnameescape(path))
+            notify(vim.fs.basename(path) .. " already exists: opened it.")
             return
         end
         local base = base_variable(project.root(path))
@@ -171,7 +177,7 @@ function M.new_request(name)
     if name and name ~= "" then
         return create(name)
     end
-    vim.ui.input(
+    require("hurl.pick").input(
         { prompt = "New request file (in " .. vim.fn.fnamemodify(dir, ":~:.") .. "): ", default = "request.hurl" },
         create
     )
@@ -285,7 +291,7 @@ function M.export(format)
         end
         if format == "html" then
             local out = vim.fn.fnamemodify(file, ":r") .. ".html"
-            vim.ui.input({ prompt = "Save HTML as: ", default = out, completion = "file" }, function(p)
+            require("hurl.pick").input({ prompt = "Save HTML as: ", default = out, completion = "file" }, function(p)
                 if p and p ~= "" then
                     vim.fn.writefile(vim.split(res.stdout, "\n"), vim.fn.expand(p))
                     notify("Saved " .. p)
@@ -387,19 +393,29 @@ function M.sync(from)
             return
         end
         local buf = show_text("hurl://sync-plan", text, "markdown")
+        -- Draw the plan before asking, so it is on screen while the question is.
         vim.schedule(function()
-            local answer = vim.fn.confirm("Apply this sync?", "&Apply\n&Cancel", 2)
-            if vim.api.nvim_buf_is_valid(buf) then
-                pcall(vim.api.nvim_buf_delete, buf, { force = true })
-            end
-            if answer ~= 1 then
-                return
-            end
-            tool.run(base, { cwd = root }, function(done)
-                local msg = vim.trim(done.stdout .. "\n" .. done.stderr)
-                notify(msg ~= "" and msg or "Synced.", done.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR)
-                vim.cmd("checktime")
-            end)
+            vim.cmd("redraw")
+            require("hurl.pick").select(
+                { "Apply", "Cancel" },
+                { prompt = "Apply this sync (the plan is shown)?" },
+                function(choice)
+                    if vim.api.nvim_buf_is_valid(buf) then
+                        pcall(vim.api.nvim_buf_delete, buf, { force = true })
+                    end
+                    if choice ~= "Apply" then
+                        return
+                    end
+                    tool.run(base, { cwd = root }, function(done)
+                        local msg = vim.trim(done.stdout .. "\n" .. done.stderr)
+                        notify(
+                            msg ~= "" and msg or "Synced.",
+                            done.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR
+                        )
+                        vim.cmd("checktime")
+                    end)
+                end
+            )
         end)
     end)
 end

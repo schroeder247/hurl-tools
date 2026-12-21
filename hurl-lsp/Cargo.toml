@@ -17,6 +17,8 @@ path = "src/main.rs"
 hurl-script = { path = "../hurl-script", default-features = false }
 hurl-embedded = { path = "../hurl-embedded" }
 tower-lsp.workspace = true
+# The Service trait, to end the process on `exit` (see ExitOnExit).
+tower = { version = "0.4", default-features = false }
 futures = "0.3"
 tokio.workspace = true
 dashmap.workspace = true

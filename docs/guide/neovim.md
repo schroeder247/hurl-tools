@@ -39,6 +39,8 @@ release.
 | History and diffs | Responses view, diff editor | `:Hurl history`, `:Hurl compare` (diff mode) |
 | Language server (completion, hover, diagnostics, definitions, formatting) | Yes | Yes, without nvim-lspconfig |
 | Debugging | Yes | With nvim-dap; hook breakpoints with a `pwa-node` adapter |
+| Add a script hook, completion in scripts | Add Script Hook, built-in JavaScript service | `:Hurl hook`; ts_ls or vtsls read the generated `.hurl/types/` |
+| Colors, events | Themes | Highlight groups `HurlPass`, `HurlFail`, …; `User HurlRunPre` / `HurlRunPost` |
 | Sync from OpenAPI, check config, auth, paste cURL, export | Commands | `:Hurl sync`, `check`, `auth`, `paste-curl`, `export` |
 | Test Explorer, sidebar, request form, notebooks, pipeline graph | Yes | No (they need a GUI) |
 

@@ -27,6 +27,9 @@ pub struct Operation {
     /// `/pets/{id}`.
     pub path: String,
     pub query: Vec<QueryParam>,
+    /// The variable that holds its source's host (`sources[].hostVariable`).
+    pub host_variable: Option<String>,
+    pub summary: Option<String>,
 }
 
 type Cached = (SystemTime, Arc<Vec<Operation>>);
@@ -61,10 +64,23 @@ pub fn parse(v: &Value) -> Vec<Operation> {
         .get("operations")
         .and_then(Value::as_array)
         .or_else(|| v.as_array());
+    let hosts: HashMap<&str, &str> = v
+        .get("sources")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| Some((s.get("name")?.as_str()?, s.get("hostVariable")?.as_str()?)))
+        .collect();
     list.into_iter()
         .flatten()
         .filter_map(|o| {
             Some(Operation {
+                host_variable: o
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .and_then(|s| hosts.get(s))
+                    .map(|h| h.to_string()),
+                summary: o.get("summary").and_then(Value::as_str).map(str::to_string),
                 id: o.get("id")?.as_str()?.to_string(),
                 method: o.get("method")?.as_str()?.to_uppercase(),
                 path: o.get("path")?.as_str()?.to_string(),

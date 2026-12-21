@@ -169,7 +169,7 @@ fn steps_carry_captures_cookies_and_hooks() {
         .collect();
     assert!(output.contains("[sign.js] signed"), "{output}");
     assert!(
-        output.contains("check.js: test 'status' failed"),
+        output.contains("check.js:2: test 'status' failed"),
         "{output}"
     );
     assert!(!events.iter().any(|e| e["event"] == "terminated"));
@@ -492,6 +492,91 @@ fn env_files_read_like_runs_and_hurl_errors_reach_the_console() {
         .map(|e| e["body"]["output"].as_str().unwrap_or_default().to_string())
         .collect();
     assert!(output.contains("undefined_here"), "{output}");
+
+    drop(c);
+    let _ = child.wait();
+}
+
+#[test]
+fn a_failed_assert_pauses_with_its_reason() {
+    let port = serve();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".hurl")).unwrap();
+    let file = root.join("assert.hurl");
+    std::fs::write(
+        &file,
+        format!(
+            "GET http://127.0.0.1:{port}/a\nHTTP 200\n[Asserts]\njsonpath \"$.token\" == \"nope\"\n\nGET http://127.0.0.1:{port}/b\nHTTP 200\n"
+        ),
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hurl-dap"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = Client {
+        stdin: child.stdin.take().unwrap(),
+        stdout: BufReader::new(child.stdout.take().unwrap()),
+        seq: 0,
+    };
+    let mut events = Vec::new();
+    c.request("initialize", json!({"adapterID": "hurl"}), &mut events);
+    c.request(
+        "launch",
+        json!({"program": file, "cwd": root, "stopOnEntry": true}),
+        &mut events,
+    );
+    c.request("configurationDone", json!({}), &mut events);
+    while !events.iter().any(|e| e["event"] == "stopped") {
+        events.push(c.read());
+    }
+
+    // Stepping over the request with the failed assert pauses on it, as an exception.
+    events.clear();
+    c.request("next", json!({"threadId": 1}), &mut events);
+    while !events
+        .iter()
+        .any(|e| e["event"] == "stopped" || e["event"] == "terminated")
+    {
+        events.push(c.read());
+    }
+    let stopped = events
+        .iter()
+        .find(|e| e["event"] == "stopped")
+        .unwrap_or_else(|| panic!("no stop: {events:?}"));
+    assert_eq!(stopped["body"]["reason"], "exception", "{stopped}");
+    let text = stopped["body"]["description"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("Request 1 failed") && text.contains("nope"),
+        "{text}"
+    );
+    let info = c.request("exceptionInfo", json!({"threadId": 1}), &mut events);
+    assert_eq!(info["success"], true, "{info}");
+    assert!(
+        info["body"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("nope"),
+        "{info}"
+    );
+    // Hurl's error is in the console once.
+    let output: String = events
+        .iter()
+        .filter(|e| e["event"] == "output")
+        .map(|e| e["body"]["output"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(output.matches("Assert failure").count(), 1, "{output}");
+
+    // The next step ends the session: the second request never runs.
+    events.clear();
+    c.request("next", json!({"threadId": 1}), &mut events);
+    while !events.iter().any(|e| e["event"] == "terminated") {
+        events.push(c.read());
+    }
 
     drop(c);
     let _ = child.wait();

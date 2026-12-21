@@ -22,14 +22,14 @@ local function notify(msg, level)
 end
 
 --- Asks for the project's required secrets that aren't set yet, one after another, then
---- calls `done(ok)`.
-function M.ensure_secrets(root, done)
+--- calls `done(ok)`. With `files`, only for secrets that a run of them can use.
+function M.ensure_secrets(root, done, files)
     if not config.options.prompt_secrets then
         return done(true)
     end
     local missing = {}
     for _, name in ipairs(project.required_secrets(root)) do
-        if not state.has_secret(root, name) then
+        if not state.has_secret(root, name) and (not files or project.secret_used(root, name, files)) then
             table.insert(missing, name)
         end
     end
@@ -37,16 +37,20 @@ function M.ensure_secrets(root, done)
         if i > #missing then
             return done(true)
         end
-        local ok, value = pcall(vim.fn.inputsecret, "Hurl secret " .. missing[i] .. " (this session only): ")
-        if not ok or value == nil or value == "" then
-            notify(
-                "Run cancelled: secret " .. missing[i] .. " isn't set (:Hurl secret set " .. missing[i] .. ").",
-                vim.log.levels.WARN
-            )
-            return done(false)
-        end
-        state.set_secret(root, missing[i], value)
-        ask(i + 1)
+        require("hurl.pick").input(
+            { prompt = "Hurl secret " .. missing[i] .. " (this session only): ", secret = true },
+            function(value)
+                if value == nil or value == "" then
+                    notify(
+                        "Run cancelled: secret " .. missing[i] .. " isn't set (:Hurl secret set " .. missing[i] .. ").",
+                        vim.log.levels.WARN
+                    )
+                    return done(false)
+                end
+                state.set_secret(root, missing[i], value)
+                ask(i + 1)
+            end
+        )
     end
     ask(1)
 end
@@ -101,6 +105,11 @@ local function save(file)
 end
 
 local spinner_timer
+--- Fires `User <pattern>` for other plugins and your config (`:help hurl-events`).
+local function emit(pattern, data)
+    pcall(vim.api.nvim_exec_autocmds, "User", { pattern = pattern, modeline = false, data = data })
+end
+
 local function redraw_status()
     pcall(vim.cmd, "redrawstatus")
 end
@@ -182,10 +191,24 @@ function M.execute(req, on_done)
             results.render_file(file)
         end
 
+        emit("HurlRunPre", { file = file, files = req.files, root = root, profile = profile, label = req.label })
         local run = { label = req.label or "Hurl run", file = file, root = root }
         local ended = results.own_run_started(root)
-        run.obj = tool.run(args, { cwd = root, env = env }, function(res)
+        local log_title = req.label or (file and "" or "Hurl run")
+        if file then
+            local tail = vim.fn.fnamemodify(file, ":t")
+            log_title = log_title == tail and tail or vim.trim(tail .. "  " .. log_title)
+        end
+        local feed, log_done = require("hurl.log").start(log_title, profile and ("profile " .. profile) or nil)
+        local started = uv.hrtime()
+        run.obj = tool.run(args, { cwd = root, env = env, on_stderr = feed }, function(res)
             ended()
+            local function close_log()
+                log_done(
+                    (run.cancelled and "stopped" or ("exit " .. tostring(res.code)))
+                        .. string.format(" · %d ms", math.floor((uv.hrtime() - started) / 1e6))
+                )
+            end
             for i, r in ipairs(M.active) do
                 if r == run then
                     table.remove(M.active, i)
@@ -203,12 +226,19 @@ function M.execute(req, on_done)
             redraw_status()
             take_hook_secrets(root, secrets_out)
             if run.cancelled then
+                close_log()
                 if file then
                     results.render_file(file)
                 end
+                emit(
+                    "HurlRunPost",
+                    { file = file, files = req.files, root = root, profile = profile, cancelled = true }
+                )
                 return
             end
+            log_done()
             M.finish(req, root, profile, res, on_done)
+            close_log()
         end)
         if not run.obj then
             ended()
@@ -225,7 +255,7 @@ function M.execute(req, on_done)
         end
         M.last = vim.deepcopy(req)
         M.last.profile = nil
-    end)
+    end, file and { file } or req.files)
 end
 
 --- Stops every run that is going on.
@@ -340,15 +370,18 @@ function M.finish(req, root, profile, res, on_done)
     end
 
     -- Tell the user how it went.
-    local n, failed, skipped = #all, 0, 0
+    local n, failed, skipped, unchecked = #all, 0, 0, 0
     for _, r in ipairs(all) do
         if r.skipped then
             skipped = skipped + 1
         elseif results.failed(r) then
             failed = failed + 1
+        elseif results.unchecked(r) then
+            unchecked = unchecked + 1
         end
     end
     local code = doc and doc.exitCode or res.code
+    local log_note
     local auth = stderr:match("auth: (not signed in[^\n]-)%. Sign in")
     if not doc then
         local first = vim.trim(stderr):match("[^\n]+") or ("hurl-tools exited with " .. tostring(res.code))
@@ -361,19 +394,44 @@ function M.finish(req, root, profile, res, on_done)
         local msg
         if failed > 0 then
             msg = string.format("%s: %d failed", what, failed)
+        elseif unchecked > 0 then
+            msg = string.format("%s: %d answered with an error status that no HTTP line checks", what, unchecked)
         else
             msg = what .. ", all passed"
         end
         if skipped > 0 then
             msg = msg .. string.format(" (%d skipped)", skipped)
         end
+        -- A file stops at its first failure (unless "continueOnError"): say what didn't run.
+        local not_run = 0
+        if req.file and not req.at_line and failed > 0 then
+            local ok_read, lines = pcall(vim.fn.readfile, req.file)
+            local total = 0
+            for _, e in ipairs(ok_read and project.entries(lines) or {}) do
+                local after_from = not req.from_line or e.end_line >= req.from_line
+                local before_to = not req.to_line or e.line <= req.to_line
+                if after_from and before_to then
+                    total = total + 1
+                end
+            end
+            not_run = math.max(total - n, 0)
+        end
+        if not_run > 0 then
+            msg = msg .. string.format('; %d after the failure didn\'t run ("continueOnError" runs them)', not_run)
+        end
         if profile then
             msg = msg .. " · profile " .. profile
         end
         notify(msg, failed > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
+        log_note = msg
     end
     if auth then
         notify("Hurl: " .. auth .. ". Sign in with :Hurl auth login", vim.log.levels.WARN)
+    end
+
+    require("hurl.log").results(all)
+    if log_note then
+        require("hurl.log").note(log_note)
     end
 
     -- Quickfix: for runs of more than one file, or when asked.
@@ -403,6 +461,17 @@ function M.finish(req, root, profile, res, on_done)
     elseif require("hurl.response").is_open() and #all > 0 then
         require("hurl.response").refresh()
     end
+    emit("HurlRunPost", {
+        file = req.file,
+        files = req.files,
+        root = root,
+        profile = profile,
+        exit_code = code,
+        requests = n,
+        failed = failed,
+        skipped = skipped,
+        results = all,
+    })
     if on_done then
         on_done(doc, code)
     end
@@ -555,11 +624,23 @@ function M.run_folder(dir)
     local files = vim.fs.find(function(name)
         return name:match("%.hurl$") ~= nil
     end, { path = dir, type = "file", limit = math.huge })
+    local helpers = 0
     files = vim.tbl_filter(function(f)
-        return not f:find("/%.hurl/") and not f:find("/node_modules/")
+        if f:find("/%.hurl/") or f:find("/node_modules/") then
+            return false
+        end
+        -- Helper files (`_name.hurl`, `# @library`) are for hurl.run(), not runs of their own.
+        if project.is_library(f) then
+            helpers = helpers + 1
+            return false
+        end
+        return true
     end, files)
     if #files == 0 then
-        notify("No .hurl files in " .. dir, vim.log.levels.WARN)
+        notify(
+            "No .hurl files to run in " .. dir .. (helpers > 0 and (" (" .. helpers .. " helper files left out)") or ""),
+            vim.log.levels.WARN
+        )
         return
     end
     table.sort(files)
@@ -616,8 +697,19 @@ function M.copy_curl()
     if r and r.curl then
         return copy(r)
     end
-    M.execute({ file = file, at_line = e.line, show = false, label = project.label(e) }, function()
-        copy(results.get(file, e.line))
+    -- Hurl makes the cURL command as it sends the request: don't send one by surprise
+    -- (a DELETE, a POST that creates something).
+    local why = r and " has no saved cURL command (its result is from an earlier version); send it again to get one"
+        or " hasn't been sent yet; its cURL command comes from sending it"
+    require("hurl.pick").select({ "Send it and copy", "Cancel" }, {
+        prompt = project.label(e) .. why,
+    }, function(choice)
+        if choice ~= "Send it and copy" then
+            return
+        end
+        M.execute({ file = file, at_line = e.line, show = false, label = project.label(e) }, function()
+            copy(results.get(file, e.line))
+        end)
     end)
 end
 

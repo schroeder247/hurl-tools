@@ -210,7 +210,8 @@ async function startLanguageServer(_context: vscode.ExtensionContext): Promise<b
         // Run results go to Problems from the extension (source "hurl", code "run");
         // the server's copy from the cache would list each failure twice.
         // Hovers and checks use the values of the profile each project runs with.
-        initializationOptions: { runDiagnostics: false, activeProfiles: workflows.profiles.all() },
+        // clientCodeActions: this extension has its own folding and quick fixes.
+        initializationOptions: { runDiagnostics: false, clientCodeActions: true, activeProfiles: workflows.profiles.all() },
         documentSelector: [
             { scheme: 'file', language: 'hurl' },
             { scheme: 'file', language: 'hurl-env' }

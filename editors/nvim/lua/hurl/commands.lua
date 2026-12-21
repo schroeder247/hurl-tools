@@ -19,27 +19,31 @@ local function secret(args)
             if not n or n == "" then
                 return
             end
-            local value = vim.fn.inputsecret("Value of " .. n .. " (this session only): ")
-            if value ~= "" then
-                state.set_secret(root, n, value)
-                notify("Secret " .. n .. " is set for this session.")
-            end
+            require("hurl.pick").input(
+                { prompt = "Value of " .. n .. " (this session only): ", secret = true },
+                function(value)
+                    if value and value ~= "" then
+                        state.set_secret(root, n, value)
+                        notify("Secret " .. n .. " is set for this session.")
+                    end
+                end
+            )
         end
         if name then
             return set(name)
         end
         local required = project.required_secrets(root)
         if #required > 0 then
-            return vim.ui.select(required, { prompt = "Secret to set" }, set)
+            return require("hurl.pick").select(required, { prompt = "Secret to set" }, set)
         end
-        return vim.ui.input({ prompt = "Secret name: " }, set)
+        return require("hurl.pick").input({ prompt = "Secret name: " }, set)
     elseif action == "remove" then
         if not name then
             local names = vim.tbl_keys(state.secrets(root))
             if #names == 0 then
                 return notify("No secrets set in this session.")
             end
-            return vim.ui.select(names, { prompt = "Secret to remove" }, function(n)
+            return require("hurl.pick").select(names, { prompt = "Secret to remove" }, function(n)
                 if n then
                     state.remove_secret(root, n)
                     notify("Removed " .. n)
@@ -65,13 +69,22 @@ local function secret(args)
     end
 end
 
---- :Hurl var set NAME VALUE | :Hurl var remove NAME | :Hurl var [list]
+--- :Hurl var set NAME VALUE (where it is stored) | :Hurl var session NAME VALUE | :Hurl var remove NAME | :Hurl var [list]
 local function variable(args)
     local project = require("hurl.project")
     local state = require("hurl.state")
     local root = project.current_root()
     local action = args[1]
-    if action == "set" then
+    if action == "set" or action == "add" then
+        -- Where the value is stored now (.env, settings.json, profile); a new variable
+        -- asks where it goes.
+        local name, value = args[2], args[3] and table.concat({ unpack(args, 3) }, " ") or nil
+        local variables = require("hurl.variables")
+        if name then
+            return variables.set_stored(root, name, value)
+        end
+        return variables.add(root, nil)
+    elseif action == "session" then
         local name, value = args[2], args[3] and table.concat({ unpack(args, 3) }, " ") or nil
         local function set(n, v)
             if n and n ~= "" and v then
@@ -86,14 +99,14 @@ local function variable(args)
             if not n or n == "" then
                 return
             end
-            vim.ui.input({ prompt = n .. " = ", default = state.variables(root)[n] }, function(v)
+            require("hurl.pick").input({ prompt = n .. " = ", default = state.variables(root)[n] }, function(v)
                 set(n, v)
             end)
         end
         if name then
             return ask_value(name)
         end
-        return vim.ui.input({ prompt = "Variable name: " }, ask_value)
+        return require("hurl.pick").input({ prompt = "Variable name: " }, ask_value)
     elseif action == "remove" then
         local name = args[2]
         local function remove(n)
@@ -110,13 +123,15 @@ local function variable(args)
             return notify("No session variables.")
         end
         table.sort(names)
-        return vim.ui.select(names, { prompt = "Variable to remove" }, remove)
+        return require("hurl.pick").select(names, { prompt = "Variable to remove" }, remove)
     else
         local vars = state.variables(root)
         local names = vim.tbl_keys(vars)
         table.sort(names)
         if #names == 0 then
-            return notify("No session variables. :Hurl var set NAME VALUE sets one for this session.")
+            return notify(
+                "No session variables. :Hurl var session NAME VALUE sets one for this session; :Hurl variables shows them all."
+            )
         end
         local lines = {}
         for _, n in ipairs(names) do
@@ -152,6 +167,18 @@ M.subcommands = {
         end,
         desc = "Run every request from the one under the cursor to the end",
     },
+    hook = {
+        fn = function(a)
+            require("hurl.scripts").add(a[1], a[2])
+        end,
+        desc = "Add a script hook (after, before, onError) to the request under the cursor",
+        complete = function(_, rest)
+            if #rest <= 1 then
+                return require("hurl.scripts").phases
+            end
+            return require("hurl.scripts").list(require("hurl.project").current_root())
+        end,
+    },
     find = {
         fn = function()
             require("hurl.nav").find()
@@ -174,10 +201,21 @@ M.subcommands = {
         fn = function(a)
             variable(a)
         end,
-        desc = "Set, list or remove variables for this session (win over .env and settings)",
+        desc = "Set a variable where it is stored (set), or for this session only (session, remove, list)",
         complete = function(_, rest)
             if #rest <= 1 then
-                return { "set", "remove", "list" }
+                return { "set", "session", "remove", "list" }
+            end
+            if rest[1] == "set" and #rest == 2 then
+                local names = {}
+                local ok, lines = pcall(vim.fn.readfile, require("hurl.project").current_root() .. "/.hurl/.env")
+                for _, line in ipairs(ok and lines or {}) do
+                    local n = line:match("^%s*([%w_%-]+)%s*=")
+                    if n then
+                        table.insert(names, n)
+                    end
+                end
+                return names
             end
             if rest[1] == "remove" then
                 local state = require("hurl.state")
@@ -232,6 +270,24 @@ M.subcommands = {
             return require("hurl.response").views
         end,
     },
+    tests = {
+        fn = function()
+            require("hurl.tests").open()
+        end,
+        desc = "Every file and request of the project with its last result (a test explorer)",
+    },
+    variables = {
+        fn = function()
+            require("hurl.variables").open()
+        end,
+        desc = "Every variable of the project by level (session, profile, project, inherited), with what overrides what",
+    },
+    problems = {
+        fn = function()
+            require("hurl.tests").problems()
+        end,
+        desc = "Every failure and error of the project's last results in the quickfix list",
+    },
     history = {
         fn = function()
             require("hurl.history").pick()
@@ -267,11 +323,13 @@ M.subcommands = {
         desc = "Clear the marks and diagnostics of runs",
     },
     log = {
-        fn = function()
-            local log = run().last_log
-            require("hurl.cli").show_text("hurl://log", log ~= "" and log or "(the last run wrote nothing)", "hurl-log")
+        fn = function(a)
+            if a[1] == "clear" then
+                return require("hurl.log").clear()
+            end
+            require("hurl.log").toggle()
         end,
-        desc = "Show Hurl's output of the last run",
+        desc = "Show or hide the run log: Hurl's and the hooks' output of every run",
     },
     profile = {
         fn = function(a)
@@ -422,7 +480,7 @@ function M.run(opts)
         -- No subcommand: pick one.
         local names = vim.tbl_keys(M.subcommands)
         table.sort(names)
-        return vim.ui.select(names, {
+        return require("hurl.pick").select(names, {
             prompt = "Hurl",
             format_item = function(n)
                 return string.format("%-14s %s", n, M.subcommands[n].desc)

@@ -57,11 +57,14 @@ describe('Scripting against public APIs', function () {
 
     it('shows no "undefined variable" for values that settings-level hooks set', async () => {
         await open('odata/crud.hurl', 7);
-        // Wait for the language server's diagnostics on this file (hints arrive with them).
-        const diags = await eventually('diagnostics for crud.hurl', () => {
-            const d = vscode.languages.getDiagnostics(uri('odata/crud.hurl'));
-            return d.length ? d : undefined;
+        // The file may have no diagnostics at all: wait until the language server has read it
+        // (its outline is there), then give its diagnostics a moment to arrive.
+        await eventuallyAsync('the language server reading crud.hurl', async () => {
+            const symbols = await vscode.commands.executeCommand<unknown[]>('vscode.executeDocumentSymbolProvider', uri('odata/crud.hurl'));
+            return symbols?.length ? symbols : undefined;
         });
+        await new Promise((r) => setTimeout(r, 1500));
+        const diags = vscode.languages.getDiagnostics(uri('odata/crud.hurl'));
         const undefinedVars = diags.filter((d) => /not defined/.test(d.message)).map((d) => `${d.range.start.line + 1}: ${d.message.split('\n')[0]}`);
         assert.deepStrictEqual(undefinedVars, []);
         await shot('pa-01-crud-no-false-problems');
