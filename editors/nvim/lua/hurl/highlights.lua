@@ -13,8 +13,8 @@ M.groups = {
     HurlMuted = "Comment", -- notes, timings, "(none)"
     HurlView = "TabLine", -- a view's name in the response window's bar
     HurlViewActive = "TabLineSel", -- the current view
-    HurlHeaderMethod = "Function", -- GET, POST, … in the response window's header
-    HurlHeaderUrl = "Directory", -- the request's URL in the response window's header
+    HurlHeaderUrl = "Directory", -- the request's path in the response window's header
+    HurlHeaderHost = "Comment", -- the request's scheme and host there
 }
 
 --- The language server's semantic tokens (on top of syntax/hurl.vim or tree-sitter).
@@ -26,7 +26,50 @@ M.tokens = {
     ["@lsp.type.hurlFunction.hurl"] = "Special",
 }
 
+--- Colored blocks in the response window's header: each takes its color (as background)
+--- from a standard group, so it follows the colorscheme. Define any of them yourself to
+--- restyle it.
+M.badges = {
+    HurlBadgeGet = "DiagnosticOk", -- GET, HEAD
+    HurlBadgePost = "DiagnosticWarn", -- POST
+    HurlBadgePut = "DiagnosticInfo", -- PUT
+    HurlBadgePatch = "Constant", -- PATCH
+    HurlBadgeDelete = "DiagnosticError", -- DELETE
+    HurlBadgeOther = "Comment", -- OPTIONS and others
+    HurlBadge2xx = "DiagnosticOk", -- 2xx statuses
+    HurlBadge3xx = "DiagnosticInfo", -- 3xx
+    HurlBadge4xx = "DiagnosticWarn", -- 4xx
+    HurlBadge5xx = "DiagnosticError", -- 5xx
+}
+
+local function color(name, attr)
+    local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = name, link = false })
+    return ok and hl and hl[attr] or nil
+end
+
+function M.badge(name, from)
+    local bg = color(from, "fg")
+    local hl = bg and { bg = bg, fg = color("Normal", "bg") or (vim.o.background == "light" and 0xffffff or 0x000000) }
+        or { reverse = true }
+    hl.bold = true
+    hl.default = true
+    return hl
+end
+
 function M.setup()
+    for name, from in pairs(M.badges) do
+        -- Recomputed after a colorscheme change, unless the user defined it.
+        local mine = vim.g.hurl_badges_set and vim.g.hurl_badges_set[name]
+        local cur = vim.api.nvim_get_hl(0, { name = name })
+        if vim.tbl_isempty(cur) or mine then
+            local hl = M.badge(name, from)
+            hl.default = nil
+            vim.api.nvim_set_hl(0, name, hl)
+            local set = vim.g.hurl_badges_set or {}
+            set[name] = true
+            vim.g.hurl_badges_set = set
+        end
+    end
     for name, link in pairs(M.tokens) do
         vim.api.nvim_set_hl(0, name, { link = link, default = true })
     end

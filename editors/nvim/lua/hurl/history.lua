@@ -86,7 +86,7 @@ end
 
 --- An RFC 3339 time (UTC) as local time, "Dec 21 14:52:03"; else the text as it is.
 function M.local_time(ts)
-    local y, mo, d, h, mi, sec = tostring(ts or ""):match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
+    local y, mo, d, h, mi, sec = tostring(ts or ""):match("^(%d+)-(%d+)-(%d+)[T ](%d+):(%d+):(%d+)")
     if not y then
         return ts
     end
