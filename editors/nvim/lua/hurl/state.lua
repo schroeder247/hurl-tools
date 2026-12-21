@@ -86,9 +86,32 @@ function M.has_secret(root, name)
         or vim.env["HURL_VARIABLE_" .. name] ~= nil
 end
 
---- Environment for a project's runs: its secrets.
+-- Variables set with :Hurl var, for this session only: they win over settings, profiles
+-- and .env files (`--variable`), until removed.
+local variables = {}
+
+function M.variables(root)
+    return variables[root] or {}
+end
+
+function M.set_variable(root, name, value)
+    variables[root] = variables[root] or {}
+    variables[root][name] = value
+end
+
+function M.remove_variable(root, name)
+    if variables[root] then
+        variables[root][name] = nil
+    end
+end
+
+--- Environment for a project's runs: its secrets, and session variables (for the debugger,
+--- which takes no --variable).
 function M.env(root)
     local env = {}
+    for name, value in pairs(M.variables(root)) do
+        env["HURL_VARIABLE_" .. name] = value
+    end
     for name, value in pairs(M.secrets(root)) do
         env["HURL_SECRET_" .. name] = value
     end

@@ -1,6 +1,21 @@
 --- Options of hurl.nvim, merged over the defaults by `require("hurl").setup(opts)`.
 local M = {}
 
+--- What setup() and vim.g.hurl take: any of the options below (see :help hurl-config).
+---@class hurl.Opts
+---@field cmd? string
+---@field lsp? boolean
+---@field lsp_opts? table
+---@field dap? boolean
+---@field format_on_save? boolean
+---@field treesitter? boolean
+---@field mappings? table<string, string|string[]|false>|false
+---@field folds? boolean
+---@field codelens? boolean
+---@field results? { virtual_text?: boolean, diagnostics?: boolean, from_cache?: boolean }
+---@field response? { position?: "auto"|"right"|"below"|"tab"|"float", open_on_run?: boolean, stay?: boolean, format_limit?: integer }
+---@field prompt_secrets? boolean
+
 ---@class hurl.Config
 M.defaults = {
     --- The hurl-tools binary. nil looks on PATH, then in the folder `:Hurl install` uses,
@@ -17,21 +32,39 @@ M.defaults = {
     format_on_save = false,
     --- Start tree-sitter highlighting when a hurl parser is installed.
     treesitter = true,
-    --- Default buffer-local keymaps in .hurl files; false for none, or a table to
-    --- rename them (a value of false drops one).
+    --- Buffer-local keymaps in .hurl files. <LocalLeader> (see :help maplocalleader, `\`
+    --- unless you set it) keeps them clear of global <Leader> maps such as gitsigns'
+    --- <leader>hs. A value can be a key, a list of keys, or false to drop it; set
+    --- `mappings = false` for none at all.
     mappings = {
-        send = "<leader>hs",
-        run_file = "<leader>hr",
-        run_to = "<leader>ht",
-        run_all = "<leader>ha",
-        rerun = "<leader>hl",
-        profile = "<leader>hp",
-        response = "<leader>ho",
-        copy_curl = "<leader>hc",
-        debug = "<leader>hd",
-        history = "<leader>hh",
-        format = "<leader>hf",
+        send = { "<CR>", "<LocalLeader>s" },
+        run_file = "<LocalLeader>r",
+        run_to = "<LocalLeader>t",
+        run_from = "<LocalLeader>e",
+        run_all = "<LocalLeader>a",
+        rerun = "<LocalLeader>l",
+        cancel = "<LocalLeader>x",
+        profile = "<LocalLeader>p",
+        response = "<LocalLeader>o",
+        copy_curl = "<LocalLeader>c",
+        debug = "<LocalLeader>d",
+        history = "<LocalLeader>h",
+        format = "<LocalLeader>f",
+        find = "<LocalLeader>g",
+        watch = "<LocalLeader>w",
+        --- The requests of the file in the location list, as gO does in help files.
+        outline = "gO",
+        --- Next / previous request.
+        next_request = "]r",
+        prev_request = "[r",
+        --- Text objects: the request (`ir`), with its comments and blank lines after (`ar`).
+        inner_request = "ir",
+        around_request = "ar",
     },
+    --- One fold per request (and one per section inside it); `zM` shows an outline.
+    folds = true,
+    --- Show the language server's code lenses (Run, Debug) above each request.
+    codelens = false,
     --- Results after a run: a mark at the end of each request line, and failed asserts as
     --- diagnostics.
     results = {
@@ -56,15 +89,40 @@ M.defaults = {
     prompt_secrets = true,
 }
 
----@type hurl.Config
-M.options = vim.deepcopy(M.defaults)
-
----@param opts hurl.Config|nil
-function M.set(opts)
-    M.options = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), opts or {})
-    if opts and opts.mappings == false then
-        M.options.mappings = false
+--- Options from `vim.g.hurl` (a table, or a function that returns one): set them before
+--- the plugin loads and setup() isn't needed.
+local function global_opts()
+    local g = vim.g.hurl
+    if type(g) == "function" then
+        local ok, v = pcall(g)
+        g = ok and v or nil
     end
+    return type(g) == "table" and g or {}
+end
+
+local function merge(opts)
+    local g = global_opts()
+    local out = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), g, opts or {})
+    -- A key list replaces the default list (deep_extend would merge them item by item).
+    for _, src in ipairs({ g, opts or {} }) do
+        if type(src.mappings) == "table" and type(out.mappings) == "table" then
+            for k, v in pairs(src.mappings) do
+                out.mappings[k] = v
+            end
+        end
+    end
+    if g.mappings == false or (opts and opts.mappings == false) then
+        out.mappings = false
+    end
+    return out
+end
+
+---@type hurl.Config
+M.options = merge(nil)
+
+---@param opts hurl.Opts|nil
+function M.set(opts)
+    M.options = merge(opts)
     return M.options
 end
 

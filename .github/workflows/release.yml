@@ -207,6 +207,15 @@ jobs:
             --title "Hurl Tools $VERSION$([ "$PRERELEASE" = true ] && echo ' (pre-release)')" \
             --notes-file notes.md "${flags[@]}" release/*
 
+  nvim:
+    name: Neovim mirror tag
+    if: needs.version.outputs.ship == 'true'
+    needs: [version, github]
+    uses: ./.github/workflows/nvim-mirror.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+    secrets: inherit
+
   marketplace:
     name: Visual Studio Marketplace
     if: >-
