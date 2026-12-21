@@ -401,7 +401,7 @@ export function renderResponseHtml(a: WebviewAssets, v: ResponseViewInput): stri
     const failed = v.result.asserts.filter((x) => !x.success).length;
     const assertCount = assertRows(v.result.asserts, v.source).length;
     const cookies = res?.cookies ?? [];
-    const captures = v.result.captures.map((c) => [c.name, typeof c.value === 'string' ? c.value : JSON.stringify(c.value)] as [string, string]);
+    const captures = v.result.captures.map((c) => [c.name, typeof c.value === 'string' ? c.value : JSON.stringify(c.value, null, 2)] as [string, string]);
     const query = queryRows(call?.request);
     const reqHeaders = (call?.request.headers ?? []).map((h) => [h.name, h.value] as [string, string]);
     const resHeaders = (res?.headers ?? []).map((h) => [h.name, h.value] as [string, string]);

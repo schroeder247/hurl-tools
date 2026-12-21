@@ -65,13 +65,22 @@ local function secret(args)
     end
 end
 
---- :Hurl var set NAME VALUE | :Hurl var remove NAME | :Hurl var [list]
+--- :Hurl var set NAME VALUE (where it is stored) | :Hurl var session NAME VALUE | :Hurl var remove NAME | :Hurl var [list]
 local function variable(args)
     local project = require("hurl.project")
     local state = require("hurl.state")
     local root = project.current_root()
     local action = args[1]
-    if action == "set" then
+    if action == "set" or action == "add" then
+        -- Where the value is stored now (.env, settings.json, profile); a new variable
+        -- asks where it goes.
+        local name, value = args[2], args[3] and table.concat({ unpack(args, 3) }, " ") or nil
+        local variables = require("hurl.variables")
+        if name then
+            return variables.set_stored(root, name, value)
+        end
+        return variables.add(root, nil)
+    elseif action == "session" then
         local name, value = args[2], args[3] and table.concat({ unpack(args, 3) }, " ") or nil
         local function set(n, v)
             if n and n ~= "" and v then
@@ -116,7 +125,9 @@ local function variable(args)
         local names = vim.tbl_keys(vars)
         table.sort(names)
         if #names == 0 then
-            return notify("No session variables. :Hurl var set NAME VALUE sets one for this session.")
+            return notify(
+                "No session variables. :Hurl var session NAME VALUE sets one for this session; :Hurl variables shows them all."
+            )
         end
         local lines = {}
         for _, n in ipairs(names) do
@@ -186,10 +197,21 @@ M.subcommands = {
         fn = function(a)
             variable(a)
         end,
-        desc = "Set, list or remove variables for this session (win over .env and settings)",
+        desc = "Set a variable where it is stored (set), or for this session only (session, remove, list)",
         complete = function(_, rest)
             if #rest <= 1 then
-                return { "set", "remove", "list" }
+                return { "set", "session", "remove", "list" }
+            end
+            if rest[1] == "set" and #rest == 2 then
+                local names = {}
+                local ok, lines = pcall(vim.fn.readfile, require("hurl.project").current_root() .. "/.hurl/.env")
+                for _, line in ipairs(ok and lines or {}) do
+                    local n = line:match("^%s*([%w_%-]+)%s*=")
+                    if n then
+                        table.insert(names, n)
+                    end
+                end
+                return names
             end
             if rest[1] == "remove" then
                 local state = require("hurl.state")

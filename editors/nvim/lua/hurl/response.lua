@@ -375,10 +375,22 @@ function view_builders.captures(r, lines, hls)
     end
     for _, c in ipairs(r.captures) do
         local v = c.value
+        if type(v) == "table" then
+            -- Objects and arrays pretty-printed under their name.
+            local out = json.format(vim.json.encode(v))
+            if out and #out > 1 then
+                add(lines, hls, c.name .. " =", "@variable", 0, #c.name)
+                for _, l in ipairs(out) do
+                    add(lines, hls, "  " .. l)
+                end
+                goto continue
+            end
+        end
         if type(v) ~= "string" then
             v = vim.json.encode(v)
         end
         add(lines, hls, c.name .. " = " .. v, "@variable", 0, #c.name)
+        ::continue::
     end
 end
 
