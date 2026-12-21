@@ -520,7 +520,8 @@ Project ~
 :Hurl var set [name] [value]
                         Change a variable where it is stored: a .env file,
                         settings.json or a profile. A new one asks where it
-                        goes.
+                        goes. A secret is never written to a file: it is set
+                        for this session, as with |:Hurl-secret|.
 :Hurl var session [name] [value]
 :Hurl var remove [name]
 :Hurl var list          Variables for this session. They win over settings,
