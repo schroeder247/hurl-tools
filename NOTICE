@@ -21,8 +21,11 @@ Licensed under the Apache License, Version 2.0.
     scripts/vendor-hurl-cli.sh: the binary entry point becomes a library
     function that takes its arguments, and the reported version is pinned.
     The original copyright headers are preserved in each file.
-  - The `hurl`, `hurl_core` and `hurlfmt` crates are linked into the
-    hurl-tools binaries as dependencies.
+  - The library of the `hurl` crate is vendored in vendor/hurl/, with the
+    changes in scripts/hurl-inspect.patch: a module and a few calls to it
+    that let the debugger follow a request step by step.
+  - The `hurl_core` and `hurlfmt` crates are linked into the hurl-tools
+    binaries as dependencies.
 
 Binaries built from this repository also statically link other open-source
 libraries (for example libcurl, OpenSSL and libxml2, depending on platform)

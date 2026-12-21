@@ -6,12 +6,23 @@
 # target. These files use only the public library API, so they compile unchanged
 # apart from the entry point, which takes its arguments instead of reading argv.
 #
+# The library itself goes to vendor/hurl, which the workspace builds in place of the
+# published crate ([patch.crates-io] in Cargo.toml). scripts/hurl-inspect.patch adds the
+# one thing it lacks: a way for the debugger to follow a request (src/runner/inspect.rs
+# and the lines that call it).
+#
 # Usage: scripts/vendor-hurl-cli.sh [VERSION]   (defaults to the version in Cargo.lock)
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 version="${1:-$(awk '/^name = "hurl"$/{getline; gsub(/version = |"/,""); print}' "$root/Cargo.lock")}"
-cargo fetch --manifest-path "$root/Cargo.toml" >/dev/null
+# The workspace no longer downloads the published crate: a throwaway one does, so cargo
+# checks what it gets.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/src" && touch "$work/src/lib.rs"
+printf '[package]\nname = "fetch"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nhurl = "=%s"\n[workspace]\n' "$version" > "$work/Cargo.toml"
+cargo fetch --manifest-path "$work/Cargo.toml" >/dev/null
 src="$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 2 -type d -name "hurl-$version" | head -n1)"
 [ -n "$src" ] || { echo "hurl-$version not found in the cargo registry" >&2; exit 1; }
 
@@ -34,6 +45,9 @@ sed -i.bak 's/^        let content = filename.read_to_string();$/        let con
 grep -q 'crate::read_input' "$dest/run.rs" || { echo "input patch failed" >&2; exit 1; }
 
 # The CLI reports its own package version; pin it to the vendored Hurl version.
+# The debugger reads variables as `--variable` does (hurl-embedded/src/inspect.rs).
+sed -i.bak 's/^mod variables;$/pub(crate) mod variables;/' "$dest/cli/options/mod.rs" && rm "$dest/cli/options/mod.rs.bak"
+grep -q '^pub(crate) mod variables;' "$dest/cli/options/mod.rs" || { echo "variables patch failed" >&2; exit 1; }
 sed -i.bak "s/env!(\"CARGO_PKG_VERSION\")/\"$version\"/" "$dest/cli/options/mod.rs" && rm "$dest/cli/options/mod.rs.bak"
 
 cat > "$dest/README.md" <<MD
@@ -42,3 +56,20 @@ Vendored from hurl $version (Apache-2.0, Copyright Orange). Regenerate with
 MD
 printf "%s" "$version" > "$dest/HURL_VERSION"
 echo "Vendored hurl $version CLI into $dest"
+
+lib="$root/vendor/hurl"
+rm -rf "$lib"
+mkdir -p "$lib"
+cp -R "$src/src" "$src/native" "$src/build.rs" "$lib/"
+rm -r "$lib/src/cli" "$lib/src/main.rs" "$lib/src/run.rs"
+# Without the binary, its tests and its lints (warnings in it are not ours to fix).
+awk '/^\[/ { skip = /^\[\[(bin|test)\]\]/ || /^\[lints/ } !skip' "$src/Cargo.toml" > "$lib/Cargo.toml"
+printf '[lints.rust]\ndeprecated = "allow"\n' >> "$lib/Cargo.toml"
+patch --directory="$lib" --strip=1 --forward --no-backup-if-mismatch < "$root/scripts/hurl-inspect.patch"
+cat > "$lib/README.md" <<MD
+The library of hurl $version (Apache-2.0, Copyright Orange) with \`scripts/hurl-inspect.patch\`
+applied, which lets the debugger follow a request. Regenerate with
+\`scripts/vendor-hurl-cli.sh\`; do not edit by hand. To change the patch, edit the files
+here and update it with \`diff -ruN\` against the published crate.
+MD
+echo "Vendored the hurl $version library into $lib"

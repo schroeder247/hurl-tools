@@ -13,6 +13,8 @@ mod cli;
 #[path = "vendor/run.rs"]
 mod run;
 
+pub mod inspect;
+
 // The binary's `main.rs` defines items (`HurlRun`, exit codes) that `run.rs` reaches
 // through `crate::`, so it is included at the crate root.
 include!("vendor/entry.rs");
@@ -225,6 +227,7 @@ pub fn dispatch_self_hurl() {
     let program = args.next();
     if args.next().as_deref() == Some(std::ffi::OsStr::new(SELF_HURL_ARG)) {
         let _ = program;
+        inspect::observe_if_asked();
         let code = run_cli(std::iter::once(std::ffi::OsString::from("hurl")).chain(args));
         // ExitCode has no accessor; flush and exit through the std conversion.
         std::process::exit(exit_code_to_i32(code));

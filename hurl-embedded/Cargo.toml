@@ -19,6 +19,10 @@ glob = "0.3"
 terminal_size = "0.4"
 regex.workspace = true
 tempfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+chrono = { workspace = true, features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -113,6 +113,6 @@ jobs:
       - uses: actions/checkout@v7
       - name: Every vendored Hurl source keeps its Apache-2.0 header
         run: |
-          missing=$(grep -L "Licensed under the Apache License, Version 2.0" $(find hurl-embedded/src/vendor -name '*.rs') || true)
+          missing=$(grep -L "Licensed under the Apache License, Version 2.0" $(find hurl-embedded/src/vendor vendor/hurl -name '*.rs') || true)
           if [ -n "$missing" ]; then echo "::error::Missing Hurl license header:"; echo "$missing"; exit 1; fi
           test -f LICENSE && test -f NOTICE
