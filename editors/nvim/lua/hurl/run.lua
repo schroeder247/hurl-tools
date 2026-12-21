@@ -350,12 +350,14 @@ function M.finish(req, root, profile, res, on_done)
     end
 
     -- Tell the user how it went.
-    local n, failed, skipped = #all, 0, 0
+    local n, failed, skipped, unchecked = #all, 0, 0, 0
     for _, r in ipairs(all) do
         if r.skipped then
             skipped = skipped + 1
         elseif results.failed(r) then
             failed = failed + 1
+        elseif results.unchecked(r) then
+            unchecked = unchecked + 1
         end
     end
     local code = doc and doc.exitCode or res.code
@@ -371,6 +373,8 @@ function M.finish(req, root, profile, res, on_done)
         local msg
         if failed > 0 then
             msg = string.format("%s: %d failed", what, failed)
+        elseif unchecked > 0 then
+            msg = string.format("%s: %d answered with an error status that no HTTP line checks", what, unchecked)
         else
             msg = what .. ", all passed"
         end

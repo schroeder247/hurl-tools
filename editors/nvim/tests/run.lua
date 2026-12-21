@@ -707,19 +707,42 @@ test("response: the header shows the request and what came back, the views under
     local saved_view = response.s.view
     response.s.view = "body"
     vim.cmd("only")
-    local bar = response.winbar():gsub("%%#[^#]*#", ""):gsub("%%%*", "")
-    ok(bar:find("POST http://x/p  ✗ 201 Created · 42 ms · 2.0 KB", 1, true), bar)
-    ok(bar:find("Body  <Tab> views", 1, true), bar)
+    local function plain()
+        return (response.winbar():gsub("%%#[^#]*#", ""):gsub("%%%*", ""))
+    end
+    local bar = plain()
+    for _, want in ipairs({ " POST ", "http://x/p", " 201 Created ", "✗ 1 failed · 42 ms · 2.0 KB", "Body " }) do
+        ok(bar:find(want, 1, true), want .. " in " .. bar)
+    end
+    ok(response.winbar():find("%#HurlBadgePost# POST ", 1, true), "the method as a colored block")
+    ok(response.winbar():find("%#HurlBadge2xx# 201", 1, true), "the status as a colored block")
     local tabs = {}
     for _, c in ipairs(response.tabs()) do
         table.insert(tabs, c[1])
     end
     ok(table.concat(tabs):find("Asserts ✗1", 1, true), table.concat(tabs))
     vim.cmd("vsplit")
-    vim.cmd("vertical resize 30")
-    bar = response.winbar()
-    ok(bar:find("201", 1, true) and bar:find("%<", 1, true), "narrow: the URL is cut, the status stays: " .. bar)
+    vim.cmd("vertical resize 40")
+    bar = plain()
+    ok(
+        bar:find(" POST ", 1, true) and bar:find(" 201 Created ", 1, true) and bar:find("Body", 1, true),
+        "narrow: " .. bar
+    )
+    ok(not bar:find("http://x", 1, true), "narrow: the host goes: " .. bar)
     vim.cmd("only")
+    -- An error status that nothing checks isn't a pass.
+    response.s.result = {
+        line = 1,
+        calls = { { request = { method = "GET", url = "http://x/p" }, response = { status = 500, headers = {} } } },
+        asserts = {},
+        captures = {},
+        time = 1,
+    }
+    bar = plain()
+    ok(bar:find(" 500 Internal Server Error ", 1, true) and bar:find("● unchecked", 1, true), bar)
+    -- Cache timestamps ("2026-12-21 18:53:36 UTC") are shown in local time too.
+    local h = require("hurl.history")
+    eq(h.local_time("2026-12-21T18:53:36Z"), h.local_time("2026-12-21 18:53:36 UTC"))
     -- A request that wasn't sent: method and URL from the file.
     local f = vim.fn.tempname() .. ".hurl"
     vim.fn.writefile({ "GET {{host}}/pets/1", "HTTP 200" }, f)

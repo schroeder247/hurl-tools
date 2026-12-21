@@ -51,6 +51,17 @@ function M.failed(r)
     return false
 end
 
+--- An error status (400 and up) that no HTTP line or assert checks: not a failure, but
+--- not a pass either.
+function M.unchecked(r)
+    local resp = M.response(r)
+    return not r.skipped
+        and resp ~= nil
+        and #r.asserts == 0
+        and tonumber(resp.status) ~= nil
+        and tonumber(resp.status) >= 400
+end
+
 --- The final response of a result (after redirects), or nil.
 function M.response(r)
     local call = r.calls[#r.calls]
