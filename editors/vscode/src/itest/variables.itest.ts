@@ -77,6 +77,21 @@ describe('Variable editor', function () {
         await send({ type: 'undo' });
         assert.strictEqual(read('orders/.hurl/.env'), before);
         assert.strictEqual(row('customer_id').value, '42');
+        // Several changes come back one by one, newest first.
+        await send({ type: 'delete', id: row('customer_id').id });
+        await send({ type: 'delete', id: row('host').id });
+        await send({ type: 'undo' });
+        assert.ok(row('host') && !row('customer_id'));
+        await send({ type: 'undo' });
+        assert.strictEqual(read('orders/.hurl/.env'), before);
+        // Changed by something else since: Undo keeps that.
+        await send({ type: 'delete', id: row('customer_id').id });
+        fs.appendFileSync(f('orders/.hurl/.env'), '# from git\n');
+        await send({ type: 'undo' });
+        assert.match(read('orders/.hurl/.env'), /# from git/);
+        assert.strictEqual(state().lastChange, undefined);
+        fs.writeFileSync(f('orders/.hurl/.env'), before);
+        await eventually('the file as it was', () => row('customer_id'));
     });
 
     it('adds a variable to the place picked, and only there', async () => {
