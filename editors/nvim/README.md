@@ -126,6 +126,7 @@ with `.`.
 | `<LocalLeader>p` | Pick the project's profile |
 | `<LocalLeader>g` | Find a request in the project |
 | `<LocalLeader>T` | The tests panel: every request of the project with its last result |
+| `<LocalLeader>v` | The variables panel: every value, where it comes from and what it overrides |
 | `gd` | Go to where a `{{variable}}` is set, or to a hook's script |
 | `<LocalLeader>c` | Copy the request as cURL |
 | `<LocalLeader>d` | Debug up to the request under the cursor |
@@ -164,6 +165,7 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 | `:Hurl find`, `scratch` | Jump to any request of the project; the project's scratch file |
 | `:Hurl hook [after\|before\|onError] [script]` | Add a script hook to the request under the cursor (and the script's types for ts_ls/vtsls) |
 | `:Hurl var set\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |
+| `:Hurl variables` | Every variable of the project, where its value comes from and what it overrides |
 | `:Hurl response [view]`, `log` | The response window; Hurl's output of the last run |
 | `:Hurl profile [name\|none]` | The project's profile |
 | `:Hurl secret set\|remove\|list [name]` | Secrets for this session |
