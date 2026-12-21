@@ -689,6 +689,45 @@ test("response: the winbar's hint goes when the window is narrow", function()
     response.s.result = saved
 end)
 
+test("response: the header shows the request and what came back, the views under it", function()
+    local response = require("hurl.response")
+    local saved = response.s.result
+    response.s.result = {
+        line = 1,
+        calls = {
+            {
+                request = { method = "POST", url = "http://x/p" },
+                response = { status = 201, headers = {}, bodyText = string.rep("x", 2048) },
+            },
+        },
+        asserts = { { success = false } },
+        captures = {},
+        time = 42,
+    }
+    local saved_view = response.s.view
+    response.s.view = "body"
+    vim.cmd("only")
+    local bar = response.winbar():gsub("%%#[^#]*#", ""):gsub("%%%*", "")
+    ok(bar:find("POST http://x/p  ✗ 201 Created · 42 ms · 2.0 KB", 1, true), bar)
+    ok(bar:find("Body  <Tab> views", 1, true), bar)
+    local tabs = {}
+    for _, c in ipairs(response.tabs()) do
+        table.insert(tabs, c[1])
+    end
+    ok(table.concat(tabs):find("Asserts ✗1", 1, true), table.concat(tabs))
+    vim.cmd("vsplit")
+    vim.cmd("vertical resize 30")
+    bar = response.winbar()
+    ok(bar:find("201", 1, true) and bar:find("%<", 1, true), "narrow: the URL is cut, the status stays: " .. bar)
+    vim.cmd("only")
+    -- A request that wasn't sent: method and URL from the file.
+    local f = vim.fn.tempname() .. ".hurl"
+    vim.fn.writefile({ "GET {{host}}/pets/1", "HTTP 200" }, f)
+    eq({ "GET", "{{host}}/pets/1" }, { response.request_of({ file = f, line = 1, calls = {} }) })
+    response.s.result = saved
+    response.s.view = saved_view
+end)
+
 test("tests view: files and requests with their results", function()
     setup_project()
     run_and_wait({ file = root .. "/api.hurl", show = false })
