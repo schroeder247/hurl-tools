@@ -14210,7 +14210,7 @@ mod unicode_position_tests {
         let server = service.inner();
         server
             .did_open(DidOpenTextDocumentParams {
-                text_document: TextDocumentItem::new(uri.clone(), "hurl".into(), 1, text),
+                text_document: TextDocumentItem::new(uri.clone(), "hurl".into(), 1, text.into()),
             })
             .await;
         let _ = server.get_diagnostics(&uri, text).await;
@@ -14327,7 +14327,7 @@ mod unicode_position_tests {
                             uri.clone(),
                             "hurl".into(),
                             1,
-                            text.into(),
+                            text,
                         ),
                     })
                     .await;
