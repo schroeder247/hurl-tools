@@ -11,6 +11,14 @@ local M = {}
 local ns = vim.api.nvim_create_namespace("hurl.response")
 
 M.views = { "body", "headers", "request", "asserts", "captures", "timings" }
+local short_titles = {
+    body = "Body",
+    headers = "Hdrs",
+    request = "Req",
+    asserts = "Asrt",
+    captures = "Capt",
+    timings = "Time",
+}
 local titles = {
     body = "Body",
     headers = "Headers",
@@ -563,6 +571,7 @@ function M.header()
             table.insert(parts, M.fmt_size(size))
         end
         h.outcome = { table.concat(parts, " · "), hl }
+        h.outcome_parts = parts
     end
     if r.source == "history" or r.source == "cache" then
         h.when = { "(" .. (r.at and require("hurl.history").local_time(r.at) or "earlier") .. ")", "HurlMuted" }
@@ -574,8 +583,9 @@ end
 function M.tabs()
     local r = M.s.result
     local chunks = { { " " } }
+    local short = M.is_open() and vim.api.nvim_win_get_width(M.s.win) < 60
     for _, v in ipairs(M.views) do
-        local t = titles[v]
+        local t = short and short_titles[v] or titles[v]
         if r and v == "asserts" and failed_count(r) > 0 then
             t = t .. " ✗" .. failed_count(r)
         elseif r and v == "captures" and #r.captures > 0 then
@@ -631,6 +641,12 @@ function M.winbar()
     if w(path) + 2 + w(hint) <= room then
         right = (view ~= "" and (view .. "  ") or "") .. hint
     else
+        -- Then the size and the time.
+        while w(path) > room and h.outcome_parts and #h.outcome_parts > 1 do
+            table.remove(h.outcome_parts)
+            h.outcome = { table.concat(h.outcome_parts, " · "), h.outcome[2] }
+            room = width - fixed()
+        end
         if w(path) > room and h.status then
             h.status = { h.status[1]:match("^ %S+") .. " ", h.status[2] }
             room = width - fixed()
@@ -747,7 +763,16 @@ local function open_win(buf)
         vim.cmd((pos == "right" and "botright vertical sbuffer " or "botright sbuffer ") .. buf)
         M.s.win = vim.api.nvim_get_current_win()
         if pos == "right" then
-            vim.api.nvim_win_set_width(M.s.win, math.max(60, math.floor(vim.o.columns * 0.45)))
+            -- Room for the files beside it: each keeps about 60 columns when it can.
+            local others = 0
+            for _, ow in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+                if ow ~= M.s.win and vim.api.nvim_win_get_config(ow).relative == "" then
+                    others = others + 1
+                end
+            end
+            local width = math.floor(vim.o.columns * 0.45)
+            width = math.max(50, math.min(width, vim.o.columns - others * 60))
+            vim.api.nvim_win_set_width(M.s.win, width)
         else
             vim.api.nvim_win_set_height(M.s.win, math.max(12, math.floor(vim.o.lines * 0.4)))
         end
@@ -806,8 +831,20 @@ function M.draw()
         local line = ""
         for _, ch in ipairs(chars) do
             if vim.fn.strdisplaywidth(line .. ch) > width and line ~= "" then
+                -- Break before the last `/`, `?` or `&` when one is in the second half.
+                local cut = 0
+                for i = #line, 2, -1 do
+                    if line:sub(i, i):match("[/?&]") then
+                        cut = i
+                        break
+                    end
+                end
+                local rest = ""
+                if cut > #line / 2 then
+                    line, rest = line:sub(1, cut - 1), line:sub(cut)
+                end
                 table.insert(virt, { { " " .. line, "HurlMuted" } })
-                line = ""
+                line = rest
             end
             line = line .. ch
         end

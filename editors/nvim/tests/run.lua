@@ -756,6 +756,18 @@ test("response: the header shows the request and what came back, the views under
         end
     end
     ok(vim.tbl_contains(virt, " http://x/pet/findByStatus?status=sold"), vim.inspect(virt))
+    -- A long URL wraps before a `?`, `&` or `/`.
+    local width = vim.api.nvim_win_get_width(rwin)
+    local long = "http://x/" .. string.rep("a", width - 16) .. "?status=sold&tags=one"
+    response.s.result.calls[1].request.url = long
+    response.draw()
+    virt = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(response.s.buf, -1, 0, 0, { details = true })) do
+        for _, l in ipairs(m[4].virt_lines or {}) do
+            table.insert(virt, l[1][1])
+        end
+    end
+    ok(vim.tbl_contains(virt, " ?status=sold&tags=one"), vim.inspect(virt))
     -- A file opened in the response window gets a normal window back.
     vim.api.nvim_set_current_win(rwin)
     vim.cmd("edit " .. vim.fn.tempname() .. ".hurl")

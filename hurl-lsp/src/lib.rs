@@ -1058,6 +1058,13 @@ fn defines_variables(path: &str) -> bool {
         || (name == "settings.json" && path.contains("/.hurl/"))
 }
 
+/// Parameters of the `hurl/variables` request.
+#[derive(Debug, Deserialize)]
+pub struct VariablesParams {
+    /// The project root (the folder holding `.hurl/`).
+    pub root: String,
+}
+
 /// Parameters of the `hurl/activeProfile` notification.
 #[derive(Debug, Deserialize)]
 pub struct ActiveProfileParams {
@@ -7171,8 +7178,16 @@ impl HurlLanguageServer {
                 }
 
                 // The API's endpoints for this method, from synced descriptions
-                // (`.hurl/schemas/operations.json`): `{{host}}/pets/${1:petId}`.
-                if let Some(root) = self.get_workspace_root(uri) {
+                // (`.hurl/schemas/operations.json`): `{{host}}/pets/${1:petId}`. Only
+                // while writing the URL at the end of the line, not inside a variable or
+                // in front of an existing URL (the edit would leave the rest behind).
+                let after_cursor = current_line[col..].trim();
+                let in_variable =
+                    current_url_part.matches("{{").count() > current_url_part.matches("}}").count();
+                let endpoint_root = (after_cursor.is_empty() && !in_variable)
+                    .then(|| self.get_workspace_root(uri))
+                    .flatten();
+                if let Some(root) = endpoint_root {
                     let method = text_before_cursor
                         .split_whitespace()
                         .next()
@@ -8691,6 +8706,69 @@ impl HurlLanguageServer {
     /// for the request form. `form` and `multipart` are the JSON schemas matched by URL and
     /// media type (`name`, `path`, `required`, `properties`); `query` lists the synced
     /// operation's query parameters. Missing parts are null.
+    /// Every variable the project sees, as hover and completion resolve them: for each,
+    /// all its sources (highest first: index 0 is the value runs use) with their level.
+    /// Also the levels themselves, nearest first, and the selected profile. Secrets are
+    /// masked. Editors draw their variables view from it (Neovim's `:Hurl variables`).
+    pub async fn variables_request(
+        &self,
+        params: VariablesParams,
+    ) -> tower_lsp::jsonrpc::Result<serde_json::Value> {
+        let root = PathBuf::from(&params.root);
+        let mut chain = inherited_levels(&root);
+        chain.push(root.clone());
+        let vars = self.load_all_variables(&root);
+        let mut names: Vec<&String> = vars.keys().collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        let kind = |s: &VariableSource| match s {
+            VariableSource::System => "system",
+            VariableSource::EnvFile => "env",
+            VariableSource::EnvCache => "cache",
+            VariableSource::HurlConfigFile => "file",
+            VariableSource::HurlConfigProfile(_) => "profile",
+            VariableSource::SelectedProfile(_) => "selected-profile",
+            VariableSource::HurlConfig => "settings",
+            VariableSource::HurlConfigSecret => "secret",
+            VariableSource::HurlOption => "option",
+            VariableSource::HurlCapture => "capture",
+        };
+        let list: Vec<serde_json::Value> = names
+            .into_iter()
+            .map(|name| {
+                let sources: Vec<serde_json::Value> = vars[name]
+                    .all_sources()
+                    .iter()
+                    .map(|l| {
+                        let secret = l.source == VariableSource::HurlConfigSecret;
+                        serde_json::json!({
+                            "source": l.source.display(),
+                            "kind": kind(&l.source),
+                            "file": l.uri.to_file_path().ok().map(|p| p.to_string_lossy().to_string()),
+                            "fileName": l.file_name,
+                            "line": l.line,
+                            "value": if secret { "••••••".to_string() } else { l.value.clone() },
+                            "secret": secret,
+                            "dir": (l.level > 0).then(|| chain.get(l.level - 1)).flatten()
+                                .map(|d| d.to_string_lossy().to_string()),
+                        })
+                    })
+                    .collect();
+                serde_json::json!({ "name": name, "sources": sources })
+            })
+            .collect();
+        let mut levels: Vec<String> = chain
+            .iter()
+            .map(|d| d.to_string_lossy().to_string())
+            .collect();
+        levels.reverse();
+        Ok(serde_json::json!({
+            "root": params.root,
+            "levels": levels,
+            "profile": self.active_profiles.get(&root_key(&root)).map(|p| p.clone()),
+            "variables": list,
+        }))
+    }
+
     pub async fn request_schema(
         &self,
         params: RequestSchemaParams,
@@ -9011,6 +9089,7 @@ pub async fn main() {
     let (service, socket) = LspService::build(HurlLanguageServer::new)
         .custom_method("hurl/requestSchema", HurlLanguageServer::request_schema)
         .custom_method("hurl/activeProfile", HurlLanguageServer::active_profile)
+        .custom_method("hurl/variables", HurlLanguageServer::variables_request)
         .finish();
     let service = ExitOnExit {
         inner: service,
@@ -14166,6 +14245,61 @@ mod unicode_position_tests {
         }
     }
 
+    /// The variables view's data: every variable with its sources, highest first, and the
+    /// levels nearest first; secrets masked.
+    #[tokio::test]
+    async fn variables_request_lists_every_level_and_what_wins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
+        std::fs::create_dir_all(ws.join(".hurl")).unwrap();
+        std::fs::write(ws.join(".hurl/.env"), "host=https://ws\nregion=eu\n").unwrap();
+        std::fs::create_dir_all(ws.join("pets/.hurl")).unwrap();
+        std::fs::write(ws.join("pets/.hurl/.env"), "host=https://pets\n").unwrap();
+        std::fs::write(
+            ws.join("pets/.hurl/settings.json"),
+            r#"{"variables": {"secrets": {"token": "s3cret"}}}"#,
+        )
+        .unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        let root = ws.join("pets");
+        let v = server
+            .variables_request(VariablesParams {
+                root: root.to_string_lossy().to_string(),
+            })
+            .await
+            .unwrap();
+        let levels: Vec<&str> = v["levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l.as_str().unwrap())
+            .collect();
+        assert_eq!(levels, vec![root.to_str().unwrap(), ws.to_str().unwrap()]);
+        let var = |n: &str| {
+            v["variables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["name"] == n)
+                .cloned()
+                .unwrap_or_else(|| panic!("{n} in {v}"))
+        };
+        let host = var("host");
+        assert_eq!(
+            host["sources"][0]["value"], "https://pets",
+            "the nearest level wins"
+        );
+        assert_eq!(host["sources"][0]["dir"], root.to_str().unwrap());
+        assert_eq!(host["sources"][1]["value"], "https://ws");
+        assert_eq!(host["sources"][1]["dir"], ws.to_str().unwrap());
+        assert_eq!(var("region")["sources"][0]["dir"], ws.to_str().unwrap());
+        let token = var("token");
+        assert_eq!(token["sources"][0]["secret"], true);
+        assert!(!token.to_string().contains("s3cret"), "secrets are masked");
+    }
+
     /// After a method, the API's endpoints for that method come from the synced
     /// descriptions, with path parameters as tab stops.
     #[tokio::test]
@@ -14184,19 +14318,22 @@ mod unicode_position_tests {
         let complete = |text: &'static str| {
             let uri = uri.clone();
             async move {
+                // `|` marks the cursor (else the end of the line).
+                let at_col = text.find('|').unwrap_or(text.len());
+                let text = text.replace('|', "");
                 server
                     .did_open(DidOpenTextDocumentParams {
                         text_document: TextDocumentItem::new(
                             uri.clone(),
                             "hurl".into(),
                             1,
-                            text.into(),
+                            text,
                         ),
                     })
                     .await;
                 let at = TextDocumentPositionParams::new(
                     TextDocumentIdentifier::new(uri),
-                    Position::new(0, text.len() as u32),
+                    Position::new(0, at_col as u32),
                 );
                 let items = match server
                     .completion(CompletionParams {
@@ -14254,9 +14391,9 @@ mod unicode_position_tests {
             complete("POST /p").await,
             vec![s("/pets", "/pets", "{{base_url}}/pets", 5)]
         );
-        assert_eq!(
-            complete("POST {{b").await,
-            vec![s("/pets", "{{base_url}}/pets", "{{base_url}}/pets", 5)]
-        );
+        // Not inside a variable being typed, nor in front of the rest of a URL.
+        assert!(complete("POST {{b").await.is_empty());
+        assert!(complete("POST {{base_url}}").await.len() == 1);
+        assert!(complete("GET {{|nope}}/pets/1").await.is_empty());
     }
 }
