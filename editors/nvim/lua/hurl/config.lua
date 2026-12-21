@@ -55,6 +55,8 @@ M.defaults = {
         watch = "<LocalLeader>w",
         --- Every file and request of the project with its last result (a test explorer).
         tests = "<LocalLeader>T",
+        --- Every variable the project sees, by level, with what overrides what.
+        variables = "<LocalLeader>v",
         --- The requests of the file in the location list, as gO does in help files.
         outline = "gO",
         --- Next / previous request.

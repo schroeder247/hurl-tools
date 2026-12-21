@@ -202,6 +202,12 @@ M.actions = {
         end,
         "Previous request",
     },
+    variables = {
+        function()
+            require("hurl.variables").open()
+        end,
+        "Every variable of the project by level, with what overrides what",
+    },
     tests = {
         function()
             require("hurl.tests").open()
