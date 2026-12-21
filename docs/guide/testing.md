@@ -69,8 +69,9 @@ The debugger steps through requests like code.
 5. Type JSONPath in **Watch**, such as `$.data.users[0].name`, to evaluate it against the
    current response. A captured variable's name works too.
 
-When a request fails, the debugger pauses on it, so you can look at what came back. The next step or
-continue ends the session. Hook output and failed hook tests show in the **Debug Console**.
+When a request or one of its asserts fails, the debugger pauses there, so you can look at what came
+back. The next step or continue ends the session. With `"run": { "continueOnError": true }` in
+`.hurl/settings.json`, a failed assert doesn't pause it. Hook output and failed hook tests show in the **Debug Console**.
 
 ![Paused on a request with captures and the response in Variables](../images/16-debug-captures.jpg)
 

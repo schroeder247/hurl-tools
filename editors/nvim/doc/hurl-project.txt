@@ -150,8 +150,8 @@ hovers show its values.
 Secrets never go in a file. Name the ones the project needs: >json
     { "variables": { "requiredSecrets": ["API_KEY"] } }
 <
-A run asks for the ones that aren't set yet (`prompt_secrets`), or set one
-yourself with |:Hurl-secret|. They last until you quit Neovim, and output
+A run asks for the ones it uses that aren't set yet (`prompt_secrets`), or set
+one yourself with |:Hurl-secret|. Names from every level count. They last until you quit Neovim, and output
 shows `***` in their place.
 
 To have them always, put `HURL_SECRET_<name>` in the environment Neovim starts

@@ -21,8 +21,9 @@ vim.keymap.set("n", "<F10>", dap.step_over)
 Step over sends the request and stops at the next. Variables, cookies and captures carry on
 exactly as in a normal run, with the profile, secrets and `:Hurl var` values of your session.
 
-When a request fails, the debugger stops on it, so you can look at what came back. The next step or
-continue ends the session.
+When a request or one of its asserts fails, the debugger stops there, so you can look at what came
+back. The next step or continue ends the session. With `"run": { "continueOnError": true }` in
+`.hurl/settings.json`, a failed assert doesn't stop it.
 
 ## Look around
 
