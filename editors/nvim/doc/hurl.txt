@@ -407,6 +407,8 @@ any of them (in your config or a colorscheme) to restyle the plugin.
     HurlMuted       notes, timings                    (Comment)
     HurlView        a view's name in the window bar   (TabLine)
     HurlViewActive  the current view                  (TabLineSel)
+    HurlHeaderMethod  GET, POST… in the window bar    (Function)
+    HurlHeaderUrl   the request's URL in the bar      (Directory)
 
 ==============================================================================
 16. Events                                                       *hurl-events*

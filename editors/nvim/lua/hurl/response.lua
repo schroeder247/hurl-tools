@@ -1143,7 +1143,10 @@ function M.assert_choices(query, literal, kind, count, key)
         value_first()
         add(query .. " exists")
     end
-    add(query .. " not exists")
+    -- The whole body (`$`) always exists when there is one: "not exists" can't pass.
+    if not query:match('^jsonpath "%$"$') then
+        add(query .. " not exists")
+    end
     if literal and kind ~= "array" and kind ~= "object" then
         add(query .. " != " .. literal)
     end
