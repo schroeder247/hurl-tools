@@ -199,7 +199,8 @@ pub struct ScriptedRun {
     /// Suppress response output (the caller wants structured results only).
     pub quiet: bool,
     /// Run Hurl in a child process with stdout discarded, for callers whose stdout carries
-    /// a protocol (the debug adapter).
+    /// a protocol (the debug adapter). Hurl's error output is then returned in
+    /// [`EntryOutcome::stderr`] for the caller to show.
     pub isolated: bool,
     /// Hook settings: global hooks, retries and the `hurl.run()` depth limit.
     pub scripts: ScriptsConfig,
@@ -1139,7 +1140,9 @@ impl EntryRunner {
         let _ = fs::remove_file(&self.report);
         // With onError handlers, Hurl's error output waits until they decide: an attempt
         // they retry is shown as a retry, not as an error (see `run_entry`).
-        let hold = !entry.on_error.is_empty();
+        // An isolated run's caller (the debug adapter) shows it itself: its own standard
+        // error reaches no one.
+        let hold = !entry.on_error.is_empty() || self.run.isolated;
         let mut held = String::new();
         let entry_code = if self.run.isolated {
             let mut cmd =
