@@ -242,7 +242,9 @@ impl Policy {
                 for p in profiles {
                     for defs in project.variables(p.as_deref()).values() {
                         for d in defs {
-                            hosts.extend(url_host(&d.value));
+                            // A new project's placeholder profiles (staging.example.com)
+                            // name hosts nobody chose: reserved names are never a default.
+                            hosts.extend(url_host(&d.value).filter(|r| !is_reserved_host(&r.host)));
                         }
                     }
                 }
@@ -384,6 +386,19 @@ fn url_host(value: &str) -> Option<HostRule> {
         return None;
     }
     Some(HostRule { host, port: None })
+}
+
+/// Names reserved for documentation and tests (RFC 2606, RFC 6761): `example.com`,
+/// `example.org`, `example.net` and their subdomains, and the `.example`, `.test` and
+/// `.invalid` top-level domains. They are placeholders, never a real API.
+fn is_reserved_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    ["example.com", "example.org", "example.net"]
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+        || ["example", "test", "invalid"]
+            .iter()
+            .any(|tld| host == *tld || host.ends_with(&format!(".{tld}")))
 }
 
 /// `host`, `host:port`, `*.example.com`, `[::1]:8080` or a URL.
@@ -805,12 +820,16 @@ mod tests {
     #[test]
     fn default_hosts_come_from_url_variables() {
         let (_d, p) = project(
-            r#"{"profiles":{"prod":{"variables":{"host":"https://api.example.com"}}}}"#,
-            "host=http://localhost:3000\nother=https://Auth.Example.com./x\nname=bob\n",
+            r#"{"profiles":{"prod":{"variables":{"host":"https://api.acme.dev"}},
+                "staging":{"variables":{"host":"https://staging.example.com"}}}}"#,
+            "host=http://localhost:3000\nother=https://Auth.Acme.dev./x\nname=bob\nmock=http://api.test\n",
         );
         let pol = Policy::load(&p, None);
-        assert!(pol.allows_host("api.example.com", 443));
-        assert!(pol.allows_host("auth.example.com", 443));
+        assert!(pol.allows_host("api.acme.dev", 443));
+        assert!(pol.allows_host("auth.acme.dev", 443));
+        // Placeholders from a new project's profiles are not chosen hosts.
+        assert!(!pol.allows_host("staging.example.com", 443));
+        assert!(!pol.allows_host("api.test", 80));
         assert!(pol.allows_host("localhost", 8080));
         assert!(pol.allows_host("[::1]", 1));
         assert!(!pol.allows_host("evil.com", 443));

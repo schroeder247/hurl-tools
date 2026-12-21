@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { githubWorkflow, gitlabJob, installCommand, npmScript } from '../ciTemplates';
+import { githubWorkflow, gitlabJob, installCommand, npmScript, workflowFile } from '../ciTemplates';
 
 describe('CI templates', () => {
     it('runs the project from its folder with secrets from the CI secret store', () => {
@@ -11,9 +11,19 @@ describe('CI templates', () => {
     });
 
     it('writes a GitLab job and an npm script', () => {
-        assert.match(gitlabJob('api tests', 'api-tests', ['token']), /^api-tests-api-tests:/);
+        assert.match(gitlabJob('api tests', 'api-tests', ['token']), /^api-tests:/);
+        assert.match(gitlabJob('orders', 'orders', []), /^api-tests-orders:/);
         assert.strictEqual(npmScript('api-tests'), 'cd api-tests && hurl-tools run');
         assert.strictEqual(npmScript('.'), 'hurl-tools run');
+    });
+
+    it('names the workflow file once, also for a project called api-tests', () => {
+        assert.strictEqual(workflowFile('api-tests'), 'api-tests.yml');
+        assert.strictEqual(workflowFile('api_tests'), 'api_tests.yml');
+        assert.strictEqual(workflowFile('api-tests-orders'), 'api-tests-orders.yml');
+        assert.strictEqual(workflowFile('orders'), 'api-tests-orders.yml');
+        assert.strictEqual(workflowFile('my api'), 'api-tests-my-api.yml');
+        assert.strictEqual(workflowFile('apitestsuite'), 'api-tests-apitestsuite.yml');
     });
 
     it('installs the hurl-tools release that matches the extension', () => {

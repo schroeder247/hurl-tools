@@ -6,7 +6,7 @@ import { ResponsePanel, setWebviewAssetRoot } from './response';
 import { FormPanel, registerFormPanel } from './formPanel';
 import type { RequestSchemas } from './formView';
 import { describeSource, resolveTool, terminalPathDir, ToolCommand } from './server';
-import { logEnv, projectRoot } from './run';
+import { entryFailed, logEnv, projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
 import { registerExport, registerImportCurl } from './importCurl';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
@@ -29,6 +29,8 @@ function tool(mode: 'lsp' | 'dap' | 'run'): ToolCommand {
 export interface HurlExtensionApi {
     /** The most recent run started from the editor (Send, Run to Here, tests, notebooks). */
     lastRun(): import('./run').RunResult | undefined;
+    /** The latest result of each request of `file` that the gutter shows: request line (1-based) → passed. */
+    results(file: string): Record<number, boolean>;
     /** Stores a secret for the project that owns `file`, as "Hurl: Set Secret" does. */
     setSecret(file: string, name: string, value: string): Promise<void>;
     /** Names of the secrets stored for the project that owns `file`. */
@@ -121,6 +123,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     outputChannel.appendLine('Hurl extension activated');
     return {
         lastRun: () => store.last,
+        results: (file) => Object.fromEntries([...(store.forFile(file) ?? new Map()).entries()].map(([line, e]) => [line, !entryFailed(e)])),
         setSecret: (file, name, value) => workflows.secrets.store(projectRoot(file), name, value),
         secretNames: async (file) => Object.keys(await workflows.secrets.all(projectRoot(file))),
         profileFor: (file) => workflows.profileFor(file),

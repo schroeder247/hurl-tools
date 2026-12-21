@@ -92,7 +92,12 @@ pub struct ReferenceArgs {
     /// One kind: queries, predicates, filters, options, functions, sections or multiline.
     pub kind: Option<String>,
     /// A keyword, such as jsonpath, isUuid, toDate, retry, [Asserts] or newUuid.
+    #[serde(alias = "keyword")]
     pub name: Option<String>,
+    /// A guess agents make: a kind or a keyword. Not advertised.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub topic: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -188,9 +193,16 @@ pub struct RunArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = text_required)]
 pub struct SendArgs {
     /// Hurl text: one or more requests with their asserts and captures.
+    #[serde(default)]
     pub text: String,
+    /// A guess agents make: a .hurl file instead of text, run as hurl_run runs it. Not
+    /// advertised.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub file: Option<String>,
     /// The project folder whose settings, profiles and variables apply (relative to the
     /// served folder). Default: the served folder's nearest project.
     pub project: Option<String>,
@@ -208,6 +220,17 @@ pub struct SendArgs {
     /// A JSONPath into JSON bodies, such as `$.items[0].id` or `$..name`: return only
     /// that part instead of the body.
     pub select: Option<String>,
+}
+
+/// `text` is what hurl_send takes: listed as required, although a guessed `file` without
+/// it is understood too.
+fn text_required(schema: &mut schemars::Schema) {
+    if let Some(p) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        if let Some(Value::Object(text)) = p.get_mut("text") {
+            text.remove("default");
+        }
+    }
+    schema.insert("required".into(), json!(["text"]));
 }
 
 /// The answer to "send requests that change data?".
@@ -511,6 +534,13 @@ impl HurlMcp {
             .await
             .ok()
             .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+            .map(|mut doc| {
+                // `problems` already has the file's syntax errors; other files' are not asked.
+                if let Some(list) = doc["findings"].as_array_mut() {
+                    list.retain(|f| f["code"] != "hurl-syntax");
+                }
+                doc
+            })
             .unwrap_or(Value::Null);
         Ok(text_result(json!({
             "file": display_path(&path, &self.root),
@@ -614,7 +644,18 @@ impl HurlMcp {
         &self,
         Parameters(args): Parameters<ReferenceArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        match crate::reference::lookup(args.kind.as_deref(), args.name.as_deref()) {
+        // `topic` is a kind (`queries`) or a keyword (`jsonpath`).
+        let (mut kind, mut name) = (args.kind, args.name);
+        if let Some(topic) = args.topic {
+            let is_kind =
+                crate::reference::KINDS.contains(&topic.trim().to_ascii_lowercase().as_str());
+            if is_kind && kind.is_none() {
+                kind = Some(topic);
+            } else if name.is_none() {
+                name = Some(topic);
+            }
+        }
+        match crate::reference::lookup(kind.as_deref(), name.as_deref()) {
             Ok(v) => Ok(text_result(v)),
             Err(e) => Ok(error_result(e)),
         }
@@ -1154,6 +1195,30 @@ impl HurlMcp {
         InputResponses(responses): InputResponses,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if args.text.trim().is_empty() {
+            let Some(file) = args.file else {
+                return Ok(error_result("pass `text`: the Hurl requests to send").into());
+            };
+            let run = RunArgs {
+                file,
+                line: None,
+                name: None,
+                through: None,
+                profile: args.profile,
+                variables: args.variables,
+                dry_run: args.dry_run,
+                detail: args.detail,
+                select: args.select,
+            };
+            return self
+                .hurl_run(
+                    Parameters(run),
+                    RequestState(state),
+                    InputResponses(responses),
+                    ctx,
+                )
+                .await;
+        }
         let dir = match &args.project {
             Some(p) => match self.resolve(p) {
                 Ok(d) => d,

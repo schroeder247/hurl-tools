@@ -24,6 +24,8 @@ pub struct PredicateSpec {
     pub summary: &'static str,
     pub example: &'static str,
     pub takes_value: bool,
+    /// Set for an older name the parser still accepts.
+    pub replaced_by: Option<&'static str>,
 }
 
 pub struct FilterSpec {
@@ -478,14 +480,19 @@ pub fn predicate_items(sort_prefix: char) -> Vec<CompletionItem> {
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            snippet_item(
+            let mut item = snippet_item(
                 p.name,
                 CompletionItemKind::OPERATOR,
                 p.summary.lines().next().unwrap_or_default().to_string(),
                 predicate_markdown(p),
                 p.snippet,
                 format!("{sort_prefix}{i:02}"),
-            )
+            );
+            if p.replaced_by.is_some() {
+                item.tags = Some(vec![CompletionItemTag::DEPRECATED]);
+                item.sort_text = Some(format!("9{}", p.name));
+            }
+            item
         })
         .collect();
     items.push(CompletionItem {
@@ -717,15 +724,38 @@ fn template_function_at(line: &str, col: usize) -> Option<&'static FunctionSpec>
 // ---------------------------------------------------------------------------------------------
 // Diagnostics
 
-/// Older keywords the parser still accepts, with their replacement: (1-based line, 1-based
-/// column start, end, old, new).
-pub fn deprecated_filters(
-    file: &hurl_core::ast::HurlFile,
-) -> Vec<(usize, usize, usize, &'static str, &'static str)> {
-    use hurl_core::ast::visit::{walk_filter, Visitor};
-    use hurl_core::ast::{Filter, FilterValue};
-    struct V(Vec<(usize, usize, usize, &'static str, &'static str)>);
+/// An older keyword the parser still accepts: (1-based line, 1-based column start, end,
+/// old, new, what it is: "filter" or "predicate").
+pub type Deprecated = (
+    usize,
+    usize,
+    usize,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+/// Older keywords the parser still accepts, with their replacement.
+pub fn deprecated_keywords(file: &hurl_core::ast::HurlFile) -> Vec<Deprecated> {
+    use hurl_core::ast::visit::{walk_filter, walk_predicate, Visitor};
+    use hurl_core::ast::{Filter, FilterValue, Predicate, PredicateFuncValue};
+    struct V(Vec<Deprecated>);
     impl Visitor for V {
+        fn visit_predicate(&mut self, p: &Predicate) {
+            if let PredicateFuncValue::Include { .. } = p.predicate_func.value {
+                let start = p.predicate_func.source_info.start;
+                let (old, new) = ("includes", "contains");
+                self.0.push((
+                    start.line,
+                    start.column,
+                    start.column + old.len(),
+                    old,
+                    new,
+                    "predicate",
+                ));
+            }
+            walk_predicate(self, p);
+        }
         fn visit_filter(&mut self, f: &Filter) {
             let (old, new) = match f.value {
                 FilterValue::Decode { .. } => ("decode", "charsetDecode"),
@@ -733,8 +763,14 @@ pub fn deprecated_filters(
                 _ => return walk_filter(self, f),
             };
             let start = f.source_info.start;
-            self.0
-                .push((start.line, start.column, start.column + old.len(), old, new));
+            self.0.push((
+                start.line,
+                start.column,
+                start.column + old.len(),
+                old,
+                new,
+                "filter",
+            ));
             walk_filter(self, f);
         }
     }
@@ -830,17 +866,18 @@ mod tests {
     }
 
     #[test]
-    fn spec_deprecated_filters_found() {
+    fn spec_deprecated_keywords_found() {
         let file = hurl_core::parser::parse_hurl_file(
-            "GET http://x\nHTTP 200\n[Asserts]\nbytes decode \"utf-8\" == \"a\"\njsonpath \"$.d\" toDate \"%Y\" format \"%m\" == \"01\"\n",
+            "GET http://x\nHTTP 200\n[Asserts]\nbytes decode \"utf-8\" == \"a\"\njsonpath \"$.d\" toDate \"%Y\" format \"%m\" == \"01\"\njsonpath \"$.n\" not includes 1\n",
         )
         .unwrap();
-        let found = deprecated_filters(&file);
+        let found = deprecated_keywords(&file);
         assert_eq!(
             found,
             vec![
-                (4, 7, 13, "decode", "charsetDecode"),
-                (5, 28, 34, "format", "dateFormat")
+                (4, 7, 13, "decode", "charsetDecode", "filter"),
+                (5, 28, 34, "format", "dateFormat", "filter"),
+                (6, 20, 28, "includes", "contains", "predicate")
             ]
         );
     }

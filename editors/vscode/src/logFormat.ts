@@ -3,6 +3,7 @@
  * tools' logs: each request and response with headers and body, then asserts and
  * captures. Pure, so it is unit tested without VS Code.
  */
+import { perLine } from './assertText';
 
 export interface LogHeader { name: string; value: string }
 export interface LogCall {
@@ -66,7 +67,7 @@ export function formatRun(run: LogRun, label: string, opts: { headers?: boolean;
                     }
                 }
             }
-            for (const a of e.asserts) {
+            for (const a of perLine(e.asserts)) {
                 const what = a.test !== undefined ? `test "${a.test}"` : 'assert';
                 out.push(a.success ? `  ✓ ${what}, line ${a.line}` : `  ✗ ${what}, line ${a.line}: ${a.message ?? 'failed'}`);
             }

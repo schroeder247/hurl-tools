@@ -119,7 +119,7 @@ Two more commands are worth a step each:
 
 | Step | Command | Fails when |
 |---|---|---|
-| Configuration | `hurl-tools check` | `.hurl/` files have errors, such as an unknown setting |
+| Configuration and syntax | `hurl-tools check` | `.hurl/` files have errors, such as an unknown setting, or a `.hurl` file doesn't parse |
 | API drift | `hurl-tools sync --check` | The OpenAPI description changed since the last sync |
 
 ## Testing your own app
