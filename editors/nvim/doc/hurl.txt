@@ -300,7 +300,8 @@ defaults:
     `gra`               quick fixes: a misspelled variable, an old filter name
     `gO` is taken by |hurl-gO|; |vim.lsp.buf.document_symbol()| works too
     |[d| |]d|             diagnostics: syntax, undefined variables, bodies that
-                      don't match their schema, missing files
+                      don't match their schema, missing files,
+                      variables in XML that Hurl won't fill in
 
                                                              *hurl-completion*
 After a method, completion offers the endpoints of the API by path, each with

@@ -367,7 +367,8 @@ To use one again later, capture it from the response.
 
 ### Text that isn't a template
 
-Inside JSON and text bodies `{{` starts a variable. To send braces as they are, use a `raw`
+Inside JSON and text bodies `{{` starts a variable. An XML body is sent as it is written: to use
+variables in one, put it between ` ```xml ` and ` ``` `. To send braces as they are, use a `raw`
 block, which has no templates and no escapes:
 
 ````hurl

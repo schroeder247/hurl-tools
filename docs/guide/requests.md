@@ -129,6 +129,8 @@ with quick fixes where it can:
   capture.
 - **Bodies**: JSON and XML must be well formed. When a schema matches the URL, the JSON body
   is checked against it (missing required fields, wrong types, unknown enum values).
+- **Variables in XML**: Hurl sends an XML body exactly as written, so a `{{name}}` in it isn't filled
+  in. Put the XML between a line of ` ```xml ` and one of ` ``` `, and it is.
 - **Files**: a `file,data.json;` body or multipart file that doesn't exist. Paths resolve
   from the `.hurl` file's folder, or `files.root` when set, the same rule Hurl uses.
 - **URLs**: a variable whose value can't go in a URL as-is, such as one with a space.
@@ -145,7 +147,7 @@ Hurl supports every body type, and the editor helps with each:
 | Body | In the request | Editor help |
 |---|---|---|
 | JSON | a `{...}` or `[...]` block | Schema completion and checks, `{` snippet |
-| XML | a `<...>` block | Well-formedness checks |
+| XML | a `<...>` block, or ` ```xml ` when it has variables | Well-formedness checks, a warning on variables Hurl won't fill in |
 | Form | `[Form]` section | Field completion from the schema |
 | Multipart | `[Multipart]` with `field: file,photo.png;` | Field completion, missing-file checks |
 | GraphQL | a ` ```graphql ` block | Sent as Hurl's GraphQL request |

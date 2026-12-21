@@ -94,11 +94,12 @@ never touched.
 |:Hurl-variables| or <LocalLeader>v lists every variable, grouped by where its
 value comes from: this session, the profile, `[Options]` and captures in
 files, this project, each level it inherits from, and the environment. Under a
-value, `↳ overrides` lines show the lower levels' values it hides, and
-`in profile` lines the ones of profiles you haven't picked. Variables that
-only other profiles define come last, then the secrets the files use, with `✗`
-on the missing ones. Values set in .hurl files are folded. The panel refreshes
-when you save a file, after each run, and when the profile changes. Its keys:
+value, `↳ overrides` lines show the lower levels' values it hides, and `in
+profile` lines the ones of profiles you haven't picked. Variables that only
+other profiles define come last, then the secrets the files use, with `✗` on
+the missing ones; those from your shell are marked. Values set in .hurl files
+are folded. The panel refreshes when you save a file, after each run, and when
+the profile changes. Its keys:
 
     <CR>        go to where the value is set; on a heading, open the level or
                 unfold the group
