@@ -22,14 +22,14 @@ local function notify(msg, level)
 end
 
 --- Asks for the project's required secrets that aren't set yet, one after another, then
---- calls `done(ok)`.
-function M.ensure_secrets(root, done)
+--- calls `done(ok)`. With `files`, only for secrets that a run of them can use.
+function M.ensure_secrets(root, done, files)
     if not config.options.prompt_secrets then
         return done(true)
     end
     local missing = {}
     for _, name in ipairs(project.required_secrets(root)) do
-        if not state.has_secret(root, name) then
+        if not state.has_secret(root, name) and (not files or project.secret_used(root, name, files)) then
             table.insert(missing, name)
         end
     end
@@ -255,7 +255,7 @@ function M.execute(req, on_done)
         end
         M.last = vim.deepcopy(req)
         M.last.profile = nil
-    end)
+    end, file and { file } or req.files)
 end
 
 --- Stops every run that is going on.
