@@ -1316,6 +1316,15 @@ test("variables: every level, what wins and what it overrides, session values", 
     vim.fn.writefile({ "host=http://ws", "region=eu" }, ws .. "/.hurl/.env")
     vim.fn.writefile({ "host=http://pets" }, ws .. "/pets/.hurl/.env")
     vim.fn.writefile({ "GET {{host}}/x?r={{region}}" }, ws .. "/pets/a.hurl")
+    vim.fn.writefile({
+        "{",
+        "  // kept",
+        '  "profiles": { "dev": { "variables": { "region": "dev-eu" } } },',
+        '  "variables": { "inline": { "team": "core" } }',
+        "}",
+    }, ws .. "/pets/.hurl/settings.json")
+    -- A value from the environment has no file (the panel used to fail on it).
+    vim.env.HURL_VARIABLE_zone = "z1"
     vim.cmd("edit! " .. ws .. "/pets/a.hurl")
     local lsp = require("hurl.lsp")
     wait(function()
@@ -1341,6 +1350,42 @@ test("variables: every level, what wins and what it overrides, session values", 
     t = text()
     ok(t:find("Session %(:Hurl var, this Neovim only%)\n   host%s+= http://mine") ~= nil, t)
     require("hurl.state").remove_variable(ws .. "/pets", "host")
+    ok(t:find("Environment (HURL_VARIABLE_*)", 1, true), t)
+    ok(t:find("· in profile dev: dev-eu", 1, true), "another profile's value isn't an override: " .. t)
+    -- Editing writes where the value is stored, keeping the file's formatting.
+    local pets = ws .. "/pets"
+    local function find(name)
+        for _, v in ipairs(variables.s.data.variables) do
+            if v.name == name then
+                return v.sources[1]
+            end
+        end
+    end
+    ok(variables.write(variables.target_of(find("host"), "host", pets), "host", "http://new"))
+    eq({ "host=http://new" }, vim.fn.readfile(pets .. "/.hurl/.env"))
+    ok(variables.write(variables.target_of(find("team"), "team", pets), "team", "platform"))
+    local settings = table.concat(vim.fn.readfile(pets .. "/.hurl/settings.json"), "\n")
+    ok(settings:find('"inline": { "team": "platform" }', 1, true) and settings:find("// kept", 1, true), settings)
+    -- A new variable goes where it is placed: here the dev profile.
+    local target
+    for _, tg in ipairs(variables.targets(pets, variables.s.data.levels)) do
+        if tg.label:find("profile dev", 1, true) then
+            target = vim.tbl_extend("force", tg, { path = { "profiles", "dev", "variables", "timeout" } })
+        end
+    end
+    ok(variables.write(target, "timeout", "30"))
+    settings = table.concat(vim.fn.readfile(pets .. "/.hurl/settings.json"), "\n")
+    ok(settings:find('"variables": { "timeout": 30, "region": "dev-eu" }', 1, true), settings)
+    -- :Hurl var set NAME VALUE writes where NAME is stored (the workspace's region).
+    variables.set_stored(pets, "region", "us")
+    wait(function()
+        return vim.fn.readfile(ws .. "/.hurl/.env")[2] == "region=us"
+    end, "region written to the workspace's .env")
+    vim.env.HURL_VARIABLE_zone = nil
+    variables.refresh()
+    wait(function()
+        return text():find("region%s+= us") ~= nil
+    end, "the panel shows the new value")
     -- <CR> on a value goes to where it is set.
     for i, l in ipairs(vim.api.nvim_buf_get_lines(variables.s.buf, 0, -1, false)) do
         if l:match("^   region") then
