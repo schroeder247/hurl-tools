@@ -126,6 +126,7 @@ with `.`.
 | `<LocalLeader>p` | Pick the project's profile |
 | `<LocalLeader>g` | Find a request in the project |
 | `<LocalLeader>T` | The tests panel: every request of the project with its last result |
+| `<LocalLeader>L` | The run log: Hurl's output and what scripts logged, for every run |
 | `<LocalLeader>v` | The variables panel: every value, where it comes from and what it overrides |
 | `gd` | Go to where a `{{variable}}` is set, or to a hook's script |
 | `<LocalLeader>c` | Copy the request as cURL |
@@ -167,7 +168,7 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 | `:Hurl var set [name] [value]` | Change a variable where it is stored (`.env`, settings or profile), or add one |
 | `:Hurl var session\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |
 | `:Hurl variables` | See and edit every variable of the project, where its value comes from and what it overrides |
-| `:Hurl response [view]`, `log` | The response window; Hurl's output of the last run |
+| `:Hurl response [view]`, `log [clear]` | The response window; the log of every run, as it happens |
 | `:Hurl profile [name\|none]` | The project's profile |
 | `:Hurl secret set\|remove\|list [name]` | Secrets for this session |
 | `:Hurl history`, `compare`, `trace`, `clear-history [all]` | Earlier runs |

@@ -28,7 +28,7 @@ in `:help hurl`.
 | `:Hurl response [view]` | Shows the response of the request under the cursor: `body`, `headers`, `request`, `asserts`, `captures` or `timings` |
 | `:Hurl tests` | Opens the [tests panel](#in-the-tests-panel): every request of the project with its last result |
 | `:Hurl problems` | Puts every failure and error of the last results in the quickfix list |
-| `:Hurl log` | Hurl's own output of the last run, and what scripts logged |
+| `:Hurl log [clear]` | Shows or hides the [run log](./responses#the-run-log), or empties it |
 | `:Hurl clear-results` | Removes the marks and diagnostics |
 | `:Hurl history` | Opens an earlier run of the file |
 | `:Hurl compare` | Diffs the response with an earlier run |
@@ -94,6 +94,7 @@ so your `<Leader>` keys keep working. The option name goes in
 | `<LocalLeader>g` | Find a request | | `find` | `<Plug>(hurl-find)` |
 | `<LocalLeader>T` | The tests panel | | `tests` | `<Plug>(hurl-tests)` |
 | `<LocalLeader>v` | The variables panel | | `variables` | `<Plug>(hurl-variables)` |
+| `<LocalLeader>L` | The run log, show and hide | | `log` | `<Plug>(hurl-log)` |
 | `gd` | Go to where a variable is set, or to a hook's script | | `definition` | `<Plug>(hurl-definition)` |
 | `<LocalLeader>c` | Copy as cURL | | `copy_curl` | `<Plug>(hurl-copy-curl)` |
 | `<LocalLeader>d` | Debug up to here | | `debug` | `<Plug>(hurl-debug)` |
