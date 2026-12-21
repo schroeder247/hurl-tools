@@ -187,7 +187,7 @@ function M.scratch()
         vim.fn.mkdir(vim.fs.dirname(path), "p")
         vim.fn.writefile({
             "# Scratch requests: try things here (it lives in .hurl/cache/, so it isn't committed).",
-            "# <leader>hs sends the request under the cursor.",
+            "# <CR> on a request sends it (<LocalLeader>r runs the file).",
             "",
             base and ("GET {{" .. base .. "}}") or "GET https://example.org",
             "HTTP *",

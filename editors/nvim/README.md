@@ -88,39 +88,51 @@ highlighting colors `.hurl` files.
 :Hurl new users           " users.hurl with a first request
 ```
 
-Put the cursor on a request and press `<leader>hs` to send it. The response opens beside the
-file; `<Tab>` switches views. Press `<leader>hr` to run the whole file, `<leader>hp` to pick a
+Put the cursor on a request and press `<CR>` to send it, and `.` to send it again. The
+response opens beside the file; `1`…`6` or `<Tab>` switch views. Press `<LocalLeader>r` to run
+the whole file, `<LocalLeader>p` to pick a
 profile.
 
 ## Keys
 
-In `.hurl` files (set `mappings = false` to define your own with the `<Plug>(hurl-…)`
-mappings):
+Keys are buffer-local, under `<LocalLeader>` (`\` unless you set `maplocalleader`), the
+key Vim keeps for filetype plugins: nothing lands on your `<Leader>` keys (gitsigns' and
+kickstart's `<leader>hs` keeps staging hunks). The keys that send and run requests repeat
+with `.`.
 
 | Key | Does |
 | --- | --- |
-| `<leader>hs` | Send the request under the cursor |
-| `<leader>hr` | Run every request in the file |
-| `<leader>ht` | Run every request up to the cursor |
-| `<leader>ha` | Run the project (`files.patterns`) |
-| `<leader>hl` | Rerun the last run |
-| `<leader>hp` | Pick the project's profile |
-| `<leader>ho` | Show the response of the request under the cursor |
-| `<leader>hc` | Copy the request as cURL |
-| `<leader>hd` | Debug up to the request under the cursor |
-| `<leader>hh` | Open an earlier run |
-| `<leader>hf` | Format the file |
-| `<leader>he` | Run every request from the cursor to the end |
-| `<leader>hg` | Find a request in the project |
-| `<leader>hw` | Watch: run the file on every save (again: stop) |
-| `]r` / `[r` | Next / previous request |
-| `ir` / `ar` | Text objects: the request / with its comments and the blank lines after |
+| `<CR>`, `<LocalLeader>s` | Send the request under the cursor; in Visual mode, every request selected |
+| `<LocalLeader>r` / `t` / `e` | Run the file / up to the cursor / from the cursor to the end |
+| `<LocalLeader>a` | Run the project (`files.patterns`) |
+| `<LocalLeader>l` / `x` | Rerun the last run / stop running requests |
+| `<LocalLeader>w` | Watch: run the file on every save (again: stop) |
+| `<LocalLeader>o` | Show the response of the request under the cursor (again: hide it) |
+| `<LocalLeader>p` | Pick the project's profile |
+| `<LocalLeader>g` | Find a request in the project |
+| `<LocalLeader>c` | Copy the request as cURL |
+| `<LocalLeader>d` | Debug up to the request under the cursor |
+| `<LocalLeader>h` | Open an earlier run |
+| `<LocalLeader>f` | Format the file |
+| `]r` / `[r` | Next / previous request (with a count) |
+| `ir` / `ar` | Text objects: the request / with its comments and the blank lines after (`dar`, `yir`, `var`) |
+| `gO` | The file's requests, with results, in the location list |
+| `zM`, `zR`, `za` | Folds: one per request, one per section inside it |
 
-`<leader>hs` in visual mode sends every request the selection touches.
+In the response window:
 
-In the response window: `<Tab>`/`<S-Tab>` views, `yp` copy JSONPath, `yv` copy value, `A` add
-assert, `C` capture, `S` save body, `E` open body in a buffer, `R` send again, `D` compare with
-an earlier run, `f`/`F` filter the body / clear the filter, `q` close, `g?` help.
+| Key | Does |
+| --- | --- |
+| `1`…`6`, `<Tab>`/`<S-Tab>` | Body, Headers, Request, Asserts, Captures, Timings |
+| `]r` / `[r` | The next / previous request's result |
+| `<CR>`, `gd` | Go to the request in its file |
+| `f` / `F` | Filter the body (JSONPath, or jq) / clear the filter |
+| `yp` / `yv` | Copy the JSONPath / the value under the cursor |
+| `A` / `C` | Add an assert for the value / capture it |
+| `R`, `D`, `S`, `E` | Send again, compare with an earlier run, save the body, open it in a buffer |
+| `q`, `g?` | Close, help |
+
+Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for keys of your own.
 
 ## Commands
 
@@ -160,7 +172,8 @@ vim.g.hurl = {
   dap = true,
   format_on_save = false,
   treesitter = true,
-  mappings = { send = "<leader>hs", run_file = "<leader>hr", next_request = "]r" }, -- ... or false
+  mappings = { send = { "<CR>", "<LocalLeader>s" }, run_file = "<LocalLeader>r" }, -- ... or false
+  folds = true,           -- a fold per request (and per section)
   codelens = false,       -- the server's ▶ Run / Debug lenses above requests
   results = { virtual_text = true, diagnostics = true, from_cache = true },
   response = { position = "auto", open_on_run = true, stay = true },

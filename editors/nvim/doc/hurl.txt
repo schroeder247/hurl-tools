@@ -82,18 +82,18 @@ script) show too, with the time they ran.
 
 Which requests run:
 
-    one request         |:Hurl-send|, <leader>hs
-    a selection         `:'<,'>Hurl send`, or <leader>hs in Visual mode: every
+    one request         |:Hurl-send|, <CR> or <LocalLeader>s (`.` repeats)
+    a selection         `:'<,'>Hurl send`, or <CR> in Visual mode: every
                         request the selected lines touch
-    up to the cursor    |:Hurl-run-to|, <leader>ht
-    cursor to the end   |:Hurl-run-from|, <leader>he
-    the file            |:Hurl-run|, <leader>hr
+    up to the cursor    |:Hurl-run-to|, <LocalLeader>t
+    cursor to the end   |:Hurl-run-from|, <LocalLeader>e
+    the file            |:Hurl-run|, <LocalLeader>r
     a folder, project   `:Hurl run-folder`, `:Hurl run-all`
 
 Requests that a partial run skips use the captures earlier runs cached
 (`.hurl/.env.cache`).
 
-Watch mode (|:Hurl-watch|, <leader>hw) runs the file each time you save it,
+Watch mode (|:Hurl-watch|, <LocalLeader>w) runs the file each time you save it,
 until you turn it off; the statusline shows `(watch)`.
 
 Code lenses: with `codelens = true`, the language server's lenses (Run, Run
@@ -108,7 +108,7 @@ It isn't committed (`.hurl/cache/` is ignored).
                                                                   *hurl-find*
 Moving around: `]r` and `[r` go to the next and previous request, the text
 objects `ir` (the request) and `ar` (with its comments above and the blank
-lines after) select one, and |:Hurl-find| (<leader>hg) lists every request
+lines after) select one, and |:Hurl-find| (<LocalLeader>g) lists every request
 of the project, with its last result, and goes to the one you pick. It uses
 |vim.ui.select|, so Telescope, fzf-lua, snacks or mini.pick show it when they
 replace vim.ui.select.
@@ -116,7 +116,7 @@ replace vim.ui.select.
 ==============================================================================
 4. The response window                                         *hurl-response*
 
-Shows one result in views; <Tab> and <S-Tab> switch between them:
+Shows one result in views; 1 to 6, or <Tab> and <S-Tab>, switch between them:
 
     Body       formatted JSON (key order kept), XML, HTML or text
     Headers    status line, headers, cookies set, the TLS certificate
@@ -127,6 +127,9 @@ Shows one result in views; <Tab> and <S-Tab> switch between them:
 
 The window bar shows the status and duration. Keys in the window:
 
+    1 ... 6   Body, Headers, Request, Asserts, Captures, Timings
+    ]r  [r    the next / previous request's result
+    <CR>  gd  go to the request in its file
     yp        copy the JSONPath of the value under the cursor
     yv        copy the value
     A         add an assert for the value to the request: >
@@ -266,34 +269,52 @@ Breakpoints in JavaScript hooks (`.hurl/scripts/`) need a `pwa-node` adapter
 ==============================================================================
 11. Mappings                                                   *hurl-mappings*
 
-Buffer-local, in .hurl files (change or turn off with `mappings`):
+Buffer-local, in .hurl files, under |<LocalLeader>| (`\` unless you set
+|maplocalleader|), the key Vim keeps for filetype plugins, so your <Leader>
+keys (gitsigns' <leader>hs, ...) keep working in .hurl files. Change or turn
+them off with `mappings`. The keys that send and run requests repeat with |.|
+(on the request under the cursor where you press it).
 
-    <leader>hs    send the request under the cursor     <Plug>(hurl-send)
-    <leader>hr    run the file                          <Plug>(hurl-run-file)
-    <leader>ht    run up to here                        <Plug>(hurl-run-to)
-    <leader>ha    run the project                       <Plug>(hurl-run-all)
-    <leader>hl    rerun the last run                    <Plug>(hurl-rerun)
-    <leader>hp    pick a profile                        <Plug>(hurl-profile)
-    <leader>ho    show the response                     <Plug>(hurl-response)
-    <leader>hc    copy as cURL                          <Plug>(hurl-copy-curl)
-    <leader>hd    debug up to here                      <Plug>(hurl-debug)
-    <leader>hh    open an earlier run                   <Plug>(hurl-history)
-    <leader>hf    format                                <Plug>(hurl-format)
-    <leader>he    run from here to the end              <Plug>(hurl-run-from)
-    <leader>hg    find a request in the project         <Plug>(hurl-find)
-    <leader>hw    watch: run on save (toggle)           <Plug>(hurl-watch)
-    ]r  [r        next / previous request    <Plug>(hurl-next-request) ...
-    ir  ar        request text objects (o, x)  <Plug>(hurl-inner-request) ...
+    <CR>              send the request under the cursor     <Plug>(hurl-send)
+    <LocalLeader>s    the same
+    <LocalLeader>r    run the file                          <Plug>(hurl-run-file)
+    <LocalLeader>t    run up to here                        <Plug>(hurl-run-to)
+    <LocalLeader>e    run from here to the end              <Plug>(hurl-run-from)
+    <LocalLeader>a    run the project                       <Plug>(hurl-run-all)
+    <LocalLeader>l    rerun the last run                    <Plug>(hurl-rerun)
+    <LocalLeader>x    stop running requests                 <Plug>(hurl-cancel)
+    <LocalLeader>w    watch: run on save (toggle)           <Plug>(hurl-watch)
+    <LocalLeader>o    show / hide the response              <Plug>(hurl-response)
+    <LocalLeader>p    pick a profile                        <Plug>(hurl-profile)
+    <LocalLeader>g    find a request in the project         <Plug>(hurl-find)
+    <LocalLeader>c    copy as cURL                          <Plug>(hurl-copy-curl)
+    <LocalLeader>d    debug up to here                      <Plug>(hurl-debug)
+    <LocalLeader>h    open an earlier run                   <Plug>(hurl-history)
+    <LocalLeader>f    format                                <Plug>(hurl-format)
+    gO                the file's requests in the location list
+                                                        <Plug>(hurl-outline)
+    ]r  [r            next / previous request    <Plug>(hurl-next-request) ...
+    ir  ar            request text objects (o, x)  <Plug>(hurl-inner-request) ...
 
-<leader>hs in Visual mode sends the selected requests (`x` <Plug>(hurl-send)).
+<CR> in Visual mode sends the selected requests (`x` <Plug>(hurl-send)).
+
+                                                                 *hurl-folds*
+With `folds = true` (the default), each request is a fold, from its comments
+to the next request, with a fold inside for each section ([Asserts], ...):
+|zM| shows the file as a list of requests. 'foldmethod' is set to "expr" in
+.hurl windows; set `folds = false` to keep your own.
 
 Your own keys: >lua
 
-    require("hurl").setup({ mappings = false })
+    -- Move one key, or drop one:
+    vim.g.hurl = { mappings = { send = "<C-CR>", watch = false } }
+
+    -- Or none at all, and your own keys on the <Plug> mappings:
+    vim.g.hurl = { mappings = false }
     vim.api.nvim_create_autocmd("FileType", {
       pattern = "hurl",
       callback = function(ev)
-        vim.keymap.set("n", "<CR>", "<Plug>(hurl-send)", { buffer = ev.buf })
+        vim.keymap.set("n", "<C-CR>", "<Plug>(hurl-send)", { buffer = ev.buf })
       end,
     })
 <
@@ -312,7 +333,8 @@ win. These are the defaults: >lua
       dap = true,             -- register with nvim-dap when installed
       format_on_save = false,
       treesitter = true,      -- start tree-sitter when a parser is installed
-      mappings = { send = "<leader>hs", ... },  -- or false
+      mappings = { send = { "<CR>", "<LocalLeader>s" }, ... },  -- or false
+      folds = true,           -- a fold per request
       codelens = false,       -- the server's Run / Debug lenses
       results = {
         virtual_text = true,  -- marks at the end of request lines
