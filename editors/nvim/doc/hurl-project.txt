@@ -90,6 +90,26 @@ not over settings.json. Delete the file to forget them.
 Only `.env` files inside `.hurl/` are read: your application's own `.env` is
 never touched.
 
+                                                        *hurl-variables-panel*
+|:Hurl-variables| or <LocalLeader>v lists every variable, grouped by where its
+value comes from: this session, the profile, `[Options]` and captures in
+files, this project, each level it inherits from, and the environment. Under a
+value, `↳ overrides` lines show the other values it has elsewhere. Variables
+that only other profiles define come last, then the secrets the files use,
+with `✗` on the missing ones. The panel refreshes when you save a file, after
+each run, and when the profile changes. Its keys:
+
+    <CR>        go to where the value is set; on a level's heading, open it
+    s           set a session value, |:Hurl-var|
+    x           remove the session value
+    S           set a secret, |:Hurl-secret|
+    p           pick the profile
+    e           open the level's settings.json, or its .env
+    y           copy the value (not of a secret)
+    o           show or hide the overridden values
+    R           refresh
+    q  g?       close the panel, list these keys
+
 ==============================================================================
 4. Profiles                                                    *hurl-profiles*
 

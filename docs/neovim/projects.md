@@ -9,6 +9,7 @@ explain them once, for everyone; this page is the Neovim side of each.
 |---|---|---|
 | Create a project | `:Hurl init [dir]` | [Workspaces and projects](../guide/workspaces) |
 | Switch between dev, staging and prod | `<LocalLeader>p` or `:Hurl profile staging` | [Profiles](../guide/workspaces#profiles) |
+| See every variable and where it comes from | `<LocalLeader>v` or `:Hurl variables` | [Variables](../guide/variables) |
 | Try a value without editing a file | `:Hurl var set host http://localhost:3000` | [Variables](../guide/variables) |
 | Set a secret | `:Hurl secret set API_KEY` | [Secrets](../guide/variables#secrets) |
 | Sign in | `:Hurl auth login` | [Auth](../guide/auth) |
@@ -30,6 +31,22 @@ accident.
 `:Hurl var set host http://localhost:3000` changes a variable until you quit Neovim or run
 `:Hurl var remove host`. It wins over `.env` files, settings and the profile, for runs and in the
 debugger. `:Hurl var list` shows what is set.
+
+## Every variable, and where it comes from
+
+`<LocalLeader>v` opens a panel with every variable the project sees, grouped by where its value
+comes from: this session, the profile, the files, this project, each
+[level](../guide/workspaces) above it, and the environment.
+
+![The variables panel: a session value, the dev profile, the project's own values and a missing secret](../images/nvim-variables.jpg)
+
+- The `↳ overrides` lines under a value show the other values it has elsewhere.
+- `<CR>` goes to the line that sets a value, and `e` opens the level's settings.
+- `s` tries another value for this session, and `x` removes it.
+- The secrets your files use are at the end. `S` sets a missing one.
+
+The panel stays current as you save files, run requests and switch profiles.
+[All its keys](./reference#in-the-variables-panel).
 
 ## Secrets
 

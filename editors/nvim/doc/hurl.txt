@@ -183,6 +183,7 @@ it). After a run of several requests it shows the first failure, or else the
 last request. Its bar has the method, the request's `# @name` (or its path),
 the status, the outcome, the time and the size. The outcome is `✓`,
 `✗ 1 failed`, or `● unchecked` for an error status that no `HTTP` line checks.
+The profile comes last, when the project runs with one.
 The full URL and the views are on the lines below. Once you scroll past them,
 the bar names the current view. In a window under 60 columns the view names
 are short: Hdrs, Req, Asrt, Capt, Time. |:edit| in this window makes it a
@@ -516,6 +517,11 @@ Project ~
 :Hurl var list          Variables for this session. They win over settings,
                         profiles and .env files.
 
+                                                             *:Hurl-variables*
+:Hurl variables         A panel with every variable of the project, where its
+                        value comes from and what it overrides, and the
+                        secrets still missing. |hurl-variables-panel|
+
                                                                  *:Hurl-check*
 :Hurl check [dir]       Check the project's configuration. Problems go to the
                         quickfix list and become diagnostics.
@@ -559,6 +565,7 @@ keeps for filetype plugins (`\` unless you set |maplocalleader|), so your
     <LocalLeader>p        pick a profile                <Plug>(hurl-profile)
     <LocalLeader>g        find a request                <Plug>(hurl-find)
     <LocalLeader>T        the project's results         <Plug>(hurl-tests)
+    <LocalLeader>v        the project's variables       <Plug>(hurl-variables)
     gd                    go to a definition            <Plug>(hurl-definition)
     <LocalLeader>c        copy as cURL                  <Plug>(hurl-copy-curl)
     <LocalLeader>d        debug up to here              <Plug>(hurl-debug)

@@ -56,6 +56,7 @@ in `:help hurl`.
 | `:Hurl profile [name\|none]` | Picks the profile the project runs with |
 | `:Hurl secret set\|remove\|list [name]` | Secrets for this session |
 | `:Hurl var set\|remove\|list [name] [value]` | Variables for this session |
+| `:Hurl variables` | Opens the [variables panel](./projects#every-variable-and-where-it-comes-from) |
 | `:Hurl auth status\|login\|refresh\|logout\|claims` | The project's [auth](../guide/auth) |
 | `:Hurl sync [spec]` | Creates or refreshes requests from [OpenAPI](../guide/api-sync) |
 | `:Hurl check [dir]` | Checks the project's configuration, to the quickfix list |
@@ -90,6 +91,7 @@ so your `<Leader>` keys keep working. The option name goes in
 | `<LocalLeader>p` | Pick a profile | | `profile` | `<Plug>(hurl-profile)` |
 | `<LocalLeader>g` | Find a request | | `find` | `<Plug>(hurl-find)` |
 | `<LocalLeader>T` | The tests panel | | `tests` | `<Plug>(hurl-tests)` |
+| `<LocalLeader>v` | The variables panel | | `variables` | `<Plug>(hurl-variables)` |
 | `gd` | Go to where a variable is set, or to a hook's script | | `definition` | `<Plug>(hurl-definition)` |
 | `<LocalLeader>c` | Copy as cURL | | `copy_curl` | `<Plug>(hurl-copy-curl)` |
 | `<LocalLeader>d` | Debug up to here | | `debug` | `<Plug>(hurl-debug)` |
@@ -127,6 +129,20 @@ These are fixed.
 | `x` | Shows only failures, or everything again |
 | `]f`, `[f` | Next and previous failure, or error status that nothing checks |
 | `P` | Puts every problem in the quickfix list |
+| `R` | Refreshes |
+| `q`, `g?` | Close, list the keys |
+
+### In the variables panel
+
+| Key | Does |
+|---|---|
+| `<CR>` | Goes to where the value is set, or opens the level on its heading |
+| `s`, `x` | Set a session value, remove it |
+| `S` | Sets a secret for this session |
+| `p` | Picks the profile |
+| `e` | Opens the level's `settings.json`, or its `.env` |
+| `y` | Copies the value, unless it is a secret |
+| `o` | Shows or hides the overridden values |
 | `R` | Refreshes |
 | `q`, `g?` | Close, list the keys |
 

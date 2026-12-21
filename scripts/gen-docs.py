@@ -493,8 +493,10 @@ def missing():
     groups = re.findall(r"^    (Hurl\w+) = ", read(lua + "highlights.lua"), re.M)
     response = re.findall(r'^    map\("([^"]+)"', read(lua + "response.lua"), re.M)
     panel = re.findall(r'^        map\(buf, "([^"]+)"', read(lua + "tests.lua"), re.M)
+    variables = re.findall(r'^        map\(buf, "([^"]+)"', read(lua + "variables.lua"), re.M)
     for name, found in {"subcommands": subs, "mappings": mappings, "options": options, "groups": groups,
-                        "response keys": response, "tests panel keys": panel}.items():
+                        "response keys": response, "tests panel keys": panel,
+                        "variables panel keys": variables}.items():
         if len(found) < 5:
             problems.append(f"scripts/gen-docs.py: found only {len(found)} Neovim {name}; its parsing is out of date")
     for page in ("editors/nvim/doc/hurl.txt", "docs/neovim/reference.md"):
@@ -506,6 +508,11 @@ def missing():
         section = "hurl-tests*" if page.endswith(".txt") else "In the tests panel"
         text = read(page).split(section, 1)[-1][:1500]
         problems += [f"{page}: tests panel key {k} isn't documented" for k in panel if k not in text]
+    for page, section in (("editors/nvim/doc/hurl-project.txt", "*hurl-variables-panel*"),
+                          ("docs/neovim/reference.md", "### In the variables panel")):
+        text = read(page).split(section, 1)[-1][:1700]
+        problems += [f"{page}: variables panel key {k} isn't documented" for k in variables
+                     if not re.search(rf"(?:^    |  |`){re.escape(k)}(?:  |`)", text, re.M)]
     return problems
 
 

@@ -3,7 +3,8 @@
 The response opens after a run. `<LocalLeader>o` shows and hides it, and after a run of several
 requests it shows the first failure, or else the last request. The bar at the top has the method, the
 request's `# @name` (or its path), the status, the outcome, the time and the size. The outcome is
-`✓`, `✗ 1 failed`, or `● unchecked` for an error status that no `HTTP` line checks.
+`✓`, `✗ 1 failed`, or `● unchecked` for an error status that no `HTTP` line checks. The
+profile comes last, when the project runs with one.
 
 The full URL and the views are on the lines below the bar. Once you scroll past them, the bar names
 the current view. In a window under 60 columns the view names are short, such as `Hdrs` and `Asrt`.
