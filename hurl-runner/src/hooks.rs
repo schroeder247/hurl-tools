@@ -328,6 +328,8 @@ pub enum Stage {
         set: Vec<(String, Value)>,
         /// `set` with secrets redacted, for display.
         shown: Vec<(String, Value)>,
+        /// What the request's hooks logged so far: script, level and message.
+        logs: Vec<(String, String, String)>,
     },
     /// An `onError` handler has the request run again.
     Retry { script: String, attempt: u32 },
@@ -986,7 +988,12 @@ impl EntryRunner {
         }
     }
 
-    fn hook_done(&mut self, b: &Binding, out: &hurl_script::HookOutput) -> Result<()> {
+    fn hook_done(
+        &mut self,
+        b: &Binding,
+        out: &hurl_script::HookOutput,
+        logs: &[(String, String, String)],
+    ) -> Result<()> {
         if self.follower.is_none() {
             return Ok(());
         }
@@ -999,6 +1006,7 @@ impl EntryRunner {
             script: b.script.clone(),
             set: out.vars.clone().into_iter().collect(),
             shown,
+            logs: logs.to_vec(),
         })
     }
 
@@ -1139,7 +1147,7 @@ impl EntryRunner {
                     Ok(out) => {
                         records.push(hook_record(Phase::Error, b, Ok(&out), &self.run.secrets));
                         self.absorb(&step, b, &out, &mut logs);
-                        self.hook_done(b, &out)?;
+                        self.hook_done(b, &out, &logs)?;
                         let d = out
                             .decision
                             .clone()
@@ -1294,7 +1302,7 @@ impl EntryRunner {
                 Ok(out) => {
                     hooks.push(hook_record(Phase::Before, b, Ok(&out), &self.run.secrets));
                     self.absorb(&step, b, &out, &mut logs);
-                    self.hook_done(b, &out)?;
+                    self.hook_done(b, &out, &logs)?;
                     if let Some(s) = &out.stop {
                         stop = Some(s.clone());
                     }
@@ -1668,7 +1676,7 @@ impl EntryRunner {
                     Ok(out) => {
                         hooks.push(hook_record(Phase::After, b, Ok(&out), &self.run.secrets));
                         self.absorb(&step, b, &out, &mut logs);
-                        self.hook_done(b, &out)?;
+                        self.hook_done(b, &out, &logs)?;
                         if let Some(s) = &out.stop {
                             stop = Some(s.clone());
                         }

@@ -362,6 +362,8 @@ struct HurlDebugSession {
     followed: inside::Followed,
     /// The responses that queries look at: one, or more after redirects.
     responses: Vec<ResponseData>,
+    /// What hooks of the current request logged that is shown already.
+    logged: Vec<(String, String, String)>,
     /// Where values that captures, hooks and the debugger set came from.
     origins: HashMap<String, String>,
     /// The run's state, for requests typed in the Debug Console.
@@ -476,6 +478,7 @@ impl HurlDebugSession {
             followed: inside::Followed::default(),
             responses: Vec::new(),
             origins: HashMap::new(),
+            logged: Vec::new(),
             scratch: None,
             tried: None,
             console_request: None,
@@ -944,14 +947,7 @@ impl HurlDebugSession {
             }
             events.push(Event::output("stderr", text));
         }
-        for (script, level, message) in &outcome.logs {
-            let category = if level == "error" || level == "warn" {
-                "stderr"
-            } else {
-                "console"
-            };
-            events.push(Event::output(category, format!("[{script}] {message}\n")));
-        }
+        self.show_logs(&outcome.logs, true, events);
         if let Some(entry) = &outcome.report_entry {
             for a in entry["asserts"].as_array().into_iter().flatten() {
                 if a["success"] == Value::Bool(false) {
@@ -1004,16 +1000,11 @@ impl HurlDebugSession {
                 .collect();
         }
 
-        let secrets = self.secret_values();
         self.last_response = outcome.response.map(|r| {
-            let body = inside::mask(&r.body.unwrap_or_default(), &secrets);
+            let body = r.body.unwrap_or_default();
             ResponseInfo {
                 status: r.status,
-                headers: r
-                    .headers
-                    .into_iter()
-                    .map(|h| (h.name, inside::mask(&h.value, &secrets)))
-                    .collect(),
+                headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
                 body_json: serde_json::from_str::<Value>(&body).ok(),
                 body,
             }

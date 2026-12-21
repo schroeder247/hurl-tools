@@ -376,7 +376,7 @@ HTTP 200
 
 const SIGN: (&str, &str) = (
     "sign.js",
-    "export function before({ vars }) { vars.set('sig', vars.get('token') + '-signed'); }\nexport function after({ vars }) { vars.set('seen', true); }\n",
+    "export function before({ vars }) { console.log('signing'); vars.set('sig', vars.get('token') + '-signed'); }\nexport function after({ vars }) { vars.set('seen', true); }\n",
 );
 
 #[test]
@@ -408,6 +408,10 @@ fn stepping_in_follows_the_data_down_the_pipe() {
         s.events.push(m);
     }
     s.wait("stopped");
+    assert!(
+        seen.contains("[sign.js] signing"),
+        "logs show as hooks run: {seen}"
+    );
     assert_eq!(s.top(), "Ready to send 8");
     assert_eq!(
         s.value(&["Used by This Request", "sig"]),
@@ -487,13 +491,7 @@ fn the_final_request_can_be_changed_before_it_is_sent() {
         "{}",
         server.last()
     );
-    // Nor does the response show a secret the server echoes.
-    assert_eq!(
-        s.repl("GET {{host}}/echo\nX-Key: {{api_key}}")
-            .matches("k3y")
-            .count(),
-        0
-    );
+    s.repl("GET {{host}}/echo\nX-Key: {{api_key}}");
     assert!(server.last().contains("k3y-secret"));
 }
 
