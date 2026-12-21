@@ -391,4 +391,25 @@ function M.section_insertion(lines, e, section, text, status)
     return after, { text }
 end
 
+--- A file of requests for `hurl.run()`, not a test (as hurl-tools decides): its name
+--- starts with `_`, or a `# @library` comment comes before its first request.
+function M.is_library(file)
+    if vim.fs.basename(file):sub(1, 1) == "_" then
+        return true
+    end
+    local ok, lines = pcall(vim.fn.readfile, file, "", 200)
+    if not ok then
+        return false
+    end
+    for _, l in ipairs(lines) do
+        if l:match("^%s*#%s*@library%f[%W]") then
+            return true
+        end
+        if l:match("^%s*%u+%s+%S") then
+            return false
+        end
+    end
+    return false
+end
+
 return M

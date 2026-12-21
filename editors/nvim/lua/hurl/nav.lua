@@ -208,4 +208,33 @@ function M.foldexpr(lnum)
     return c.levels[lnum] or "="
 end
 
+--- 'indentexpr' for .hurl files: requests, `HTTP` lines, sections and headers at the
+--- margin; JSON and XML bodies indent by their brackets.
+function M.indentexpr(lnum)
+    lnum = lnum or vim.v.lnum
+    local line = vim.fn.getline(lnum)
+    local t = vim.trim(line)
+    if t:match("^HTTP") or t:match("^%u+%s+%S") or t:match("^%[%a+%]$") then
+        return 0
+    end
+    local prev = vim.fn.prevnonblank(lnum - 1)
+    if prev == 0 then
+        return 0
+    end
+    local p = vim.trim(vim.fn.getline(prev))
+    local sw = vim.fn.shiftwidth()
+    local ind = vim.fn.indent(prev)
+    local in_body = p:match("[{%[]$") or ind > 0 or p:match("^[}%]],?$")
+    if not in_body then
+        return 0
+    end
+    if p:match("[{%[]$") then
+        ind = ind + sw
+    end
+    if t:match("^[}%]]") then
+        ind = ind - sw
+    end
+    return math.max(ind, 0)
+end
+
 return M

@@ -40,6 +40,20 @@ local function register_commands()
     commands["hurl.debugFile"] = function(cmd)
         require("hurl.dap").debug({ file = (cmd.arguments or {})[1] })
     end
+    -- After a header name or a script line is completed, the server asks for the next
+    -- suggestions (the header's values, the scripts).
+    commands["editor.action.triggerSuggest"] = function()
+        vim.schedule(function()
+            if vim.api.nvim_get_mode().mode:sub(1, 1) ~= "i" then
+                return
+            end
+            if vim.lsp.completion and vim.lsp.completion.get then
+                vim.lsp.completion.get()
+            elseif vim.bo.omnifunc ~= "" then
+                vim.api.nvim_feedkeys(vim.keycode("<C-x><C-o>"), "n", false)
+            end
+        end)
+    end
 end
 
 local registered = false

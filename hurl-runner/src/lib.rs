@@ -2111,6 +2111,7 @@ fn run_hurl_with_report(
     // prints itself, so mask secret values in the report before the cache and `--json`.
     redact_report(&report_dir, &secret_values(&config));
     curl_with_project_jar(&report_dir, config.cookies.uses_project_jar());
+    flag_failed_captures(&report_dir);
     // Files run by Hurl in one go: their steps, from its report.
     let scripted_paths: Vec<&PathBuf> = scripted.iter().map(|(f, _)| f).collect();
     trace_report_steps(&report_dir, &scripted_paths);
@@ -2479,6 +2480,101 @@ fn curl_with_project_jar(report_dir: &Path, project_jar: bool) {
     }
     fix(&mut doc, &copy, jar.as_deref());
     let _ = fs::write(&report, doc.to_string());
+}
+
+/// Hurl's report has no record of a capture that failed (say, a header the response
+/// didn't have): the request shows its asserts as passed and the file just stops. So each
+/// capture a request declares but didn't get, in a file that failed, becomes a failed
+/// check on its line, and editors and `--json` show the request as failed and why.
+fn flag_failed_captures(report_dir: &Path) {
+    let report = report_dir.join("report.json");
+    let Some(mut doc) = fs::read_to_string(&report)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return;
+    };
+    let mut changed = false;
+    for file in doc.as_array_mut().into_iter().flatten() {
+        if file["success"] != Value::Bool(false) {
+            continue;
+        }
+        let Some(text) = file["filename"]
+            .as_str()
+            .and_then(|f| fs::read_to_string(f).ok())
+        else {
+            continue;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        for entry in file["entries"].as_array_mut().into_iter().flatten() {
+            let Some(start) = entry["line"].as_u64().map(|l| l as usize) else {
+                continue;
+            };
+            let got: Vec<String> = entry["captures"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["name"].as_str().map(str::to_string))
+                .collect();
+            let missing: Vec<(usize, String, String)> = declared_captures(&lines, start)
+                .into_iter()
+                .filter(|(_, name, _)| !got.contains(name))
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let asserts = entry.as_object_mut().map(|e| {
+                e.entry("asserts")
+                    .or_insert_with(|| Value::Array(Vec::new()))
+            });
+            let Some(Value::Array(asserts)) = asserts else {
+                continue;
+            };
+            for (line, name, query) in missing {
+                asserts.push(serde_json::json!({
+                    "line": line,
+                    "success": false,
+                    "message": format!("Capture {name} failed: {query} found no value, so the requests after it didn't run"),
+                }));
+            }
+            changed = true;
+            // Hurl stops at the first failed capture: the requests after it didn't run.
+            break;
+        }
+    }
+    if changed {
+        let _ = fs::write(&report, doc.to_string());
+    }
+}
+
+/// The captures (line, name, query) in the `[Captures]` section of the request that
+/// starts on line `start` (1-based), up to the next request.
+fn declared_captures(lines: &[&str], start: usize) -> Vec<(usize, String, String)> {
+    static CAPTURE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.+?)\s*$").unwrap());
+    static REQUEST: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[A-Z]+\s+\S").unwrap());
+    let mut out = Vec::new();
+    let mut in_captures = false;
+    for (i, raw) in lines.iter().enumerate().skip(start) {
+        let t = raw.trim();
+        if t.starts_with("HTTP") {
+            in_captures = false;
+            continue;
+        }
+        if REQUEST.is_match(t) {
+            break;
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            in_captures = t == "[Captures]";
+            continue;
+        }
+        if in_captures && !t.starts_with('#') {
+            if let Some(c) = CAPTURE.captures(t) {
+                out.push((i + 1, c[1].to_string(), c[2].to_string()));
+            }
+        }
+    }
+    out
 }
 
 /// `curl` with its `--cookie <copy>` option pointed at the project's jar, or removed.
@@ -4445,5 +4541,43 @@ mod workspace_tests {
             vec![ws.join(".hurl/scripts")]
         );
         assert!(levels::inherited_script_dirs(&ws).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod failed_capture_tests {
+    use super::*;
+
+    #[test]
+    fn a_capture_that_got_nothing_fails_its_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.hurl");
+        fs::write(
+            &file,
+            "GET http://h/a\nHTTP 200\n\nGET http://h/b\nHTTP 200\n[Captures]\nid: jsonpath \"$.id\"\netag: header \"ETag\"\n\nGET http://h/c\nHTTP 200\n",
+        )
+        .unwrap();
+        let report = serde_json::json!([{
+            "filename": file.display().to_string(),
+            "success": false,
+            "entries": [
+                {"index": 1, "line": 1, "captures": [], "asserts": [{"line": 2, "success": true}]},
+                {"index": 2, "line": 4, "captures": [{"name": "id", "value": 1}], "asserts": [{"line": 5, "success": true}]}
+            ]
+        }]);
+        fs::write(dir.path().join("report.json"), report.to_string()).unwrap();
+        flag_failed_captures(dir.path());
+        let doc: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("report.json")).unwrap())
+                .unwrap();
+        let asserts = doc[0]["entries"][1]["asserts"].as_array().unwrap();
+        assert_eq!(asserts.len(), 2, "{asserts:?}");
+        assert_eq!(asserts[1]["line"], 8);
+        assert_eq!(asserts[1]["success"], false);
+        assert!(asserts[1]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Capture etag failed"));
+        assert_eq!(doc[0]["entries"][0]["asserts"].as_array().unwrap().len(), 1);
     }
 }
