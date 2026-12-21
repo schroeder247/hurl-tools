@@ -230,7 +230,7 @@ end
 
 --- Asks for a body filter (JSONPath, or jq when installed) and shows the body through it.
 function M.filter()
-    vim.ui.input({
+    require("hurl.pick").input({
         prompt = vim.fn.executable("jq") == 1 and "Filter (JSONPath or jq): " or "Filter (JSONPath): ",
         default = M.s.filter or "$.",
     }, function(f)
@@ -1456,7 +1456,7 @@ function M.capture()
         _, query = M.assert_for(m)
         default = M.capture_name(m.path)
     end
-    vim.ui.input({ prompt = "Capture as: ", default = default }, function(name)
+    require("hurl.pick").input({ prompt = "Capture as: ", default = default }, function(name)
         if name and name ~= "" then
             insert_into_request("Captures", name .. ": " .. query)
         end
@@ -1477,7 +1477,7 @@ function M.save_body()
         notify("There's no response body.", vim.log.levels.WARN)
         return
     end
-    vim.ui.input({ prompt = "Save body as: ", completion = "file" }, function(path)
+    require("hurl.pick").input({ prompt = "Save body as: ", completion = "file" }, function(path)
         if not path or path == "" then
             return
         end

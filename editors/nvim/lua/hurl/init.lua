@@ -356,7 +356,7 @@ function M.select_profile(name)
     local current = state.profile(root)
     local items = { "(none)" }
     vim.list_extend(items, profiles)
-    vim.ui.select(items, {
+    require("hurl.pick").select(items, {
         prompt = "Hurl profile",
         format_item = function(i)
             return (i == current or (i == "(none)" and not current)) and (i .. "  ✓") or i

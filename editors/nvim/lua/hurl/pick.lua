@@ -4,10 +4,119 @@
 --- with the first item selected (<CR> takes it, j/k move, 1-9 pick, q/<Esc> cancels).
 local M = {}
 
+--- Whether `fn` is Neovim's own vim.ui function (no plugin replaced it).
+local function own(fn)
+    local ok, info = pcall(debug.getinfo, fn, "S")
+    return ok and info and (info.source or ""):match("vim/ui%.lua$") ~= nil
+end
+
+--- Whether the plugin draws its own popups: `ui = "vim"` in setup() leaves every choice
+--- and prompt to vim.ui (the command line, or whatever replaced it).
+local function popups()
+    local ok, config = pcall(require, "hurl.config")
+    return not (ok and config.options and config.options.ui == "vim")
+end
+
 --- Neovim's own vim.ui.select is in effect (no plugin replaced it).
 function M.builtin()
-    local ok, info = pcall(debug.getinfo, vim.ui.select, "S")
-    return ok and info and (info.source or ""):match("vim/ui%.lua$") ~= nil
+    return own(vim.ui.select) and popups()
+end
+
+--- Neovim's own vim.ui.input is in effect (no plugin replaced it).
+function M.builtin_input()
+    return own(vim.ui.input) and popups()
+end
+
+--- A one-line prompt in a small popup at the cursor, titled with the prompt: <CR> takes
+--- the text, <Esc> (twice from insert mode) or q cancels. `secret` hides what is typed.
+--- Goes through vim.ui.input when a plugin replaced it, or with `ui = "vim"`.
+---@param opts { prompt?: string, default?: string, secret?: boolean, completion?: string }
+---@param on_confirm fun(text: string|nil)
+function M.input(opts, on_confirm)
+    opts = opts or {}
+    if not M.builtin_input() then
+        if opts.secret and own(vim.ui.input) then
+            -- The command line can hide a secret; Neovim's own input can't.
+            local ok, v = pcall(vim.fn.inputsecret, opts.prompt or "")
+            return on_confirm(ok and v ~= "" and v or nil)
+        end
+        return vim.ui.input(opts, on_confirm)
+    end
+    local title = (opts.prompt or ""):gsub("[:=]?%s*$", "")
+    local default = opts.default and tostring(opts.default) or ""
+    local width = math.max(40, vim.fn.strdisplaywidth(title) + 4, vim.fn.strdisplaywidth(default) + 4)
+    width = math.min(width, vim.o.columns - 4)
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.bo[buf].bufhidden = "wipe"
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { default })
+    local win = vim.api.nvim_open_win(buf, true, {
+        relative = "cursor",
+        row = 1,
+        col = 0,
+        width = width,
+        height = 1,
+        style = "minimal",
+        border = "rounded",
+        title = title ~= "" and (" " .. title .. " ") or nil,
+        title_pos = title ~= "" and "left" or nil,
+    })
+    local ns = vim.api.nvim_create_namespace("hurl.pick.input")
+    local function mask()
+        vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+        local text = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or ""
+        if text ~= "" then
+            vim.api.nvim_buf_set_extmark(buf, ns, 0, 0, {
+                virt_text = { { string.rep("•", vim.fn.strchars(text)), "Normal" } },
+                virt_text_pos = "overlay",
+            })
+        end
+    end
+    if opts.secret then
+        vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, { buffer = buf, callback = mask })
+        mask()
+    end
+    local done = false
+    local function finish(text)
+        if done then
+            return
+        end
+        done = true
+        vim.cmd("stopinsert")
+        if vim.api.nvim_win_is_valid(win) then
+            vim.api.nvim_win_close(win, true)
+        end
+        -- After the popup is gone, so a follow-up prompt opens where the cursor was.
+        vim.schedule(function()
+            on_confirm(text)
+        end)
+    end
+    local function map(modes, lhs, fn)
+        vim.keymap.set(modes, lhs, fn, { buffer = buf, nowait = true, silent = true })
+    end
+    map({ "i", "n" }, "<CR>", function()
+        finish(vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or "")
+    end)
+    map("n", "<Esc>", function()
+        finish(nil)
+    end)
+    map("n", "q", function()
+        finish(nil)
+    end)
+    map({ "i", "n" }, "<C-c>", function()
+        finish(nil)
+    end)
+    if opts.completion == "file" or opts.completion == "dir" then
+        map("i", "<Tab>", "<C-x><C-f>")
+    end
+    vim.api.nvim_create_autocmd("WinLeave", {
+        buffer = buf,
+        once = true,
+        callback = function()
+            finish(nil)
+        end,
+    })
+    vim.cmd("startinsert!")
+    return buf, win
 end
 
 ---@param items string[]

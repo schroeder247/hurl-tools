@@ -19,27 +19,31 @@ local function secret(args)
             if not n or n == "" then
                 return
             end
-            local value = vim.fn.inputsecret("Value of " .. n .. " (this session only): ")
-            if value ~= "" then
-                state.set_secret(root, n, value)
-                notify("Secret " .. n .. " is set for this session.")
-            end
+            require("hurl.pick").input(
+                { prompt = "Value of " .. n .. " (this session only): ", secret = true },
+                function(value)
+                    if value and value ~= "" then
+                        state.set_secret(root, n, value)
+                        notify("Secret " .. n .. " is set for this session.")
+                    end
+                end
+            )
         end
         if name then
             return set(name)
         end
         local required = project.required_secrets(root)
         if #required > 0 then
-            return vim.ui.select(required, { prompt = "Secret to set" }, set)
+            return require("hurl.pick").select(required, { prompt = "Secret to set" }, set)
         end
-        return vim.ui.input({ prompt = "Secret name: " }, set)
+        return require("hurl.pick").input({ prompt = "Secret name: " }, set)
     elseif action == "remove" then
         if not name then
             local names = vim.tbl_keys(state.secrets(root))
             if #names == 0 then
                 return notify("No secrets set in this session.")
             end
-            return vim.ui.select(names, { prompt = "Secret to remove" }, function(n)
+            return require("hurl.pick").select(names, { prompt = "Secret to remove" }, function(n)
                 if n then
                     state.remove_secret(root, n)
                     notify("Removed " .. n)
@@ -95,14 +99,14 @@ local function variable(args)
             if not n or n == "" then
                 return
             end
-            vim.ui.input({ prompt = n .. " = ", default = state.variables(root)[n] }, function(v)
+            require("hurl.pick").input({ prompt = n .. " = ", default = state.variables(root)[n] }, function(v)
                 set(n, v)
             end)
         end
         if name then
             return ask_value(name)
         end
-        return vim.ui.input({ prompt = "Variable name: " }, ask_value)
+        return require("hurl.pick").input({ prompt = "Variable name: " }, ask_value)
     elseif action == "remove" then
         local name = args[2]
         local function remove(n)
@@ -119,7 +123,7 @@ local function variable(args)
             return notify("No session variables.")
         end
         table.sort(names)
-        return vim.ui.select(names, { prompt = "Variable to remove" }, remove)
+        return require("hurl.pick").select(names, { prompt = "Variable to remove" }, remove)
     else
         local vars = state.variables(root)
         local names = vim.tbl_keys(vars)
@@ -474,7 +478,7 @@ function M.run(opts)
         -- No subcommand: pick one.
         local names = vim.tbl_keys(M.subcommands)
         table.sort(names)
-        return vim.ui.select(names, {
+        return require("hurl.pick").select(names, {
             prompt = "Hurl",
             format_item = function(n)
                 return string.format("%-14s %s", n, M.subcommands[n].desc)

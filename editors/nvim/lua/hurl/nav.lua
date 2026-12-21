@@ -135,7 +135,7 @@ function M.find()
         width = math.max(width, vim.fn.strdisplaywidth(it.label))
     end
     width = math.min(width, 60)
-    vim.ui.select(items, {
+    require("hurl.pick").select(items, {
         prompt = "Hurl requests",
         kind = "hurl_request",
         format_item = function(it)

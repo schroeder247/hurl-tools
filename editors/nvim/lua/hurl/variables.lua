@@ -483,7 +483,7 @@ function M.add(root, levels, name, value)
         if value then
             return place(n, value)
         end
-        vim.ui.input({ prompt = n .. " = " }, function(v)
+        require("hurl.pick").input({ prompt = n .. " = " }, function(v)
             if v then
                 place(n, v)
             end
@@ -492,7 +492,7 @@ function M.add(root, levels, name, value)
     if name then
         return ask_value(name)
     end
-    vim.ui.input({ prompt = "New variable name: " }, ask_value)
+    require("hurl.pick").input({ prompt = "New variable name: " }, ask_value)
 end
 
 --- Sets a variable where its value comes from now; a new one asks where it goes.
@@ -520,7 +520,7 @@ function M.set_stored(root, name, value)
             return go(value)
         end
         local current = found and found.sources and found.sources[1] or {}
-        vim.ui.input({
+        require("hurl.pick").input({
             prompt = name .. " (" .. target.label .. ") = ",
             default = not current.secret and current.value or nil,
         }, go)
@@ -598,7 +598,7 @@ function M.change()
         )
         return
     end
-    vim.ui.input({
+    require("hurl.pick").input({
         prompt = it.name .. " (" .. target.label .. ") = ",
         default = not (src and src.secret) and tostring(src and src.value or "") or nil,
     }, function(v)
@@ -645,7 +645,7 @@ function M.set_session()
     if current == nil and r.item and not (r.item.src and r.item.src.secret) then
         current = r.item.value
     end
-    vim.ui.input({
+    require("hurl.pick").input({
         prompt = "Session value" .. (name and (" for " .. name) or " (name=value)") .. ": ",
         default = current ~= nil and tostring(current) or nil,
     }, function(input)
@@ -678,7 +678,7 @@ end
 function M.set_secret()
     local name = name_at()
     local function set(n)
-        vim.ui.input({ prompt = "Secret " .. n .. ": " }, function(v)
+        require("hurl.pick").input({ prompt = "Secret " .. n .. ": ", secret = true }, function(v)
             if v and v ~= "" then
                 state.set_secret(M.s.root, n, v)
                 M.render()
@@ -688,7 +688,7 @@ function M.set_secret()
     if name then
         return set(name)
     end
-    vim.ui.input({ prompt = "Secret name: " }, function(n)
+    require("hurl.pick").input({ prompt = "Secret name: " }, function(n)
         if n and n ~= "" then
             set(n)
         end
