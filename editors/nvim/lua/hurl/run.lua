@@ -111,6 +111,7 @@ end
 ---@field root string|nil project folder (a workspace run without files)
 ---@field at_line integer|nil run only the request at this line
 ---@field to_line integer|nil run every request up to this line
+---@field from_line integer|nil run every request from this line (to the end, or to to_line)
 ---@field profile string|nil defaults to the project's profile
 ---@field label string|nil what the notification calls it
 ---@field show integer|false|nil request line to open in the response window
@@ -141,8 +142,19 @@ function M.execute(req, on_done)
         end
         if req.at_line then
             vim.list_extend(args, { "--at-line", tostring(req.at_line) })
-        elseif req.to_line then
-            vim.list_extend(args, { "--to-line", tostring(req.to_line) })
+        else
+            if req.from_line then
+                vim.list_extend(args, { "--from-line", tostring(req.from_line) })
+            end
+            if req.to_line then
+                vim.list_extend(args, { "--to-line", tostring(req.to_line) })
+            end
+        end
+        local vars = state.variables(root)
+        local names = vim.tbl_keys(vars)
+        table.sort(names)
+        for _, n in ipairs(names) do
+            vim.list_extend(args, { "--variable", n .. "=" .. vars[n] })
         end
         if file then
             table.insert(args, file)
@@ -162,8 +174,8 @@ function M.execute(req, on_done)
         if file then
             if req.at_line then
                 results.running[file] = { [req.at_line] = true }
-            elseif req.to_line then
-                results.running[file] = { to = req.to_line }
+            elseif req.to_line or req.from_line then
+                results.running[file] = { from = req.from_line, to = req.to_line }
             else
                 results.running[file] = { all = true }
             end
@@ -280,7 +292,7 @@ function M.finish(req, root, profile, res, on_done)
         for _, r in ipairs(rs) do
             r.profile = profile
         end
-        results.record(path, rs, { at_line = req.at_line, to_line = req.to_line })
+        results.record(path, rs, { at_line = req.at_line, to_line = req.to_line, from_line = req.from_line })
         for _, r in ipairs(rs) do
             table.insert(all, r)
             if results.failed(r) then
@@ -450,6 +462,82 @@ function M.run_to()
     M.execute({ file = file, to_line = e.line, label = "up to " .. project.label(e) })
 end
 
+--- Runs from the request under the cursor to the end of the file.
+function M.run_from()
+    local file, e = M.request_at_cursor()
+    if not e then
+        return
+    end
+    M.execute({ file = file, from_line = e.line, label = "from " .. project.label(e) })
+end
+
+--- Runs every request a range of lines touches (a visual selection).
+function M.run_range(line1, line2)
+    local buf, file, lines = current()
+    if not buf then
+        return
+    end
+    local entries = project.entries(lines)
+    local first = project.entry_at(entries, lines, line1)
+    local last = project.entry_at(entries, lines, line2)
+    if not first then
+        -- The range starts above the first request: start at the first one in the range.
+        for _, e in ipairs(entries) do
+            if e.line >= line1 and e.line <= line2 then
+                first = e
+                break
+            end
+        end
+    end
+    if not first or not last then
+        notify("There's no request in those lines.", vim.log.levels.WARN)
+        return
+    end
+    if first.line == last.line then
+        return M.execute({ file = file, at_line = first.line, label = project.label(first) })
+    end
+    M.execute({
+        file = file,
+        from_line = first.line,
+        to_line = last.line,
+        label = project.label(first) .. " … " .. project.label(last),
+    })
+end
+
+--- Watch mode: runs a file each time it is saved, until turned off.
+M.watching = {}
+
+function M.watch(buf)
+    buf = (buf == nil or buf == 0) and vim.api.nvim_get_current_buf() or buf
+    local file = vim.api.nvim_buf_get_name(buf)
+    if vim.bo[buf].filetype ~= "hurl" or file == "" then
+        notify("Open a .hurl file first.", vim.log.levels.WARN)
+        return
+    end
+    if M.watching[buf] then
+        pcall(vim.api.nvim_del_autocmd, M.watching[buf])
+        M.watching[buf] = nil
+        notify("Stopped watching " .. vim.fn.fnamemodify(file, ":t"))
+    else
+        vim.api.nvim_create_autocmd("BufWipeout", {
+            buffer = buf,
+            once = true,
+            callback = function()
+                M.watching[buf] = nil
+            end,
+        })
+        M.watching[buf] = vim.api.nvim_create_autocmd("BufWritePost", {
+            buffer = buf,
+            desc = "Hurl: run the file on save",
+            callback = function()
+                M.execute({ file = vim.api.nvim_buf_get_name(buf), label = vim.fn.fnamemodify(file, ":t") })
+            end,
+        })
+        notify("Watching " .. vim.fn.fnamemodify(file, ":t") .. ": every save runs it (:Hurl watch again stops).")
+    end
+    pcall(vim.cmd, "redrawstatus")
+end
+
 function M.run_file(file, profile)
     if not file then
         local buf
@@ -545,6 +633,9 @@ function M.status()
     end
     local p = state.profile(root)
     local s = "Hurl" .. (p and (": " .. p) or "")
+    if M.watching[vim.api.nvim_get_current_buf()] then
+        s = s .. " (watch)"
+    end
     if #M.active > 0 then
         local i = math.floor(uv.hrtime() / 1e8) % #frames + 1
         s = frames[i] .. " " .. s

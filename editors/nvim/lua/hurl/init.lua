@@ -14,7 +14,7 @@ function M.plugin_dir()
     return vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(here))))
 end
 
----@param opts hurl.Config|nil
+---@param opts hurl.Opts|nil
 function M.setup(opts)
     config.set(opts)
     M._setup_done = true
@@ -155,7 +155,44 @@ M.actions = {
         end,
         "Format file",
     },
+    run_from = {
+        function()
+            require("hurl.run").run_from()
+        end,
+        "Run requests from here to the end",
+    },
+    find = {
+        function()
+            require("hurl.nav").find()
+        end,
+        "Find a request in the project",
+    },
+    watch = {
+        function()
+            require("hurl.run").watch()
+        end,
+        "Run the file on every save (toggle)",
+    },
+    next_request = {
+        function()
+            require("hurl.nav").jump(vim.v.count1)
+        end,
+        "Next request",
+    },
+    prev_request = {
+        function()
+            require("hurl.nav").jump(-vim.v.count1)
+        end,
+        "Previous request",
+    },
 }
+
+--- Text objects and the visual-mode send, which need their own modes.
+local textobjects = {
+    inner_request = { ":<C-u>lua require('hurl.nav').select(true)<CR>", "Request" },
+    around_request = { ":<C-u>lua require('hurl.nav').select(false)<CR>", "Request with its comments" },
+}
+local send_selection = ":<C-u>lua require('hurl.run').run_range(vim.fn.line(\"'<\"), vim.fn.line(\"'>\"))<CR>"
 
 function M.keymaps(buf)
     -- <Plug> mappings, for your own keys: <Plug>(hurl-send) and so on.
@@ -167,15 +204,40 @@ function M.keymaps(buf)
             { buffer = buf, desc = "Hurl: " .. a[2] }
         )
     end
+    for name, t in pairs(textobjects) do
+        vim.keymap.set(
+            { "o", "x" },
+            "<Plug>(hurl-" .. name:gsub("_", "-") .. ")",
+            t[1],
+            { buffer = buf, silent = true, desc = "Hurl: " .. t[2] }
+        )
+    end
+    vim.keymap.set(
+        "x",
+        "<Plug>(hurl-send)",
+        send_selection,
+        { buffer = buf, silent = true, desc = "Hurl: Send the selected requests" }
+    )
     local maps = config.options.mappings
     if not maps then
         return
     end
     for name, lhs in pairs(maps) do
         local a = M.actions[name]
+        local t = textobjects[name]
         if a and lhs then
             vim.keymap.set("n", lhs, a[1], { buffer = buf, silent = true, desc = "Hurl: " .. a[2] })
+        elseif t and lhs then
+            vim.keymap.set({ "o", "x" }, lhs, t[1], { buffer = buf, silent = true, desc = "Hurl: " .. t[2] })
         end
+    end
+    if maps.send then
+        vim.keymap.set(
+            "x",
+            maps.send,
+            send_selection,
+            { buffer = buf, silent = true, desc = "Hurl: Send the selected requests" }
+        )
     end
 end
 

@@ -559,6 +559,180 @@ test("run: parse errors are left to the language server", function()
     ok(last_note():match("Parsing"), last_note())
 end, { tool = true })
 
+test("jsonpath: the subset the body filter takes", function()
+    local jp = require("hurl.jsonpath")
+    local d = vim.json.decode(
+        [[{"data":{"users":[{"id":1,"name":"Ada","price":1.5},{"id":2,"name":"Bob","price":3},{"id":3}]}}]]
+    )
+    eq({ "Ada" }, jp.query(d, "$.data.users[0].name"))
+    eq({ 1, 2, 3 }, jp.query(d, "$.data.users[*].id"))
+    eq({ "Ada", "Bob" }, jp.query(d, "$..name"))
+    eq({ 3 }, jp.query(d, "$.data.users[-1].id"))
+    eq({ 1, 2 }, jp.query(d, "$.data.users[0:2].id"))
+    eq({ 1, 3 }, jp.query(d, "data.users[0,2].id"))
+    eq({ "Bob" }, jp.query(d, "$.data.users[?(@.price > 2)].name"))
+    eq({ 1 }, jp.query(d, "$.data.users[?(@.name == 'Ada')].id"))
+    eq({ 1, 2 }, jp.query(d, "$.data.users[?(@.price)].id"))
+    eq({ 2 }, jp.query(d, "$.data.users[?(@.name =~ /^B/)].id"))
+    eq({ "Bob" }, jp.query(d, "$['data']['users'][1]['name']"))
+    eq({}, jp.query(d, "$.nope"))
+    local _, err = jp.query(d, "$.data[")
+    ok(err, "an error for an unclosed [")
+    ok(jp.is_definite("$.a[0].b"), "definite")
+    ok(not jp.is_definite("$.a[*]"), "not definite")
+end)
+
+test("config: vim.g.hurl works without setup()", function()
+    vim.g.hurl = { codelens = true, response = { position = "tab" }, mappings = { send = "<leader>xs" } }
+    local config = require("hurl.config")
+    local o = config.set(nil)
+    eq(true, o.codelens)
+    eq("tab", o.response.position)
+    eq("<leader>xs", o.mappings.send)
+    eq("<leader>hr", o.mappings.run_file, "other mappings keep their defaults")
+    o = config.set({ response = { position = "below" } })
+    eq("below", o.response.position, "setup() wins over vim.g.hurl")
+    vim.g.hurl = function()
+        return { mappings = false }
+    end
+    eq(false, config.set(nil).mappings)
+    vim.g.hurl = nil
+    config.set(nil)
+end)
+
+test("nav: next/previous request, text objects, project requests", function()
+    setup_project()
+    vim.cmd("edit! " .. root .. "/api.hurl")
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    local nav = require("hurl.nav")
+    nav.jump(1)
+    eq(2, vim.fn.line("."), "next from the @name comment")
+    nav.jump(1)
+    eq(9, vim.fn.line("."))
+    nav.jump(1)
+    eq(15, vim.fn.line("."))
+    nav.jump(1)
+    eq(15, vim.fn.line("."), "stays on the last")
+    nav.jump(-2)
+    eq(2, vim.fn.line("."))
+    -- Text objects, through the mappings: yank the request.
+    vim.api.nvim_win_set_cursor(0, { 4, 0 })
+    vim.cmd('normal "ayir')
+    local inner = vim.split(vim.fn.getreg("a"), "\n", { trimempty = true })
+    eq("GET {{host}}/users/{{who}}", inner[1])
+    eq('jsonpath "$.user.name" == "Ann"', inner[#inner])
+    vim.cmd('normal "ayar')
+    local around = vim.split(vim.fn.getreg("a"), "\n")
+    eq("# @name first", around[1], "ar takes the comments above")
+    eq("", around[#around - 1], "and the blank line after")
+    vim.fn.writefile({ "GET {{host}}/other", "HTTP 200" }, root .. "/sub-other.hurl")
+    local items = nav.project_requests(root)
+    eq(4, #items)
+    eq("api.hurl", items[1].rel)
+    eq("first: GET /users/{{who}}", items[1].label)
+    eq("sub-other.hurl", items[4].rel)
+end)
+
+test("run: from here to the end, a selection, session variables", function()
+    setup_project()
+    vim.cmd("edit! " .. root .. "/api.hurl")
+    local n = #server.requests
+    vim.api.nvim_win_set_cursor(0, { 15, 0 })
+    run_and_wait({ file = root .. "/api.hurl", from_line = 15, show = false })
+    eq(n + 1, #server.requests, "only the last request")
+    eq("/xml", server.requests[#server.requests].path)
+    -- A selection over the first two requests: both run, not the third.
+    n = #server.requests
+    local done = false
+    local run = require("hurl.run")
+    local orig = run.execute
+    run.execute = function(req, cb)
+        req.show = false
+        return orig(req, function(...)
+            done = true
+            if cb then
+                cb(...)
+            end
+        end)
+    end
+    vim.cmd("3,10Hurl send")
+    wait(function()
+        return done
+    end, "the selection's run")
+    run.execute = orig
+    eq(n + 2, #server.requests, "two requests")
+    eq("/users/default", server.requests[n + 1].path)
+    local results = require("hurl.results")
+    ok(results.get(root .. "/api.hurl", 15), "the last request keeps its earlier result")
+    -- A session variable wins over settings.
+    local state = require("hurl.state")
+    state.set_variable(root, "who", "from-session")
+    run_and_wait({ file = root .. "/api.hurl", at_line = 2, show = false })
+    eq("/users/from-session", server.requests[#server.requests].path)
+    state.remove_variable(root, "who")
+    run_and_wait({ file = root .. "/api.hurl", at_line = 2, show = false })
+    eq("/users/default", server.requests[#server.requests].path)
+end, { tool = true })
+
+test("run: watch runs the file on save", function()
+    setup_project()
+    vim.cmd("edit! " .. root .. "/api.hurl")
+    local run = require("hurl.run")
+    run.watch()
+    ok(run.status():match("watch"), run.status())
+    local n = #server.requests
+    vim.api.nvim_buf_set_lines(0, 0, 0, false, { "# saved" })
+    vim.cmd("silent write")
+    wait(function()
+        return #server.requests >= n + 2 and #run.active == 0
+    end, "the run on save")
+    run.watch()
+    ok(not run.status():match("watch"), "stopped")
+    n = #server.requests
+    vim.cmd("silent write")
+    vim.wait(300)
+    eq(n, #server.requests, "no run after stopping")
+    vim.api.nvim_buf_set_lines(0, 0, 1, false, {})
+    vim.cmd("silent write")
+end, { tool = true })
+
+test("response: the body filter (JSONPath)", function()
+    setup_project()
+    vim.cmd("edit! " .. root .. "/api.hurl")
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    require("hurl.run").send()
+    local response = require("hurl.response")
+    wait(function()
+        return response.s.result and response.s.result.line == 2 and response.s.result.source == "run"
+    end, "the response")
+    response.s.view = "body"
+    response.s.filter = "$.user"
+    response.draw()
+    local text = table.concat(vim.api.nvim_buf_get_lines(response.s.buf, 0, -1, false), "\n")
+    ok(text:match('"name": "Ann"'), text)
+    ok(not text:match('"method"'), "only the user object")
+    eq(nil, response.value_at_cursor(), "no paths in a filtered body")
+    response.s.filter = "$.user.name"
+    response.draw()
+    eq({ "Ann" }, vim.api.nvim_buf_get_lines(response.s.buf, 0, -1, false), "a string shows as text")
+    response.s.filter = "$.nope"
+    response.draw()
+    ok(vim.api.nvim_buf_get_lines(response.s.buf, 0, 1, false)[1]:match("nothing matches"), "no match")
+    response.clear_filter()
+    text = table.concat(vim.api.nvim_buf_get_lines(response.s.buf, 0, -1, false), "\n")
+    ok(text:match('"method"'), "whole body again")
+end, { tool = true })
+
+test("cli: the scratch file", function()
+    setup_project()
+    vim.cmd("edit! " .. root .. "/api.hurl")
+    require("hurl.cli").scratch()
+    eq(root .. "/.hurl/cache/scratch.hurl", vim.api.nvim_buf_get_name(0))
+    eq("hurl", vim.bo.filetype)
+    eq(root, require("hurl.project").root(vim.api.nvim_buf_get_name(0)), "uses the project")
+    ok(vim.tbl_contains(vim.api.nvim_buf_get_lines(0, 0, -1, false), "GET {{host}}"), "base URL variable")
+end)
+
 test("history: earlier runs, compare text", function()
     setup_project()
     run_and_wait({ file = root .. "/api.hurl", show = false })
