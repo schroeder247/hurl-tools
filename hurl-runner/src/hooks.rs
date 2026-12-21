@@ -1944,7 +1944,7 @@ fn read_report(path: &Path) -> Vec<Value> {
 }
 
 fn write_report(path: &Path, files: &[Value]) -> Result<()> {
-    fs::write(path, serde_json::to_string(files)?)
+    fs::write(path, serde_json::to_string_pretty(files)?)
         .with_context(|| format!("writing {}", path.display()))
 }
 

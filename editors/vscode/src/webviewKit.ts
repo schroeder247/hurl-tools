@@ -92,7 +92,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,su
 .kv{display:grid;grid-template-columns:minmax(120px,max-content) 1fr auto;font-size:var(--vscode-font-size)}
 .kv>div{padding:5px 12px;border-bottom:1px solid color-mix(in srgb,var(--border) 60%,transparent);min-width:0;overflow-wrap:anywhere}
 .kv>.k{color:var(--vscode-symbolIcon-propertyForeground,var(--vscode-foreground));font-family:var(--mono);font-size:var(--vscode-editor-font-size)}
-.kv>.v{font-family:var(--mono);font-size:var(--vscode-editor-font-size)}
+.kv>.v{font-family:var(--mono);font-size:var(--vscode-editor-font-size);white-space:pre-wrap}
 .kv>.a{padding:2px 6px;visibility:hidden}.kv>.row-hover,.kv>div:hover+.a,.kv>.a:hover{visibility:visible}
 .empty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:32px 12px;color:var(--muted);text-align:center}
 .empty .codicon{font-size:28px;opacity:.6}
