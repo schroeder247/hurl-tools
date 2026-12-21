@@ -412,4 +412,59 @@ function M.is_library(file)
     return false
 end
 
+--- Opens `file` (at `line`, 1-based) from a panel, as quickfix and netrw do: in the window
+--- used before the panel, or with `how` = "split" / "vsplit" / "tab" (<C-x>, <C-v>, <C-t>
+--- in the panels). 'switchbuf' is honoured: with useopen (or usetab) a window already
+--- showing the file is used.
+---@param file string
+---@param line? integer
+---@param how? "split"|"vsplit"|"tab"
+function M.open_file(file, line, how)
+    local here = vim.api.nvim_get_current_win()
+    local sb = vim.o.switchbuf
+    local found
+    if not how and (sb:find("useopen", 1, true) or sb:find("usetab", 1, true)) then
+        local want = M.real(file)
+        local wins = sb:find("usetab", 1, true) and vim.api.nvim_list_wins() or vim.api.nvim_tabpage_list_wins(0)
+        for _, w in ipairs(wins) do
+            local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w))
+            if name ~= "" and M.real(name) == want then
+                found = w
+                break
+            end
+        end
+    end
+    if found then
+        vim.api.nvim_set_current_win(found)
+    elseif how == "tab" then
+        vim.cmd("tabedit " .. vim.fn.fnameescape(file))
+    else
+        -- The window used before the panel; else any window with a normal buffer.
+        vim.cmd("wincmd p")
+        local function normal(w)
+            return vim.bo[vim.api.nvim_win_get_buf(w)].buftype == "" and vim.api.nvim_win_get_config(w).relative == ""
+        end
+        if vim.api.nvim_get_current_win() == here or not normal(0) then
+            for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+                if normal(w) then
+                    vim.api.nvim_set_current_win(w)
+                    break
+                end
+            end
+        end
+        if not normal(0) then
+            -- Only panels in this tab: open beside them.
+            vim.api.nvim_set_current_win(here)
+            vim.cmd("leftabove vsplit")
+        elseif how == "split" or how == "vsplit" or (vim.bo.modified and not vim.o.hidden) then
+            vim.cmd(how == "vsplit" and "vsplit" or "split")
+        end
+        vim.cmd("edit " .. vim.fn.fnameescape(file))
+    end
+    if line then
+        pcall(vim.api.nvim_win_set_cursor, 0, { line, 0 })
+        pcall(vim.cmd, "normal! zv")
+    end
+end
+
 return M
