@@ -37,6 +37,21 @@ pub fn level_from_args<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<String> 
     None
 }
 
+/// Whether logs go to a file ([`LOG_FILE_ENV`]) rather than stderr.
+static LOGS_TO_FILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// A warning for the person running the command: one `warning: …` line on stderr. It is
+/// logged too only when logs go to a file, so stderr never shows it twice (once as the
+/// line, once as a timestamped `WARN` log).
+pub fn warn_user(message: &str) {
+    eprintln!("warning: {message}");
+    if LOGS_TO_FILE.get().copied().unwrap_or(false) {
+        tracing::warn!("{message}");
+    } else {
+        tracing::debug!("{message}");
+    }
+}
+
 /// Starts logging once for the process. `level` wins over `HURL_TOOLS_LOG`. Calling it
 /// again does nothing.
 pub fn init(level: Option<&str>) {
@@ -64,6 +79,7 @@ pub fn init(level: Option<&str>) {
             .open(&p)
             .ok()
     });
+    let _ = LOGS_TO_FILE.set(file.is_some());
     let ansi = file.is_none()
         && std::env::var_os("NO_COLOR").is_none()
         && std::io::IsTerminal::is_terminal(&std::io::stderr());

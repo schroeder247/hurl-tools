@@ -4559,7 +4559,7 @@ impl HurlLanguageServer {
                 ));
 
                 // Older keywords Hurl still accepts: shown struck through, with the new name.
-                for (line, start, end, old, new) in spec::deprecated_filters(&hurl_file) {
+                for (line, start, end, old, new, what) in spec::deprecated_keywords(&hurl_file) {
                     let text = lines.get(line - 1).copied().unwrap_or("");
                     let at = |c: usize| {
                         let byte = text
@@ -4582,7 +4582,7 @@ impl HurlLanguageServer {
                         severity: Some(DiagnosticSeverity::HINT),
                         tags: Some(vec![DiagnosticTag::DEPRECATED]),
                         source: Some("hurl-lsp".to_string()),
-                        message: format!("`{old}` is an older name of the `{new}` filter."),
+                        message: format!("`{old}` is an older name of the `{new}` {what}."),
                         data: Some(serde_json::json!({ "replace": new })),
                         ..Default::default()
                     });
