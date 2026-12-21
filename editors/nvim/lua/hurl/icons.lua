@@ -1,7 +1,6 @@
---- Icons for the plugin's panels in file explorers, tab lines and statuslines. .hurl files
---- already have one in nvim-web-devicons () and mini.icons (󰫵); the panels' filetypes
---- get the same Hurl icon in nvim-web-devicons. (mini.icons takes additions only through
---- its own setup: see :help hurl-icons.)
+--- Icons for the plugin's panels in tab lines and statuslines. .hurl files already have
+--- one in nvim-web-devicons () and mini.icons (󰫵); the panels' filetypes are added to
+--- whichever of the two is set up, without changing an icon the user chose.
 local M = {}
 
 M.panels = {
@@ -16,6 +15,24 @@ function M.register()
         return
     end
     done = true
+    -- mini.icons (LazyVim's, also standing in for nvim-web-devicons) takes additions
+    -- only through its setup: run it again with the user's own config plus ours.
+    local mini = rawget(_G, "MiniIcons")
+    if type(mini) == "table" and type(mini.config) == "table" and type(mini.setup) == "function" then
+        local cfg = vim.deepcopy(mini.config)
+        cfg.filetype = cfg.filetype or {}
+        local added = false
+        for ft, it in pairs(M.panels) do
+            if cfg.filetype[ft] == nil then
+                cfg.filetype[ft] = { glyph = it.icon, hl = "MiniIconsRed" }
+                added = true
+            end
+        end
+        if added then
+            pcall(mini.setup, cfg)
+        end
+        return
+    end
     local ok, devicons = pcall(require, "nvim-web-devicons")
     if not ok or type(devicons.set_icon) ~= "function" then
         return
