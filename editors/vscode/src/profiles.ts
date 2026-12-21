@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { readSettings } from './project';
+import { profileDefinitions, profileSummary, readSettings } from './project';
 import { projectRoot } from './run';
 
 /** Profile names from the project's settings. */
@@ -15,6 +15,8 @@ export class ProfilePicker implements vscode.Disposable {
     private readonly item = vscode.window.createStatusBarItem('hurl.profile', vscode.StatusBarAlignment.Left, 50);
     private readonly subs: vscode.Disposable[] = [];
     private readonly changed = new vscode.EventEmitter<string>();
+    /** The project the item shows the profile of, while it is shown. */
+    private shown: string | undefined;
     /** Fires with the project root whose active profile changed. */
     readonly onDidChange = this.changed.event;
 
@@ -53,8 +55,15 @@ export class ProfilePicker implements vscode.Disposable {
 
     private update(): void {
         const doc = vscode.window.activeTextEditor?.document;
-        const relevant = doc?.languageId === 'hurl' || vscode.window.activeNotebookEditor?.notebook.notebookType === 'hurl-notebook';
+        const notebook = vscode.window.activeNotebookEditor;
+        if (!doc && !notebook && this.shown) {
+            // A webview has focus (the response viewer beside a .hurl file): keep the item.
+            this.item.text = `$(server-environment) Hurl: ${this.forRoot(this.shown) ?? 'default'}`;
+            return;
+        }
+        const relevant = doc?.languageId === 'hurl' || notebook?.notebook.notebookType === 'hurl-notebook';
         // Only beside Hurl files, so it stays out of the way in other projects' code.
+        this.shown = relevant ? this.root() : undefined;
         if (!relevant) {
             this.item.hide();
             return;
@@ -74,15 +83,25 @@ export class ProfilePicker implements vscode.Disposable {
     async pick(forRoot?: string): Promise<void> {
         const root = forRoot ?? this.root();
         const names = root ? readProfiles(root) : [];
+        const defs = root ? profileDefinitions(root) : {};
+        const current = root ? this.forRoot(root) : undefined;
         const items: (vscode.QuickPickItem & { value?: string })[] = [
-            { label: '$(circle-slash) default', value: undefined, description: 'Shared variables only, no profile' },
-            ...names.map((n) => ({ label: n, value: n, description: n === this.active ? 'active' : undefined }))
+            { label: '$(circle-slash) default', value: undefined, description: current === undefined ? 'active' : undefined, detail: 'Shared variables only, no profile' },
+            ...names.map((n) => ({ label: n, value: n, description: n === current ? 'active' : undefined, detail: profileSummary(defs[n]) || 'Changes nothing yet' }))
         ];
-        if (names.length === 0) {
-            items.push({ label: '$(add) Add profiles in .hurl/settings.json', value: '__open__' });
+        if (root) {
+            items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
+            items.push({ label: '$(add) Add Profile...', value: '__add__', detail: 'An environment such as dev or staging, in .hurl/settings.json' });
+            if (names.length) {
+                items.push({ label: '$(go-to-file) Edit Profiles in settings.json', value: '__open__' });
+            }
         }
         const choice = await vscode.window.showQuickPick(items, { title: 'Hurl profile', placeHolder: (root ? this.forRoot(root) : undefined) ?? 'default' });
         if (!choice) {
+            return;
+        }
+        if (choice.value === '__add__') {
+            await vscode.commands.executeCommand('hurl.profile.add', { root });
             return;
         }
         if (choice.value === '__open__') {

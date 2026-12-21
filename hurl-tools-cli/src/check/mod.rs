@@ -1,6 +1,8 @@
 //! `hurl-tools check`: validates a project's own configuration under `.hurl/` against
 //! the schemas the VS Code extension publishes, plus the rules a schema can't express
-//! (missing files, unreachable `$schema`, duplicate names, malformed `.env` lines).
+//! (missing files, unreachable `$schema`, duplicate names, malformed `.env` lines), and
+//! parses the project's `.hurl` files (code `hurl-syntax`, which editors already show
+//! from the language server).
 //!
 //! The extension shows these findings in Problems; CI runs the same command.
 
@@ -78,7 +80,7 @@ pub fn run(root: Option<PathBuf>, json: bool) -> Result<()> {
             )?
         );
     } else if findings.is_empty() {
-        println!("Hurl configuration: no problems");
+        println!("Hurl project: no problems");
     } else {
         for f in &findings {
             let sev = match f.severity {
@@ -185,6 +187,7 @@ pub fn check_project(project: &Path) -> Vec<Finding> {
         }
     }
     check_dotenv_files(project, &hurl, settings_doc.as_ref(), &mut out);
+    check_request_files(project, &mut out);
     out.sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));
     out
 }
@@ -1014,6 +1017,86 @@ impl FloorBoundary for str {
         }
         i
     }
+}
+
+// ---- .hurl files ----
+
+/// The code of a `.hurl` file that doesn't parse.
+pub const SYNTAX_CODE: &str = "hurl-syntax";
+
+/// Parses every `.hurl` file of the project (not those under `.hurl/`, dependency folders,
+/// or nested projects, which are checked on their own), so CI catches a syntax error
+/// without running anything.
+fn check_request_files(project: &Path, out: &mut Vec<Finding>) {
+    for file in request_files(project, project, 8) {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        if let Some(f) = syntax_finding(&rel(project, &file), &text) {
+            out.push(f);
+        }
+    }
+}
+
+/// Hurl's parse error for `text` as a finding, or `None` when it parses.
+pub fn syntax_finding(file: &str, text: &str) -> Option<Finding> {
+    use hurl_core::error::DisplaySourceError;
+    let e = hurl_core::parser::parse_hurl_file(text).err()?;
+    let lines: Vec<&str> = text.lines().collect();
+    // Hurl counts lines and columns from 1, in characters.
+    let line = e.pos.line.saturating_sub(1) as u32;
+    let column = lines
+        .get(line as usize)
+        .map(|l| {
+            l.chars()
+                .take(e.pos.column.saturating_sub(1))
+                .map(char::len_utf16)
+                .sum::<usize>() as u32
+        })
+        .unwrap_or(0);
+    let detail = e.fixme(&lines).to_string(hurl_core::text::Format::Plain);
+    let message = if detail.is_empty() {
+        e.description()
+    } else {
+        format!("{}: {detail}", e.description())
+    };
+    Some(Finding {
+        file: file.to_string(),
+        line,
+        column,
+        end_line: line,
+        end_column: column + 1,
+        severity: Severity::Error,
+        kind: Kind::Check,
+        code: SYNTAX_CODE,
+        message,
+        suggestion: None,
+    })
+}
+
+fn request_files(project: &Path, dir: &Path, depth: usize) -> Vec<PathBuf> {
+    const SKIP: &[&str] = &["node_modules", "target", "dist", "build", "vendor"];
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        let Ok(kind) = e.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            let nested = p != project && p.join(".hurl").is_dir();
+            if depth > 0 && !name.starts_with('.') && !SKIP.contains(&name.as_str()) && !nested {
+                out.extend(request_files(project, &p, depth - 1));
+            }
+        } else if kind.is_file() && name.ends_with(".hurl") {
+            out.push(p);
+        }
+    }
+    out.sort();
+    out
 }
 
 fn walk(dir: &Path, depth: usize) -> Vec<PathBuf> {

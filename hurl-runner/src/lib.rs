@@ -747,6 +747,10 @@ pub const GATE_PROXY_ENV: &str = "HURL_TOOLS_GATE_PROXY";
 pub const DENY_METHODS_ENV: &str = "HURL_TOOLS_DENY_METHODS";
 /// Set by `hurl-tools mcp` when the project turns scripts off for agent runs.
 pub const NO_SCRIPTS_ENV: &str = "HURL_TOOLS_NO_SCRIPTS";
+/// Set for each project's run when one command runs files of several projects, to the
+/// project's folder: the run is part of a suite, so it prints a summary even for a single
+/// file, with the folder in its totals line.
+const SUITE_ENV: &str = "HURL_RUNNER_SUITE";
 /// Who started the run (`mcp:<client>`), kept in run history.
 pub const RUN_ORIGIN_ENV: &str = "HURL_TOOLS_RUN_ORIGIN";
 
@@ -1306,11 +1310,10 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         let missing =
             missing_required_secrets(&config.variables, |k| std::env::var_os(k).is_some());
         if !missing.is_empty() {
-            tracing::warn!(missing = ?missing, "required secrets not set");
-            eprintln!(
-                "warning: required secrets not set: {}. Set them in the editor (Hurl: Set Secret) or as HURL_SECRET_<name>.",
+            logging::warn_user(&format!(
+                "required secrets not set: {}. Set them in the editor (Hurl: Set Secret) or as HURL_SECRET_<name>.",
                 missing.join(", ")
-            );
+            ));
         }
     }
 
@@ -1829,6 +1832,13 @@ fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Resu
             std::env::current_exe().unwrap_or_else(|_| program.clone().into()),
         );
         cmd.args(&options)
+            .env(
+                SUITE_ENV,
+                root.strip_prefix(&cwd)
+                    .unwrap_or(&root)
+                    .display()
+                    .to_string(),
+            )
             .args(list.iter().map(|f| {
                 if f.is_relative() {
                     cwd.join(f)
@@ -1918,6 +1928,15 @@ fn run_hurl_with_report(
         .context("creating the run's report folder")?;
     let report_dir = report.path().to_path_buf();
     let started = std::time::Instant::now();
+    // A suite in the terminal (several files, or part of a multi-project run): a line per
+    // file and totals, like `hurl --test`, instead of the last response body of the run.
+    let summarize = (args.files.len() > 1 || std::env::var_os(SUITE_ENV).is_some())
+        && !args.json
+        && !config.run.test
+        && config.output.output_file.is_none();
+    if summarize {
+        config.output.no_output = true;
+    }
     trace::event(
         "run.start",
         "",
@@ -2046,7 +2065,9 @@ fn run_hurl_with_report(
         if let Err(e) =
             cookie_jar::merge_into(Path::new(COOKIE_JAR), before, &cookie_jar::read(copy))
         {
-            eprintln!("warning: could not update the cookie jar {COOKIE_JAR}: {e}");
+            logging::warn_user(&format!(
+                "could not update the cookie jar {COOKIE_JAR}: {e}"
+            ));
         }
     }
 
@@ -2102,7 +2123,12 @@ fn run_hurl_with_report(
                 .ok()
                 .and_then(|text| serde_json::from_str::<HurlFileCache>(&text).ok())
             {
-                merge_previous_entries(&mut file_results, previous);
+                merge_previous_entries(
+                    &mut file_results,
+                    previous,
+                    config.run.from_entry,
+                    config.run.to_entry,
+                );
             }
 
             let cache_content = serde_json::to_string_pretty(&file_results)?;
@@ -2177,6 +2203,22 @@ fn run_hurl_with_report(
         let doc = json_results(&report_dir, code)?;
         println!("{}", serde_json::to_string(&doc)?);
     }
+    if summarize {
+        let results = fs::read_to_string(report_dir.join("report.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+            .unwrap_or_default();
+        let project = std::env::var(SUITE_ENV).ok().filter(|p| !p.is_empty());
+        eprint!(
+            "{}",
+            suite_summary(
+                &args.files,
+                &results,
+                started.elapsed().as_millis() as u64,
+                project.as_deref()
+            )
+        );
+    }
     if let (Some(out), "json") = (&args.output, args.format.as_str()) {
         let doc = json_results(&report_dir, code)?;
         fs::write(out, serde_json::to_string_pretty(&doc)? + "\n")
@@ -2187,6 +2229,79 @@ fn run_hurl_with_report(
     drop(report);
 
     std::process::exit(code);
+}
+
+/// A line per file (passed or failed, requests, time, the failing request's line) and the
+/// totals, from Hurl's JSON report. A file missing from the report didn't run (a parse
+/// error, or an earlier file stopped the run).
+fn suite_summary(files: &[PathBuf], report: &[Value], ms: u64, project: Option<&str>) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let (mut passed, mut failed, mut not_run, mut requests) = (0, 0, 0, 0);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    for file in files {
+        let shown = file.display().to_string();
+        let found = report.iter().find(|r| {
+            r["filename"]
+                .as_str()
+                .is_some_and(|n| n == shown || n.ends_with(&shown) || shown.ends_with(n))
+        });
+        // A file of another project is named from that project's folder.
+        let shown = file
+            .strip_prefix(&cwd)
+            .map_or(shown.clone(), |p| p.display().to_string());
+        let Some(result) = found else {
+            not_run += 1;
+            let _ = writeln!(out, "  - {shown}: did not run");
+            continue;
+        };
+        let entries = result["entries"].as_array().map_or(&[][..], Vec::as_slice);
+        requests += entries.len();
+        let time = result["time"].as_u64().unwrap_or(0);
+        let plural = if entries.len() == 1 { "" } else { "s" };
+        if result["success"].as_bool().unwrap_or(false) {
+            passed += 1;
+            let _ = writeln!(
+                out,
+                "  \u{2713} {shown}: passed ({} request{plural}, {time} ms)",
+                entries.len()
+            );
+        } else {
+            failed += 1;
+            let at = entries
+                .iter()
+                .find(|e| {
+                    e["asserts"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|a| a["success"] == Value::Bool(false)))
+                })
+                .or(entries.last())
+                .and_then(|e| e["line"].as_u64())
+                .map(|l| format!(", line {l}"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "  \u{2717} {shown}: failed ({} request{plural}, {time} ms{at})",
+                entries.len()
+            );
+        }
+    }
+    let total = files.len();
+    if let Some(p) = project {
+        let _ = write!(out, "{p}: ");
+    }
+    let _ = write!(
+        out,
+        "{} file{}, {requests} request{}: {passed} passed, {failed} failed",
+        total,
+        if total == 1 { "" } else { "s" },
+        if requests == 1 { "" } else { "s" },
+    );
+    if not_run > 0 {
+        let _ = write!(out, ", {not_run} did not run");
+    }
+    let _ = writeln!(out, " ({ms} ms)");
+    out
 }
 
 /// Trace events for the requests of files Hurl ran in one go (files with hooks trace
@@ -3114,15 +3229,23 @@ fn parse_file_result(
 }
 
 /// Adds the entries of an earlier cache that this run didn't execute, in file order.
-fn merge_previous_entries(current: &mut HurlFileCache, previous: HurlFileCache) {
+fn merge_previous_entries(
+    current: &mut HurlFileCache,
+    previous: HurlFileCache,
+    from_entry: Option<u32>,
+    to_entry: Option<u32>,
+) {
     if previous.version < 2 {
         return;
     }
     let ran: std::collections::HashSet<u32> = current.entries.iter().map(|e| e.index).collect();
+    // Requests the run was asked for but didn't reach (it stopped at a failure) keep no
+    // old result: an old pass would read as a pass of this run.
+    let asked = |i: u32| from_entry.is_none_or(|f| i >= f) && to_entry.is_none_or(|t| i <= t);
     let kept: Vec<EntryCacheResult> = previous
         .entries
         .into_iter()
-        .filter(|e| !ran.contains(&e.index))
+        .filter(|e| !ran.contains(&e.index) && !asked(e.index))
         .collect();
     if kept.is_empty() {
         return;
@@ -3734,6 +3857,36 @@ mod cache_v2_tests {
     use super::*;
 
     #[test]
+    fn suite_summary_lists_each_file_and_the_totals() {
+        let report = vec![
+            serde_json::json!({"filename": "a.hurl", "success": true, "time": 12,
+                "entries": [{"line": 1, "asserts": []}, {"line": 5, "asserts": []}]}),
+            serde_json::json!({"filename": "/w/api/b.hurl", "success": false, "time": 30,
+                "entries": [{"line": 1, "asserts": [{"success": true}]},
+                            {"line": 7, "asserts": [{"success": false}]}]}),
+        ];
+        let files = [
+            PathBuf::from("a.hurl"),
+            PathBuf::from("api/b.hurl"),
+            PathBuf::from("c.hurl"),
+        ];
+        let text = suite_summary(&files, &report, 50, None);
+        assert!(
+            text.contains("\u{2713} a.hurl: passed (2 requests, 12 ms)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\u{2717} api/b.hurl: failed (2 requests, 30 ms, line 7)"),
+            "{text}"
+        );
+        assert!(text.contains("c.hurl: did not run"), "{text}");
+        assert!(
+            text.ends_with("3 files, 4 requests: 1 passed, 1 failed, 1 did not run (50 ms)\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn variable_uses_name_their_layer() {
         let lines = [
             "POST {{host}}/users/{{user_id}}",
@@ -3817,7 +3970,7 @@ mod cache_v2_tests {
             entry(3, 200, true),
         ]);
         let mut current = file(vec![entry(2, 201, true)]);
-        merge_previous_entries(&mut current, previous);
+        merge_previous_entries(&mut current, previous.clone(), Some(2), Some(2));
         let got: Vec<(u32, Option<u16>)> = current
             .entries
             .iter()
@@ -3825,6 +3978,16 @@ mod cache_v2_tests {
             .collect();
         assert_eq!(got, vec![(1, Some(200)), (2, Some(201)), (3, Some(200))]);
         assert!(current.success);
+
+        // A whole-file run that stopped at request 2: request 3 didn't run, so its old pass
+        // is gone. Up to request 2 (--to-line): request 3 keeps its result.
+        let mut current = file(vec![entry(1, 200, true), entry(2, 500, false)]);
+        merge_previous_entries(&mut current, previous.clone(), None, None);
+        assert_eq!(current.entries.len(), 2);
+        let mut current = file(vec![entry(1, 200, true)]);
+        merge_previous_entries(&mut current, previous, None, Some(2));
+        let got: Vec<u32> = current.entries.iter().map(|e| e.index).collect();
+        assert_eq!(got, vec![1, 3]);
     }
 
     #[test]

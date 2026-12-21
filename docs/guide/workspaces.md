@@ -95,7 +95,8 @@ A profile can set `variables`, [`auth`](./auth.md), `insecure` (skip TLS verific
 local self-signed certificates) and `retry`.
 
 **Pick the active profile** from the status bar (**Hurl: default**), or with **Hurl:
-Select Profile...**. Each project remembers its own choice. Send, Run, Test Explorer,
+Select Profile...**. The list says what each profile changes (`host → http://localhost:3000,
+insecure`) and has **Add Profile...**. Each project remembers its own choice. Send, Run, Test Explorer,
 notebooks, the debugger and the graph all use it. **Run with profile...** above a file runs
 it once with another profile without switching.
 

@@ -9,6 +9,16 @@ export interface AssertRow {
 }
 
 /**
+ * One result per checked line. Hurl checks a status line such as `HTTP 200` twice, the
+ * version and then the status, and reports both on that line; counted apart, a request with
+ * one written check reads as two passed asserts. A line's failures are all kept.
+ */
+export function perLine<T extends { line: number; success: boolean; test?: string }>(asserts: T[]): T[] {
+    return asserts.filter((a, i) => a.test !== undefined || !asserts.some((b, j) =>
+        b.test === undefined && b.line === a.line && j !== i && (a.success ? !b.success || j > i : false)));
+}
+
+/**
  * Labels Hurl's assert results with their source line. Hurl checks a status line such as
  * `HTTP 200` twice, the version and then the status, so those two get told apart.
  */
@@ -31,5 +41,6 @@ export function assertRows(asserts: { line: number; success: boolean; message?: 
             text = count > 1 && nth === 0 ? `HTTP version (${status[1] ? `HTTP${status[1]}` : 'any'})` : `status ${status[2]}`;
         }
         return { line: a.line, success: a.success, text, message: a.success ? undefined : a.message };
-    });
+    // `HTTP 200` names no version: that check always passes and isn't one the person wrote.
+    }).filter((r) => !(r.success && r.text === 'HTTP version (any)'));
 }

@@ -110,7 +110,8 @@ by side:
 
 - **Compare with Previous Response** on a response.
 - **Compare with Another Response...** to pick any other run of that request.
-- **Compare Runs...** on a run in Run history to compare whole files.
+- **Compare Runs...** on a run in Run history to compare whole files. Each run in the list
+  says whether it passed (`3 requests, all passed`, `1 of 3 failed`).
 
 ![Two runs of a request in VS Code's diff editor](../images/10-compare-runs.jpg)
 

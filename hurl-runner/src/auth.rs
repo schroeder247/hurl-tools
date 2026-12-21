@@ -825,8 +825,7 @@ fn write_cached(path: &Path, t: &TokenState) -> Result<()> {
 /// Caches `t`; a cache that can't be written costs a new token next run, not this run.
 fn save(path: &Path, t: &TokenState) {
     if let Err(e) = write_cached(path, t) {
-        tracing::warn!(error = %format!("{e:#}"), "auth: could not cache the token");
-        eprintln!("warning: could not cache the auth token: {e:#}");
+        crate::logging::warn_user(&format!("could not cache the auth token: {e:#}"));
     }
 }
 

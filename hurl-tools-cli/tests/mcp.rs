@@ -270,6 +270,10 @@ async fn lists_tools_with_safety_annotations_and_a_read_only_tier() {
     assert_eq!(refs["entries"][0]["kind"], "predicate", "{text}");
     let (_, _, text) = call(&read, "hurl_reference", json!({"kind": "verbs"})).await;
     assert!(text.contains("unknown kind"), "{text}");
+    let (_, refs, text) = call(&read, "hurl_reference", json!({"topic": "isIsoDate"})).await;
+    assert_eq!(refs["entries"][0]["kind"], "predicate", "{text}");
+    let (err, _, text) = call(&read, "hurl_reference", json!({"topic": "filters"})).await;
+    assert!(!err && text.contains("toDate"), "{text}");
     read.cancel().await.ok();
 }
 
@@ -1055,7 +1059,17 @@ async fn arguments_and_secrets_are_explicit() {
     )
     .await;
     assert_eq!(dry["dryRun"], true, "{text}");
+    // Guesses agents make are understood: a file for hurl_send runs it like hurl_run.
+    let (err, dry, text) = call(
+        &client,
+        "hurl_send",
+        json!({"file": "users.hurl", "dryRun": true}),
+    )
+    .await;
+    assert!(!err && dry["dryRun"] == true, "{text}");
     assert!(echo.seen().is_empty());
+    let (err, _, text) = call(&client, "hurl_send", json!({})).await;
+    assert!(err && text.contains("pass `text`"), "{text}");
     // Secrets that auth uses by reference are listed, so the agent knows what to ask for.
     let (_, p, text) = call(&client, "hurl_project", json!({})).await;
     assert!(
