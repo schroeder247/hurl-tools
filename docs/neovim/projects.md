@@ -33,6 +33,7 @@ accident.
 debugger. `:Hurl var list` shows what is set.
 
 `:Hurl var set` is the lasting one: it changes the value in the file that stores it.
+A secret is the exception. It is never written to a file, only set for this session.
 
 ## Every variable, and where it comes from
 

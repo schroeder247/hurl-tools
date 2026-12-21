@@ -55,7 +55,7 @@ in `:help hurl`.
 | `:Hurl init [dir]` | Creates a project. Asks for the base URL |
 | `:Hurl profile [name\|none]` | Picks the profile the project runs with |
 | `:Hurl secret set\|remove\|list [name]` | Secrets for this session |
-| `:Hurl var set [name] [value]` | Changes a variable where it is stored; a new one asks where it goes |
+| `:Hurl var set [name] [value]` | Changes a variable where it is stored; a new one asks where it goes. A secret is only set for this session |
 | `:Hurl var session [name] [value]` | Sets a variable for this session only |
 | `:Hurl var list`, `:Hurl var remove [name]` | Shows the session's variables, removes one |
 | `:Hurl variables` | Opens the [variables panel](./projects#every-variable-and-where-it-comes-from) |
