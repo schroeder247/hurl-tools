@@ -57,6 +57,8 @@ M.defaults = {
         outline = "gO",
         --- Next / previous request.
         next_request = "]r",
+        --- Go to where the {{variable}} under the cursor is set, or to a hook's script.
+        definition = "gd",
         prev_request = "[r",
         --- Text objects: the request (`ir`), with its comments and blank lines after (`ar`).
         inner_request = "ir",

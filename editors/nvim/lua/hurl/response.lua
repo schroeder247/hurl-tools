@@ -452,11 +452,13 @@ function M.winbar()
     end
     local left = " " .. status .. "  " .. table.concat(tabs, "")
     -- The hint on the right goes when it doesn't fit, rather than being cut mid-word.
+    -- (Measured by hand: evaluating a statusline from inside the winbar's own evaluation
+    -- fails, which used to leave the hint cut.)
     local win = vim.g.statusline_winid or vim.api.nvim_get_current_win()
-    local ok, width = pcall(function()
-        return vim.api.nvim_eval_statusline(left .. "  " .. right .. " ", { winid = win, use_winbar = true }).width
-    end)
-    if ok and width > vim.api.nvim_win_get_width(win) then
+    local function plain(text)
+        return (text:gsub("%%#[^#]*#", ""):gsub("%%%*", ""):gsub("%%%%", "%%"))
+    end
+    if vim.fn.strdisplaywidth(plain(left) .. "  " .. plain(right) .. " ") > vim.api.nvim_win_get_width(win) then
         return left
     end
     return left .. "%<%=%#HurlMuted#" .. right .. " %*"

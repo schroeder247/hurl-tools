@@ -7309,7 +7309,7 @@ impl HurlLanguageServer {
                         // Trigger completion after inserting header
                         command: Some(Command {
                             title: "Trigger completion".to_string(),
-                            command: "editor::ShowCompletions".to_string(),
+                            command: "editor.action.triggerSuggest".to_string(),
                             arguments: None,
                         }),
                         ..Default::default()
@@ -7431,7 +7431,7 @@ impl HurlLanguageServer {
                         // Trigger completion after inserting header for value suggestions
                         command: Some(Command {
                             title: "Trigger completion".to_string(),
-                            command: "editor::ShowCompletions".to_string(),
+                            command: "editor.action.triggerSuggest".to_string(),
                             arguments: None,
                         }),
                         ..Default::default()
