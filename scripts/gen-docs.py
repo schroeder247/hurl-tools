@@ -502,12 +502,13 @@ def missing():
     for page in ("editors/nvim/doc/hurl.txt", "docs/neovim/reference.md"):
         need(page, "command", [(f":Hurl {s}", rf":(?:\[range\])?Hurl {re.escape(s)}(?![\w-])") for s in subs])
         need(page, "mapping", [(m, rf"<Plug>\(hurl-{m.replace('_', '-')}\)") for m in mappings])
-        need(page, "option", [(o, rf"\b{o}\b") for o in options])
+        need(page, "option", [(o, rf"(?m)(?:^ {{6,8}}{o} = |\| `(?:\w+\.)?{o}[`.])") for o in options])
         need(page, "highlight group", [(g, rf"\b{g}\b") for g in groups])
         need(page, "response key", [(k, re.escape(k)) for k in response])
         section = "hurl-tests*" if page.endswith(".txt") else "In the tests panel"
         text = read(page).split(section, 1)[-1][:1500]
-        problems += [f"{page}: tests panel key {k} isn't documented" for k in panel if k not in text]
+        problems += [f"{page}: tests panel key {k} isn't documented" for k in panel
+                     if not re.search(rf"(?:^    |  |`){re.escape(k)}(?:  |`)", text, re.M)]
     for page, section in (("editors/nvim/doc/hurl-project.txt", "*hurl-variables-panel*"),
                           ("docs/neovim/reference.md", "### In the variables panel")):
         text = read(page).split(section, 1)[-1][:1700]
