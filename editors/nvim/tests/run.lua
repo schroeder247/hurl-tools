@@ -856,7 +856,10 @@ test("tests view: the whole workspace, one heading per project", function()
         vim.fn.mkdir(d, "p")
     end
     vim.fn.writefile({ "GET http://h/health" }, ws .. "/ping.hurl")
-    vim.fn.writefile({ "GET http://h/orders", "", "GET http://h/orders/1" }, ws .. "/shop/orders/list.hurl")
+    vim.fn.writefile(
+        { "# @name all orders", "GET http://h/orders", "", "GET http://h/orders/1?expand=items&sort=desc" },
+        ws .. "/shop/orders/list.hurl"
+    )
     vim.fn.writefile({ "GET http://h/pets" }, ws .. "/pets/list.hurl")
     local tests = require("hurl.tests")
     eq(ws, tests.workspace(ws .. "/shop/orders"))
@@ -867,6 +870,8 @@ test("tests view: the whole workspace, one heading per project", function()
     ok(text:find("○ " .. name .. " (workspace)  0/1\n  ○ ping.hurl", 1, true), text)
     ok(text:find("○ " .. name .. "/shop/orders  0/2\n  ○ list.hurl  0/2\n    ○ ", 1, true), text)
     ok(text:find("○ " .. name .. "/pets  0/1", 1, true), text)
+    -- Rows stay short: the request's name, or its path without the query.
+    ok(text:find("○ all orders · GET\n", 1, true) and text:find("○ GET /orders/1?…\n", 1, true), text)
     -- w switches the panel to the workspace; <CR> on a project shows only it.
     tests.open(ws .. "/pets")
     vim.api.nvim_feedkeys("w", "x", false)
@@ -1012,7 +1017,7 @@ test("pick: Neovim's own select gets a menu where <CR> takes the first item", fu
     pick.input({ prompt = "Name: " }, function(v)
         got = v
     end)
-    vim.api.nvim_feedkeys(vim.keycode("<Esc><Esc>"), "x", false)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "x", false)
     vim.wait(200, function()
         return got ~= "none"
     end)
