@@ -82,8 +82,8 @@ Completion works throughout the file:
 - `{{` completes every variable the file can see: from settings, `.env` files, profiles,
   secret names and earlier captures, across [workspace levels](./workspaces.md).
 - **Endpoints.** After a method, the API's own endpoints for that method, once you have
-  [synced its description](./api-sync.md). `GET ` offers `{{host}}/users/{id}` with the path
-  parameter ready to fill in.
+  [synced its description](./api-sync.md). `GET ` lists paths such as `/users/{id}` with their
+  summaries. Picking one adds the host variable and leaves the path parameter ready to fill in.
 - **From the last response.** In `[Asserts]` and `[Captures]`, `jsonpath "$.`, `xpath "/` and
   `header "` complete from the request's last cached response, so you pick real keys instead
   of guessing them.

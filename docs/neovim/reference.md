@@ -165,7 +165,23 @@ These are fixed.
 | `HurlSection` | Headings in the response | `Title` |
 | `HurlMuted` | Notes and timings | `Comment` |
 | `HurlView`, `HurlViewActive` | The view names in the window bar | `TabLine`, `TabLineSel` |
-| `HurlHeaderMethod`, `HurlHeaderUrl` | The method and URL in the window bar | `Function`, `Directory` |
+| `HurlHeaderUrl`, `HurlHeaderHost` | The path, and the scheme and host, in the window bar | `Directory`, `Comment` |
+
+The method and the status in the bar are colored blocks. Each takes its background from the color of
+a standard group:
+
+| Group | Block | Color from |
+|---|---|---|
+| `HurlBadgeGet` | `GET` and `HEAD` | `DiagnosticOk` |
+| `HurlBadgePost` | `POST` | `DiagnosticWarn` |
+| `HurlBadgePut` | `PUT` | `DiagnosticInfo` |
+| `HurlBadgePatch` | `PATCH` | `Constant` |
+| `HurlBadgeDelete` | `DELETE` | `DiagnosticError` |
+| `HurlBadgeOther` | `OPTIONS` and other methods | `Comment` |
+| `HurlBadge2xx` | A 2xx status | `DiagnosticOk` |
+| `HurlBadge3xx` | A 3xx status | `DiagnosticInfo` |
+| `HurlBadge4xx` | A 4xx status | `DiagnosticWarn` |
+| `HurlBadge5xx` | A 5xx status | `DiagnosticError` |
 
 ## Events
 

@@ -2,7 +2,9 @@
 
 The response opens after a run. `<LocalLeader>o` shows and hides it, and after a run of several
 requests it shows the first failure, or else the last request. The bar at the top has the method and
-URL, the status, the time and the size, with the views on the line below it.
+the status as colored blocks, the URL, the outcome, the time and the size, with the views on the line
+below it. The outcome is `✓`, `✗ 1 failed`, or `● unchecked` for an error status that no `HTTP` line
+checks. A narrow window shortens the URL first.
 
 ## Views
 

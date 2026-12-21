@@ -180,8 +180,10 @@ each part off. |:Hurl-clear-results| removes the marks.
 
 Opens after a run, or with |:Hurl-response| (<LocalLeader>o shows and hides
 it). After a run of several requests it shows the first failure, or else the
-last request. Its bar has the method and URL, the status, the time and the
-size, with the views on the line below.
+last request. Its bar has the method and the status as colored blocks, the
+URL, `✓`, `✗ 1 failed` or `● unchecked` (an error status that no `HTTP` line
+checks), the time and the size, with the views on the line below. A narrow
+window shortens the URL first.
 
     Key   View       Shows ~
     `1`     Body       formatted JSON, XML, HTML or text
@@ -297,8 +299,9 @@ defaults:
                       don't match their schema, missing files
 
                                                              *hurl-completion*
-After a method, completion offers the endpoints of the API with their path
-parameters to fill in, once |:Hurl-sync| has read its description.
+After a method, completion offers the endpoints of the API by path, each with
+its summary, once |:Hurl-sync| has read its description. Picking one adds the
+host variable and leaves the path parameters to fill in.
 
 Completion offers methods, headers, sections, queries, filters, predicates,
 options, variables, the keys of the last real response inside `jsonpath "$.`,
@@ -698,7 +701,7 @@ With lualine: >lua
 ==============================================================================
 16. Highlights                                               *hurl-highlights*
 
-Each group links to a standard one, so colorschemes work as they are.
+Each group follows a standard one, so colorschemes work as they are.
 
     `HurlPass`          passed marks and asserts         DiagnosticOk
     `HurlFail`          failed marks, asserts, errors    DiagnosticError
@@ -709,8 +712,24 @@ Each group links to a standard one, so colorschemes work as they are.
     `HurlMuted`         notes and timings                Comment
     `HurlView`          a view's name in the window bar  TabLine
     `HurlViewActive`    the current view                 TabLineSel
-    `HurlHeaderMethod`  the method in the window's bar   Function
-    `HurlHeaderUrl`     the URL in the window's bar      Directory
+    `HurlHeaderUrl`     the path in the window's bar     Directory
+    `HurlHeaderHost`    the scheme and host there        Comment
+
+The method and the status in the bar are colored blocks. Each takes its
+background from the color of a standard group:
+
+    `HurlBadgeGet`      GET and HEAD                     DiagnosticOk
+    `HurlBadgePost`     POST                             DiagnosticWarn
+    `HurlBadgePut`      PUT                              DiagnosticInfo
+    `HurlBadgePatch`    PATCH                            Constant
+    `HurlBadgeDelete`   DELETE                           DiagnosticError
+    `HurlBadgeOther`    OPTIONS and other methods        Comment
+    `HurlBadge2xx`      a 2xx status                     DiagnosticOk
+    `HurlBadge3xx`      a 3xx status                     DiagnosticInfo
+    `HurlBadge4xx`      a 4xx status                     DiagnosticWarn
+    `HurlBadge5xx`      a 5xx status                     DiagnosticError
+
+Define any group yourself to change it:
 >lua
     vim.api.nvim_set_hl(0, "HurlPass", { fg = "#7fb069", bold = true })
 <
