@@ -1067,6 +1067,72 @@ test("dap: debugs a file and stops at a request", function()
     end, "the end")
 end, { tool = true, dap = true })
 
+test("dap: session variables reach the debugger", function()
+    local dap = require("dap")
+    setup_project()
+    vim.cmd("edit! " .. root .. "/api.hurl")
+    local state = require("hurl.state")
+    local project = require("hurl.project").root(root .. "/api.hurl")
+    local got
+    local run = dap.run
+    dap.run = function(conf)
+        got = conf
+    end
+    require("hurl.dap").debug({ file = root .. "/api.hurl" })
+    eq(nil, got.variables, "none set")
+    state.set_variable(project, "user", "ada")
+    require("hurl.dap").debug({ file = root .. "/api.hurl" })
+    dap.run = run
+    state.remove_variable(project, "user")
+    eq({ user = "ada" }, got.variables)
+end, { tool = true, dap = true })
+
+-- ---------------------------------------------------------------------------
+-- Documentation (scripts/gen-docs.py checks that nothing is missing from it)
+-- ---------------------------------------------------------------------------
+
+test("help: tags are unique and every |link| goes somewhere", function()
+    local doc = tmp .. "/help/doc"
+    vim.fn.mkdir(doc, "p")
+    local files = vim.fn.glob(plugin .. "/doc/*.txt", true, true)
+    ok(#files >= 5, "help files")
+    for _, f in ipairs(files) do
+        vim.fn.writefile(vim.fn.readfile(f), doc .. "/" .. vim.fs.basename(f))
+    end
+    -- Fails on a duplicate tag.
+    vim.cmd.helptags(vim.fn.fnameescape(doc))
+    local tags = {}
+    for _, dir in ipairs({ doc, vim.env.VIMRUNTIME .. "/doc" }) do
+        for _, l in ipairs(vim.fn.readfile(dir .. "/tags")) do
+            tags[l:match("^[^\t]+")] = true
+        end
+    end
+    local broken = {}
+    for _, f in ipairs(files) do
+        local code = false
+        for i, l in ipairs(vim.fn.readfile(f)) do
+            code = code and not l:match("^<")
+            if not code then
+                for tag in l:gmatch("|([^|%s]+)|") do
+                    if not tags[tag] then
+                        table.insert(broken, vim.fs.basename(f) .. ":" .. i .. " " .. tag)
+                    end
+                end
+                code = l:match("^>%a*$") ~= nil or l:match(" >%a*$") ~= nil
+            end
+        end
+    end
+    eq({}, broken, "links to missing tags")
+end)
+
+test("help: :Tutor hurl opens", function()
+    vim.cmd("runtime plugin/tutor.vim")
+    vim.cmd("Tutor hurl")
+    eq("tutor", vim.bo.filetype)
+    ok(vim.api.nvim_buf_line_count(0) > 100, "the tutorial's text")
+    vim.cmd("bwipeout!")
+end)
+
 -- ---------------------------------------------------------------------------
 
 local grep = vim.env.HURL_TEST_GREP
