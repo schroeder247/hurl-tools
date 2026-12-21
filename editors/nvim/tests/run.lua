@@ -1336,6 +1336,8 @@ test("variables: every level, what wins and what it overrides, session values", 
     }, ws .. "/pets/.hurl/settings.json")
     -- A value from the environment has no file (the panel used to fail on it).
     vim.env.HURL_VARIABLE_zone = "z1"
+    vim.env.HURL_SECRET_ci_token = "hidden"
+    vim.env.HURL_VARIABLE_long = string.rep("abcdefghij", 4)
     vim.cmd("edit! " .. ws .. "/pets/a.hurl")
     local lsp = require("hurl.lsp")
     wait(function()
@@ -1363,6 +1365,23 @@ test("variables: every level, what wins and what it overrides, session values", 
     require("hurl.state").remove_variable(ws .. "/pets", "host")
     ok(t:find("Environment (HURL_VARIABLE_*)", 1, true), t)
     ok(t:find("· in profile dev: dev-eu", 1, true), "another profile's value isn't an override: " .. t)
+    -- HURL_SECRET_ from the shell is a set secret, not a masked environment value.
+    ok(t:find("✓ ci_token  from the shell", 1, true) and not t:find("<secret>", 1, true), t)
+    ok(t:find(string.rep("abcdefghij", 4), 1, true), "values get room: " .. t)
+    -- s starts from the value under the cursor.
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(variables.s.buf, 0, -1, false)) do
+        if l:match("^   region ") then
+            vim.api.nvim_win_set_cursor(vim.fn.win_findbuf(variables.s.buf)[1], { i, 0 })
+        end
+    end
+    local input = vim.ui.input
+    local asked
+    vim.ui.input = function(o)
+        asked = o
+    end
+    variables.set_session()
+    vim.ui.input = input
+    eq("eu", asked and asked.default)
     -- Editing writes where the value is stored, keeping the file's formatting.
     local pets = ws .. "/pets"
     local function find(name)
@@ -1393,6 +1412,8 @@ test("variables: every level, what wins and what it overrides, session values", 
         return vim.fn.readfile(ws .. "/.hurl/.env")[2] == "region=us"
     end, "region written to the workspace's .env")
     vim.env.HURL_VARIABLE_zone = nil
+    vim.env.HURL_SECRET_ci_token = nil
+    vim.env.HURL_VARIABLE_long = nil
     variables.refresh()
     wait(function()
         return text():find("region%s+= us") ~= nil
