@@ -44,6 +44,11 @@ grep -q 'pub fn main_with_args' "$dest/entry.rs" || { echo "entry point patch fa
 sed -i.bak 's/^        let content = filename.read_to_string();$/        let content = crate::read_input(\&filename);/' "$dest/run.rs" && rm "$dest/run.rs.bak"
 grep -q 'crate::read_input' "$dest/run.rs" || { echo "input patch failed" >&2; exit 1; }
 
+# Reports have secrets redacted: hurl-tools takes the captured values from the results
+# themselves, to give them to the requests it runs next (see `keep_captured` in lib.rs).
+sed -i.bak 's/^    \/\/ Compute duration of the test here to not take reports writings into account\.$/    crate::keep_captured(\&runs);\n\n&/' "$dest/entry.rs" && rm "$dest/entry.rs.bak"
+grep -q 'crate::keep_captured' "$dest/entry.rs" || { echo "captures patch failed" >&2; exit 1; }
+
 # The CLI reports its own package version; pin it to the vendored Hurl version.
 # The debugger reads variables as `--variable` does (hurl-embedded/src/inspect.rs).
 sed -i.bak 's/^mod variables;$/pub(crate) mod variables;/' "$dest/cli/options/mod.rs" && rm "$dest/cli/options/mod.rs.bak"

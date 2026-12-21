@@ -84,6 +84,64 @@ where
     }
 }
 
+/// What a run captured, with the real values. Hurl redacts secrets in its reports and in
+/// the cookie jar it writes; a caller that runs a file one request at a time needs the
+/// values themselves for the next request.
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Captured {
+    /// Name and value of each capture, in order.
+    pub captures: Vec<(String, serde_json::Value)>,
+    /// Names of the captures that are secret (marked `redact`).
+    pub redacted: Vec<String>,
+    /// Names of the captures whose value differs in the report, because it is or contains
+    /// a secret.
+    pub hidden: Vec<String>,
+    /// Every secret value of the run, given or captured.
+    pub secrets: Vec<String>,
+    /// The cookies in the Netscape format, when the written jar has some redacted.
+    pub cookies: Option<String>,
+}
+
+thread_local! {
+    static CAPTURED: std::cell::RefCell<Captured> = std::cell::RefCell::default();
+}
+
+/// Takes what the last run on this thread captured.
+pub fn take_captured() -> Captured {
+    CAPTURED.with(|c| c.take())
+}
+
+/// Called by the CLI when its files have run.
+fn keep_captured(runs: &[HurlRun]) {
+    let mut out = Captured::default();
+    let mut cookies = String::new();
+    for run in runs {
+        let result = &run.hurl_result;
+        for capture in result.entries.iter().flat_map(|e| &e.captures) {
+            let value = capture.value.to_json(&[]);
+            let secret = result.variables.get(&capture.name);
+            if secret.is_some_and(|v| v.is_secret()) {
+                out.redacted.push(capture.name.clone());
+            }
+            out.captures.push((capture.name.clone(), value));
+        }
+        out.secrets.extend(result.variables.secrets());
+        cookies.push_str(&result.cookie_store.to_netscape());
+    }
+    out.secrets.sort();
+    out.secrets.dedup();
+    let secrets: Vec<&str> = out.secrets.iter().map(String::as_str).collect();
+    out.hidden = runs
+        .iter()
+        .flat_map(|r| &r.hurl_result.entries)
+        .flat_map(|e| &e.captures)
+        .filter(|c| c.value.to_json(&secrets) != c.value.to_json(&[]))
+        .map(|c| c.name.clone())
+        .collect();
+    out.cookies = (cookies.redact(&secrets) != cookies).then_some(cookies);
+    CAPTURED.with(|c| c.replace(out));
+}
+
 /// Points the process's standard error at a temporary file, and back.
 mod stderr_capture {
     use std::io::{Read, Seek, Write};
@@ -229,6 +287,7 @@ pub fn dispatch_self_hurl() {
         let _ = program;
         inspect::observe_if_asked();
         let code = run_cli(std::iter::once(std::ffi::OsString::from("hurl")).chain(args));
+        inspect::report_captured(&take_captured());
         // ExitCode has no accessor; flush and exit through the std conversion.
         std::process::exit(exit_code_to_i32(code));
     }

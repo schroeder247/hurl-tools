@@ -42,7 +42,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use smallvec::SmallVec;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1701,9 +1701,9 @@ pub fn session_settings(
     config.variables.inline.clear();
     if config.cookies.uses_project_jar() {
         let jar = scratch.join("cookies.txt");
-        let known = fs::read_to_string(COOKIE_JAR)
-            .unwrap_or_else(|_| "# Netscape HTTP Cookie File\n".to_string());
-        fs::write(&jar, known).context("copying the project's cookie jar")?;
+        let known = cookie_jar::without_redacted(cookie_jar::read(Path::new(COOKIE_JAR)));
+        fs::write(&jar, cookie_jar::serialize(&known))
+            .context("copying the project's cookie jar")?;
         config.cookies.run_jar = Some(jar);
     } else {
         config.cookies.output = None;
@@ -2078,9 +2078,12 @@ fn run_hurl_with_report(
     let jar_before = if config.cookies.uses_project_jar() {
         let before = fs::read_to_string(COOKIE_JAR).unwrap_or_default();
         let copy = report_dir.join("cookies.txt");
-        fs::write(&copy, &before).context("copying the project's cookie jar")?;
+        let before = cookie_jar::parse(&before);
+        let sent = cookie_jar::without_redacted(before.clone());
+        fs::write(&copy, cookie_jar::serialize(&sent))
+            .context("copying the project's cookie jar")?;
         config.cookies.run_jar = Some(copy);
-        Some(cookie_jar::parse(&before))
+        Some(before)
     } else {
         None
     };
@@ -2170,7 +2173,8 @@ fn run_hurl_with_report(
             std::iter::once(std::ffi::OsString::from("hurl"))
                 .chain(hurl_args.iter().map(std::ffi::OsString::from)),
         ));
-        print_masked_output(masked_output.as_deref(), &secret_values(&config));
+        hooks::note_captured(&hurl_embedded::take_captured());
+        print_masked_output(masked_output.as_deref(), &known_secrets(&config));
         code
     } else {
         run_with_hooks(
@@ -2184,9 +2188,9 @@ fn run_hurl_with_report(
     };
 
     if let (Some(before), Some(copy)) = (&jar_before, &config.cookies.run_jar) {
-        if let Err(e) =
-            cookie_jar::merge_into(Path::new(COOKIE_JAR), before, &cookie_jar::read(copy))
-        {
+        // A redacted cookie isn't saved: it is a secret, and useless as `***`.
+        let after = cookie_jar::without_redacted(cookie_jar::read(copy));
+        if let Err(e) = cookie_jar::merge_into(Path::new(COOKIE_JAR), before, &after) {
             logging::warn_user(&format!(
                 "could not update the cookie jar {COOKIE_JAR}: {e}"
             ));
@@ -2195,7 +2199,7 @@ fn run_hurl_with_report(
 
     // A server can echo a secret back (in a body or header). Hurl only redacts what it
     // prints itself, so mask secret values in the report before the cache and `--json`.
-    redact_report(&report_dir, &secret_values(&config));
+    redact_report(&report_dir, &known_secrets(&config));
     curl_with_project_jar(&report_dir, config.cookies.uses_project_jar());
     flag_failed_captures(&report_dir);
     // Files run by Hurl in one go: their steps, from its report.
@@ -2209,6 +2213,11 @@ fn run_hurl_with_report(
 
     // Process each hurl file's report
     let mut all_captures = Vec::new();
+    let mut unsaved = BTreeSet::new();
+    let hidden = hooks::NOTED
+        .lock()
+        .map(|n| n.hidden.clone())
+        .unwrap_or_default();
     let sources = variable_sources(&config, args.profile.as_deref());
     for hurl_file in &args.files {
         if let Some(mut file_results) = parse_file_report(&report_dir, hurl_file, &sources)? {
@@ -2283,7 +2292,12 @@ fn run_hurl_with_report(
             // on its own later sees them too, as it sees captures.
             for entry in &file_results.entries {
                 for capture in &entry.captures {
-                    all_captures.push(capture.clone());
+                    // Redacted, it would reach a later request as `***`.
+                    if hidden.contains(&capture.name) && capture.value.contains("***") {
+                        unsaved.insert(capture.name.clone());
+                    } else {
+                        all_captures.push(capture.clone());
+                    }
                 }
                 for hook in &entry.hooks {
                     let Some(vars) = hook["vars"].as_object() else {
@@ -2291,6 +2305,10 @@ fn run_hurl_with_report(
                     };
                     for (name, value) in vars {
                         // Secrets come redacted and stay out of the cache.
+                        if hidden.contains(name) && value.to_string().contains("***") {
+                            unsaved.insert(name.clone());
+                            continue;
+                        }
                         if value.as_str() == Some("***") || value.is_null() {
                             continue;
                         }
@@ -2309,8 +2327,8 @@ fn run_hurl_with_report(
     }
 
     // Update .env.cache if --cache-captures is enabled
-    if args.cache_captures && !all_captures.is_empty() {
-        update_env_cache(env_cache_file, &all_captures)?;
+    if args.cache_captures && !(all_captures.is_empty() && unsaved.is_empty()) {
+        update_env_cache(env_cache_file, &all_captures, &unsaved)?;
 
         if args.verbose || std::env::var("HURL_RUNNER_DEBUG").is_ok() {
             eprintln!(
@@ -2511,6 +2529,18 @@ fn scripted_files(
             (hooks::has_hooks(&entries) || per_request).then(|| (f.clone(), entries))
         })
         .collect()
+}
+
+/// [`secret_values`], and what the run captured as secrets.
+fn known_secrets(config: &HurlConfig) -> BTreeMap<String, String> {
+    let mut secrets = secret_values(config);
+    if let Ok(noted) = hooks::NOTED.lock() {
+        let captured = noted.secrets.iter().enumerate();
+        secrets.extend(
+            captured.map(|(i, v)| (format!("{}{i}", hurl_script::FORMER_SECRET), v.clone())),
+        );
+    }
+    secrets
 }
 
 /// Secret values by name: settings and `--secret`, then `HURL_SECRET_<name>`.
@@ -2820,12 +2850,14 @@ fn run_with_hooks(
                 file_args.push("--no-output".into());
             }
             file_args.push(file.display().to_string());
-            hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
+            let code = hurl_embedded::run_cli(
                 std::iter::once(std::ffi::OsString::from("hurl"))
                     .chain(file_args.iter().map(std::ffi::OsString::from)),
-            ))
+            );
+            hooks::note_captured(&hurl_embedded::take_captured());
+            hurl_embedded::exit_code_to_i32(code)
         };
-        print_masked_output(masked_output, &secrets);
+        print_masked_output(masked_output, &known_secrets(config));
         if code == 0 {
             code = file_code;
         }
@@ -2859,10 +2891,13 @@ fn run_with_hooks(
 }
 
 /// Where Hurl writes the response it would print, when secrets must be masked in it:
-/// only when there are secrets and the body would go to stdout.
+/// only when there are secrets (or captures marked `redact`) and the body would go to stdout.
 fn masked_output_path(args: &RunArgs, config: &HurlConfig, report_dir: &Path) -> Option<PathBuf> {
     let printing = !args.json && !config.output.no_output && config.output.output_file.is_none();
-    (printing && !secret_values(config).is_empty()).then(|| report_dir.join("stdout.out"))
+    let redacts =
+        |f: &PathBuf| fs::read_to_string(f).is_ok_and(|text| hooks::has_redacted_captures(&text));
+    let secrets = || !secret_values(config).is_empty() || args.files.iter().any(redacts);
+    (printing && secrets()).then(|| report_dir.join("stdout.out"))
 }
 
 /// Prints what Hurl wrote to `path` with secret values masked, then removes the file.
@@ -3578,8 +3613,13 @@ fn merge_previous_entries(
 /// Values are written so that Hurl reads back exactly what was captured (see
 /// [`dotenv::cache_line`]); a value over several lines can't be, and is left out with a
 /// note. Runs at the same time take turns through a lock on the file, so none loses the
-/// captures of another.
-fn update_env_cache(cache_file: &Path, new_captures: &[CaptureResult]) -> Result<()> {
+/// captures of another. An older value of an `unsaved` capture is dropped: it is a secret
+/// now.
+fn update_env_cache(
+    cache_file: &Path,
+    new_captures: &[CaptureResult],
+    unsaved: &BTreeSet<String>,
+) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom};
 
     if let Some(parent) = cache_file.parent() {
@@ -3606,6 +3646,10 @@ fn update_env_cache(cache_file: &Path, new_captures: &[CaptureResult]) -> Result
             continue;
         }
         if let Some((name, raw)) = line.split_once('=') {
+            // Earlier versions saved redacted captures.
+            if raw == "\"***\"" {
+                continue;
+            }
             if raw.starts_with('"') && (raw.len() < 2 || !raw.ends_with('"')) {
                 continue;
             }
@@ -3613,6 +3657,7 @@ fn update_env_cache(cache_file: &Path, new_captures: &[CaptureResult]) -> Result
         }
     }
 
+    cache.retain(|name, _| !unsaved.contains(name));
     for c in new_captures {
         match dotenv::cache_line(&c.name, &c.value, c.literal) {
             Some(line) => {
@@ -4508,6 +4553,7 @@ mod env_cache_tests {
                 capture("n", "42", true),
                 capture("v", "a\nb", false),
             ],
+            &BTreeSet::new(),
         )
         .unwrap();
         let text = fs::read_to_string(&cache).unwrap();
@@ -4520,6 +4566,18 @@ mod env_cache_tests {
     }
 
     #[test]
+    fn redacted_captures_leave_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join(".env.cache");
+        fs::write(&cache, "a=1\ntoken=\"t0k\"\nold=\"***\"\n").unwrap();
+        let unsaved = BTreeSet::from(["token".to_string()]);
+        update_env_cache(&cache, &[], &unsaved).unwrap();
+        let text = fs::read_to_string(&cache).unwrap();
+        let kept: Vec<&str> = text.lines().filter(|l| l.contains('=')).collect();
+        assert_eq!(kept, ["a=1"]);
+    }
+
+    #[test]
     fn runs_at_the_same_time_keep_each_others_captures() {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join(".env.cache");
@@ -4527,7 +4585,12 @@ mod env_cache_tests {
             .map(|i| {
                 let cache = cache.clone();
                 std::thread::spawn(move || {
-                    update_env_cache(&cache, &[capture(&format!("v{i}"), "x", false)]).unwrap()
+                    update_env_cache(
+                        &cache,
+                        &[capture(&format!("v{i}"), "x", false)],
+                        &BTreeSet::new(),
+                    )
+                    .unwrap()
                 })
             })
             .collect();

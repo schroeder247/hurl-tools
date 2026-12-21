@@ -116,8 +116,11 @@ impl HurlDebugSession {
                     .map(|(k, v)| (k.clone(), Value::String(v.clone()))),
             ),
         }
-        // A captured value wins over a secret of the same name, as in the requests.
-        secrets.retain(|k, _| !self.variables.contains_key(k));
+        // A captured value wins over a secret of the same name, as in the requests; one
+        // marked `redact` is both.
+        secrets.retain(|k, v| {
+            !self.variables.contains_key(k) || vars.get(k).and_then(Value::as_str) == Some(v)
+        });
         (vars, secrets)
     }
 
@@ -366,7 +369,12 @@ impl HurlDebugAdapter {
         let scratch = self.scratch()?;
         hurl_script::start_engine();
         let done = scratch.run(text).map_err(|e| format!("{e:#}"))?;
-        for (name, value) in &done.set {
+        self.keep_secrets(&done.secrets)?;
+        for (name, value) in done
+            .set
+            .iter()
+            .filter(|(k, _)| !done.secrets.contains_key(*k))
+        {
             // Captures and hooks: they are there for the requests that follow.
             self.keep_variable(name, value.clone(), "set in the Debug Console")?;
         }
@@ -394,7 +402,7 @@ impl HurlDebugAdapter {
             }
         }
         for (name, value) in &done.set {
-            let value = one_line(&format_json_value(value), 120);
+            let value = one_line(&format_json_value(&self.session.shown(value)), 120);
             events.push(Event::output("console", format!("{name} = {value}\n")));
         }
         let responses = done.events.iter().rev().find_map(|e| match e {
@@ -470,7 +478,7 @@ impl HurlDebugAdapter {
         for (name, value) in out.set {
             self.keep_variable(&name, value, "set in the Debug Console")?;
         }
-        match out.value {
+        match out.value.map(|v| self.session.shown(&v)) {
             Some(v) => {
                 let reference = self.value_variable("", &v)["variablesReference"]
                     .as_i64()
@@ -505,6 +513,7 @@ impl HurlDebugAdapter {
         let mut items: Vec<(String, String, &str)> = Vec::new();
         let (vars, secrets) = self.session.known_variables();
         let names = vars.keys().chain(secrets.keys()).cloned();
+        let names = names.filter(|n| !n.starts_with(hurl_script::FORMER_SECRET));
         if lead.trim_end().ends_with("{{") {
             items.extend(names.map(|n| (n.clone(), format!("{n}}}}}"), "variable")));
         } else if lead.trim().is_empty() {
