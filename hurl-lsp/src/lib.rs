@@ -14,6 +14,7 @@
 //!
 //! Optimized with jemalloc, lazy statics, and memchr SIMD search.
 
+mod body_format;
 pub mod hurl_spec;
 mod jsonc;
 mod payloads;
@@ -1058,6 +1059,13 @@ fn defines_variables(path: &str) -> bool {
         || (name == "settings.json" && path.contains("/.hurl/"))
 }
 
+/// Parameters of the `hurl/variables` request.
+#[derive(Debug, Deserialize)]
+pub struct VariablesParams {
+    /// The project root (the folder holding `.hurl/`).
+    pub root: String,
+}
+
 /// Parameters of the `hurl/activeProfile` notification.
 #[derive(Debug, Deserialize)]
 pub struct ActiveProfileParams {
@@ -1091,6 +1099,205 @@ fn dotenv_pair(line: &str) -> Option<(&str, &str)> {
 }
 
 /// Characters a variable's value can't carry inside a URL's query string as-is.
+/// Folding: each request (with its response), each section (`[Asserts]`, …) and each
+/// response, for editors without their own (Neovim's `vim.lsp.foldexpr`).
+fn folding_ranges(content: &str) -> Vec<FoldingRange> {
+    let lines: Vec<&str> = content.lines().collect();
+    // Requests: from their method line to the line before the next request's comments.
+    let starts: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| is_http_method_line(l.trim_start()))
+        .map(|(i, _)| i)
+        .collect();
+    let last_content = |from: usize, to: usize| -> usize {
+        // The last line before `to` that isn't blank or a comment, not before `from`.
+        let mut e = to;
+        while e > from {
+            let t = lines[e - 1].trim();
+            if t.is_empty() || t.starts_with('#') {
+                e -= 1;
+            } else {
+                break;
+            }
+        }
+        e.saturating_sub(1).max(from)
+    };
+    let fold = |start: usize, end: usize| FoldingRange {
+        start_line: start as u32,
+        end_line: end as u32,
+        kind: Some(FoldingRangeKind::Region),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    for (k, &start) in starts.iter().enumerate() {
+        let limit = starts.get(k + 1).copied().unwrap_or(lines.len());
+        let end = last_content(start, limit);
+        if end > start {
+            out.push(fold(start, end));
+        }
+        // Sections and the response inside the request.
+        let mut marks: Vec<usize> = (start + 1..=end)
+            .filter(|&i| {
+                let t = lines[i].trim();
+                (t.starts_with('[') && t.ends_with(']') && t.len() > 2)
+                    || t.starts_with("HTTP ")
+                    || t.starts_with("HTTP/")
+            })
+            .collect();
+        marks.push(end + 1);
+        for w in marks.windows(2) {
+            let (s, e) = (w[0], last_content(w[0], w[1]));
+            if e > s {
+                out.push(fold(s, e));
+            }
+        }
+        if let Some(&response) = marks
+            .iter()
+            .find(|&&i| i <= end && lines[i].trim_start().starts_with("HTTP"))
+        {
+            if end > response {
+                out.push(fold(response, end));
+            }
+        }
+    }
+    out
+}
+
+/// Names that `[Captures]` sections of `content` define.
+fn captured_names(content: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_captures = false;
+    for l in content.lines() {
+        let t = l.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            in_captures = t == "[Captures]";
+        } else if is_http_method_line(t) || t.starts_with("HTTP") {
+            in_captures = false;
+        } else if in_captures {
+            if let Some((name, _)) = t.split_once(':') {
+                let name = name.trim();
+                if !name.is_empty() && !name.starts_with('#') {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Edit distance, for "did you mean" fixes.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = usize::from(!a[i - 1].eq_ignore_ascii_case(&b[j - 1]));
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+static UNDEFINED_VAR: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^Variable `([^`]+)` is used but not defined").unwrap());
+static OLDER_NAME: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^`(\w+)` is an older name of the `(\w+)`").unwrap());
+
+/// Quick fixes for the server's own diagnostics: a misspelled variable ("Change to
+/// {{host}}") and an older filter or predicate name.
+fn quick_fixes(
+    uri: &Url,
+    lines: &[&str],
+    diagnostics: &[Diagnostic],
+    known: &[String],
+) -> Vec<CodeActionOrCommand> {
+    let mut out = Vec::new();
+    let edit = |range: Range, text: String| WorkspaceEdit {
+        changes: Some(HashMap::from([(
+            uri.clone(),
+            vec![TextEdit {
+                range,
+                new_text: text,
+            }],
+        )])),
+        ..Default::default()
+    };
+    for d in diagnostics {
+        if let Some(c) = UNDEFINED_VAR.captures(&d.message) {
+            let name = &c[1];
+            let mut close: Vec<(usize, &String)> = known
+                .iter()
+                .filter(|k| k.as_str() != name)
+                .map(|k| (edit_distance(name, k), k))
+                .filter(|(dist, k)| *dist <= 2.max(k.len() / 4))
+                .collect();
+            close.sort();
+            close.dedup_by(|a, b| a.1 == b.1);
+            let line = lines
+                .get(d.range.start.line as usize)
+                .copied()
+                .unwrap_or("");
+            // The name inside the diagnostic's range (it may cover `{{name}}`).
+            let from = d.range.start.character as usize;
+            let Some(at) = line
+                .char_indices()
+                .map(|(i, _)| i)
+                .skip_while(|&i| line[..i].chars().count() < from)
+                .find(|&i| line[i..].starts_with(name))
+            else {
+                continue;
+            };
+            let col = line[..at].chars().count() as u32;
+            let range = Range {
+                start: Position {
+                    line: d.range.start.line,
+                    character: col,
+                },
+                end: Position {
+                    line: d.range.start.line,
+                    character: col + name.chars().count() as u32,
+                },
+            };
+            for (i, (_, to)) in close.into_iter().take(3).enumerate() {
+                out.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: format!("Change to {{{{{to}}}}}"),
+                    kind: Some(CodeActionKind::QUICKFIX),
+                    diagnostics: Some(vec![d.clone()]),
+                    edit: Some(edit(range, to.clone())),
+                    is_preferred: Some(i == 0),
+                    ..Default::default()
+                }));
+            }
+        } else if let Some(c) = OLDER_NAME.captures(&d.message) {
+            let to = c[2].to_string();
+            out.push(CodeActionOrCommand::CodeAction(CodeAction {
+                title: format!("Change to {to}"),
+                kind: Some(CodeActionKind::QUICKFIX),
+                diagnostics: Some(vec![d.clone()]),
+                edit: Some(edit(d.range, to)),
+                is_preferred: Some(true),
+                ..Default::default()
+            }));
+        }
+    }
+    out
+}
+
+/// Whether the comment lines right above the request line `request_line` (0-based) bind a
+/// `# @<phase>` hook.
+fn hook_comment_above(lines: &[&str], request_line: usize, phase: &str) -> bool {
+    lines[..request_line.min(lines.len())]
+        .iter()
+        .rev()
+        .take_while(|l| l.trim_start().starts_with('#'))
+        .filter_map(|l| script_hooks::parse_directive(l))
+        .any(|d| d.phase == phase)
+}
+
 fn needs_query_encoding(value: &str) -> bool {
     value
         .chars()
@@ -1120,7 +1327,8 @@ fn inline_query_diagnostics(
             else {
                 continue;
             };
-            if !needs_query_encoding(value) {
+            // A capture's value is known only at run time.
+            if value == "<captured>" || !needs_query_encoding(value) {
                 continue;
             }
             let m = cap.get(0).expect("whole match");
@@ -1226,8 +1434,13 @@ impl LoadedSchema {
             return self.value_to_snippet(example, idx, indent);
         }
 
-        // Check for enum - use first value
+        // An enum: a choice of its values (one value: that value).
         if let Some(enum_values) = schema.get("enum").and_then(|v| v.as_array()) {
+            let i = *idx;
+            if let Some(choice) = enum_choice(i, enum_values) {
+                *idx += 1;
+                return choice;
+            }
             if let Some(first) = enum_values.first() {
                 return self.value_to_snippet(first, idx, indent);
             }
@@ -1870,6 +2083,76 @@ fn match_pattern_parts(pattern: &[&str], path: &[&str]) -> bool {
 }
 
 /// Validate XML syntax (well-formedness)
+/// Warnings for `{{...}}` in an XML body, which Hurl sends unfilled. `first_line` is the
+/// body's 0-based line; each line of the body is looked up in `lines` for the column.
+fn xml_template_hints(xml: &str, first_line: usize, lines: &[&str]) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for (i, body_line) in xml.lines().enumerate() {
+        if !body_line.contains("{{") {
+            continue;
+        }
+        let line = first_line + i;
+        let text = lines.get(line).copied().unwrap_or(body_line);
+        let Some(start) = text.find("{{") else {
+            continue;
+        };
+        let end = text[start..]
+            .find("}}")
+            .map_or(text.len(), |e| start + e + 2);
+        let col = |b: usize| text[..b].encode_utf16().count() as u32;
+        out.push(Diagnostic {
+            range: Range {
+                start: Position {
+                    line: line as u32,
+                    character: col(start),
+                },
+                end: Position {
+                    line: line as u32,
+                    character: col(end),
+                },
+            },
+            severity: Some(DiagnosticSeverity::WARNING),
+            source: Some("hurl-xml".to_string()),
+            code: Some(NumberOrString::String("X002".to_string())),
+            message: "Hurl sends an XML body as written, so {{variables}} here are not filled \
+                      in. Put the XML in a ```xml multiline string to use variables."
+                .to_string(),
+            ..Default::default()
+        });
+    }
+    out
+}
+
+/// A snippet choice of an enum's values (None with fewer than two). When every value is a
+/// string the quotes go outside the choice, so typing over it still gives a JSON string.
+fn enum_choice(idx: u32, values: &[serde_json::Value]) -> Option<String> {
+    let esc = |t: &str| {
+        t.replace('\\', "\\\\")
+            .replace(',', "\\,")
+            .replace('|', "\\|")
+            .replace('$', "\\$")
+    };
+    let values: Vec<&serde_json::Value> = values
+        .iter()
+        .filter(|v| !v.is_object() && !v.is_array())
+        .collect();
+    if values.len() < 2 {
+        return None;
+    }
+    if values.iter().all(|v| v.is_string()) {
+        let inner: Vec<String> = values
+            .iter()
+            .map(|v| {
+                let json = v.to_string();
+                esc(&json[1..json.len() - 1])
+            })
+            .collect();
+        return Some(format!("\"${{{}|{}|}}\"", idx, inner.join(",")));
+    }
+    let all: Vec<String> = values.iter().map(|v| esc(&v.to_string())).collect();
+    Some(format!("${{{}|{}|}}", idx, all.join(",")))
+}
+
 fn validate_xml_syntax(xml: &str) -> std::result::Result<(), String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -2156,6 +2439,29 @@ fn find_defined_json_keys(lines: &[&str], current_line: usize) -> Vec<String> {
                     keys.push(m.as_str().to_string());
                 }
             }
+        }
+    }
+    // And after the cursor, to the object's closing brace (keys written further down).
+    let mut depth: i32 = 0;
+    for line in lines.iter().skip(current_line + 1) {
+        let trimmed = line.trim();
+        if trimmed == "```" || is_http_method_line(trimmed) || trimmed.starts_with("HTTP") {
+            break;
+        }
+        if depth == 0 {
+            if let Some(m) = KEY_RE.captures(trimmed).and_then(|c| c.get(1)) {
+                keys.push(m.as_str().to_string());
+            }
+        }
+        for ch in trimmed.chars() {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if depth < 0 {
+            break;
         }
     }
     keys
@@ -3451,8 +3757,14 @@ impl HurlLanguageServer {
 
                     // XML body validation
                     hurl_core::ast::Bytes::Xml(xml_str) => {
-                        // Skip if contains template variables (can't validate)
+                        // Hurl sends an XML body as written: `{{name}}` there is not
+                        // filled in. Say so, and skip the syntax check (it can't parse).
                         if xml_str.contains("{{") {
+                            diagnostics.extend(xml_template_hints(
+                                xml_str,
+                                body_line.saturating_sub(1),
+                                lines,
+                            ));
                             continue;
                         }
 
@@ -4026,7 +4338,9 @@ impl HurlLanguageServer {
             p.parent().map(|parent| {
                 let mut current = parent.to_path_buf();
                 loop {
-                    if current.join(".hurl").is_dir() || current.join(".git").exists() {
+                    let in_hurl = current.components().any(|c| c.as_os_str() == ".hurl");
+                    if !in_hurl && (current.join(".hurl").is_dir() || current.join(".git").exists())
+                    {
                         return current;
                     }
                     if !current.pop() {
@@ -5171,8 +5485,16 @@ impl HurlLanguageServer {
                     defined_variables.insert(capture.name.to_string());
                 }
 
-                // Warn if no assertions in response (info level)
-                if response.asserts().is_empty() && entry_idx < hurl_file.entries.len() - 1 {
+                // Hint when nothing checks the response: no asserts, any status (`HTTP *`)
+                // and no `# @after` script (whose `test()` calls are checks). `HTTP 200`
+                // is itself an assertion, so it gets no hint.
+                let any_status = matches!(response.status.value, hurl_core::ast::StatusValue::Any);
+                let after_hook = hook_comment_above(lines, entry_line as usize, "after");
+                if response.asserts().is_empty()
+                    && any_status
+                    && !after_hook
+                    && entry_idx < hurl_file.entries.len() - 1
+                {
                     let response_line = response.source_info.start.line.saturating_sub(1) as u32;
                     diagnostics.push(Diagnostic {
                         range: Range {
@@ -5611,6 +5933,12 @@ impl LanguageServer for HurlLanguageServer {
             self.cache_diagnostics
                 .store(false, std::sync::atomic::Ordering::Relaxed);
         }
+        let client_code_actions = params
+            .initialization_options
+            .as_ref()
+            .and_then(|o| o.get("clientCodeActions"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         if let Some(active) = params
             .initialization_options
             .as_ref()
@@ -5744,6 +6072,16 @@ impl LanguageServer for HurlLanguageServer {
                 references_provider: Some(OneOf::Left(true)),
                 document_symbol_provider: Some(OneOf::Left(true)),
                 document_formatting_provider: Some(OneOf::Left(true)),
+                // Editors without their own (the VS Code extension has richer ones and
+                // says so with `clientCodeActions`) get folding and quick fixes here.
+                folding_range_provider: (!client_code_actions)
+                    .then_some(FoldingRangeProviderCapability::Simple(true)),
+                code_action_provider: (!client_code_actions).then(|| {
+                    CodeActionProviderCapability::Options(CodeActionOptions {
+                        code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                        ..Default::default()
+                    })
+                }),
                 code_lens_provider: Some(CodeLensOptions {
                     resolve_provider: Some(false),
                 }),
@@ -6399,6 +6737,27 @@ impl LanguageServer for HurlLanguageServer {
         Ok(Some(DocumentSymbolResponse::Nested(symbols)))
     }
 
+    async fn folding_range(&self, params: FoldingRangeParams) -> Result<Option<Vec<FoldingRange>>> {
+        let uri = params.text_document.uri.to_string();
+        let Some(content) = self.documents.get(&uri).map(|c| c.clone()) else {
+            return Ok(None);
+        };
+        Ok(Some(folding_ranges(&content)))
+    }
+
+    async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
+        let uri = params.text_document.uri.clone();
+        let Some(content) = self.documents.get(&uri.to_string()).map(|c| c.clone()) else {
+            return Ok(None);
+        };
+        let vars = self.get_variables(&uri).await;
+        let mut known: Vec<String> = vars.keys().cloned().collect();
+        known.extend(captured_names(&content));
+        let lines: Vec<&str> = content.lines().collect();
+        let actions = quick_fixes(&uri, &lines, &params.context.diagnostics, &known);
+        Ok((!actions.is_empty()).then_some(actions))
+    }
+
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         let uri = &params.text_document.uri;
 
@@ -6922,6 +7281,96 @@ impl HurlLanguageServer {
                         ..Default::default()
                     });
                 }
+
+                // The API's endpoints for this method, from synced descriptions
+                // (`.hurl/schemas/operations.json`): `{{host}}/pets/${1:petId}`. Only
+                // while writing the URL at the end of the line, not inside a variable or
+                // in front of an existing URL (the edit would leave the rest behind).
+                let after_cursor = current_line[col..].trim();
+                let in_variable =
+                    current_url_part.matches("{{").count() > current_url_part.matches("}}").count();
+                let endpoint_root = (after_cursor.is_empty() && !in_variable)
+                    .then(|| self.get_workspace_root(uri))
+                    .flatten();
+                if let Some(root) = endpoint_root {
+                    let method = text_before_cursor
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_uppercase();
+                    let base = ["host", "base_url", "baseUrl", "url", "api"]
+                        .iter()
+                        .find(|n| vars.contains_key(**n))
+                        .map(|n| n.to_string())
+                        .or_else(|| {
+                            vars.keys()
+                                .find(|k| {
+                                    let l = k.to_lowercase();
+                                    url_keywords.iter().any(|w| l.contains(w))
+                                })
+                                .cloned()
+                        })
+                        .unwrap_or_else(|| "host".to_string());
+                    let start = col - current_url_part.len();
+                    let range = Range {
+                        start: Position::new(
+                            position.line,
+                            current_line[..start].encode_utf16().count() as u32,
+                        ),
+                        end: position,
+                    };
+                    // What was typed decides what the popup matches against (Neovim
+                    // filters the typed text by prefix): the host variable, the path, or
+                    // the path without its slash. The host always goes in.
+                    let typed = current_url_part.trim();
+                    for op in query_params::operations(&root)
+                        .iter()
+                        .filter(|o| method.is_empty() || o.method == method)
+                    {
+                        let host = op.host_variable.clone().unwrap_or_else(|| base.clone());
+                        let mut n = 0;
+                        let snippet_path: String = op
+                            .path
+                            .split('/')
+                            .map(|seg| {
+                                match seg.strip_prefix('{').and_then(|x| x.strip_suffix('}')) {
+                                    Some(name) => {
+                                        n += 1;
+                                        format!("${{{n}:{name}}}")
+                                    }
+                                    None => seg.replace('$', "\\$"),
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        let filter = if typed.starts_with("{{") {
+                            format!("{{{{{host}}}}}{}", op.path)
+                        } else if typed.starts_with('/') || typed.is_empty() {
+                            op.path.clone()
+                        } else {
+                            op.path.trim_start_matches('/').to_string()
+                        };
+                        items.push(CompletionItem {
+                            label: op.path.clone(),
+                            kind: Some(CompletionItemKind::REFERENCE),
+                            detail: Some(format!("{} {{{{{host}}}}}{} (API)", op.method, op.path)),
+                            label_details: Some(CompletionItemLabelDetails {
+                                detail: None,
+                                description: Some(
+                                    op.summary.clone().unwrap_or_else(|| op.id.clone()),
+                                ),
+                            }),
+                            filter_text: Some(filter),
+                            sort_text: Some(format!("0{}", op.path)),
+                            insert_text_format: Some(InsertTextFormat::SNIPPET),
+                            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                                range,
+                                new_text: format!("{{{{{host}}}}}{snippet_path}"),
+                            })),
+                            ..Default::default()
+                        });
+                    }
+                }
             }
 
             CompletionContext::HttpVersion => {
@@ -7062,7 +7511,7 @@ impl HurlLanguageServer {
                         // Trigger completion after inserting header
                         command: Some(Command {
                             title: "Trigger completion".to_string(),
-                            command: "editor::ShowCompletions".to_string(),
+                            command: "editor.action.triggerSuggest".to_string(),
                             arguments: None,
                         }),
                         ..Default::default()
@@ -7184,7 +7633,7 @@ impl HurlLanguageServer {
                         // Trigger completion after inserting header for value suggestions
                         command: Some(Command {
                             title: "Trigger completion".to_string(),
-                            command: "editor::ShowCompletions".to_string(),
+                            command: "editor.action.triggerSuggest".to_string(),
                             arguments: None,
                         }),
                         ..Default::default()
@@ -7815,15 +8264,9 @@ impl HurlLanguageServer {
                                         .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
                                         .unwrap_or_default();
 
-                                    let is_array_type = |ps: &serde_json::Value| {
-                                        ps.get("type").and_then(|v| v.as_str()) == Some("array")
-                                    };
-
                                     for (prop_name, prop_schema) in props {
-                                        // Skip already-defined properties (unless array type allows multiples)
-                                        if defined_keys.iter().any(|k| k == prop_name)
-                                            && !is_array_type(prop_schema)
-                                        {
+                                        // A key is written once, whatever its type.
+                                        if defined_keys.iter().any(|k| k == prop_name) {
                                             continue;
                                         }
 
@@ -7867,9 +8310,10 @@ impl HurlLanguageServer {
                                                 } else {
                                                     (
                                                         format!(
-                                                            "\"{}\": ${{1|{}|}}",
+                                                            "\"{}\": {}",
                                                             prop_name,
-                                                            choices.join(",")
+                                                            enum_choice(1, enum_values)
+                                                                .unwrap_or_default()
                                                         ),
                                                         InsertTextFormat::SNIPPET,
                                                     )
@@ -8362,6 +8806,69 @@ impl HurlLanguageServer {
     /// for the request form. `form` and `multipart` are the JSON schemas matched by URL and
     /// media type (`name`, `path`, `required`, `properties`); `query` lists the synced
     /// operation's query parameters. Missing parts are null.
+    /// Every variable the project sees, as hover and completion resolve them: for each,
+    /// all its sources (highest first: index 0 is the value runs use) with their level.
+    /// Also the levels themselves, nearest first, and the selected profile. Secrets are
+    /// masked. Editors draw their variables view from it (Neovim's `:Hurl variables`).
+    pub async fn variables_request(
+        &self,
+        params: VariablesParams,
+    ) -> tower_lsp::jsonrpc::Result<serde_json::Value> {
+        let root = PathBuf::from(&params.root);
+        let mut chain = inherited_levels(&root);
+        chain.push(root.clone());
+        let vars = self.load_all_variables(&root);
+        let mut names: Vec<&String> = vars.keys().collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        let kind = |s: &VariableSource| match s {
+            VariableSource::System => "system",
+            VariableSource::EnvFile => "env",
+            VariableSource::EnvCache => "cache",
+            VariableSource::HurlConfigFile => "file",
+            VariableSource::HurlConfigProfile(_) => "profile",
+            VariableSource::SelectedProfile(_) => "selected-profile",
+            VariableSource::HurlConfig => "settings",
+            VariableSource::HurlConfigSecret => "secret",
+            VariableSource::HurlOption => "option",
+            VariableSource::HurlCapture => "capture",
+        };
+        let list: Vec<serde_json::Value> = names
+            .into_iter()
+            .map(|name| {
+                let sources: Vec<serde_json::Value> = vars[name]
+                    .all_sources()
+                    .iter()
+                    .map(|l| {
+                        let secret = l.source == VariableSource::HurlConfigSecret;
+                        serde_json::json!({
+                            "source": l.source.display(),
+                            "kind": kind(&l.source),
+                            "file": l.uri.to_file_path().ok().map(|p| p.to_string_lossy().to_string()),
+                            "fileName": l.file_name,
+                            "line": l.line,
+                            "value": if secret { "••••••".to_string() } else { l.value.clone() },
+                            "secret": secret,
+                            "dir": (l.level > 0).then(|| chain.get(l.level - 1)).flatten()
+                                .map(|d| d.to_string_lossy().to_string()),
+                        })
+                    })
+                    .collect();
+                serde_json::json!({ "name": name, "sources": sources })
+            })
+            .collect();
+        let mut levels: Vec<String> = chain
+            .iter()
+            .map(|d| d.to_string_lossy().to_string())
+            .collect();
+        levels.reverse();
+        Ok(serde_json::json!({
+            "root": params.root,
+            "levels": levels,
+            "profile": self.active_profiles.get(&root_key(&root)).map(|p| p.clone()),
+            "variables": list,
+        }))
+    }
+
     pub async fn request_schema(
         &self,
         params: RequestSchemaParams,
@@ -8617,6 +9124,53 @@ pub async fn diagnose(root: &Path, path: &Path, content: &str) -> Vec<serde_json
         .collect()
 }
 
+/// Ends the process when the client sends `exit`. tower-lsp stops answering then, but
+/// keeps reading standard input until it closes, and editors that keep it open (Neovim's
+/// `:lsp restart`, `vim.lsp.stop_client`) saw a server that never went away. Exits 0 after
+/// `shutdown`, 1 without it, as the protocol says.
+struct ExitOnExit<S> {
+    inner: S,
+    shut_down: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl<S> tower::Service<tower_lsp::jsonrpc::Request> for ExitOnExit<S>
+where
+    S: tower::Service<tower_lsp::jsonrpc::Request>,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = S::Future;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: tower_lsp::jsonrpc::Request) -> Self::Future {
+        use std::sync::atomic::Ordering;
+        match req.method() {
+            "shutdown" => self.shut_down.store(true, Ordering::SeqCst),
+            "exit" => {
+                let code = if self.shut_down.load(Ordering::SeqCst) {
+                    0
+                } else {
+                    1
+                };
+                log("hurl-lsp exiting (exit notification)");
+                // A moment for any response still being written.
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    std::process::exit(code);
+                });
+            }
+            _ => {}
+        }
+        self.inner.call(req)
+    }
+}
+
 #[tokio::main]
 pub async fn main() {
     // Set up panic hook to log panics
@@ -8635,7 +9189,12 @@ pub async fn main() {
     let (service, socket) = LspService::build(HurlLanguageServer::new)
         .custom_method("hurl/requestSchema", HurlLanguageServer::request_schema)
         .custom_method("hurl/activeProfile", HurlLanguageServer::active_profile)
+        .custom_method("hurl/variables", HurlLanguageServer::variables_request)
         .finish();
+    let service = ExitOnExit {
+        inner: service,
+        shut_down: Default::default(),
+    };
     Server::new(stdin, stdout, socket).serve(service).await;
 
     log("hurl-lsp exiting");
@@ -10406,6 +10965,43 @@ mod tests {
     }
 
     #[test]
+    fn keys_written_after_the_cursor_and_arrays_count_as_defined() {
+        let lines = vec![
+            "POST http://x/pet",
+            "{",
+            "  \"name\": \"rex\",",
+            "  ",
+            "  \"photoUrls\": [",
+            "    \"a\"",
+            "  ],",
+            "  \"category\": {\"id\": 1},",
+            "  \"tags\": [{\"name\": \"x\"}]",
+            "}",
+            "HTTP 200",
+        ];
+        let mut keys = find_defined_json_keys(&lines, 3);
+        keys.sort();
+        assert_eq!(keys, vec!["category", "name", "photoUrls", "tags"]);
+    }
+
+    #[test]
+    fn snippet_enum_is_a_choice_of_its_values() {
+        let s = make_schema(json!({"type": "object", "properties": {
+            "status": {"type": "string", "enum": ["available", "pending", "a,b"]},
+            "one": {"type": "string", "enum": ["only"]}
+        }}));
+        let result = s.generate_snippet(None);
+        assert!(
+            result.contains(r#""status": "${2|available,pending,a\,b|}""#),
+            "{result}"
+        );
+        assert!(
+            result.contains(r#""one": "${1:only}""#) || result.contains(r#""one": "only""#),
+            "{result}"
+        );
+    }
+
+    #[test]
     fn snippet_with_default() {
         let s = make_schema(json!({"type": "boolean", "default": false}));
         let result = s.generate_snippet(None);
@@ -10446,6 +11042,31 @@ mod tests {
     // ========================================================================
     // 2I. XML Validation
     // ========================================================================
+
+    #[test]
+    fn xml_body_variables_are_flagged_as_not_filled() {
+        let src = "POST http://x/orders\n<order id=\"{{order_id}}\">\n  <note>{{note}}</note>\n</order>\n";
+        let lines: Vec<&str> = src.lines().collect();
+        let xml = "<order id=\"{{order_id}}\">\n  <note>{{note}}</note>\n</order>";
+        let d = xml_template_hints(xml, 1, &lines);
+        assert_eq!(d.len(), 2);
+        assert_eq!(
+            d[0].range.start,
+            Position {
+                line: 1,
+                character: 11
+            }
+        );
+        assert_eq!(
+            d[0].range.end,
+            Position {
+                line: 1,
+                character: 23
+            }
+        );
+        assert_eq!(d[1].range.start.line, 2);
+        assert_eq!(d[0].severity, Some(DiagnosticSeverity::WARNING));
+    }
 
     #[test]
     fn xml_valid() {
@@ -11414,7 +12035,11 @@ mod tests {
     #[test]
     fn an_inline_query_value_that_needs_encoding_is_flagged() {
         let mut vars = HashMap::new();
-        for (name, value) in [("user", "o'brien x"), ("limit", "10")] {
+        for (name, value) in [
+            ("user", "o'brien x"),
+            ("limit", "10"),
+            ("cuid", "<captured>"),
+        ] {
             let mut info = VariableInfo::new();
             info.add_source(VariableLocation {
                 uri: Url::parse("file:///p/.hurl/.env").unwrap(),
@@ -11431,12 +12056,90 @@ mod tests {
             "GET {{host}}/pets?b={{user}}&limit={{limit}}",
             "b: {{user}}",
             "GET {{user}}/x",
+            // A capture's value is unknown until the run.
+            "GET {{host}}/x?u={{cuid}}",
         ];
         let d = inline_query_diagnostics(&lines, &vars);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].range.start, pos(0, 20));
         assert_eq!(d[0].range.end, pos(0, 28));
         assert!(d[0].message.contains("[Query]"));
+    }
+
+    #[test]
+    fn folds_requests_sections_and_responses() {
+        let content = "# @name a\nGET {{host}}/a\nAccept: x\nHTTP 200\n[Asserts]\nstatus == 200\njsonpath \"$.a\" == 1\n\n# @name b\nPOST {{host}}/b\n{\n  \"x\": 1\n}\nHTTP 201\n";
+        let f: Vec<(u32, u32)> = folding_ranges(content)
+            .iter()
+            .map(|r| (r.start_line, r.end_line))
+            .collect();
+        assert!(f.contains(&(1, 6)), "request a: {f:?}");
+        assert!(f.contains(&(4, 6)), "[Asserts]: {f:?}");
+        assert!(f.contains(&(3, 6)), "response: {f:?}");
+        assert!(
+            f.contains(&(9, 13)),
+            "request b without the next comments: {f:?}"
+        );
+    }
+
+    #[test]
+    fn quick_fixes_change_a_misspelled_variable_and_an_older_name() {
+        let uri = Url::parse("file:///p/a.hurl").unwrap();
+        let lines = ["GET {{hots}}/a", "jsonpath \"$.a\" decode \"utf-8\""];
+        let diags = vec![
+            Diagnostic {
+                range: Range {
+                    start: pos(0, 4),
+                    end: pos(0, 12),
+                },
+                message: "Variable `hots` is used but not defined.".into(),
+                ..Default::default()
+            },
+            Diagnostic {
+                range: Range {
+                    start: pos(1, 15),
+                    end: pos(1, 21),
+                },
+                message: "`decode` is an older name of the `charsetDecode` filter.".into(),
+                ..Default::default()
+            },
+        ];
+        let known = vec!["host".to_string(), "token".to_string()];
+        let actions = quick_fixes(&uri, &lines, &diags, &known);
+        let titles: Vec<String> = actions
+            .iter()
+            .map(|a| match a {
+                CodeActionOrCommand::CodeAction(c) => c.title.clone(),
+                CodeActionOrCommand::Command(c) => c.title.clone(),
+            })
+            .collect();
+        assert_eq!(
+            titles,
+            vec!["Change to {{host}}", "Change to charsetDecode"]
+        );
+        let CodeActionOrCommand::CodeAction(fix) = &actions[0] else {
+            panic!()
+        };
+        let edits = &fix.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri];
+        assert_eq!(edits[0].range.start, pos(0, 6));
+        assert_eq!(edits[0].range.end, pos(0, 10));
+        assert_eq!(edits[0].new_text, "host");
+    }
+
+    #[test]
+    fn finds_hook_comments_right_above_a_request() {
+        let lines = [
+            "GET {{host}}/a",
+            "HTTP 200",
+            "",
+            "# @name b",
+            "# @after check.js",
+            "GET {{host}}/b",
+            "HTTP *",
+        ];
+        assert!(hook_comment_above(&lines, 5, "after"));
+        assert!(!hook_comment_above(&lines, 5, "before"));
+        assert!(!hook_comment_above(&lines, 0, "after"));
     }
 
     #[test]
@@ -13612,7 +14315,9 @@ mod tests {
 /// content does not parse, so a broken file is never rewritten.
 fn format_hurl(content: &str) -> Option<String> {
     let hurl_file = hurl_core::parser::parse_hurl_file(content).ok()?;
-    Some(hurlfmt::linter::lint_hurl_file(&hurl_file))
+    Some(body_format::format_bodies(
+        &hurlfmt::linter::lint_hurl_file(&hurl_file),
+    ))
 }
 
 #[cfg(test)]
@@ -13702,5 +14407,152 @@ mod unicode_position_tests {
                     .await;
             }
         }
+    }
+
+    /// The variables view's data: every variable with its sources, highest first, and the
+    /// levels nearest first; secrets masked.
+    #[tokio::test]
+    async fn variables_request_lists_every_level_and_what_wins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
+        std::fs::create_dir_all(ws.join(".hurl")).unwrap();
+        std::fs::write(ws.join(".hurl/.env"), "host=https://ws\nregion=eu\n").unwrap();
+        std::fs::create_dir_all(ws.join("pets/.hurl")).unwrap();
+        std::fs::write(ws.join("pets/.hurl/.env"), "host=https://pets\n").unwrap();
+        std::fs::write(
+            ws.join("pets/.hurl/settings.json"),
+            r#"{"variables": {"secrets": {"token": "s3cret"}}}"#,
+        )
+        .unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        let root = ws.join("pets");
+        let v = server
+            .variables_request(VariablesParams {
+                root: root.to_string_lossy().to_string(),
+            })
+            .await
+            .unwrap();
+        let levels: Vec<&str> = v["levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l.as_str().unwrap())
+            .collect();
+        assert_eq!(levels, vec![root.to_str().unwrap(), ws.to_str().unwrap()]);
+        let var = |n: &str| {
+            v["variables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["name"] == n)
+                .cloned()
+                .unwrap_or_else(|| panic!("{n} in {v}"))
+        };
+        let host = var("host");
+        assert_eq!(
+            host["sources"][0]["value"], "https://pets",
+            "the nearest level wins"
+        );
+        assert_eq!(host["sources"][0]["dir"], root.to_str().unwrap());
+        assert_eq!(host["sources"][1]["value"], "https://ws");
+        assert_eq!(host["sources"][1]["dir"], ws.to_str().unwrap());
+        assert_eq!(var("region")["sources"][0]["dir"], ws.to_str().unwrap());
+        let token = var("token");
+        assert_eq!(token["sources"][0]["secret"], true);
+        assert!(!token.to_string().contains("s3cret"), "secrets are masked");
+    }
+
+    /// After a method, the API's endpoints for that method come from the synced
+    /// descriptions, with path parameters as tab stops.
+    #[tokio::test]
+    async fn endpoints_from_the_api_description_complete_after_the_method() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".hurl/schemas")).unwrap();
+        std::fs::write(dir.path().join(".hurl/.env"), "base_url=http://localhost\n").unwrap();
+        std::fs::write(
+            dir.path().join(".hurl/schemas/operations.json"),
+            r#"{"sources":[{"name":"pets","hostVariable":"pets_host"}],"operations":[{"id":"getPet","source":"pets","method":"GET","path":"/pets/{petId}"},{"id":"addPet","method":"POST","path":"/pets"}]}"#,
+        )
+        .unwrap();
+        let uri = Url::from_file_path(dir.path().join("u.hurl")).unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        let complete = |text: &'static str| {
+            let uri = uri.clone();
+            async move {
+                // `|` marks the cursor (else the end of the line).
+                let at_col = text.find('|').unwrap_or(text.len());
+                let text = text.replace('|', "");
+                server
+                    .did_open(DidOpenTextDocumentParams {
+                        text_document: TextDocumentItem::new(uri.clone(), "hurl".into(), 1, text),
+                    })
+                    .await;
+                let at = TextDocumentPositionParams::new(
+                    TextDocumentIdentifier::new(uri),
+                    Position::new(0, at_col as u32),
+                );
+                let items = match server
+                    .completion(CompletionParams {
+                        text_document_position: at,
+                        work_done_progress_params: Default::default(),
+                        partial_result_params: Default::default(),
+                        context: None,
+                    })
+                    .await
+                    .unwrap()
+                {
+                    Some(CompletionResponse::Array(items)) => items,
+                    Some(CompletionResponse::List(list)) => list.items,
+                    None => vec![],
+                };
+                items
+                    .into_iter()
+                    .filter(|i| i.detail.as_deref().is_some_and(|d| d.ends_with("(API)")))
+                    .map(|i| match i.text_edit {
+                        Some(CompletionTextEdit::Edit(e)) => (
+                            i.label,
+                            i.filter_text.unwrap_or_default(),
+                            e.new_text,
+                            e.range.start.character,
+                        ),
+                        _ => (i.label, String::new(), String::new(), 0),
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        let s =
+            |a: &str, b: &str, c: &str, d: u32| (a.to_string(), b.to_string(), c.to_string(), d);
+        // The source's host variable; path parameters as tab stops.
+        assert_eq!(
+            complete("GET ").await,
+            vec![s(
+                "/pets/{petId}",
+                "/pets/{petId}",
+                "{{pets_host}}/pets/${1:petId}",
+                4
+            )]
+        );
+        // Typed without a slash: matched without it (Neovim filters by prefix).
+        assert_eq!(
+            complete("GET pe").await,
+            vec![s(
+                "/pets/{petId}",
+                "pets/{petId}",
+                "{{pets_host}}/pets/${1:petId}",
+                4
+            )]
+        );
+        // No host variable for the source: the project's base URL variable, always put in.
+        assert_eq!(
+            complete("POST /p").await,
+            vec![s("/pets", "/pets", "{{base_url}}/pets", 5)]
+        );
+        // Not inside a variable being typed, nor in front of the rest of a URL.
+        assert!(complete("POST {{b").await.is_empty());
+        assert!(complete("POST {{base_url}}").await.len() == 1);
+        assert!(complete("GET {{|nope}}/pets/1").await.is_empty());
     }
 }

@@ -40,9 +40,61 @@ local function register_commands()
     commands["hurl.debugFile"] = function(cmd)
         require("hurl.dap").debug({ file = (cmd.arguments or {})[1] })
     end
+    -- After a header name or a script line is completed, the server asks for the next
+    -- suggestions (the header's values, the scripts).
+    commands["editor.action.triggerSuggest"] = function()
+        vim.schedule(function()
+            if vim.api.nvim_get_mode().mode:sub(1, 1) ~= "i" then
+                return
+            end
+            if vim.lsp.completion and vim.lsp.completion.get then
+                vim.lsp.completion.get()
+            elseif vim.bo.omnifunc ~= "" then
+                vim.api.nvim_feedkeys(vim.keycode("<C-x><C-o>"), "n", false)
+            end
+        end)
+    end
 end
 
 local registered = false
+
+--- What the rest of the setup says every server gets, the way vim.lsp.enable() servers
+--- get it: capabilities, settings and handlers from vim.lsp.config('*') and
+--- vim.lsp.config('hurl') (0.11+), and the capabilities of a loaded completion plugin
+--- (blink.cmp, nvim-cmp), so its snippets and resolve work. `lsp_opts` still wins.
+function M.shared_config()
+    local out = { capabilities = vim.lsp.protocol.make_client_capabilities() }
+    local function take(c)
+        if type(c) ~= "table" then
+            return
+        end
+        for _, k in ipairs({ "capabilities", "settings", "handlers" }) do
+            if type(c[k]) == "table" then
+                out[k] = vim.tbl_deep_extend("force", out[k] or {}, c[k])
+            end
+        end
+    end
+    if type(vim.lsp.config) == "table" then
+        for _, name in ipairs({ "*", M.name }) do
+            local ok, c = pcall(function()
+                return vim.lsp.config[name]
+            end)
+            take(ok and c or nil)
+        end
+    end
+    if package.loaded["blink.cmp"] then
+        local ok, caps = pcall(function()
+            return require("blink.cmp").get_lsp_capabilities()
+        end)
+        take(ok and { capabilities = caps } or nil)
+    elseif package.loaded["cmp_nvim_lsp"] then
+        local ok, caps = pcall(function()
+            return require("cmp_nvim_lsp").default_capabilities()
+        end)
+        take(ok and { capabilities = caps } or nil)
+    end
+    return out
+end
 
 --- Starts (or reuses) the language server for a buffer.
 function M.attach(buf)
@@ -65,7 +117,7 @@ function M.attach(buf)
     local root = project.root(name)
     local user = config.options.lsp_opts or {}
     local on_attach = user.on_attach
-    local client_config = vim.tbl_deep_extend("force", {
+    local client_config = vim.tbl_deep_extend("force", M.shared_config(), {
         name = M.name,
         cmd = { path, "lsp" },
         root_dir = root,
@@ -87,6 +139,7 @@ function M.attach(buf)
         if config.options.codelens then
             M.codelens(bufnr)
         end
+        M.completion(client, bufnr)
         if on_attach then
             on_attach(client, bufnr)
         end
@@ -155,6 +208,43 @@ end
 --- Formats the current buffer through the server.
 function M.format()
     vim.lsp.buf.format({ name = M.name, timeout_ms = 5000 })
+end
+
+--- Completion plugins that bring their own popup; with one loaded, the plugin stays out.
+local COMPLETION_PLUGINS = { "cmp", "blink.cmp", "coq", "mini.completion", "care" }
+
+--- Suggestions as you type with Neovim's own completion, unless a completion plugin is
+--- loaded or `completion = false`: Neovim 0.12+ ('autocomplete' from the server), else 0.11
+--- (after the server's trigger characters). Older versions keep <C-x><C-o>.
+function M.completion(client, bufnr)
+    if config.options.completion == false or not vim.lsp.completion then
+        return
+    end
+    for _, name in ipairs(COMPLETION_PLUGINS) do
+        if package.loaded[name] then
+            return
+        end
+    end
+    -- lazy.nvim loads completion plugins on InsertEnter (LazyVim, kickstart): one that is
+    -- set up but not loaded yet will bring its own popup too.
+    local ok, lazy = pcall(require, "lazy.core.config")
+    if ok and type(lazy.plugins) == "table" then
+        for _, name in ipairs({ "blink.cmp", "nvim-cmp", "coq_nvim", "mini.completion", "care.nvim" }) do
+            if lazy.plugins[name] then
+                return
+            end
+        end
+    end
+    local auto = vim.fn.exists("+autocomplete") == 1
+    vim.lsp.completion.enable(true, client.id, bufnr, { autotrigger = not auto })
+    vim.bo[bufnr].complete = "o"
+    if auto then
+        vim.bo[bufnr].autocomplete = true
+    end
+    -- A menu that doesn't take over typing; buffer-local where Neovim allows it.
+    pcall(function()
+        vim.bo[bufnr].completeopt = "menuone,noselect,popup,fuzzy"
+    end)
 end
 
 return M

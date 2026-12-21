@@ -202,6 +202,30 @@ M.actions = {
         end,
         "Previous request",
     },
+    variables = {
+        function()
+            require("hurl.variables").open()
+        end,
+        "Every variable of the project by level, with what overrides what",
+    },
+    log = {
+        function()
+            require("hurl.log").toggle()
+        end,
+        "Run log: Hurl's and the hooks' output",
+    },
+    tests = {
+        function()
+            require("hurl.tests").open()
+        end,
+        "Every file and request of the project with its last result",
+    },
+    definition = {
+        function()
+            vim.lsp.buf.definition()
+        end,
+        "Where a {{variable}} is set (.env, settings, a capture), or a hook's script",
+    },
 }
 
 --- Text objects and the visual-mode send, which need their own modes.
@@ -338,7 +362,7 @@ function M.select_profile(name)
     local current = state.profile(root)
     local items = { "(none)" }
     vim.list_extend(items, profiles)
-    vim.ui.select(items, {
+    require("hurl.pick").select(items, {
         prompt = "Hurl profile",
         format_item = function(i)
             return (i == current or (i == "(none)" and not current)) and (i .. "  ✓") or i

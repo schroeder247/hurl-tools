@@ -51,6 +51,17 @@ function M.failed(r)
     return false
 end
 
+--- An error status (400 and up) that no HTTP line or assert checks: not a failure, but
+--- not a pass either.
+function M.unchecked(r)
+    local resp = M.response(r)
+    return not r.skipped
+        and resp ~= nil
+        and #r.asserts == 0
+        and tonumber(resp.status) ~= nil
+        and tonumber(resp.status) >= 400
+end
+
 --- The final response of a result (after redirects), or nil.
 function M.response(r)
     local call = r.calls[#r.calls]
@@ -114,12 +125,18 @@ function M.short_message(msg)
     end
     local lines = vim.split(msg, "\n", { plain = true })
     local title = vim.trim((lines[1] or ""):gsub("^error:%s*", ""))
-    local detail
+    local detail, actual, expected
     for _, l in ipairs(lines) do
         local d = l:match("^%s*|%s*%^+%s*(.+)$") or l:match("^%s*|%s+%^+%s*(.+)$")
         if d then
             detail = vim.trim(d)
         end
+        -- An assert's two sides: `|   actual:   int <500>` / `|   expected: int <200>`.
+        actual = actual or l:match("^%s*|%s+actual:%s+(.+)$")
+        expected = expected or l:match("^%s*|%s+expected:%s+(.+)$")
+    end
+    if actual and expected then
+        return title .. ": actual " .. vim.trim(actual) .. ", expected " .. vim.trim(expected)
     end
     if detail and detail ~= "" then
         return title .. ": " .. detail
@@ -172,11 +189,11 @@ M.fmt_ms = fmt_ms
 --- The mark for a result: text and highlight group.
 function M.summary(r)
     if r.skipped then
-        return "⊘ skipped: " .. r.skipped, "DiagnosticHint"
+        return "⊘ skipped: " .. r.skipped, "HurlSkipped"
     end
     local resp = M.response(r)
     if not resp then
-        return "✗ not sent", "DiagnosticError"
+        return "✗ not sent", "HurlFail"
     end
     local failed = 0
     for _, a in ipairs(r.asserts) do
@@ -190,13 +207,17 @@ function M.summary(r)
     end
     local text = table.concat(parts, " · ")
     if r.source == "cache" or r.source == "history" then
-        text = text .. " · " .. (r.at and r.at:match("%d+:%d+") or "earlier")
+        local at = r.at and require("hurl.history").local_time(r.at)
+        text = text .. " · " .. (at and at:match("%d+:%d+") or "earlier")
     end
     if failed > 0 then
-        return "✗ " .. text .. " · " .. failed .. (failed == 1 and " assert failed" or " asserts failed"),
-            "DiagnosticError"
+        return "✗ " .. text .. " · " .. failed .. (failed == 1 and " assert failed" or " asserts failed"), "HurlFail"
     end
-    return "✓ " .. text, "DiagnosticOk"
+    -- No `HTTP` line checks the status: an error status isn't a pass, nor a failure.
+    if #r.asserts == 0 and tonumber(resp.status) and tonumber(resp.status) >= 400 then
+        return "● " .. text .. " · no HTTP line checks it", "HurlWarn"
+    end
+    return "✓ " .. text, "HurlPass"
 end
 
 local function buffers_for(file)
@@ -281,6 +302,7 @@ function M.render(buf)
     local running = M.running[file] or {}
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
     local entries = require("hurl.project").entries(lines)
+    local skipped = {}
     for _, e in ipairs(entries) do
         local r = results[e.line]
         local text, hl
@@ -289,7 +311,7 @@ function M.render(buf)
             or running[e.line]
             or ((running.from or running.to) and e.line >= (running.from or 0) and e.line <= (running.to or math.huge))
         then
-            text, hl = "⋯ running", "DiagnosticInfo"
+            text, hl = "⋯ running", "HurlRunning"
         elseif r then
             text, hl = M.summary(r)
         end
@@ -301,7 +323,11 @@ function M.render(buf)
                 priority = 50,
             })
         end
-        if r and opts.diagnostics and not (running.all or running[e.line]) then
+        if r and r.skipped then
+            -- A hook skipped this request: what failed is not an error any more.
+            table.insert(skipped, { e.line, e.end_line or e.line })
+        end
+        if r and not r.skipped and opts.diagnostics and not (running.all or running[e.line]) then
             local seen = {}
             for _, a in ipairs(r.asserts) do
                 if
@@ -327,7 +353,13 @@ function M.render(buf)
         end
     end
     for _, err in ipairs(M.errors[file] or {}) do
-        if err.line and err.line >= 1 and err.line <= count then
+        local in_skipped = false
+        for _, range in ipairs(skipped) do
+            if err.line and err.line >= range[1] and err.line <= range[2] then
+                in_skipped = true
+            end
+        end
+        if err.line and err.line >= 1 and err.line <= count and not in_skipped then
             table.insert(diags, {
                 lnum = err.line - 1,
                 col = math.max((err.col or 1) - 1, 0),
@@ -406,6 +438,8 @@ function M.from_stored(e, source, at, body_of)
         source = source,
         at = at or e.finished_at,
         name = e.name,
+        skipped = type(e.skipped) == "string" and e.skipped or nil,
+        curl = type(e.curl) == "string" and e.curl or nil,
     }
 end
 

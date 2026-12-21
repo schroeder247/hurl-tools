@@ -16,6 +16,9 @@ CONTENTS                                                       *hurl-contents*
  11. Mappings ............................................ |hurl-mappings|
  12. Configuration .......................................... |hurl-config|
  13. Statusline ......................................... |hurl-statusline|
+ 14. Script hooks ........................................ |hurl-scripts|
+ 15. Highlights ....................................... |hurl-highlights|
+ 16. Events ................................................ |hurl-events|
 
 ==============================================================================
 1. Introduction                                                   *hurl-intro*
@@ -244,6 +247,9 @@ Breakpoints in JavaScript hooks (`.hurl/scripts/`) need a `pwa-node` adapter
     :Hurl watch         run the file on every save (toggle)     *:Hurl-watch*
     :Hurl find          go to any request of the project         *:Hurl-find*
     :Hurl scratch       the project's scratch file            *:Hurl-scratch*
+    :Hurl hook [after|before|onError] [script]                  *:Hurl-hook*
+                        add a script hook to the request under the
+                        cursor (|hurl-scripts|)
     :Hurl var {set|remove|list} [name] [value]                   *:Hurl-var*
                         variables for this session
     :Hurl run-folder [dir]
@@ -336,6 +342,8 @@ win. These are the defaults: >lua
       mappings = { send = { "<CR>", "<LocalLeader>s" }, ... },  -- or false
       folds = true,           -- a fold per request
       codelens = false,       -- the server's Run / Debug lenses
+      completion = true,      -- suggestions as you type (Neovim 0.11+), unless a
+                              -- completion plugin (nvim-cmp, blink.cmp) is loaded
       results = {
         virtual_text = true,  -- marks at the end of request lines
         diagnostics = true,   -- failed asserts as diagnostics
@@ -358,5 +366,70 @@ win. These are the defaults: >lua
 `(watch)` in watch mode, and a spinner while requests run. For example: >lua
 
     vim.o.statusline = "%f %m%=%{v:lua.require'hurl'.statusline()} %l:%c"
+<
+
+==============================================================================
+14. Script hooks                                                *hurl-scripts*
+
+A comment above a request runs a JavaScript file from `.hurl/scripts/` before
+the request, after the response, or when it fails: >hurl
+
+    # @after check-order.js
+    GET {{host}}/orders/1
+    HTTP 200
+<
+|:Hurl-hook| adds the comment and creates the script (asking which phase and
+script when you leave them out). Hooks run in hurl-tools, so a run in Neovim,
+VS Code, a terminal and CI behave the same. The guide is at
+https://schroeder247.github.io/hurl-tools/guide/scripts
+
+Completion in scripts: opening a script (or |:Hurl-hook|) writes
+`.hurl/jsconfig.json` and `.hurl/types/hurl.d.ts` (kept out of Git), which
+describe `request`, `response`, `vars`, `test`, `expect` and the rest. Any
+JavaScript language server reads them, such as ts_ls or vtsls: enable one for
+`javascript` and hooks get completion, hover and type checks.
+
+Breakpoints in hooks need js-debug's `pwa-node` adapter for nvim-dap
+(|:checkhealth| hurl says whether it is there).
+
+==============================================================================
+15. Highlights                                               *hurl-highlights*
+
+Each group links to a standard group, so colorschemes work as they are. Set
+any of them (in your config or a colorscheme) to restyle the plugin.
+
+    HurlPass        ✓ marks, passed asserts           (DiagnosticOk)
+    HurlFail        ✗ marks, failed asserts, errors   (DiagnosticError)
+    HurlSkipped     ⊘ skipped requests                (DiagnosticHint)
+    HurlRunning     ⋯ running                         (DiagnosticInfo)
+    HurlWarn        not sent, filter notes            (DiagnosticWarn)
+    HurlSection     headings in the response window   (Title)
+    HurlMuted       notes, timings                    (Comment)
+    HurlView        a view's name in the window bar   (TabLine)
+    HurlViewActive  the current view                  (TabLineSel)
+    HurlHeaderMethod  GET, POST… in the window bar    (Function)
+    HurlHeaderUrl   the request's URL in the bar      (Directory)
+
+==============================================================================
+16. Events                                                       *hurl-events*
+
+Runs fire |User| autocommands, for a statusline, a notifier or your own
+follow-ups. `ev.data` holds:
+
+    HurlRunPre      before requests run: `file` (or `files`), `root`,
+                    `profile`, `label`
+    HurlRunPost     after they ran: the same, plus `exit_code`, `requests`,
+                    `failed`, `skipped` and `results` (one table per request:
+                    `line`, `status`, `asserts`, `captures`, …), or
+                    `cancelled = true`
+
+Example: >lua
+
+    vim.api.nvim_create_autocmd("User", {
+      pattern = "HurlRunPost",
+      callback = function(ev)
+        if ev.data.failed > 0 then vim.cmd("copen") end
+      end,
+    })
 <
  vim:tw=78:ts=8:ft=help:norl:

@@ -12,9 +12,11 @@ local M = {}
 ---@field mappings? table<string, string|string[]|false>|false
 ---@field folds? boolean
 ---@field codelens? boolean
+---@field completion? boolean
 ---@field results? { virtual_text?: boolean, diagnostics?: boolean, from_cache?: boolean }
 ---@field response? { position?: "auto"|"right"|"below"|"tab"|"float", open_on_run?: boolean, stay?: boolean, format_limit?: integer }
 ---@field prompt_secrets? boolean
+---@field ui? "float"|"vim"
 
 ---@class hurl.Config
 M.defaults = {
@@ -52,10 +54,18 @@ M.defaults = {
         format = "<LocalLeader>f",
         find = "<LocalLeader>g",
         watch = "<LocalLeader>w",
+        --- Every file and request of the project with its last result (a test explorer).
+        tests = "<LocalLeader>T",
+        --- Every variable the project sees, by level, with what overrides what.
+        variables = "<LocalLeader>v",
+        --- The run log: Hurl's and the hooks' output of every run, as it happens.
+        log = "<LocalLeader>L",
         --- The requests of the file in the location list, as gO does in help files.
         outline = "gO",
         --- Next / previous request.
         next_request = "]r",
+        --- Go to where the {{variable}} under the cursor is set, or to a hook's script.
+        definition = "gd",
         prev_request = "[r",
         --- Text objects: the request (`ir`), with its comments and blank lines after (`ar`).
         inner_request = "ir",
@@ -65,6 +75,13 @@ M.defaults = {
     folds = true,
     --- Show the language server's code lenses (Run, Debug) above each request.
     codelens = false,
+    --- Suggestions as you type with Neovim's own completion (0.11+), unless a completion
+    --- plugin (nvim-cmp, blink.cmp, ...) is loaded. false leaves completion to you.
+    completion = true,
+    --- Choices and prompts open in small popups at the cursor. "vim" leaves them to
+    --- vim.ui.select / vim.ui.input instead (the command line). A plugin that replaces
+    --- vim.ui (telescope-ui-select, dressing, snacks, fzf-lua, mini.pick) is always used.
+    ui = "float",
     --- Results after a run: a mark at the end of each request line, and failed asserts as
     --- diagnostics.
     results = {

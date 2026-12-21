@@ -257,8 +257,26 @@ pub struct EntryOutcome {
 
 impl EntryOutcome {
     /// Hurl stops a file at a runtime error; later requests should not run.
-    pub fn stops_file(&self) -> bool {
-        self.stop.is_some() || (self.exit_code != 0 && self.exit_code != 4)
+    /// Whether the file stops after this request: `hurl.stop()` or `abort()`, or a failure
+    /// (a failed assert or test, a hook that threw, no response), as Hurl stops a file at
+    /// its first failure. With `continue_on_error` (Hurl's `--continue-on-error`,
+    /// `"continueOnError"` in settings) only Hurl's own errors, such as a refused
+    /// connection, stop it; failed asserts and hooks that threw don't.
+    pub fn stops_file(&self, continue_on_error: bool) -> bool {
+        if self.stop.is_some() {
+            return true;
+        }
+        if self.exit_code == 0 || self.skipped.is_some() {
+            return false;
+        }
+        if !continue_on_error {
+            return true;
+        }
+        let hook_threw = self
+            .hooks
+            .iter()
+            .any(|h| h.get("error").is_some() && h["phase"] != "onError");
+        self.exit_code != 4 && !hook_threw
     }
 }
 
@@ -368,7 +386,7 @@ fn project_root(file: &Path) -> PathBuf {
     };
     abs.ancestors()
         .skip(1)
-        .find(|d| d.join(".hurl").is_dir())
+        .find(|d| crate::is_project_dir(d))
         .map(Path::to_path_buf)
         .unwrap_or(cwd)
 }
@@ -762,6 +780,7 @@ impl EntryRunner {
             let (request, _) = self.written(&entry);
             let mut decision: Option<(Value, Binding)> = None;
             let mut logs = Vec::new();
+            let mut records = Vec::new();
             for b in &entry.on_error {
                 let steps: Vec<StepInfo> = self.steps.values().cloned().collect();
                 match self.call_with(
@@ -774,6 +793,7 @@ impl EntryRunner {
                     Some(event.clone()),
                 ) {
                     Ok(out) => {
+                        records.push(hook_record(Phase::Error, b, Ok(&out), &self.run.secrets));
                         self.absorb(&step, b, &out, &mut logs);
                         let d = out
                             .decision
@@ -784,9 +804,19 @@ impl EntryRunner {
                             break;
                         }
                     }
-                    Err(e) => outcome
-                        .failures
-                        .push((b.line, format!("{}: {e:#}", b.script))),
+                    Err(e) => {
+                        records.push(hook_record(Phase::Error, b, Err(&e), &self.run.secrets));
+                        outcome
+                            .failures
+                            .push((b.line, format!("{}: {e:#}", b.script)))
+                    }
+                }
+            }
+            // The handlers that ran show with the request's other hooks.
+            if !records.is_empty() {
+                outcome.hooks.extend(records);
+                if let Some(entry_json) = attach_hooks_to_last(&self.report, &outcome.hooks)? {
+                    outcome.report_entry = Some(entry_json);
                 }
             }
             outcome.logs.extend(logs);
@@ -857,6 +887,8 @@ impl EntryRunner {
                         .to_string();
                     outcome.exit_code = 0;
                     outcome.skipped = Some(reason.clone());
+                    outcome.stderr =
+                        format!("{earlier_stderr}{}", as_skipped(&attempt_stderr, &b.script));
                     mark_last_skipped(&self.report, &reason)?;
                     return Ok(outcome);
                 }
@@ -923,7 +955,7 @@ impl EntryRunner {
                 Err(e) => {
                     hooks.push(hook_record(Phase::Before, b, Err(&e), &self.run.secrets));
                     before_threw = true;
-                    failures.push((b.line, format!("{}: {e:#}", b.script)));
+                    failures.push((b.line, hook_error(&b.script, &format!("{e:#}"))));
                 }
             }
         }
@@ -1142,7 +1174,10 @@ impl EntryRunner {
         // they retry is shown as a retry, not as an error (see `run_entry`).
         // An isolated run's caller (the debug adapter) shows it itself: its own standard
         // error reaches no one.
-        let hold = !entry.on_error.is_empty() || self.run.isolated;
+        // A copy Hurl runs under its own name (its lines didn't fit the real file's numbers)
+        // gets its messages rewritten to the real file, so they are held too.
+        let renamed = (input != self.file).then(|| input.clone());
+        let hold = !entry.on_error.is_empty() || self.run.isolated || renamed.is_some();
         let mut held = String::new();
         let entry_code = if self.run.isolated {
             let mut cmd =
@@ -1195,7 +1230,10 @@ impl EntryRunner {
             write_report(&self.report, &all)?;
         }
         if let Some(e) = &edited {
-            restore_file(&self.report, &self.file, e)?;
+            restore_file(&self.report, &self.file, renamed.as_deref(), e)?;
+            if let Some(copy) = &renamed {
+                held = point_at_real_file(&held, copy, &self.file, e);
+            }
         }
 
         let results = read_report(&self.report);
@@ -1262,7 +1300,7 @@ impl EntryRunner {
                     }
                     Err(e) => {
                         hooks.push(hook_record(Phase::After, b, Err(&e), &self.run.secrets));
-                        failures.push((b.line, format!("{}: {e:#}", b.script)))
+                        failures.push((b.line, hook_error(&b.script, &format!("{e:#}"))))
                     }
                 }
             }
@@ -1422,6 +1460,7 @@ impl NestedCall {
         );
         tracing::info!(file = %file.display(), depth = run.depth, "hurl.run()");
         let started = std::time::Instant::now();
+        let continue_on_error = run.base_args.iter().any(|a| a == "--continue-on-error");
         let mut runner = EntryRunner::new(run, &file, entries.clone());
         runner.dynamic = self.dynamic;
         runner.dynamic.extend(req.vars);
@@ -1457,7 +1496,7 @@ impl NestedCall {
                 serde_json::json!({"name": c.name, "passed": c.passed, "message": c.message, "line": c.line})
             }));
             code = worst(code, o.exit_code);
-            if o.stops_file() {
+            if o.stops_file(continue_on_error) {
                 break;
             }
         }
@@ -1485,6 +1524,21 @@ impl NestedCall {
 /// Hurl's error output for an attempt an `onError` handler retried: each `error:` becomes
 /// `retry:`, says which attempt it was and who retried it, and red turns yellow.
 fn as_retry(stderr: &str, attempt: u32, script: &str) -> String {
+    relabel(
+        stderr,
+        "retry",
+        &format!("attempt {attempt}, retried by {script}"),
+    )
+}
+
+/// Hurl's error output for a failure an onError handler skipped: shown as skipped, not as
+/// an error.
+fn as_skipped(stderr: &str, script: &str) -> String {
+    relabel(stderr, "skipped", &format!("skipped by {script}"))
+}
+
+/// Turns Hurl's `error:` lines into `<label>:` lines ending with `(<note>)`, in yellow.
+fn relabel(stderr: &str, label_text: &str, note: &str) -> String {
     const RED: &str = "\x1b[1;31m";
     const YELLOW: &str = "\x1b[1;33m";
     let mut out = String::with_capacity(stderr.len() + 64);
@@ -1500,13 +1554,11 @@ fn as_retry(stderr: &str, attempt: u32, script: &str) -> String {
         match rest {
             Some(rest) => {
                 let label = if colored {
-                    format!("{YELLOW}retry\x1b[0m:")
+                    format!("{YELLOW}{label_text}\x1b[0m:")
                 } else {
-                    "retry:".to_string()
+                    format!("{label_text}:")
                 };
-                out.push_str(&format!(
-                    "{label}{rest} (attempt {attempt}, retried by {script}){end}"
-                ));
+                out.push_str(&format!("{label}{rest} ({note}){end}"));
             }
             None => {
                 out.push_str(&text.replace(RED, YELLOW));
@@ -1526,6 +1578,7 @@ pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result
         .unwrap_or(entries.len() as u32)
         .min(entries.len() as u32);
     let quiet = run.quiet;
+    let continue_on_error = run.base_args.iter().any(|a| a == "--continue-on-error");
     let mut runner = EntryRunner::new(run, file, entries.to_vec());
     let mut code = 0;
     for index in from..=to {
@@ -1567,7 +1620,20 @@ pub fn run_file(run: ScriptedRun, file: &Path, entries: &[EntryHooks]) -> Result
             }
         }
         code = worst(code, outcome.exit_code);
-        if outcome.stops_file() {
+        if outcome.stops_file(continue_on_error) {
+            if index < to && outcome.stop.is_none() && !quiet {
+                let line = entries
+                    .iter()
+                    .find(|e| e.index == index)
+                    .map_or(0, |e| e.line);
+                let n = to - index;
+                eprintln!(
+                    "note: {}:{line} failed, so the {} after it didn't run (\"continueOnError\": true in .hurl/settings.json runs {})",
+                    file.display(),
+                    if n == 1 { "request".to_string() } else { format!("{n} requests") },
+                    if n == 1 { "it" } else { "them" }
+                );
+            }
             break;
         }
     }
@@ -1663,13 +1729,18 @@ fn edit_info(info: &mut RequestInfo, e: &RequestEdits) {
 }
 
 /// Points the report of an edited copy back at the real file and its lines.
-fn restore_file(report: &Path, file: &Path, edited: &request_edit::EditedFile) -> Result<()> {
+fn restore_file(
+    report: &Path,
+    file: &Path,
+    copy: Option<&Path>,
+    edited: &request_edit::EditedFile,
+) -> Result<()> {
     let mut files = read_report(report);
     let Some(last) = files.last_mut() else {
         return Ok(());
     };
     last["filename"] = Value::String(file.display().to_string());
-    fn fix(v: &mut Value, e: &request_edit::EditedFile) {
+    fn fix(v: &mut Value, e: &request_edit::EditedFile, files: Option<(&Path, &Path)>) {
         match v {
             Value::Object(map) => {
                 for (k, v) in map.iter_mut() {
@@ -1677,17 +1748,68 @@ fn restore_file(report: &Path, file: &Path, edited: &request_edit::EditedFile) -
                         if let Some(n) = v.as_u64() {
                             *v = (e.original_line(n as usize) as u64).into();
                         }
+                    } else if let (Value::String(text), Some((copy, file))) = (&mut *v, files) {
+                        *text = point_at_real_file(text, copy, file, e);
                     } else {
-                        fix(v, e);
+                        fix(v, e, files);
                     }
                 }
             }
-            Value::Array(items) => items.iter_mut().for_each(|v| fix(v, e)),
+            Value::Array(items) => items.iter_mut().for_each(|v| fix(v, e, files)),
             _ => {}
         }
     }
-    fix(&mut last["entries"], edited);
+    fix(&mut last["entries"], edited, copy.map(|c| (c, file)));
     write_report(report, &files)
+}
+
+/// Rewrites Hurl's messages about the edited copy `copy` so they name the real `file` and
+/// its line numbers: the `--> path:line:column` line and the line numbers in the margin.
+fn point_at_real_file(
+    text: &str,
+    copy: &Path,
+    file: &Path,
+    edited: &request_edit::EditedFile,
+) -> String {
+    static WHERE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(?m)^(?P<pre>(?:\x1b\[[0-9;]*m|\s)*-->(?:\x1b\[[0-9;]*m|\s)*)(?P<path>.+?):(?P<line>\d+):(?P<col>\d+)").unwrap()
+    });
+    static MARGIN: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(
+            r"(?m)^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<num> *\d+)(?P<rest>(?:\x1b\[[0-9;]*m)* \|)",
+        )
+        .unwrap()
+    });
+    let copy_name = copy.display().to_string();
+    if !text.contains(&copy_name) {
+        return text.to_string();
+    }
+    let real = file.display().to_string();
+    let text = WHERE.replace_all(text, |c: &regex::Captures| {
+        if c["path"] != *copy_name {
+            return c[0].to_string();
+        }
+        let line: usize = c["line"].parse().unwrap_or(0);
+        format!(
+            "{}{real}:{}:{}",
+            &c["pre"],
+            edited.original_line(line),
+            &c["col"]
+        )
+    });
+    MARGIN
+        .replace_all(&text, |c: &regex::Captures| {
+            let num = &c["num"];
+            let n: usize = num.trim().parse().unwrap_or(0);
+            format!(
+                "{}{:>width$}{}",
+                &c["color"],
+                edited.original_line(n),
+                &c["rest"],
+                width = num.len()
+            )
+        })
+        .into_owned()
 }
 
 /// What Hurl sent for an entry of its JSON report (its last call, after redirects).
@@ -1763,9 +1885,34 @@ pub fn persist_variable(root: &Path, name: &str, value: &Value, local: bool) -> 
     Ok(path)
 }
 
+/// A hook's error, led by where in the script it came from (`x.js:4:1: TypeError: …`) when
+/// V8 says, so editors that show one line keep the place; the stack stays below.
+fn hook_error(script: &str, error: &str) -> String {
+    static AT: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(?m)^\s*at (?:.*\()?file://\S*?/([^/\s()]+):(\d+):(\d+)\)?\s*$")
+            .unwrap()
+    });
+    let name = Path::new(script)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let place = AT
+        .captures_iter(error)
+        .find(|c| c[1] == *name)
+        .map(|c| format!("{script}:{}:{}", &c[2], &c[3]));
+    match place {
+        Some(place) => format!("{place}: {error}"),
+        None => format!("{script}: {error}"),
+    }
+}
+
 fn test_message(script: &str, t: &hurl_script::TestOutcome) -> String {
+    let at = match t.line {
+        Some(line) => format!("{script}:{line}"),
+        None => script.to_string(),
+    };
     format!(
-        "{script}: test '{}' failed: {}",
+        "{at}: test '{}' failed: {}",
         t.name,
         t.message.as_deref().unwrap_or("failed")
     )
@@ -1797,7 +1944,7 @@ fn read_report(path: &Path) -> Vec<Value> {
 }
 
 fn write_report(path: &Path, files: &[Value]) -> Result<()> {
-    fs::write(path, serde_json::to_string(files)?)
+    fs::write(path, serde_json::to_string_pretty(files)?)
         .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -1815,7 +1962,7 @@ fn cached_steps(file: &Path, entries: &[EntryHooks]) -> BTreeMap<u32, StepInfo> 
             .map(|r| r.join(file))
             .unwrap_or_else(|| file.to_path_buf())
     };
-    if let Some(project) = abs.ancestors().skip(1).find(|d| d.join(".hurl").is_dir()) {
+    if let Some(project) = abs.ancestors().skip(1).find(|d| crate::is_project_dir(d)) {
         roots.push(project.to_path_buf());
     }
     let cache: Option<crate::HurlFileCache> = roots.iter().find_map(|root| {
@@ -2364,5 +2511,19 @@ mod persist_tests {
         persist_variable(root, "q", &Value::String(r#"say "hi""#.into()), false).unwrap();
         let text = fs::read_to_string(root.join(".hurl/.env")).unwrap();
         assert_eq!(text, "q=\"say \"hi\"\"\n");
+    }
+}
+
+#[cfg(test)]
+mod hook_error_tests {
+    use super::*;
+
+    #[test]
+    fn a_hook_error_leads_with_the_script_line() {
+        let e = "TypeError: x\n    at file:///p/.hurl/scripts/boom.js:4:1";
+        assert_eq!(hook_error("boom.js", e), format!("boom.js:4:1: {e}"));
+        let e = "TypeError: x\n    at helper (file:///p/.hurl/scripts/lib/h.js:2:3)\n    at file:///p/.hurl/scripts/sub/boom.js:7:5";
+        assert!(hook_error("sub/boom.js", e).starts_with("sub/boom.js:7:5: TypeError"));
+        assert_eq!(hook_error("a.js", "no stack"), "a.js: no stack");
     }
 }

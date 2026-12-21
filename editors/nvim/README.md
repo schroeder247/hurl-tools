@@ -34,11 +34,14 @@ scripts, auth) and gives the same result.
 - **The language server**, with no nvim-lspconfig: completion of methods, headers, sections,
   queries, predicates, filters, variables and JSONPath from cached responses, hovers that
   say where a variable comes from, diagnostics, go to definition, references, symbols,
-  formatting and semantic highlighting. It serves `.hurl/.env` files too.
+  formatting, semantic highlighting and quick fixes (`gra`:
+  a misspelled `{{variable}}`, an older filter name). It serves `.hurl/.env` files too.
 - **Debugging** with nvim-dap: breakpoints on requests, step request by request, captures
   and the response as variables, JSONPath watches.
 - **Project commands**: create a project, generate requests from OpenAPI, check the
   configuration, sign in (OAuth 2 and more), paste cURL as Hurl, export as JSON or HTML.
+- **Script hooks**: `:Hurl hook` adds a JavaScript hook to a request and writes the script
+  API's types, so ts_ls or vtsls complete `request`, `response`, `vars`, `expect`, ….
 - `:checkhealth hurl`, `:help hurl`, and the VS Code extension's snippets for LuaSnip.
 
 ## Install
@@ -143,6 +146,7 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 | `:[range]Hurl send`, `run [file]`, `run-to`, `run-from`, `run-folder [dir]`, `run-all`, `rerun`, `cancel` | Run requests |
 | `:Hurl watch` | Run the file on every save (again: stop) |
 | `:Hurl find`, `scratch` | Jump to any request of the project; the project's scratch file |
+| `:Hurl hook [after\|before\|onError] [script]` | Add a script hook to the request under the cursor (and the script's types for ts_ls/vtsls) |
 | `:Hurl var set\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |
 | `:Hurl response [view]`, `log` | The response window; Hurl's output of the last run |
 | `:Hurl profile [name\|none]` | The project's profile |
@@ -175,11 +179,16 @@ vim.g.hurl = {
   mappings = { send = { "<CR>", "<LocalLeader>s" }, run_file = "<LocalLeader>r" }, -- ... or false
   folds = true,           -- a fold per request (and per section)
   codelens = false,       -- the server's ▶ Run / Debug lenses above requests
+  completion = true,      -- suggestions as you type (0.11+), unless nvim-cmp/blink.cmp is loaded
   results = { virtual_text = true, diagnostics = true, from_cache = true },
   response = { position = "auto", open_on_run = true, stay = true },
   prompt_secrets = true,
 }
 ```
+
+Colors: the plugin's highlight groups (`HurlPass`, `HurlFail`, `HurlSkipped`, …) link to
+standard groups, so set any of them to restyle it (`:help hurl-highlights`). Runs fire
+`User HurlRunPre` and `User HurlRunPost` autocommands with the results (`:help hurl-events`).
 
 Statusline: `require("hurl").statusline()` gives `Hurl: dev`, `(watch)` in watch mode, and a
 spinner while requests run. With lualine:
