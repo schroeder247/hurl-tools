@@ -235,7 +235,7 @@ test("health: runs", function()
         return text:match("Project") ~= nil
     end, "the health report", 10000)
     ok(text:match("hurl%.nvim"), text)
-    ok(not text:match("ERROR.*Neovim"), text)
+    ok(not text:match("ERROR[^\n]*Neovim"), text)
     vim.cmd("bwipeout!")
 end)
 
