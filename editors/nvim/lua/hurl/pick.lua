@@ -28,7 +28,7 @@ function M.builtin_input()
 end
 
 --- A one-line prompt in a small popup at the cursor, titled with the prompt: <CR> takes
---- the text, <Esc> (twice from insert mode) or q cancels. `secret` hides what is typed.
+--- the text, <Esc> or <C-c> cancels. `secret` hides what is typed.
 --- Goes through vim.ui.input when a plugin replaced it, or with `ui = "vim"`.
 ---@param opts { prompt?: string, default?: string, secret?: boolean, completion?: string }
 ---@param on_confirm fun(text: string|nil)
@@ -44,7 +44,7 @@ function M.input(opts, on_confirm)
     end
     local title = (opts.prompt or ""):gsub("[:=]?%s*$", "")
     local default = opts.default and tostring(opts.default) or ""
-    local width = math.max(40, vim.fn.strdisplaywidth(title) + 4, vim.fn.strdisplaywidth(default) + 4)
+    local width = math.max(56, vim.fn.strdisplaywidth(title) + 4, vim.fn.strdisplaywidth(default) + 8)
     width = math.min(width, vim.o.columns - 4)
     local buf = vim.api.nvim_create_buf(false, true)
     vim.bo[buf].bufhidden = "wipe"
@@ -96,7 +96,8 @@ function M.input(opts, on_confirm)
     map({ "i", "n" }, "<CR>", function()
         finish(vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or "")
     end)
-    map("n", "<Esc>", function()
+    -- One <Esc> cancels, as on the command line.
+    map({ "i", "n" }, "<Esc>", function()
         finish(nil)
     end)
     map("n", "q", function()
