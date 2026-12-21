@@ -2,7 +2,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { AuthStatus, describeAuth, freeSecretName, setAuth } from './authModel';
+import { AuthStatus, describeAuth, freeSecretName, loopbackOrigin, setAuth } from './authModel';
 import { ProfilePicker } from './profiles';
 import { readSettingsJson } from './projectEdit';
 import { projectRoot, runEnvironment } from './run';
@@ -14,7 +14,7 @@ const CLAIMS_SCHEME = 'hurl-claims';
 
 type Action = 'status' | 'login' | 'refresh' | 'logout' | 'claims';
 
-interface Event { event: string; url?: string; userCode?: string; result?: unknown; message?: string }
+interface Event { event: string; url?: string; redirectUri?: string; userCode?: string; result?: unknown; message?: string }
 
 export class AuthManager implements vscode.Disposable {
     private readonly item = vscode.window.createStatusBarItem('hurl.auth', vscode.StatusBarAlignment.Left, 49);
@@ -43,6 +43,7 @@ export class AuthManager implements vscode.Disposable {
             watcher, watcher.onDidChange(reset), watcher.onDidCreate(reset), watcher.onDidDelete(reset),
             profiles.onDidChange(reset),
             secrets.onDidChange(reset),
+            vscode.workspace.onDidGrantWorkspaceTrust(reset),
             vscode.window.onDidChangeActiveTextEditor(() => void this.update()),
             vscode.workspace.registerTextDocumentContentProvider(CLAIMS_SCHEME, { provideTextDocumentContent: (u) => this.claimDocs.get(u.path) ?? '' }),
             vscode.commands.registerCommand('hurl.auth.signIn', (arg?: unknown) => this.signIn(this.rootOf(arg))),
@@ -143,6 +144,11 @@ export class AuthManager implements vscode.Disposable {
 
     /** The auth state of the project at `root` (cached until settings, tokens or the profile change). */
     async status(root: string): Promise<AuthStatus> {
+        if (!vscode.workspace.isTrusted) {
+            // Checking runs hurl-tools, which Restricted Mode forbids. Say nothing (a fresh
+            // clone opens untrusted) and check once the folder is trusted.
+            return { method: 'none', state: 'none' };
+        }
         const k = this.key(root);
         const hit = this.cache.get(k);
         if (hit) {
@@ -237,7 +243,7 @@ export class AuthManager implements vscode.Disposable {
                 (progress, token) => this.exec(root!, action, (e) => {
                     if (e.event === 'open' && e.url && /^https?:/i.test(e.url)) {
                         progress.report({ message: 'continue in your browser…' });
-                        void vscode.env.openExternal(vscode.Uri.parse(e.url, true));
+                        void this.openSignIn(e.url, e.redirectUri);
                     } else if (e.event === 'device' && e.userCode) {
                         // One notification: the code is on the clipboard and the page opens.
                         progress.report({ message: `paste the code ${e.userCode} (copied) on the page that opened: ${e.url}` });
@@ -259,6 +265,32 @@ export class AuthManager implements vscode.Disposable {
             this.output.appendLine(`Auth (${project}): ${msg}`);
             void vscode.window.showErrorMessage(`Hurl sign-in failed: ${msg}`);
         }
+    }
+
+    /**
+     * Opens the sign-in page. The browser runs where VS Code's window is, but hurl-tools
+     * waits for the redirect on 127.0.0.1 of the machine it runs on. Over Remote SSH, WSL
+     * or a container those differ, so forward the redirect's port to this machine first.
+     */
+    private async openSignIn(url: string, redirectUri: string | undefined): Promise<void> {
+        const origin = redirectUri ? loopbackOrigin(redirectUri) : undefined;
+        const loopback = origin ? vscode.Uri.parse(origin, true) : undefined;
+        if (vscode.env.remoteName && loopback) {
+            try {
+                const local = await vscode.env.asExternalUri(loopback);
+                if (local.authority !== loopback.authority) {
+                    // Forwarded to another port (or a tunnel URL): the identity provider would
+                    // still redirect to the first one, so the sign-in could never finish.
+                    void vscode.window.showWarningMessage(
+                        `Hurl sign-in waits on ${loopback.authority} on the remote machine, which this window reaches only as ${local.authority}. ` +
+                        'Set "redirectPort" in the auth settings to a free port, or use the device code flow ("flow": "deviceCode").'
+                    );
+                }
+            } catch (err) {
+                this.output.appendLine(`Auth: could not forward ${loopback.toString()}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        await vscode.env.openExternal(vscode.Uri.parse(url, true));
     }
 
     async refresh(root: string | undefined): Promise<void> {
