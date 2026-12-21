@@ -152,8 +152,8 @@ test("project: JSONC settings, profiles, required secrets, root", function()
     }, root .. "/.hurl/settings.json")
     eq({ "dev", "prod" }, project.profiles(root))
     eq({ "token" }, project.required_secrets(root))
-    eq(vim.fs.normalize(root), project.root(root .. "/sub/deep/a.hurl"))
-    eq(vim.fs.normalize(root), project.root(root .. "/.hurl/.env"))
+    eq(project.real(root), project.root(root .. "/sub/deep/a.hurl"))
+    eq(project.real(root), project.root(root .. "/.hurl/.env"))
     ok(project.is_env_file(root .. "/.hurl/.env.local"))
     ok(not project.is_env_file(root .. "/.env"))
 end)
@@ -248,8 +248,10 @@ local root, port
 
 local function setup_project()
     port = port or server.start()
-    root = vim.fs.normalize(vim.fn.tempname())
+    -- Resolved, as the plugin names files (macOS's temp folder is behind a symlink).
+    root = vim.fn.tempname()
     vim.fn.mkdir(root .. "/.hurl", "p")
+    root = require("hurl.project").real(root)
     vim.fn.writefile({ "host=http://127.0.0.1:" .. port }, root .. "/.hurl/.env")
     vim.fn.writefile({
         "{",
@@ -471,6 +473,20 @@ test("run: this session's runs aren't replaced by the cache they wrote", functio
     results.load_cache(root .. "/api.hurl")
     eq("run", results.get(root .. "/api.hurl", 3).source)
     vim.cmd("silent undo")
+end, { tool = true })
+
+test("run: a project opened through a symlink", function()
+    setup_project()
+    local link = vim.fn.tempname()
+    assert((vim.uv or vim.loop).fs_symlink(root, link))
+    vim.cmd("edit " .. link .. "/api.hurl")
+    run_and_wait({ file = link .. "/api.hurl", show = false })
+    local results = require("hurl.results")
+    eq(2, #vim.api.nvim_buf_get_extmarks(0, results.ns_marks, 0, -1, {}), "marks")
+    ok(results.get(root .. "/api.hurl", 2), "same results under either name")
+    require("hurl").select_profile("alt")
+    eq("alt", require("hurl.state").profile(root))
+    require("hurl").select_profile("none")
 end, { tool = true })
 
 test("run: folder runs fill the quickfix list", function()

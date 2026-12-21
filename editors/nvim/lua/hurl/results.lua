@@ -30,7 +30,7 @@ M.by_file = {}
 M.running = {}
 
 local function norm(file)
-    return vim.fs.normalize(vim.fn.fnamemodify(file, ":p"))
+    return require("hurl.project").real(file)
 end
 
 M.norm = norm

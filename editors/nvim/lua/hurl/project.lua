@@ -14,13 +14,36 @@ local function is_dir(p)
     return st and st.type == "directory"
 end
 
+--- An absolute path with symlinks resolved (macOS's /var is /private/var), so a file
+--- has one name however it was opened. A path that doesn't exist yet keeps its name
+--- below the deepest folder that does.
+function M.real(path)
+    path = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+    local rest = {}
+    local dir = path
+    while dir and dir ~= "" do
+        local r = uv.fs_realpath(dir)
+        if r then
+            table.insert(rest, 1, vim.fs.normalize(r))
+            return table.concat(rest, "/")
+        end
+        local parent = vim.fs.dirname(dir)
+        if parent == dir then
+            break
+        end
+        table.insert(rest, 1, vim.fs.basename(dir))
+        dir = parent
+    end
+    return path
+end
+
 --- The project folder of a file: the nearest folder above it with a .hurl/ folder,
 --- else the repository root, else the file's own folder. Runs start there, as they do
 --- in VS Code, so settings, .env files and relative paths resolve the same way.
 ---@param file string
 ---@return string
 function M.root(file)
-    file = vim.fs.normalize(vim.fn.fnamemodify(file, ":p"))
+    file = M.real(file)
     local dir = is_dir(file) and file or vim.fs.dirname(file)
     local home = vim.fs.normalize(uv.os_homedir() or "")
     for d in vim.fs.parents(dir .. "/x") do
