@@ -106,6 +106,9 @@ panel's keys:
 
     <CR>        go to where the value is set; on a heading, open the level or
                 unfold the group
+    <C-x>       the same in a split,
+    <C-v>       a vertical split
+    <C-t>       or a tab
     c           change the value where it is stored: its .env line, or its
                 entry in settings.json; the rest of the file stays as it is
     a           add a variable: pick the level's file, the profile, or this

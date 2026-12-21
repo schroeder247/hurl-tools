@@ -41,7 +41,8 @@ its last result. It updates after each run.
 
 | Key | In the panel |
 |---|---|
-| `<CR>` | Opens the file at the request |
+| `<CR>` | Opens the file at the request, in the window you came from |
+| `<C-x>`, `<C-v>`, `<C-t>` | Open it in a split, a vertical split or a tab |
 | `r` | Runs the request; on a file's line the file, on the top line or a project's line the project |
 | `a` | Runs the project |
 | `x` | Shows only failures, or everything again |

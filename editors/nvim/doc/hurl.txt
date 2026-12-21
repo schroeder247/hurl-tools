@@ -158,7 +158,11 @@ The whole project                                              *:Hurl-tests*
                         its last result, updated after each run. Helper files
                         (|hurl-scripts-run|) are left out. (<LocalLeader>T)
 
-    <CR>        open the file at the request
+    <CR>        open the file at the request, in the window you came from;
+                'switchbuf' applies
+    <C-x>       open it in a split,
+    <C-v>       a vertical split
+    <C-t>       or a tab
     r           run the request; on a file's line the file, on the top line or
                 a project's line the project
     a           run the project
@@ -188,8 +192,7 @@ the status, the outcome, the time and the size. The outcome is `✓`,
 The profile comes last, when the project runs with one.
 The full URL and the views are on the lines below. Once you scroll past them,
 the bar names the current view. In a window under 60 columns the view names
-are short: Hdrs, Req, Asrt, Capt, Time. |:edit| in this window makes it a
-normal one.
+are short: Hdrs, Req, Asrt, Capt, Time.
 
     Key   View       Shows ~
     `1`     Body       formatted JSON, XML, HTML or text
@@ -314,7 +317,7 @@ Completion offers methods, headers, sections, queries, filters, predicates,
 options, variables, the keys of the last real response inside `jsonpath "$.`,
 and JSON bodies from schemas (|hurl-schemas|). On Neovim 0.11 and newer it
 opens as you type. With nvim-cmp, blink.cmp, coq, mini.completion or care
-loaded, the plugin leaves it to them; nvim-cmp needs its `nvim_lsp` source.
+installed, the plugin leaves it to them; nvim-cmp needs its `nvim_lsp` source.
 `completion = false` turns it off, and |i_CTRL-X_CTRL-O| always works.
 
                                                                 *hurl-format*
@@ -651,7 +654,10 @@ lsp                                                          *hurl-config-lsp*
 
 lsp_opts                                                *hurl-config-lsp_opts*
     Merged into the client's |vim.lsp.ClientConfig|: `on_attach`,
-    `capabilities`, `handlers`, ...
+    `capabilities`, `handlers`, ... The server also gets what
+    `vim.lsp.config("*")` and `vim.lsp.config("hurl")` set for capabilities,
+    settings and handlers (Neovim 0.11 and newer), and the capabilities of
+    blink.cmp or nvim-cmp when loaded. `lsp_opts` wins over all of these.
 
 dap                                                          *hurl-config-dap*
     Register with nvim-dap when it is installed.
@@ -874,11 +880,10 @@ Keep the response out of the way ~
 Then <LocalLeader>o shows it when you want it.
 
                                                              *hurl-recipe-lsp*
-Your own capabilities and on_attach ~
+Your own on_attach ~
 >lua
     opts = {
       lsp_opts = {
-        capabilities = require("blink.cmp").get_lsp_capabilities(),
         on_attach = function(client, buf)
           -- your LSP keys
         end,
@@ -903,6 +908,20 @@ A profile for one project, from its own |exrc| ~
 >lua
     -- .nvim.lua, with 'exrc' set
     require("hurl").select_profile("staging")
+<
+Place the panels with edgy.nvim ~
+
+The plugin's windows set `b:hurl_panel` to "response", "tests" or "variables",
+for layouts and statusline conditions: >lua
+    require("edgy").setup({
+      left = {
+        {
+          title = "Hurl tests",
+          ft = "hurl-tests",
+          filter = function(buf) return vim.b[buf].hurl_panel == "tests" end,
+        },
+      },
+    })
 <
 Format with conform.nvim ~
 >lua

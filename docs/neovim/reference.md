@@ -125,7 +125,8 @@ These are fixed.
 
 | Key | Does |
 |---|---|
-| `<CR>` | Opens the file at the request |
+| `<CR>` | Opens the file at the request, in the window you came from |
+| `<C-x>`, `<C-v>`, `<C-t>` | Open it in a split, a vertical split or a tab |
 | `r` | Runs the request, the file, or on the top line or a project's line the project |
 | `a` | Runs the project |
 | `x` | Shows only failures, or everything again |
@@ -140,6 +141,7 @@ These are fixed.
 | Key | Does |
 |---|---|
 | `<CR>` | Goes to where the value is set. On a heading, opens the level or unfolds the group |
+| `<C-x>`, `<C-v>`, `<C-t>` | Do the same in a split, a vertical split or a tab |
 | `c` | Changes the value in the file that stores it |
 | `a` | Adds a variable to the file, profile or session you pick |
 | `D` | Deletes the value from its file, after asking |
