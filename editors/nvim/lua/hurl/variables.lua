@@ -106,7 +106,8 @@ function M.build(data, root, session)
                     src[k] = nil
                 end
             end
-            if src.secret then
+            -- HURL_SECRET_<name> from the shell is a secret too (the LSP masks its value).
+            if src.secret or (src.kind == "system" and src.value == "<secret>") then
                 secret_names[v.name] = true
             else
                 table.insert(sources, src)
@@ -168,9 +169,22 @@ function M.build(data, root, session)
             )
             for _, it in ipairs(folded and {} or items) do
                 local name = it.name .. string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(it.name)))
-                local value = short(it.value, math.max(20, M.s.width - width - 8 - vim.fn.strdisplaywidth(it.where)))
+                -- Values get the room: the source shrinks to its file name first, then goes.
+                local room = M.s.width - width - 8
+                local wh = it.where
+                local need = vim.fn.strchars(tostring(it.value or "")) + 2
+                if room - vim.fn.strdisplaywidth(wh) < need then
+                    wh = vim.fn.fnamemodify(wh, ":t")
+                end
+                if
+                    room - vim.fn.strdisplaywidth(wh) < need
+                    and (need <= room or room - vim.fn.strdisplaywidth(wh) < 24)
+                then
+                    wh = "" -- the whole value fits without it (or too little room is left)
+                end
+                local value = short(it.value, math.max(36, room - vim.fn.strdisplaywidth(wh)))
                 local text = "   " .. name .. " = " .. value
-                local where = "  " .. it.where
+                local where = wh ~= "" and ("  " .. wh) or ""
                 local line = text .. where
                 local vstart = #("   " .. name .. " = ")
                 add(line, { kind = "var", item = it, src = it.src }, {
@@ -185,9 +199,12 @@ function M.build(data, root, session)
                         if o.kind == "profile" then
                             -- Another profile's value: it would apply only with that profile.
                             local p = (o.source or ""):match("^profile: (.-) %(") or "?"
-                            t = "     · in profile " .. p .. ": " .. short(o.value, 30)
+                            t = "     · in profile " .. p .. ": " .. short(o.value, math.max(36, M.s.width - 30))
                         else
-                            t = "     ↳ overrides " .. short(o.value, 30) .. "  " .. from
+                            t = "     ↳ overrides "
+                                .. short(o.value, math.max(36, M.s.width - 24 - vim.fn.strdisplaywidth(from)))
+                                .. "  "
+                                .. from
                         end
                         add(t, { kind = "source", src = o, item = it }, { { 0, -1, "HurlMuted" } })
                     end
@@ -211,8 +228,15 @@ function M.build(data, root, session)
         add(" Secrets (:Hurl secret, this Neovim only)", { kind = "group" }, { { 0, -1, "HurlSection" } })
         for _, name in ipairs(required) do
             local ok = state.has_secret(root, name)
+            local note = "  missing: S sets it"
+            if ok then
+                local here = (state.secrets and state.secrets(root) or {})[name] ~= nil
+                note = (not here and (vim.env["HURL_SECRET_" .. name] or vim.env["HURL_VARIABLE_" .. name]))
+                        and "  from the shell"
+                    or ""
+            end
             add(
-                "   " .. (ok and "✓ " or "✗ ") .. name .. (ok and "" or "  missing: S sets it"),
+                "   " .. (ok and "✓ " or "✗ ") .. name .. note,
                 { kind = "secret", name = name },
                 { { 3, 3 + #(ok and "✓" or "✗"), ok and "HurlPass" or "HurlFail" } }
             )
@@ -404,7 +428,7 @@ function M.add(root, levels, name, value)
     local pick = require("hurl.pick")
     local function place(n, v)
         pick.select(M.targets(root, levels), {
-            prompt = "Where does " .. n .. " go?",
+            prompt = "Where should " .. n .. " go?",
             format_item = function(t)
                 return t.label
             end,
@@ -581,24 +605,29 @@ end
 
 function M.set_session()
     local name = name_at()
-    vim.ui.input(
-        { prompt = "Session value" .. (name and (" for " .. name) or " (name=value)") .. ": " },
-        function(input)
-            if not input or input == "" then
+    local r = row()
+    local current = name and state.variables(M.s.root)[name]
+    if current == nil and r.item and not (r.item.src and r.item.src.secret) then
+        current = r.item.value
+    end
+    vim.ui.input({
+        prompt = "Session value" .. (name and (" for " .. name) or " (name=value)") .. ": ",
+        default = current ~= nil and tostring(current) or nil,
+    }, function(input)
+        if not input or input == "" then
+            return
+        end
+        local n, v = name, input
+        if not n then
+            n, v = input:match("^([%w_%-]+)=(.*)$")
+            if not n then
+                notify("Write it as name=value.", vim.log.levels.WARN)
                 return
             end
-            local n, v = name, input
-            if not n then
-                n, v = input:match("^([%w_%-]+)=(.*)$")
-                if not n then
-                    notify("Write it as name=value.", vim.log.levels.WARN)
-                    return
-                end
-            end
-            state.set_variable(M.s.root, n, v)
-            M.render()
         end
-    )
+        state.set_variable(M.s.root, n, v)
+        M.render()
+    end)
 end
 
 function M.remove_session()
