@@ -54,7 +54,7 @@ values it overrides, and the ones other profiles would give it, right below.
 
 Change a value and press Enter, or leave the field: it saves **where that value is
 stored**. Only that value changes, so comments and formatting stay. Escape puts the old
-value back, and **Undo** at the top takes back the last change to a file.
+value back, and **Undo** at the top takes back your changes to files, newest first.
 
 | Value from | In the editor |
 |---|---|

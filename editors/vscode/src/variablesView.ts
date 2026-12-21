@@ -115,7 +115,11 @@ function actions(c, extra) {
   return h('div', { class: 'acts' },
     extra,
     c.canRename ? b('rename', 'Rename', () => post({ type: 'rename', id: c.id })) : null,
-    c.canDelete ? b('trash', 'Delete from ' + c.whereFull, () => { drafts.delete(c.id); post({ type: 'delete', id: c.id }); }) : null);
+    c.canDelete ? b('trash', 'Delete from ' + c.whereFull, (e) => {
+      // The row below slides under the pointer: the second click of a double-click is not for it.
+      if (e.detail > 1) return;
+      drafts.delete(c.id); post({ type: 'delete', id: c.id });
+    }) : null);
 }
 
 const whereLink = (c) => h('div', { class: 'where', title: c.whereFull }, c.canOpen ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); post({ type: 'open', id: c.id }); } }, c.where) : c.where);

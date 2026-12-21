@@ -45,7 +45,8 @@ export class VariablesPanel implements vscode.Disposable {
     private readonly subs: vscode.Disposable[] = [];
     private built: ReturnType<typeof buildVariables> | undefined;
     private broken: string[] = [];
-    private last: Change | undefined;
+    /** File changes made here, newest last, which Undo takes back one by one. */
+    private changes: Change[] = [];
     private timer: NodeJS.Timeout | undefined;
     private queue: Promise<unknown> = Promise.resolve();
     private stateNow: VariablesState | undefined;
@@ -126,7 +127,7 @@ export class VariablesPanel implements vscode.Disposable {
             info: info ?? { root, levels, variables: [] },
             projects: projects.includes(root) ? projects : [root, ...projects],
             profile: profiles.forRoot(root), profiles: settings.profiles,
-            secrets: secretInfo, broken, read: readText, lastChange: this.last?.text
+            secrets: secretInfo, broken, read: readText, lastChange: this.changes[this.changes.length - 1]?.text
         });
         const state = info ? built.state : { ...built.state, offline: true };
         if (root === this.root) {
@@ -220,7 +221,7 @@ export class VariablesPanel implements vscode.Disposable {
             case 'project':
                 if ((await findProjects()).includes(m.root)) {
                     this.root = m.root;
-                    this.last = undefined;
+                    this.changes = [];
                     await this.refresh();
                 }
                 return;
@@ -228,8 +229,12 @@ export class VariablesPanel implements vscode.Disposable {
                 await this.deps.profiles.setForRoot(this.root, m.name || undefined);
                 return this.refresh();
             case 'undo':
-                await this.undo();
-                return this.refresh();
+                try {
+                    await this.undo();
+                } finally {
+                    await this.refresh();
+                }
+                return;
             case 'restart':
                 await vscode.commands.executeCommand('hurl.restartLsp');
                 return this.refresh();
@@ -260,7 +265,7 @@ export class VariablesPanel implements vscode.Disposable {
                 await writeText(settings, requireSecret(readText(settings), name));
             }
             // An earlier file change is no longer the last one, so Undo would surprise.
-            this.last = undefined;
+            this.changes = [];
             return;
         }
         await this.change(place.file, (text) => {
@@ -281,17 +286,17 @@ export class VariablesPanel implements vscode.Disposable {
         const after = edit(before ?? '');
         if (after !== before) {
             await writeText(file, after);
-            this.last = { file, before, after, text };
+            this.changes.push({ file, before, after, text });
         }
     }
 
     private async undo(): Promise<void> {
-        const last = this.last;
+        const last = this.changes.pop();
         if (!last) {
             return;
         }
-        this.last = undefined;
         if (readText(last.file) !== last.after) {
+            this.changes = [];
             throw new Error(`${path.basename(last.file)} changed since, so this can't be undone here.`);
         }
         if (last.before === undefined) {
