@@ -7169,6 +7169,83 @@ impl HurlLanguageServer {
                         ..Default::default()
                     });
                 }
+
+                // The API's endpoints for this method, from synced descriptions
+                // (`.hurl/schemas/operations.json`): `{{host}}/pets/${1:petId}`.
+                if let Some(root) = self.get_workspace_root(uri) {
+                    let method = text_before_cursor
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_uppercase();
+                    let base = ["host", "base_url", "baseUrl", "url", "api"]
+                        .iter()
+                        .find(|n| vars.contains_key(**n))
+                        .map(|n| n.to_string())
+                        .or_else(|| {
+                            vars.keys()
+                                .find(|k| {
+                                    let l = k.to_lowercase();
+                                    url_keywords.iter().any(|w| l.contains(w))
+                                })
+                                .cloned()
+                        })
+                        .unwrap_or_else(|| "host".to_string());
+                    let start = col - current_url_part.len();
+                    let range = Range {
+                        start: Position::new(
+                            position.line,
+                            current_line[..start].encode_utf16().count() as u32,
+                        ),
+                        end: position,
+                    };
+                    let relative = current_url_part.starts_with('/');
+                    for op in query_params::operations(&root)
+                        .iter()
+                        .filter(|o| method.is_empty() || o.method == method)
+                    {
+                        let mut n = 0;
+                        let snippet_path: String = op
+                            .path
+                            .split('/')
+                            .map(|seg| {
+                                match seg.strip_prefix('{').and_then(|x| x.strip_suffix('}')) {
+                                    Some(name) => {
+                                        n += 1;
+                                        format!("${{{n}:{name}}}")
+                                    }
+                                    None => seg.replace('$', "\\$"),
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        let (label, insert) = if relative {
+                            (op.path.clone(), snippet_path)
+                        } else {
+                            (
+                                format!("{{{{{base}}}}}{}", op.path),
+                                format!("{{{{{base}}}}}{snippet_path}"),
+                            )
+                        };
+                        items.push(CompletionItem {
+                            label: label.clone(),
+                            kind: Some(CompletionItemKind::REFERENCE),
+                            detail: Some(format!("{} {} (API)", op.method, op.path)),
+                            label_details: Some(CompletionItemLabelDetails {
+                                detail: None,
+                                description: Some(op.id.clone()),
+                            }),
+                            filter_text: Some(label),
+                            sort_text: Some(format!("0{}", op.path)),
+                            insert_text_format: Some(InsertTextFormat::SNIPPET),
+                            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                                range,
+                                new_text: insert,
+                            })),
+                            ..Default::default()
+                        });
+                    }
+                }
             }
 
             CompletionContext::HttpVersion => {
@@ -14082,5 +14159,77 @@ mod unicode_position_tests {
                     .await;
             }
         }
+    }
+
+    /// After a method, the API's endpoints for that method come from the synced
+    /// descriptions, with path parameters as tab stops.
+    #[tokio::test]
+    async fn endpoints_from_the_api_description_complete_after_the_method() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".hurl/schemas")).unwrap();
+        std::fs::write(dir.path().join(".hurl/.env"), "base_url=http://localhost\n").unwrap();
+        std::fs::write(
+            dir.path().join(".hurl/schemas/operations.json"),
+            r#"{"operations":[{"id":"getPet","method":"GET","path":"/pets/{petId}"},{"id":"addPet","method":"POST","path":"/pets"}]}"#,
+        )
+        .unwrap();
+        let uri = Url::from_file_path(dir.path().join("u.hurl")).unwrap();
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        let complete = |text: &'static str| {
+            let uri = uri.clone();
+            async move {
+                server
+                    .did_open(DidOpenTextDocumentParams {
+                        text_document: TextDocumentItem::new(
+                            uri.clone(),
+                            "hurl".into(),
+                            1,
+                            text.into(),
+                        ),
+                    })
+                    .await;
+                let at = TextDocumentPositionParams::new(
+                    TextDocumentIdentifier::new(uri),
+                    Position::new(0, text.len() as u32),
+                );
+                let items = match server
+                    .completion(CompletionParams {
+                        text_document_position: at,
+                        work_done_progress_params: Default::default(),
+                        partial_result_params: Default::default(),
+                        context: None,
+                    })
+                    .await
+                    .unwrap()
+                {
+                    Some(CompletionResponse::Array(items)) => items,
+                    Some(CompletionResponse::List(list)) => list.items,
+                    None => vec![],
+                };
+                items
+                    .into_iter()
+                    .filter(|i| i.detail.as_deref().is_some_and(|d| d.ends_with("(API)")))
+                    .map(|i| match i.text_edit {
+                        Some(CompletionTextEdit::Edit(e)) => {
+                            (i.label, e.new_text, e.range.start.character)
+                        }
+                        _ => (i.label, String::new(), 0),
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(
+            complete("GET ").await,
+            vec![(
+                "{{base_url}}/pets/{petId}".to_string(),
+                "{{base_url}}/pets/${1:petId}".to_string(),
+                4
+            )]
+        );
+        assert_eq!(
+            complete("POST /p").await,
+            vec![("/pets".to_string(), "/pets".to_string(), 5)]
+        );
     }
 }

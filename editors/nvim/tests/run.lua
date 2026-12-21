@@ -689,6 +689,76 @@ test("response: the winbar's hint goes when the window is narrow", function()
     response.s.result = saved
 end)
 
+test("response: the header shows the request and what came back, the views under it", function()
+    local response = require("hurl.response")
+    local saved = response.s.result
+    response.s.result = {
+        line = 1,
+        calls = {
+            {
+                request = { method = "POST", url = "http://x/p" },
+                response = { status = 201, headers = {}, bodyText = string.rep("x", 2048) },
+            },
+        },
+        asserts = { { success = false } },
+        captures = {},
+        time = 42,
+    }
+    local saved_view = response.s.view
+    response.s.view = "body"
+    vim.cmd("only")
+    local bar = response.winbar():gsub("%%#[^#]*#", ""):gsub("%%%*", "")
+    ok(bar:find("POST http://x/p  ✗ 201 Created · 42 ms · 2.0 KB", 1, true), bar)
+    ok(bar:find("Body  <Tab> views", 1, true), bar)
+    local tabs = {}
+    for _, c in ipairs(response.tabs()) do
+        table.insert(tabs, c[1])
+    end
+    ok(table.concat(tabs):find("Asserts ✗1", 1, true), table.concat(tabs))
+    vim.cmd("vsplit")
+    vim.cmd("vertical resize 30")
+    bar = response.winbar()
+    ok(bar:find("201", 1, true) and bar:find("%<", 1, true), "narrow: the URL is cut, the status stays: " .. bar)
+    vim.cmd("only")
+    -- A request that wasn't sent: method and URL from the file.
+    local f = vim.fn.tempname() .. ".hurl"
+    vim.fn.writefile({ "GET {{host}}/pets/1", "HTTP 200" }, f)
+    eq({ "GET", "{{host}}/pets/1" }, { response.request_of({ file = f, line = 1, calls = {} }) })
+    response.s.result = saved
+    response.s.view = saved_view
+end)
+
+test("problems: every failure of the project, open or not; 500s unchecked", function()
+    local results = require("hurl.results")
+    local tests = require("hurl.tests")
+    local dir = vim.uv.fs_realpath(vim.fn.tempname()) or vim.fn.tempname()
+    vim.fn.mkdir(dir .. "/.hurl", "p")
+    vim.fn.writefile({ "GET http://x/a", "HTTP 200" }, dir .. "/a.hurl")
+    vim.fn.writefile({ "GET http://x/b" }, dir .. "/b.hurl")
+    results.record(dir .. "/a.hurl", {
+        {
+            line = 1,
+            calls = { { response = { status = 404, headers = {} } } },
+            asserts = { { success = false, line = 2, message = "status 200 expected, 404 got" } },
+            captures = {},
+            time = 3,
+        },
+    })
+    results.record(dir .. "/b.hurl", {
+        { line = 1, calls = { { response = { status = 500, headers = {} } } }, asserts = {}, captures = {}, time = 3 },
+    })
+    local items = tests.problem_items(dir)
+    eq(2, #items)
+    eq({ "E", 2 }, { items[1].type, items[1].lnum })
+    eq({ "W", 1 }, { items[2].type, items[2].lnum })
+    local lines = tests.build(dir)
+    local text = table.concat(lines, "\n")
+    ok(lines[1]:find("0 passed · 1 failed · 0 skipped · 1 unchecked", 1, true), text)
+    ok(text:find("● b.hurl  0/1 · 1 unchecked", 1, true), text)
+    local choices = require("hurl.response").assert_choices('jsonpath "$"', nil, "object")
+    ok(not vim.tbl_contains(choices, 'jsonpath "$" not exists'), vim.inspect(choices))
+end)
+
 test("tests view: files and requests with their results", function()
     setup_project()
     run_and_wait({ file = root .. "/api.hurl", show = false })
@@ -699,6 +769,13 @@ test("tests view: files and requests with their results", function()
     ok(lines[1]:match("passed"), text)
     ok(text:match("api%.hurl"), text)
     ok(text:find("\n  ✓ ", 1, true) or text:find("\n  ✗ ", 1, true), text)
+    -- ]f only stops on failures and unchecked errors, never on a pass.
+    vim.api.nvim_buf_call(0, function()
+        vim.cmd("normal! gg")
+        vim.api.nvim_feedkeys("]f", "x", false)
+    end)
+    local at = vim.api.nvim_get_current_line()
+    ok(text:find("\n  ✗ ", 1, true) and at:find("  ✗ ", 1, true) == 1, at)
     -- <CR> on a request opens its file at it.
     for i, l in ipairs(lines) do
         if l:match("^  ") then

@@ -45,9 +45,13 @@ its last result. It updates after each run.
 | `r` | Runs the request; on a file's line the file, on the top line the project |
 | `a` | Runs the project |
 | `x` | Shows only failures, or everything again |
-| `]f`, `[f` | Next and previous failure |
+| `]f`, `[f` | Next and previous failure, or error status that nothing checks |
+| `P` | Every problem in the quickfix list |
 | `zc`, `zo` | Folds and unfolds a file |
 | `R`, `q`, `g?` | Refreshes, closes, lists the keys |
+
+`:Hurl problems` puts every failure and error of the last results in the quickfix list, in files
+that aren't open too.
 
 Runs outside Neovim count too. After `hurl-tools run` in a terminal, the marks refresh when you
 come back to the file.
@@ -70,7 +74,8 @@ come back to the file.
 
 The language server starts by itself; nvim-lspconfig isn't needed. Completion offers methods,
 headers, sections, every query, filter and predicate, your variables, and the keys of the last
-real response inside `jsonpath "$.`. Bodies complete from [schemas](../guide/schemas).
+real response inside `jsonpath "$.`. After you [sync an OpenAPI description](../guide/api-sync), it
+also offers the API's endpoints after a method. Bodies complete from [schemas](../guide/schemas).
 
 On Neovim 0.11 and newer, suggestions open as you type, unless you use nvim-cmp, blink.cmp or
 another completion plugin, which then shows them. `<C-x><C-o>` always works.

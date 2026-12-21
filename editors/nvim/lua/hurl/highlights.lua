@@ -13,6 +13,8 @@ M.groups = {
     HurlMuted = "Comment", -- notes, timings, "(none)"
     HurlView = "TabLine", -- a view's name in the response window's bar
     HurlViewActive = "TabLineSel", -- the current view
+    HurlHeaderMethod = "Function", -- GET, POST, … in the response window's header
+    HurlHeaderUrl = "Directory", -- the request's URL in the response window's header
 }
 
 --- The language server's semantic tokens (on top of syntax/hurl.vim or tree-sitter).

@@ -163,8 +163,9 @@ The whole project                                              *:Hurl-tests*
                 the project
     a           run the project
     x           show only failures, or everything again
-    ]f  [f      next and previous failure
+    ]f  [f      next and previous failure, or error status nothing checks (`●`)
     zc  zo      fold and unfold a file
+    P           every problem in the quickfix list: |:Hurl-problems|
     R           refresh
     q  g?       close the panel, list these keys
 
@@ -179,7 +180,8 @@ each part off. |:Hurl-clear-results| removes the marks.
 
 Opens after a run, or with |:Hurl-response| (<LocalLeader>o shows and hides
 it). After a run of several requests it shows the first failure, or else the
-last request.
+last request. Its bar has the method and URL, the status, the time and the
+size, with the views on the line below.
 
     Key   View       Shows ~
     `1`     Body       formatted JSON, XML, HTML or text
@@ -295,6 +297,9 @@ defaults:
                       don't match their schema, missing files
 
                                                              *hurl-completion*
+After a method, completion offers the endpoints of the API with their path
+parameters to fill in, once |:Hurl-sync| has read its description.
+
 Completion offers methods, headers, sections, queries, filters, predicates,
 options, variables, the keys of the last real response inside `jsonpath "$.`,
 and JSON bodies from schemas (|hurl-schemas|). On Neovim 0.11 and newer it
@@ -439,6 +444,12 @@ Results ~
 
 :Hurl tests             Every request of the project with its last result:
                         |hurl-tests|.
+
+                                                              *:Hurl-problems*
+:Hurl problems          Open the quickfix list with every failure and error of
+                        the project's last results, in files that aren't open
+                        too. An error status that no `HTTP` line checks is a
+                        warning.
 
 Finding and writing ~
                                                                   *:Hurl-find*
@@ -698,6 +709,8 @@ Each group links to a standard one, so colorschemes work as they are.
     `HurlMuted`         notes and timings                Comment
     `HurlView`          a view's name in the window bar  TabLine
     `HurlViewActive`    the current view                 TabLineSel
+    `HurlHeaderMethod`  the method in the window's bar   Function
+    `HurlHeaderUrl`     the URL in the window's bar      Directory
 >lua
     vim.api.nvim_set_hl(0, "HurlPass", { fg = "#7fb069", bold = true })
 <
