@@ -3,15 +3,476 @@
   "name": "Hurl Log",
   "scopeName": "source.hurl-log",
   "patterns": [
-    { "match": "^━━━ .* ━━━$", "name": "markup.heading.hurl-log" },
-    { "match": "^(>) ([A-Z]+) (\\S+)(.*)$", "captures": { "1": { "name": "comment.hurl-log" }, "2": { "name": "keyword.other.method.hurl-log" }, "3": { "name": "string.unquoted.url.hurl-log" }, "4": { "name": "comment.hurl-log" } } },
-    { "match": "^(<) (HTTP/[\\d.]+) ([23]\\d\\d)$", "captures": { "1": { "name": "comment.hurl-log" }, "2": { "name": "constant.language.hurl-log" }, "3": { "name": "markup.inserted.hurl-log" } } },
-    { "match": "^(<) (HTTP/[\\d.]+) ([45]\\d\\d)$", "captures": { "1": { "name": "comment.hurl-log" }, "2": { "name": "constant.language.hurl-log" }, "3": { "name": "invalid.illegal.hurl-log" } } },
-    { "match": "^([<>]) ([\\w-]+)(:) (.*)$", "captures": { "1": { "name": "comment.hurl-log" }, "2": { "name": "entity.name.tag.header.hurl-log" }, "4": { "name": "string.unquoted.hurl-log" } } },
-    { "match": "^\\s*✓.*$", "name": "markup.inserted.hurl-log" },
-    { "match": "^\\s*✗.*$|^error:.*$", "name": "invalid.illegal.hurl-log" },
-    { "match": "^retry:.*$", "name": "markup.changed.hurl-log" },
-    { "match": "^\\s*⇢ captured (\\S+)", "captures": { "1": { "name": "variable.other.hurl-log" } } },
-    { "match": "^\\s*\\d+ ms$", "name": "comment.hurl-log" }
+    {
+      "match": "^(━━━) (.*?)( · )(.*) (━━━)$",
+      "captures": {
+        "1": {
+          "name": "comment.rule.hurl-log"
+        },
+        "2": {
+          "name": "markup.heading.hurl-log"
+        },
+        "3": {
+          "name": "comment.hurl-log"
+        },
+        "4": {
+          "name": "comment.time.hurl-log"
+        },
+        "5": {
+          "name": "comment.rule.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(>) (GET|HEAD) (\\S+)\\s*(?:(\\(line )(\\d+)(\\)))?$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "markup.inserted.method.get.hurl-log"
+        },
+        "3": {
+          "name": "string.unquoted.url.hurl-log"
+        },
+        "4": {
+          "name": "comment.hurl-log"
+        },
+        "5": {
+          "name": "constant.numeric.line.hurl-log"
+        },
+        "6": {
+          "name": "comment.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(>) (POST) (\\S+)\\s*(?:(\\(line )(\\d+)(\\)))?$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "entity.name.function.method.post.hurl-log"
+        },
+        "3": {
+          "name": "string.unquoted.url.hurl-log"
+        },
+        "4": {
+          "name": "comment.hurl-log"
+        },
+        "5": {
+          "name": "constant.numeric.line.hurl-log"
+        },
+        "6": {
+          "name": "comment.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(>) (PUT) (\\S+)\\s*(?:(\\(line )(\\d+)(\\)))?$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "storage.type.method.put.hurl-log"
+        },
+        "3": {
+          "name": "string.unquoted.url.hurl-log"
+        },
+        "4": {
+          "name": "comment.hurl-log"
+        },
+        "5": {
+          "name": "constant.numeric.line.hurl-log"
+        },
+        "6": {
+          "name": "comment.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(>) (PATCH) (\\S+)\\s*(?:(\\(line )(\\d+)(\\)))?$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "keyword.control.method.patch.hurl-log"
+        },
+        "3": {
+          "name": "string.unquoted.url.hurl-log"
+        },
+        "4": {
+          "name": "comment.hurl-log"
+        },
+        "5": {
+          "name": "constant.numeric.line.hurl-log"
+        },
+        "6": {
+          "name": "comment.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(>) (DELETE) (\\S+)\\s*(?:(\\(line )(\\d+)(\\)))?$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "invalid.illegal.method.delete.hurl-log"
+        },
+        "3": {
+          "name": "string.unquoted.url.hurl-log"
+        },
+        "4": {
+          "name": "comment.hurl-log"
+        },
+        "5": {
+          "name": "constant.numeric.line.hurl-log"
+        },
+        "6": {
+          "name": "comment.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(>) ([A-Z]+) (\\S+)(.*)$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "keyword.other.method.hurl-log"
+        },
+        "3": {
+          "name": "string.unquoted.url.hurl-log"
+        },
+        "4": {
+          "name": "comment.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(<) (HTTP/[\\d.]+) (2\\d\\d)$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "constant.language.hurl-log"
+        },
+        "3": {
+          "name": "markup.inserted.status.2xx.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(<) (HTTP/[\\d.]+) (3\\d\\d)$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "constant.language.hurl-log"
+        },
+        "3": {
+          "name": "storage.type.status.3xx.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(<) (HTTP/[\\d.]+) (4\\d\\d)$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "constant.language.hurl-log"
+        },
+        "3": {
+          "name": "entity.name.function.status.4xx.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(<) (HTTP/[\\d.]+) (5\\d\\d)$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "constant.language.hurl-log"
+        },
+        "3": {
+          "name": "invalid.illegal.status.5xx.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(<) (HTTP/[\\d.]+) (1\\d\\d)$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "constant.language.hurl-log"
+        },
+        "3": {
+          "name": "comment.status.1xx.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^([<>]) ([\\w-]+)(:) (.*)$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "entity.name.tag.header.hurl-log"
+        },
+        "3": {
+          "name": "punctuation.separator.hurl-log"
+        },
+        "4": {
+          "name": "string.unquoted.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^\\s*(✓) (.*)$",
+      "captures": {
+        "1": {
+          "name": "markup.inserted.pass.hurl-log"
+        },
+        "2": {
+          "name": "markup.inserted.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^\\s*(✗) (.*)$",
+      "captures": {
+        "1": {
+          "name": "invalid.illegal.fail.hurl-log"
+        },
+        "2": {
+          "name": "invalid.illegal.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(- skipped) (\\(line \\d+\\))(:.*)$",
+      "captures": {
+        "1": {
+          "name": "comment.skipped.hurl-log"
+        },
+        "2": {
+          "name": "comment.hurl-log"
+        },
+        "3": {
+          "name": "comment.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^retry:.*$",
+      "name": "markup.changed.hurl-log"
+    },
+    {
+      "match": "^\\s*(⇢) (captured) (\\S+) (=) (.*)$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "comment.hurl-log"
+        },
+        "3": {
+          "name": "variable.other.hurl-log"
+        },
+        "4": {
+          "name": "keyword.operator.hurl-log"
+        },
+        "5": {
+          "name": "string.unquoted.value.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^\\s*(\\d+ ms)(.*)$",
+      "captures": {
+        "1": {
+          "name": "constant.numeric.duration.hurl-log"
+        },
+        "2": {
+          "name": "comment.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^\\s*(error)(:)(.*)$",
+      "captures": {
+        "1": {
+          "name": "invalid.illegal.error.hurl-log"
+        },
+        "2": {
+          "name": "invalid.illegal.error.hurl-log"
+        },
+        "3": {
+          "name": "invalid.illegal.message.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^\\s*(warning)(:)(.*)$",
+      "captures": {
+        "1": {
+          "name": "markup.changed.warning.hurl-log"
+        },
+        "2": {
+          "name": "markup.changed.warning.hurl-log"
+        },
+        "3": {
+          "name": "markup.changed.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(note)(:) (\\S+:\\d+)?(.*)$",
+      "captures": {
+        "1": {
+          "name": "storage.type.note.hurl-log"
+        },
+        "2": {
+          "name": "storage.type.note.hurl-log"
+        },
+        "3": {
+          "name": "markup.underline.link.hurl-log"
+        },
+        "4": {
+          "name": "comment.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^\\s*(-->) (\\S+:\\d+(?::\\d+)?)",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "markup.underline.link.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^\\s*(\\d*)\\s*(\\|)\\s*(\\^+.*)$",
+      "captures": {
+        "1": {
+          "name": "constant.numeric.line.hurl-log"
+        },
+        "2": {
+          "name": "comment.gutter.hurl-log"
+        },
+        "3": {
+          "name": "invalid.illegal.marker.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^\\s*(\\d*)\\s*(\\|)",
+      "captures": {
+        "1": {
+          "name": "constant.numeric.line.hurl-log"
+        },
+        "2": {
+          "name": "comment.gutter.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(\\[)(\\S+) (error)(\\])(.*)$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "entity.name.tag.script.hurl-log"
+        },
+        "3": {
+          "name": "invalid.illegal.level.hurl-log"
+        },
+        "4": {
+          "name": "comment.hurl-log"
+        },
+        "5": {
+          "name": "invalid.illegal.message.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(\\[)(\\S+) (warn)(\\])(.*)$",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "entity.name.tag.script.hurl-log"
+        },
+        "3": {
+          "name": "markup.changed.level.hurl-log"
+        },
+        "4": {
+          "name": "comment.hurl-log"
+        },
+        "5": {
+          "name": "markup.changed.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "^(\\[)(\\S+) (log|info|debug)(\\])",
+      "captures": {
+        "1": {
+          "name": "comment.hurl-log"
+        },
+        "2": {
+          "name": "entity.name.tag.script.hurl-log"
+        },
+        "3": {
+          "name": "comment.level.hurl-log"
+        },
+        "4": {
+          "name": "comment.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "(\"(?:[^\"\\\\]|\\\\.)*\")\\s*(:)",
+      "captures": {
+        "1": {
+          "name": "support.type.property-name.json.hurl-log"
+        },
+        "2": {
+          "name": "punctuation.separator.dictionary.key-value.json.hurl-log"
+        }
+      }
+    },
+    {
+      "match": "\"(?:[^\"\\\\]|\\\\.)*\"",
+      "name": "string.quoted.double.json.hurl-log"
+    },
+    {
+      "match": "(?<![\\w.])-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?(?![\\w.])",
+      "name": "constant.numeric.json.hurl-log"
+    },
+    {
+      "match": "\\b(?:true|false|null)\\b",
+      "name": "constant.language.json.hurl-log"
+    }
   ]
 }

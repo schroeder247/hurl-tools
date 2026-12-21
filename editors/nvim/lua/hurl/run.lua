@@ -194,8 +194,21 @@ function M.execute(req, on_done)
         emit("HurlRunPre", { file = file, files = req.files, root = root, profile = profile, label = req.label })
         local run = { label = req.label or "Hurl run", file = file, root = root }
         local ended = results.own_run_started(root)
-        run.obj = tool.run(args, { cwd = root, env = env }, function(res)
+        local log_title = req.label or (file and "" or "Hurl run")
+        if file then
+            local tail = vim.fn.fnamemodify(file, ":t")
+            log_title = log_title == tail and tail or vim.trim(tail .. "  " .. log_title)
+        end
+        local feed, log_done = require("hurl.log").start(log_title, profile and ("profile " .. profile) or nil)
+        local started = uv.hrtime()
+        run.obj = tool.run(args, { cwd = root, env = env, on_stderr = feed }, function(res)
             ended()
+            local function close_log()
+                log_done(
+                    (run.cancelled and "stopped" or ("exit " .. tostring(res.code)))
+                        .. string.format(" · %d ms", math.floor((uv.hrtime() - started) / 1e6))
+                )
+            end
             for i, r in ipairs(M.active) do
                 if r == run then
                     table.remove(M.active, i)
@@ -213,6 +226,7 @@ function M.execute(req, on_done)
             redraw_status()
             take_hook_secrets(root, secrets_out)
             if run.cancelled then
+                close_log()
                 if file then
                     results.render_file(file)
                 end
@@ -222,7 +236,9 @@ function M.execute(req, on_done)
                 )
                 return
             end
+            log_done()
             M.finish(req, root, profile, res, on_done)
+            close_log()
         end)
         if not run.obj then
             ended()
@@ -365,6 +381,7 @@ function M.finish(req, root, profile, res, on_done)
         end
     end
     local code = doc and doc.exitCode or res.code
+    local log_note
     local auth = stderr:match("auth: (not signed in[^\n]-)%. Sign in")
     if not doc then
         local first = vim.trim(stderr):match("[^\n]+") or ("hurl-tools exited with " .. tostring(res.code))
@@ -406,9 +423,15 @@ function M.finish(req, root, profile, res, on_done)
             msg = msg .. " · profile " .. profile
         end
         notify(msg, failed > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
+        log_note = msg
     end
     if auth then
         notify("Hurl: " .. auth .. ". Sign in with :Hurl auth login", vim.log.levels.WARN)
+    end
+
+    require("hurl.log").results(all)
+    if log_note then
+        require("hurl.log").note(log_note)
     end
 
     -- Quickfix: for runs of more than one file, or when asked.

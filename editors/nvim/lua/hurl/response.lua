@@ -696,6 +696,7 @@ local function ensure_buf()
     end
     local buf = vim.api.nvim_create_buf(false, true)
     vim.api.nvim_buf_set_name(buf, "hurl://response")
+    vim.b[buf].hurl_panel = "response"
     vim.bo[buf].buftype = "nofile"
     vim.bo[buf].bufhidden = "hide"
     vim.bo[buf].swapfile = false

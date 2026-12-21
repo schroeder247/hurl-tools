@@ -58,6 +58,8 @@ M.defaults = {
         tests = "<LocalLeader>T",
         --- Every variable the project sees, by level, with what overrides what.
         variables = "<LocalLeader>v",
+        --- The run log: Hurl's and the hooks' output of every run, as it happens.
+        log = "<LocalLeader>L",
         --- The requests of the file in the location list, as gO does in help files.
         outline = "gO",
         --- Next / previous request.

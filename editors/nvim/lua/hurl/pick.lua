@@ -28,18 +28,21 @@ function M.builtin_input()
 end
 
 --- A one-line prompt in a small popup at the cursor, titled with the prompt: <CR> takes
---- the text, <Esc> or <C-c> cancels. `secret` hides what is typed.
---- Goes through vim.ui.input when a plugin replaced it, or with `ui = "vim"`.
+--- the text, <Esc> or <C-c> cancels. `secret` hides what is typed (always this popup,
+--- or the command line with `ui = "vim"`). Other prompts go through vim.ui.input when a
+--- plugin replaced it, or with `ui = "vim"`.
 ---@param opts { prompt?: string, default?: string, secret?: boolean, completion?: string }
 ---@param on_confirm fun(text: string|nil)
 function M.input(opts, on_confirm)
     opts = opts or {}
-    if not M.builtin_input() then
-        if opts.secret and own(vim.ui.input) then
-            -- The command line can hide a secret; Neovim's own input can't.
-            local ok, v = pcall(vim.fn.inputsecret, opts.prompt or "")
-            return on_confirm(ok and v ~= "" and v or nil)
-        end
+    if opts.secret and not popups() then
+        -- The command line can hide a secret; vim.ui.input can't.
+        local ok, v = pcall(vim.fn.inputsecret, opts.prompt or "")
+        return on_confirm(ok and v ~= "" and v or nil)
+    end
+    -- vim.ui.input has no way to hide what is typed (snacks, dressing would show a
+    -- secret in clear): a secret always gets this popup, which draws dots.
+    if not opts.secret and not M.builtin_input() then
         return vim.ui.input(opts, on_confirm)
     end
     local title = (opts.prompt or ""):gsub("[:=]?%s*$", "")
