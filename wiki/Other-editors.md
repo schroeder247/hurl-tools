@@ -39,23 +39,23 @@ in the guide.
 ## Neovim
 
 The plugin in [`editors/nvim/`](https://github.com/schroeder247/hurl-tools/tree/main/editors/nvim)
-adds LSP, DAP, tree-sitter highlighting and run commands; its README covers installing it.
+sends requests and shows results inline, has a response window (add asserts and captures from
+a value), profiles, session secrets, history and diffs, the language server, debugging with
+nvim-dap and the project commands (sync, check, auth, cURL). Its README covers installing it;
+[Neovim](https://schroeder247.github.io/hurl-tools/guide/neovim) in the guide compares it with
+VS Code.
 
-To wire up only the language server and debugger yourself, point them at `hurl-tools`:
+To wire up only the language server and debugger yourself (Neovim 0.11 or newer), point
+them at `hurl-tools`:
 
 ```lua
--- LSP, with nvim-lspconfig
-local lspconfig = require('lspconfig')
-local configs = require('lspconfig.configs')
-
-configs.hurl = {
-  default_config = {
-    cmd = { 'hurl-tools', 'lsp' },
-    filetypes = { 'hurl' },
-    root_dir = lspconfig.util.root_pattern('.hurl', '.git'),
-  },
-}
-lspconfig.hurl.setup({})
+-- Language server
+vim.lsp.config('hurl', {
+  cmd = { 'hurl-tools', 'lsp' },
+  filetypes = { 'hurl' },
+  root_markers = { '.hurl', '.git' },
+})
+vim.lsp.enable('hurl')
 
 -- Debugging, with nvim-dap
 local dap = require('dap')
@@ -64,12 +64,6 @@ dap.configurations.hurl = {
   { type = 'hurl', request = 'launch', name = 'Debug Hurl file', program = '${file}' },
 }
 ```
-
-## Zed
-
-The [Hurl Tools for Zed](https://github.com/schroeder247/zed-hurl-tools) extension adds
-highlighting, the language server, debugging, tasks and run buttons. It finds the binaries
-on your `PATH`.
 
 ## Any other editor
 

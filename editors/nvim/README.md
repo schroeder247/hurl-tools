@@ -1,169 +1,176 @@
 # hurl.nvim
 
-Neovim plugin for [Hurl](https://hurl.dev) HTTP testing files.
+Write, send and test HTTP requests in [Hurl](https://hurl.dev) files from Neovim. It runs on
+`hurl-tools`, the binary behind the VS Code extension, so a run in Neovim, in VS Code, in a
+terminal and in CI reads the same `.hurl/` project (settings, profiles, `.env` files, secrets,
+scripts, auth) and gives the same result.
 
-## Features
+![A run in Neovim: marks on each request, a failed assert as a diagnostic, the response window](../../docs/images/nvim-run.jpg)
 
-- **LSP Integration** - Full language server support via hurl-lsp
-  - Completions (methods, headers, sections, queries, variables)
-  - Hover documentation
-  - Diagnostics and error checking
-  - Go to definition for variables
-  - Formatting via hurlfmt
-- **DAP Integration** - Debug adapter for step-through debugging
-- **Tree-sitter** - Syntax highlighting, folding, indentation
-- **Commands** - Run Hurl files directly from Neovim
+## What you get
 
-## Requirements
+- **Send a request, a file, everything up to the cursor, a folder or the whole project.**
+  Each request line gets a mark (`✓ 200 · 12 ms`, `✗ 500 · 1 assert failed`), failed asserts
+  and connection errors become diagnostics, and folder runs fill the quickfix list.
+- **A response window** with Body (formatted JSON that keeps the server's key order), Headers,
+  Request (every redirect, and the cURL command), Asserts, Captures and Timings. Put the
+  cursor on a value and press `A` to add an assert for it, `C` to capture it, `yp` to copy its
+  JSONPath.
+- **Profiles** (dev, staging, …) per project, shown in your statusline, and **secrets** kept for
+  the session only, passed to Hurl so it redacts them.
+- **History and diffs**: open an earlier run, or diff a response with an earlier one in
+  Neovim's diff mode.
+- **The language server**, with no nvim-lspconfig: completion of methods, headers, sections,
+  queries, predicates, filters, variables and JSONPath from cached responses, hovers that
+  say where a variable comes from, diagnostics, go to definition, references, symbols,
+  formatting and semantic highlighting. It serves `.hurl/.env` files too.
+- **Debugging** with nvim-dap: breakpoints on requests, step request by request, captures
+  and the response as variables, JSONPath watches.
+- **Project commands**: create a project, generate requests from OpenAPI, check the
+  configuration, sign in (OAuth 2 and more), paste cURL as Hurl, export as JSON or HTML.
+- `:checkhealth hurl`, `:help hurl`, and the VS Code extension's snippets for LuaSnip.
 
-Install the hurl-tools binaries:
+## Install
 
-```bash
-# Quick install (Linux/macOS)
-curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash
+You need Neovim 0.10 or newer. The plugin is the `editors/nvim` folder of this repository.
 
-# Or via Homebrew
-brew tap schroeder247/tap
-brew install hurl-tools
-```
-
-### Neovim Dependencies
-
-- [nvim-lspconfig](https://github.com/neovim/nvim-lspconfig) - LSP configuration
-- [nvim-dap](https://github.com/mfussenegger/nvim-dap) - Debug adapter (optional)
-- [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter) - Syntax highlighting (optional)
-
-## Installation
-
-### lazy.nvim
+**lazy.nvim**
 
 ```lua
 {
-    "schroeder247/hurl-tools",
-    config = function()
-        require("hurl").setup({
-            -- Options (all optional)
-            lsp_path = nil,        -- Path to hurl-lsp (uses PATH by default)
-            dap_path = nil,        -- Path to hurl-dap
-            runner_path = nil,     -- Path to hurl-runner
-            auto_attach = true,    -- Auto-attach LSP to .hurl files
-            format_on_save = false, -- Format on save
-        })
-    end,
-    ft = { "hurl" },
+  "schroeder247/hurl-tools",
+  ft = "hurl",
+  config = function(plugin)
+    vim.opt.rtp:append(plugin.dir .. "/editors/nvim")
+    require("hurl").setup({})
+  end,
 }
 ```
 
-### packer.nvim
+**vim.pack** (Neovim 0.12)
 
 ```lua
-use {
-    "schroeder247/hurl-tools",
-    config = function()
-        require("hurl").setup()
-    end,
-    ft = { "hurl" },
-}
+vim.pack.add({ "https://github.com/schroeder247/hurl-tools" })
+vim.opt.rtp:append(vim.fn.stdpath("data") .. "/site/pack/core/opt/hurl-tools/editors/nvim")
+require("hurl").setup({})
 ```
 
-### Manual
+**By hand**: clone the repository anywhere and add `<clone>/editors/nvim` to `'runtimepath'`.
 
-Clone to your Neovim packages directory:
+Then get `hurl-tools` (Hurl 8 is built in, nothing else to install):
 
-```bash
-git clone https://github.com/schroeder247/hurl-tools ~/.local/share/nvim/site/pack/plugins/start/hurl-tools
+- `:Hurl install` downloads the newest release into Neovim's data folder (Linux and macOS,
+  checked against the release's checksums), or
+- `curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash`
+  puts it in `~/.local/bin`, or
+- download it from [Releases](https://github.com/schroeder247/hurl-tools/releases) (Windows
+  too) and put it on your `PATH`.
+
+If you have the VS Code extension, its bundled binary is found too. `:checkhealth hurl` shows
+what was found.
+
+Optional: [nvim-dap](https://github.com/mfussenegger/nvim-dap) for debugging,
+[LuaSnip](https://github.com/L3MON4D3/LuaSnip) for snippets, and a tree-sitter parser
+(`:TSInstall hurl` with nvim-treesitter). Without a parser, the language server's semantic
+highlighting colors `.hurl` files.
+
+## Sixty seconds
+
+```vim
+:Hurl init                " a .hurl/ folder with settings and a .env (asks for the base URL)
+:Hurl new users           " users.hurl with a first request
 ```
 
-Add to your `init.lua`:
+Put the cursor on a request and press `<leader>hs` to send it. The response opens beside the
+file; `<Tab>` switches views. Press `<leader>hr` to run the whole file, `<leader>hp` to pick a
+profile.
 
-```lua
-require("hurl").setup()
-```
+## Keys
 
-## Tree-sitter Grammar
+In `.hurl` files (set `mappings = false` to define your own with the `<Plug>(hurl-…)`
+mappings):
 
-To enable tree-sitter highlighting, add the hurl parser:
+| Key | Does |
+| --- | --- |
+| `<leader>hs` | Send the request under the cursor |
+| `<leader>hr` | Run every request in the file |
+| `<leader>ht` | Run every request up to the cursor |
+| `<leader>ha` | Run the project (`files.patterns`) |
+| `<leader>hl` | Rerun the last run |
+| `<leader>hp` | Pick the project's profile |
+| `<leader>ho` | Show the response of the request under the cursor |
+| `<leader>hc` | Copy the request as cURL |
+| `<leader>hd` | Debug up to the request under the cursor |
+| `<leader>hh` | Open an earlier run |
+| `<leader>hf` | Format the file |
 
-```lua
--- In your nvim-treesitter config
-require("nvim-treesitter.configs").setup({
-    ensure_installed = { "hurl" },
-    highlight = { enable = true },
-})
-```
+In the response window: `<Tab>`/`<S-Tab>` views, `yp` copy JSONPath, `yv` copy value, `A` add
+assert, `C` capture, `S` save body, `E` open body in a buffer, `R` send again, `D` compare with
+an earlier run, `q` close, `g?` help.
 
-If the hurl parser isn't available in nvim-treesitter yet, you can add it manually:
+## Commands
 
-```lua
-local parser_config = require("nvim-treesitter.parsers").get_parser_configs()
-parser_config.hurl = {
-    install_info = {
-        url = "https://github.com/pfeiferj/tree-sitter-hurl",
-        files = { "src/parser.c" },
-        branch = "main",
-    },
-    filetype = "hurl",
-}
-```
+`:Hurl` alone lists them all. The main ones:
 
-## Usage
+| Command | Does |
+| --- | --- |
+| `:Hurl send`, `run [file]`, `run-to`, `run-folder [dir]`, `run-all`, `rerun`, `cancel` | Run requests |
+| `:Hurl response [view]`, `log` | The response window; Hurl's output of the last run |
+| `:Hurl profile [name\|none]` | The project's profile |
+| `:Hurl secret set\|remove\|list [name]` | Secrets for this session |
+| `:Hurl history`, `compare`, `trace`, `clear-history [all]` | Earlier runs |
+| `:Hurl debug`, `debug-to` | Debug with nvim-dap |
+| `:Hurl init [dir]`, `new [name]` | A project, a request file |
+| `:Hurl sync [openapi file or URL]` | Requests and schemas from OpenAPI (shows the plan first) |
+| `:Hurl check` | Problems in `.hurl/` configuration, to the quickfix list |
+| `:Hurl auth status\|login\|refresh\|logout\|claims` | The project's auth |
+| `:[range]Hurl paste-curl [register]`, `copy-curl` | cURL in and out |
+| `:Hurl export json\|html` | Hurl's JSON model of the file, or highlighted HTML |
+| `:Hurl install [version]`, `health`, `format`, `restart-lsp` | Setup |
 
-### Commands
-
-| Command | Description |
-|---------|-------------|
-| `:HurlRun [args]` | Run current file with optional arguments |
-| `:HurlRunVerbose` | Run with verbose output |
-| `:HurlRunProfile <name>` | Run with a specific profile |
-| `:HurlFormat` | Format current file |
-
-### Default Keymaps (in .hurl files)
-
-| Keymap | Description |
-|--------|-------------|
-| `<leader>hr` | Run current file |
-| `<leader>hv` | Run with verbose output |
-| `<leader>hp` | Run with profile (prompts for name) |
-| `<leader>hf` | Format file |
-
-### Debugging
-
-If you have `nvim-dap` installed, you can debug Hurl files:
-
-1. Set breakpoints with `:lua require("dap").toggle_breakpoint()`
-2. Start debugging with `:lua require("dap").continue()`
-3. Step through with `:lua require("dap").step_over()`
-
-Or use your preferred DAP UI plugin (nvim-dap-ui, etc.).
+Everything else is in `:help hurl`.
 
 ## Configuration
 
-### LSP Settings
+All optional; the defaults:
 
-The LSP reads the project's `.hurl/settings.json`, found in the folder of the .hurl file or a parent folder (`hurl-tools init` creates it):
-
-```json
-{
-  "variables": {
-    "inline": {
-      "host": "https://api.example.com"
-    }
-  },
-  "profiles": {
-    "dev": {
-      "variables": { "host": "http://localhost:3000" }
-    }
-  }
-}
+```lua
+require("hurl").setup({
+  cmd = nil,              -- path to hurl-tools (nil: PATH, :Hurl install's folder, VS Code's)
+  lsp = true,
+  lsp_opts = {},          -- merged into vim.lsp.start's config (on_attach, capabilities, ...)
+  dap = true,
+  format_on_save = false,
+  treesitter = true,
+  mappings = { send = "<leader>hs", run_file = "<leader>hr" }, -- ... or false
+  results = { virtual_text = true, diagnostics = true, from_cache = true },
+  response = { position = "auto", open_on_run = true, stay = true },
+  prompt_secrets = true,
+})
 ```
 
-### Environment Files
+Statusline: `require("hurl").statusline()` gives `Hurl: dev` and a spinner while requests run.
 
-Variables are automatically loaded from:
-- `.env`
-- `.env.local`
-- `.env.{HURL_ENV}` (when HURL_ENV is set)
+## How it compares with the VS Code extension
+
+Both run the same language server, debugger and runner, read the same project files and
+write the same cache and history, so a team can mix editors. VS Code adds things that need a
+GUI: the Test Explorer, the sidebar, the request form, notebooks and the pipeline graph.
+Secrets in VS Code live in the OS keychain; in Neovim they last for the session (or come from
+`HURL_SECRET_<name>` in your environment).
+
+## Tests
+
+```bash
+cargo build -p hurl-tools-cli
+cd editors/nvim
+HURL_TOOLS_PATH=$PWD/../../target/debug/hurl-tools nvim --headless -u NONE -l tests/run.lua
+```
+
+The tests run a small HTTP server inside the test Neovim, so they need no network. With
+`NVIM_DAP=/path/to/nvim-dap`, the debugger is tested too. CI runs them on Neovim 0.10 and the
+newest release ([workflow](../../.github/workflows/nvim.yml)).
 
 ## License
 
-MIT
+Apache-2.0, as the rest of hurl-tools.

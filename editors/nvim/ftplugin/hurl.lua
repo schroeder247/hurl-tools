@@ -1,38 +1,19 @@
--- Hurl filetype plugin
--- Settings applied when editing .hurl files
+-- Settings for .hurl files.
+if vim.b.did_ftplugin_hurl then
+    return
+end
+vim.b.did_ftplugin_hurl = true
 
--- Buffer-local options
 vim.bo.commentstring = "# %s"
 vim.bo.comments = ":#"
-
--- Set indentation
 vim.bo.tabstop = 2
 vim.bo.shiftwidth = 2
 vim.bo.expandtab = true
+-- {{name}} and $.json.paths are words for completion and motions.
+vim.opt_local.iskeyword:append("-")
 
--- Buffer-local keymaps
-local opts = { buffer = true, silent = true }
+vim.b.undo_ftplugin = (vim.b.undo_ftplugin or "") .. " | setl cms< com< ts< sw< et< isk< | unlet! b:did_ftplugin_hurl"
 
--- Run current file
-vim.keymap.set("n", "<leader>hr", function()
-    require("hurl").run(false)
-end, vim.tbl_extend("force", opts, { desc = "Hurl: Run file" }))
-
--- Run with verbose
-vim.keymap.set("n", "<leader>hv", function()
-    require("hurl").run(true)
-end, vim.tbl_extend("force", opts, { desc = "Hurl: Run file (verbose)" }))
-
--- Run with profile
-vim.keymap.set("n", "<leader>hp", function()
-    vim.ui.input({ prompt = "Profile: " }, function(profile)
-        if profile and profile ~= "" then
-            require("hurl").run_profile(profile)
-        end
-    end)
-end, vim.tbl_extend("force", opts, { desc = "Hurl: Run with profile" }))
-
--- Format
-vim.keymap.set("n", "<leader>hf", function()
-    vim.lsp.buf.format({ async = false })
-end, vim.tbl_extend("force", opts, { desc = "Hurl: Format file" }))
+if vim.fn.has("nvim-0.10") == 1 then
+    require("hurl").attach(vim.api.nvim_get_current_buf())
+end

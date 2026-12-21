@@ -1,0 +1,73 @@
+name: Neovim mirror
+
+# Publishes editors/nvim to the read-only schroeder247/hurl-tools.nvim repository, so plugin
+# managers can install the plugin from a repo root ({ "schroeder247/hurl-tools.nvim" }).
+# The mirror gets the plugin, the shared snippets (snippets/hurl.json) and the license;
+# each mirror commit names the hurl-tools commit it came from. Changes go through
+# hurl-tools pull requests: anything pushed to the mirror directly is overwritten.
+#
+# Needs the secret NVIM_MIRROR_DEPLOY_KEY: the private half of an SSH deploy key that has
+# write access on schroeder247/hurl-tools.nvim. Without it the job only builds the tree.
+
+on:
+  push:
+    branches: [main]
+    paths: ['editors/nvim/**', 'editors/vscode/snippets/hurl.json', 'LICENSE', '.github/workflows/nvim-mirror.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: nvim-mirror
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    name: Publish hurl-tools.nvim
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: src
+
+      - name: Build the mirror tree
+        run: |
+          mkdir -p tree
+          rsync -a --exclude tests --exclude .gitignore --exclude doc/tags src/editors/nvim/ tree/
+          mkdir -p tree/snippets
+          cp src/editors/vscode/snippets/hurl.json tree/snippets/hurl.json
+          cp src/LICENSE tree/LICENSE
+          printf 'doc/tags\n' > tree/.gitignore
+          find tree -type f | sort
+
+      - name: Push to schroeder247/hurl-tools.nvim
+        env:
+          DEPLOY_KEY: ${{ secrets.NVIM_MIRROR_DEPLOY_KEY }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::warning::NVIM_MIRROR_DEPLOY_KEY is not set; the mirror was not updated."
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/mirror && chmod 600 ~/.ssh/mirror
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/mirror -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          url=git@github.com:schroeder247/hurl-tools.nvim.git
+          if git ls-remote --exit-code "$url" refs/heads/main >/dev/null 2>&1; then
+            git clone --depth 1 --branch main "$url" mirror
+          else
+            git init -b main mirror
+            git -C mirror remote add origin "$url"
+          fi
+          rsync -a --delete --exclude .git tree/ mirror/
+          cd mirror
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Mirror is up to date."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Sync from hurl-tools ${GITHUB_SHA::7}" \
+              -m "https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
+          git push origin main

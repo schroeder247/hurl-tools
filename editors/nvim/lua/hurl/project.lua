@@ -1,0 +1,385 @@
+--- Projects (folders with .hurl/), their settings, and the requests in a .hurl file.
+local M = {}
+
+local uv = vim.uv or vim.loop
+
+M.HTTP_METHODS = { "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH", "QUERY" }
+local METHOD_SET = {}
+for _, m in ipairs(M.HTTP_METHODS) do
+    METHOD_SET[m] = true
+end
+
+local function is_dir(p)
+    local st = uv.fs_stat(p)
+    return st and st.type == "directory"
+end
+
+--- An absolute path with symlinks resolved (macOS's /var is /private/var), so a file
+--- has one name however it was opened. A path that doesn't exist yet keeps its name
+--- below the deepest folder that does.
+function M.real(path)
+    path = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+    local rest = {}
+    local dir = path
+    while dir and dir ~= "" do
+        local r = uv.fs_realpath(dir)
+        if r then
+            table.insert(rest, 1, vim.fs.normalize(r))
+            return table.concat(rest, "/")
+        end
+        local parent = vim.fs.dirname(dir)
+        if parent == dir then
+            break
+        end
+        table.insert(rest, 1, vim.fs.basename(dir))
+        dir = parent
+    end
+    return path
+end
+
+--- The project folder of a file: the nearest folder above it with a .hurl/ folder,
+--- else the repository root, else the file's own folder. Runs start there, as they do
+--- in VS Code, so settings, .env files and relative paths resolve the same way.
+---@param file string
+---@return string
+function M.root(file)
+    file = M.real(file)
+    local dir = is_dir(file) and file or vim.fs.dirname(file)
+    local home = vim.fs.normalize(uv.os_homedir() or "")
+    for d in vim.fs.parents(dir .. "/x") do
+        if d ~= home and is_dir(vim.fs.joinpath(d, ".hurl")) then
+            -- A file inside .hurl/ itself (a .env, a script) belongs to the folder above.
+            return d
+        end
+        if is_dir(vim.fs.joinpath(d, ".git")) or uv.fs_stat(vim.fs.joinpath(d, ".git")) then
+            break
+        end
+    end
+    local git = vim.fs.find(".git", { path = dir, upward = true })[1]
+    if git then
+        return vim.fs.dirname(git)
+    end
+    return dir
+end
+
+--- The file the user is working on: the current buffer's, else (from the response
+--- window, a health report, a terminal) the file of the shown result or the alternate
+--- buffer; nil when there is none.
+function M.current_file()
+    local function file_of(buf)
+        if not buf or buf < 1 or not vim.api.nvim_buf_is_valid(buf) then
+            return nil
+        end
+        local name = vim.api.nvim_buf_get_name(buf)
+        if name == "" or name:match("^%a[%w+.-]*://") or vim.bo[buf].buftype ~= "" then
+            return nil
+        end
+        return name
+    end
+    local here = file_of(vim.api.nvim_get_current_buf())
+    if here then
+        return here
+    end
+    local shown = package.loaded["hurl.response"] and package.loaded["hurl.response"].s.result
+    if shown then
+        return shown.file
+    end
+    return file_of(vim.fn.bufnr("#"))
+end
+
+--- The project of the file the user is working on, else of the current directory.
+function M.current_root()
+    return M.root(M.current_file() or vim.fn.getcwd())
+end
+
+--- Whether a folder has .hurl/.
+function M.has_project(root)
+    return is_dir(vim.fs.joinpath(root, ".hurl"))
+end
+
+--- Whether a path is one of a project's .env files (`.hurl/.env`, `.hurl/.env.local`, …).
+function M.is_env_file(path)
+    path = path:gsub("\\", "/")
+    return path:match("/%.hurl/%.env$") ~= nil or path:match("/%.hurl/%.env%.[^/]*$") ~= nil
+end
+
+--- Puts text in the unnamed register, and the system clipboard when there is one.
+function M.copy(text)
+    vim.fn.setreg('"', text)
+    if vim.fn.has("clipboard") == 1 then
+        pcall(vim.fn.setreg, "+", text)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Settings (JSONC)
+-- ---------------------------------------------------------------------------
+
+--- JSON with comments and trailing commas, as .hurl/settings.json allows, made plain.
+function M.strip_jsonc(text)
+    local out, i, n = {}, 1, #text
+    while i <= n do
+        local c = text:sub(i, i)
+        if c == '"' then
+            local j = i + 1
+            while j <= n do
+                local d = text:sub(j, j)
+                if d == "\\" then
+                    j = j + 2
+                elseif d == '"' then
+                    break
+                else
+                    j = j + 1
+                end
+            end
+            table.insert(out, text:sub(i, j))
+            i = j + 1
+        elseif c == "/" and text:sub(i + 1, i + 1) == "/" then
+            local j = text:find("\n", i, true) or n + 1
+            i = j
+        elseif c == "/" and text:sub(i + 1, i + 1) == "*" then
+            local j = text:find("*/", i + 2, true)
+            i = j and j + 2 or n + 1
+        else
+            table.insert(out, c)
+            i = i + 1
+        end
+    end
+    local plain = table.concat(out)
+    -- Trailing commas before } or ].
+    plain = plain:gsub(",(%s*[}%]])", "%1")
+    return plain
+end
+
+--- A project's .hurl/settings.json, decoded; {} when missing or broken.
+function M.settings(root)
+    local path = vim.fs.joinpath(root, ".hurl", "settings.json")
+    local f = io.open(path, "r")
+    if not f then
+        return {}
+    end
+    local text = f:read("*a")
+    f:close()
+    local ok, data = pcall(vim.json.decode, M.strip_jsonc(text), { luanil = { object = true, array = true } })
+    return ok and type(data) == "table" and data or {}
+end
+
+--- The project's profiles, by name.
+function M.profiles(root)
+    local names = {}
+    local s = M.settings(root)
+    if type(s.profiles) == "table" then
+        for name in pairs(s.profiles) do
+            table.insert(names, name)
+        end
+    end
+    -- Profiles also come from a workspace level above (a parent .hurl/).
+    -- Levels stop at the repository root (and the home folder).
+    local parent = vim.fs.dirname(root)
+    if parent and parent ~= root and not uv.fs_stat(vim.fs.joinpath(root, ".git")) and s.inherit ~= false then
+        local up = M.root(parent)
+        if up ~= root and M.has_project(up) and #up < #root then
+            for _, n in ipairs(M.profiles(up)) do
+                if not vim.tbl_contains(names, n) then
+                    table.insert(names, n)
+                end
+            end
+        end
+    end
+    table.sort(names)
+    return names
+end
+
+--- Secret names the project asks for (`variables.requiredSecrets`).
+function M.required_secrets(root)
+    local s = M.settings(root)
+    local v = type(s.variables) == "table" and s.variables or {}
+    local list = v.requiredSecrets or v.required_secrets
+    return type(list) == "table" and list or {}
+end
+
+-- ---------------------------------------------------------------------------
+-- Requests in a .hurl file
+-- ---------------------------------------------------------------------------
+
+---@class hurl.Entry
+---@field index integer 1-based, as Hurl numbers them
+---@field line integer 1-based line of the request line
+---@field end_line integer last line of the entry, trailing blanks excluded
+---@field method string
+---@field url string
+---@field status_line integer|nil
+---@field asserts_line integer|nil
+---@field captures string[]
+---@field name string|nil from `# @name x` right above
+
+local function method_line(text)
+    local method, target = text:match("^%s*([A-Z][A-Z0-9_%-]*)%s+(%S.-)%s*$")
+    if not method then
+        return nil
+    end
+    if METHOD_SET[method] or target:match("^https?://") or target:match("^{{") then
+        return method, target
+    end
+end
+
+--- The requests of a .hurl file, from its lines.
+---@param lines string[]
+---@return hurl.Entry[]
+function M.entries(lines)
+    local entries = {}
+    local current, section = nil, ""
+    local in_fence = false
+    local function close(upto)
+        if not current then
+            return
+        end
+        local e = upto
+        while e > current.line and vim.trim(lines[e] or "") == "" do
+            e = e - 1
+        end
+        current.end_line = e
+    end
+    for i, raw in ipairs(lines) do
+        local trimmed = vim.trim(raw)
+        if trimmed:sub(1, 3) == "```" then
+            if not (not in_fence and trimmed:sub(4):find("```", 1, true)) then
+                in_fence = not in_fence
+            end
+        elseif in_fence or trimmed == "" or trimmed:sub(1, 1) == "#" then
+            -- skip
+        else
+            local m, target = method_line(raw)
+            if m then
+                close(i - 1)
+                current = { index = #entries + 1, line = i, end_line = i, method = m, url = target, captures = {} }
+                local j = i - 1
+                while j >= 1 and vim.trim(lines[j]):sub(1, 1) == "#" do
+                    local name = lines[j]:match("^%s*#%s*@name%s+(%S+)")
+                    if name then
+                        current.name = name
+                        break
+                    end
+                    j = j - 1
+                end
+                table.insert(entries, current)
+                section = ""
+            elseif current then
+                if raw:match("^%s*HTTP/?[%d%.]*%s+[%d%*]+%s*$") then
+                    current.status_line = i
+                    section = ""
+                else
+                    local s = raw:match("^%s*%[([A-Za-z]+)%]%s*$")
+                    if s then
+                        section = s
+                        if s == "Asserts" then
+                            current.asserts_line = i
+                        end
+                    elseif section == "Captures" and current.status_line then
+                        local c = raw:match("^%s*([A-Za-z_][A-Za-z0-9_%-]*)%s*:")
+                        if c and not vim.tbl_contains(current.captures, c) then
+                            table.insert(current.captures, c)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    close(#lines)
+    return entries
+end
+
+--- The request at a 1-based line: the one it is in, or the one right below a comment
+--- block it is in (`# @name`, `# @before`), or the closest one above.
+---@param entries hurl.Entry[]
+---@param lines string[]
+---@param line integer
+---@return hurl.Entry|nil
+function M.entry_at(entries, lines, line)
+    for _, e in ipairs(entries) do
+        if e.line > line then
+            local i = line
+            while i < e.line and vim.trim(lines[i] or ""):sub(1, 1) == "#" do
+                i = i + 1
+            end
+            if i == e.line then
+                return e
+            end
+            break
+        end
+    end
+    local found
+    for _, e in ipairs(entries) do
+        if e.line <= line then
+            found = e
+        else
+            break
+        end
+    end
+    return found
+end
+
+--- A short label such as `GET /users/{{id}}`.
+function M.label(e)
+    local url = e.url:gsub("^{{%s*[%w_%-]+%s*}}", ""):gsub("^https?://[^/]+", "")
+    if url == "" then
+        url = "/"
+    end
+    return (e.name and (e.name .. ": ") or "") .. e.method .. " " .. url
+end
+
+--- A value written as a Hurl literal for an assert: strings quoted, numbers and booleans
+--- as they are, null, and anything else as a JSON string.
+function M.literal(v)
+    if v == nil or v == vim.NIL then
+        return "null"
+    end
+    local t = type(v)
+    if t == "string" then
+        return vim.json.encode(v)
+    elseif t == "number" or t == "boolean" then
+        return tostring(v)
+    end
+    return vim.json.encode(vim.json.encode(v))
+end
+
+--- Where to add a line to a request's [Asserts] or [Captures]: the 0-based line to
+--- insert before and the lines to insert (adds the section, and `HTTP *` if missing).
+---@param lines string[]
+---@param e hurl.Entry
+---@param section "Asserts"|"Captures"
+---@param text string
+---@param status integer|nil
+---@return integer at, string[] insert
+function M.section_insertion(lines, e, section, text, status)
+    local last = e.end_line
+    local floor = e.status_line or e.line
+    while last > floor and (vim.trim(lines[last] or "") == "" or vim.trim(lines[last]):sub(1, 1) == "#") do
+        last = last - 1
+    end
+    if not e.status_line then
+        return last, { "HTTP " .. (status and tostring(status) or "*"), "[" .. section .. "]", text }
+    end
+    local header
+    for i = e.status_line + 1, last do
+        local s = (lines[i] or ""):match("^%s*%[([A-Za-z]+)%]%s*$")
+        if s == section then
+            header = i
+        end
+    end
+    if not header then
+        return last, { "[" .. section .. "]", text }
+    end
+    local after = header
+    for i = header + 1, last do
+        if (lines[i] or ""):match("^%s*%[([A-Za-z]+)%]%s*$") then
+            break
+        end
+        if vim.trim(lines[i]) ~= "" then
+            after = i
+        end
+    end
+    return after, { text }
+end
+
+return M
