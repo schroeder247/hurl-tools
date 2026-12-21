@@ -26,6 +26,17 @@ function M.files(root)
     return files
 end
 
+--- A request's row label, kept short for the narrow panel: its `# @name` (with the
+--- method), else the method and path, without the query string.
+local function short_label(e)
+    if e.name then
+        return e.name .. " · " .. e.method
+    end
+    local label = project.label(e)
+    local cut = label:find("?", 1, true)
+    return cut and (label:sub(1, cut - 1) .. "?…") or label
+end
+
 local function result_of(file, e)
     return results.get(file, e.line)
 end
@@ -121,7 +132,7 @@ function M.build(root, failed_only, workspace)
                 local rest = it.status:sub(#mk + 2)
                 table.insert(
                     lines,
-                    string.format("%s  %s %s%s", pad, mk, project.label(it.e), rest ~= "" and ("  " .. rest) or "")
+                    string.format("%s  %s %s%s", pad, mk, short_label(it.e), rest ~= "" and ("  " .. rest) or "")
                 )
                 table.insert(rows, { file = file, line = it.e.line })
                 table.insert(marks, { #lines, it.hl, #pad + 2 + #mk })
