@@ -32,6 +32,7 @@ once_cell = "1.21"
 regex.workspace = true
 smallvec = "1.15"
 globwalk.workspace = true
+ignore.workspace = true
 tempfile.workspace = true
 curl = { version = "0.4", default-features = false }
 url = "2"

@@ -330,3 +330,151 @@ fn a_file_kept_in_the_hurl_folder_stays_in_its_project_after_runs() {
     assert!(cache.contains("scratched"), "{cache}");
     assert!(!root.join(".hurl/cache/.hurl/.env.cache").exists());
 }
+
+/// A project whose requests pass only when their hook ran, with a helper the hook of
+/// another file loops over.
+fn hooked_folder(host: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    write(
+        &root.join(".hurl/settings.json"),
+        &format!(r#"{{"variables": {{"inline": {{"host": "{host}"}}}}}}"#),
+    );
+    write(
+        &root.join(".hurl/scripts/tag.js"),
+        r#"request.headers.set("X-Tag", "hook");"#,
+    );
+    write(
+        &root.join(".hurl/scripts/each.js"),
+        r#"for (const code of [200, 500, 200]) hurl.run("code.hurl", { vars: { code }, key: code });"#,
+    );
+    write(
+        &root.join("tests/tagged.hurl"),
+        "# @before tag.js\nGET {{host}}/a\nHTTP 200\n[Asserts]\njsonpath \"$.headers['x-tag']\" == \"hook\"\n",
+    );
+    write(
+        &root.join("tests/_needs_input.hurl"),
+        "GET {{host}}/{{nobody_sets_this}}\nHTTP 200\n",
+    );
+    write(
+        &root.join("tests/.hurl-notes/plain.hurl"),
+        "GET {{host}}/plain\nHTTP 200\n",
+    );
+    write(
+        &root.join("loop/each.hurl"),
+        "# @after each.js\nGET {{host}}/start\nHTTP 200\n",
+    );
+    write(
+        &root.join("loop/code.hurl"),
+        "GET {{host}}/status/{{code}}\nHTTP 200\n",
+    );
+    tmp
+}
+
+#[test]
+fn a_folder_runs_like_its_files_with_hooks_and_without_helpers() {
+    let host = echo_server();
+    let p = hooked_folder(&host);
+    for folder in ["tests", "tests/", "./tests"] {
+        let (code, _, err) = run(p.path(), &[folder]);
+        assert_eq!(code, 0, "{folder}: {err}");
+        assert!(err.contains("2 files, 2 requests: 2 passed"), "{err}");
+    }
+    // A helper runs when it is named, and a file named beside its folder runs once.
+    let (code, _, err) = run(p.path(), &["tests", "tests/_needs_input.hurl"]);
+    assert_ne!(code, 0, "{err}");
+    let (code, _, err) = run(p.path(), &["tests/tagged.hurl", "tests"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("2 files, 2 requests"), "{err}");
+}
+
+#[test]
+fn a_folder_of_several_projects_keeps_options_spelled_like_it() {
+    let host = echo_server();
+    let ws = workspace(&host);
+    write(
+        &ws.path().join("a/.hurl/settings.json"),
+        r#"{"variables": {"inline": {"who": "project-a"}}, "scripts": {"before": ["tag.js"]}, "profiles": {"a": {}}}"#,
+    );
+    write(
+        &ws.path().join("a/nested/.hurl/settings.json"),
+        r#"{"profiles": {"a": {}}}"#,
+    );
+    write(
+        &ws.path().join("a/nested/n.hurl"),
+        "GET {{host}}/n\nHTTP 200\n",
+    );
+    let (code, _, err) = run(ws.path(), &["--profile", "a", "a"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("api.hurl: passed") && err.contains("n.hurl: passed"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_folder_without_tests_is_an_error() {
+    let host = echo_server();
+    let p = hooked_folder(&host);
+    std::fs::create_dir_all(p.path().join("empty")).unwrap();
+    let (code, _, err) = run(p.path(), &["empty"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("No .hurl files to run in empty"), "{err}");
+}
+
+#[test]
+fn a_failed_file_in_a_loop_fails_the_run_and_its_report() {
+    let host = echo_server();
+    let p = hooked_folder(&host);
+    let report = ["-f", "junit", "-o", "out.xml", "loop"];
+    let (code, _, err) = run(p.path(), &report);
+    assert_eq!(code, 4, "{err}");
+    assert!(
+        err.contains(
+            "loop/code.hurl[500]' failed: line 2: Assert status code: actual value is <500>"
+        ),
+        "{err}"
+    );
+    assert!(!err.contains("code.hurl[200]' failed"), "{err}");
+    let xml = std::fs::read_to_string(p.path().join("out.xml")).unwrap();
+    assert!(
+        xml.contains("failures=\"1\"") && xml.contains("[500]"),
+        "{xml}"
+    );
+
+    // Also when the script stops the file for it.
+    write(
+        &p.path().join(".hurl/scripts/each.js"),
+        r#"const r = hurl.run("code.hurl", { vars: { code: 500 } }); if (r.failed) hurl.stop("bad");"#,
+    );
+    let (code, _, err) = run(p.path(), &["loop"]);
+    assert_eq!(code, 4, "{err}");
+
+    // A script that expects the failure says so.
+    write(
+        &p.path().join(".hurl/scripts/each.js"),
+        r#"const r = hurl.run("code.hurl", { vars: { code: 500 }, allowFailure: true }); test("down", () => expect(r.failed).toBe(true));"#,
+    );
+    let (code, _, err) = run(p.path(), &["loop"]);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn captures_are_ignored_by_git_in_a_project_made_by_hand() {
+    let host = echo_server();
+    let p = hooked_folder(&host);
+    write(
+        &p.path().join("login.hurl"),
+        "GET {{host}}/login\nHTTP 200\n[Captures]\ntoken: jsonpath \"$.target\"\n",
+    );
+    let (code, _, err) = run(p.path(), &["--cache-captures", "login.hurl"]);
+    assert_eq!(code, 0, "{err}");
+    let hurl = p.path().join(".hurl");
+    assert!(std::fs::read_to_string(hurl.join(".env.cache"))
+        .unwrap()
+        .contains("token="));
+    assert!(std::fs::read_to_string(hurl.join(".gitignore"))
+        .unwrap()
+        .contains(".env.cache"));
+}

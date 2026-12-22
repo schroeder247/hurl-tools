@@ -301,7 +301,7 @@ console
 
 Scripts are sandboxed: they can `import` other files in `.hurl/scripts/`, but
 have no npm packages, files, network or processes. One call may take 5 seconds
-(`scripts.timeoutMs`).
+(`scripts.timeoutMs`), including `hurl.run`: raise it for long loops.
 
                                                   *hurl-scripts-intellisense*
 Completion in scripts: opening one writes `.hurl/jsconfig.json` and

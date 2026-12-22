@@ -41,8 +41,20 @@ The result has `passed` and `failed` (booleans), `exitCode`, `captures` (every c
 the file), `steps` (an array, one item per request: status, captures, failures and
 retries), `tests` and `ms`.
 
-`key` names each run, such as a user id. It shows in Test Explorer, the trace and reports,
-so `_user.hurl[2]` tells you which iteration failed.
+**When the file fails, the request that ran it fails too**, and so does the run, so a loop
+can't hide a failure. When a failure is expected, such as while polling, pass
+`allowFailure: true` and look at the result yourself:
+
+```js
+const r = hurl.run("_ready.hurl", { allowFailure: true });
+if (r.failed) console.log("not ready yet");
+```
+
+In an `@onError` script, the script's own decision counts instead.
+
+`key` names each run, such as a user id. It shows in the trace and in the message of a
+failure, in the terminal, the editor and reports, so `_user.hurl[2]` tells you which
+iteration failed.
 
 ::: tip Helper files
 A file meant only for `hurl.run`, like `_user.hurl`, isn't a test on its own: it needs
@@ -59,16 +71,67 @@ downloaded:
 ```js
 // .hurl/scripts/each-region.js  (@before, on the first request)
 for (const region of ["eu", "us", "ap"]) {
-  const r = hurl.run("_health.hurl", { vars: { region }, key: region });
-  if (r.failed) hurl.stop(`health check failed in ${region}`);
+  hurl.run("_health.hurl", { vars: { region }, key: region });
 }
+```
+
+Every region is checked, and each one that fails is reported as `_health.hurl[us]`.
+
+To keep test cases in a file, put it in `.hurl/scripts/` and import it. Each row runs the
+same request with its own values:
+
+`.hurl/scripts/data/users.json`:
+
+```json
+[
+  { "id": 1, "status": 200 },
+  { "id": 999, "status": 404 }
+]
+```
+
+```hurl
+# _user.hurl
+GET {{host}}/users/{{id}}
+HTTP *
+[Asserts]
+status toString == "{{status}}"
+```
+
+```js
+// .hurl/scripts/each-user.js  (@after, on any request)
+import users from "./data/users.json" with { type: "json" };
+
+for (const { id, status } of users) {
+  hurl.run("_user.hurl", { vars: { id, status }, key: id });
+}
+```
+
+A CSV file is imported as text. This reads simple ones, without quotes or commas inside a
+value:
+
+```js
+import csv from "./data/users.csv" with { type: "text" };
+
+const [header, ...rows] = csv.trim().split(/\r?\n/).map((line) => line.split(","));
+for (const row of rows) {
+  const user = Object.fromEntries(header.map((name, i) => [name, row[i]]));
+  hurl.run("_user.hurl", { vars: user, key: user.id });
+}
+```
+
+The whole loop counts as one hook call, which may take 5 seconds. For a longer list, raise
+the limit in `.hurl/settings.json`:
+
+```json
+{ "scripts": { "timeoutMs": 60000 } }
 ```
 
 ## Skip and stop
 
 - `skip("reason")` in a `@before` script leaves the request unsent. It shows as skipped
   (not failed) in Test Explorer and reports. Later requests still run.
-- `hurl.stop("reason")` runs no more requests of this file.
+- `hurl.stop("reason")` runs no more requests of this file. It isn't a failure: use
+  `throw new Error("reason")` when the file should fail.
 
 ```js
 // .hurl/scripts/not-in-prod.js  (@before)
@@ -119,7 +182,7 @@ For every request, set handlers in `.hurl/settings.json`: `"scripts": { "onError
 |---|---|---|
 | `scripts.maxRetries` | 2 | A request being retried forever |
 | `scripts.maxDepth` | 16 | `hurl.run` calls nesting forever, such as a file that runs itself |
-| `scripts.timeoutMs` | 5000 | A hook call that hangs |
+| `scripts.timeoutMs` | 5000 | A hook call that hangs, or a loop that runs longer than this |
 
 ![Test Explorer with a skipped request and a request that passed on retry](../images/08-test-explorer-control.jpg)
 

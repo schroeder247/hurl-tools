@@ -579,7 +579,8 @@ scripts.after                                    *hurl-settings-scripts.after*
     Type: array.
 
 scripts.timeoutMs                            *hurl-settings-scripts.timeoutMs*
-    Time limit for one hook call, in milliseconds.
+    Time limit for one hook call, in milliseconds, including files it runs
+    with hurl.run().
     Type: integer. Default: 5000.
 
 scripts.onError                                *hurl-settings-scripts.onError*

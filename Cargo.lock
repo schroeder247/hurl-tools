@@ -1499,6 +1499,7 @@ dependencies = [
  "hurl-embedded",
  "hurl-script",
  "hurl_core",
+ "ignore",
  "jsonc-parser",
  "once_cell",
  "regex",

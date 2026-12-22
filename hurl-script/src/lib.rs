@@ -667,7 +667,8 @@ impl ScriptHost {
         }
         if timed_out {
             bail!(
-                "{} timed out after {} ms",
+                "{} timed out after {} ms, counting the files it runs with hurl.run(). \
+                 Raise scripts.timeoutMs in .hurl/settings.json to give it longer",
                 display_name(root, script),
                 self.timeout.as_millis()
             );

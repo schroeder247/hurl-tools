@@ -617,7 +617,7 @@
       const ops = globalThis.Deno?.core?.ops;
       if (!ops?.op_hurl_run) throw new Error("hurl.run() is not available here");
       const raw = ops.op_hurl_run(
-        JSON.stringify({ file, vars: options.vars ?? {}, key: options.key ?? null }),
+        JSON.stringify({ file, vars: options.vars ?? {}, key: options.key ?? null, allowFailure: options.allowFailure === true }),
       );
       const result = JSON.parse(raw);
       if (result.__error) throw new Error(`hurl.run(${show(file)}): ${result.__error}`);

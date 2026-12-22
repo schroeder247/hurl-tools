@@ -212,8 +212,8 @@ test("every package has a version", () => expect(Object.values(versions)).not.to
 ```
 
 The list can come from anywhere a script can read: a previous response
-(`steps.list.response.json()`), a variable, or a captured value. Scripts can't read files,
-so for a CSV, capture it with a request or put the list in a script file and `import` it.
+(`steps.list.response.json()`), a variable, or a JSON or CSV file in `.hurl/scripts/` that it
+imports: see [Data-driven runs](https://schroeder247.github.io/hurl-tools/guide/control-flow#data-driven-runs).
 
 ## Wait until something is ready
 
