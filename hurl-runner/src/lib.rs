@@ -33,6 +33,7 @@ pub mod levels;
 pub mod logging;
 pub mod reports;
 pub mod request_edit;
+pub mod runlog;
 pub mod trace;
 
 use anyhow::{Context, Result};
@@ -1711,6 +1712,7 @@ pub fn session_settings(
         let known = cookie_jar::without_redacted(cookie_jar::read(Path::new(COOKIE_JAR)));
         fs::write(&jar, cookie_jar::serialize(&known))
             .context("copying the project's cookie jar")?;
+        runlog::load_origins(Path::new(runlog::ORIGINS));
         config.cookies.run_jar = Some(jar);
     } else {
         config.cookies.output = None;
@@ -2172,13 +2174,13 @@ fn run_hurl_with_report(
     // Hurl writes the run's cookies to a copy; the changes go back into the project's jar
     // when the run ends, under a lock, so concurrent runs keep each other's cookies.
     let jar_before = if config.cookies.uses_project_jar() {
-        let before = fs::read_to_string(COOKIE_JAR).unwrap_or_default();
         let copy = report_dir.join("cookies.txt");
-        let before = cookie_jar::parse(&before);
+        let before = cookie_jar::read(Path::new(COOKIE_JAR));
         let sent = cookie_jar::without_redacted(before.clone());
         fs::write(&copy, cookie_jar::serialize(&sent))
             .context("copying the project's cookie jar")?;
         config.cookies.run_jar = Some(copy);
+        runlog::load_origins(Path::new(runlog::ORIGINS));
         Some(before)
     } else {
         None
@@ -2269,7 +2271,9 @@ fn run_hurl_with_report(
             std::iter::once(std::ffi::OsString::from("hurl"))
                 .chain(hurl_args.iter().map(std::ffi::OsString::from)),
         ));
-        hooks::note_captured(&hurl_embedded::take_captured());
+        let captured = hurl_embedded::take_captured();
+        hooks::note_captured(&captured);
+        runlog::keep_sent(captured.sent);
         print_masked_output(masked_output.as_deref(), &known_secrets(&config));
         code
     } else {
@@ -2301,6 +2305,20 @@ fn run_hurl_with_report(
     // Files run by Hurl in one go: their steps, from its report.
     let scripted_paths: Vec<&PathBuf> = scripted.iter().map(|(f, _)| f).collect();
     trace_report_steps(&report_dir, &scripted_paths);
+    let sources = variable_sources(&config, args.profile.as_deref());
+    let logs = run_logs(
+        &report_dir,
+        &scripted_paths,
+        &config,
+        &hurl_config,
+        &sources,
+    );
+    if jar_before.is_some() {
+        let saved = runlog::save_origins(Path::new(runlog::ORIGINS), Path::new(COOKIE_JAR));
+        if let Err(e) = saved {
+            tracing::warn!(error = %e, "could not save where the cookies came from");
+        }
+    }
 
     // Parse and cache results
     let workspace_root = std::env::current_dir().unwrap_or_default();
@@ -2314,7 +2332,6 @@ fn run_hurl_with_report(
         .lock()
         .map(|n| n.hidden.clone())
         .unwrap_or_default();
-    let sources = variable_sources(&config, args.profile.as_deref());
     for hurl_file in &args.files {
         if let Some(mut file_results) = parse_file_report(&report_dir, hurl_file, &sources)? {
             file_results.profile = args.profile.clone();
@@ -2338,6 +2355,7 @@ fn run_hurl_with_report(
                     &config.history,
                     &stamp,
                     &trace::events(),
+                    logs.get(&hurl_file.display().to_string()),
                 ) {
                     Ok(Some(path)) => {
                         tracing::info!(run = %path.display(), "run recorded in history")
@@ -2464,7 +2482,7 @@ fn run_hurl_with_report(
         }
     }
     if args.json {
-        let doc = json_results(&report_dir, code)?;
+        let doc = json_results(&report_dir, code, &logs)?;
         println!("{}", serde_json::to_string(&doc)?);
     }
     if summarize {
@@ -2484,7 +2502,7 @@ fn run_hurl_with_report(
         );
     }
     if let (Some(out), "json") = (&args.output, args.format.as_str()) {
-        let doc = json_results(&report_dir, code)?;
+        let doc = json_results(&report_dir, code, &logs)?;
         fs::write(out, serde_json::to_string_pretty(&doc)? + "\n")
             .with_context(|| format!("writing the results to {}", out.display()))?;
     }
@@ -2614,6 +2632,41 @@ fn trace_report_steps(report_dir: &Path, skip: &[&PathBuf]) {
             );
         }
     }
+}
+
+/// The run log of each file in the report, by the name the report has for it.
+fn run_logs(
+    report_dir: &Path,
+    scripted: &[&PathBuf],
+    config: &HurlConfig,
+    hurl_config: &HurlConfig,
+    sources: &BTreeMap<String, String>,
+) -> BTreeMap<String, Value> {
+    let secrets = known_secrets(config);
+    let mut vars = hooks::env_variables();
+    vars.extend(hooks::read_dotenv_files(&config.variables.files));
+    vars.extend(config.variables.inline.clone());
+    let args = build_hurl_args(hurl_config, &[]);
+    let files = fs::read_to_string(report_dir.join("report.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+        .unwrap_or_default();
+    let mut logs = BTreeMap::new();
+    for f in &files {
+        let Some(name) = f["filename"].as_str() else {
+            continue;
+        };
+        // With hooks in the run, each file was logged when it ran.
+        if scripted.is_empty() {
+            let auth = config.auth_applied.as_ref();
+            runlog::add_plain(f, name, vars.clone(), sources, auth, &args, &secrets);
+        }
+        if let Some(log) = runlog::take(name, &secrets) {
+            // `--repeat` runs a file more than once: the first is the one that is kept.
+            logs.entry(name.to_string()).or_insert(log);
+        }
+    }
+    logs
 }
 
 /// Files among `files` whose requests have hooks, with their parsed hook bindings.
@@ -2826,16 +2879,17 @@ fn shell_quote(s: &str) -> String {
     }
 }
 
-/// Replaces secret values with `***` in Hurl's JSON report and the text response bodies
-/// it stored, except in captures (`.hurl/.env.cache` must keep values that work).
+/// Replaces secret values, also as they look in JSON, a URL or a form, with `***` in
+/// Hurl's JSON report and the text response bodies it stored, except in captures (`.hurl/.env.cache` must keep values that work).
 fn redact_report(report_dir: &Path, secrets: &BTreeMap<String, String>) {
     if secrets.values().all(|v| v.is_empty()) {
         return;
     }
+    let masks = runlog::masks(secrets);
     let report = report_dir.join("report.json");
     if let Ok(text) = fs::read_to_string(&report) {
         if let Ok(mut doc) = serde_json::from_str::<Value>(&text) {
-            redact_except_captures(&mut doc, secrets);
+            redact_except_captures(&mut doc, &masks);
             let _ = fs::write(&report, doc.to_string());
         }
     }
@@ -2844,27 +2898,30 @@ fn redact_report(report_dir: &Path, secrets: &BTreeMap<String, String>) {
             continue;
         }
         if let Ok(text) = fs::read_to_string(&entry) {
-            let redacted = hooks::redact_secrets(&text, secrets);
-            if redacted != text {
+            if let Some(redacted) = runlog::mask_text(&text, &masks) {
                 let _ = fs::write(&entry, redacted);
             }
         }
     }
 }
 
-fn redact_except_captures(value: &mut Value, secrets: &BTreeMap<String, String>) {
+fn redact_except_captures(value: &mut Value, masks: &[String]) {
     match value {
         Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 if k != "captures" {
-                    redact_except_captures(v, secrets);
+                    redact_except_captures(v, masks);
                 }
             }
         }
         Value::Array(items) => items
             .iter_mut()
-            .for_each(|v| redact_except_captures(v, secrets)),
-        Value::String(s) => *s = hooks::redact_secrets(s, secrets),
+            .for_each(|v| redact_except_captures(v, masks)),
+        Value::String(s) => {
+            if let Some(masked) = runlog::mask_text(s, masks) {
+                *s = masked;
+            }
+        }
         _ => {}
     }
 }
@@ -2952,11 +3009,30 @@ fn run_with_hooks(
                 file_args.push("--no-output".into());
             }
             file_args.push(file.display().to_string());
+            // Hurl drops from a report it adds to what it does not know (hook records,
+            // skipped requests): the earlier files' results go back in front of its own.
+            let report_path = report_dir.join("report.json");
+            let mut earlier = hooks::read_report(&report_path);
+            let _ = fs::remove_file(&report_path);
             let code = hurl_embedded::run_cli(
                 std::iter::once(std::ffi::OsString::from("hurl"))
                     .chain(file_args.iter().map(std::ffi::OsString::from)),
             );
-            hooks::note_captured(&hurl_embedded::take_captured());
+            let captured = hurl_embedded::take_captured();
+            hooks::note_captured(&captured);
+            runlog::keep_sent(captured.sent);
+            // Logged now: what sets a cookie or sends a request next comes after it.
+            let report = hooks::read_report(&report_path);
+            if let Some(result) = report.last() {
+                let name = file.display().to_string();
+                let auth = config.auth_applied.as_ref();
+                let own = reports::without_own_reports(build_hurl_args(hurl_config, &[]));
+                runlog::add_plain(result, &name, vars.clone(), &sources, auth, &own, &secrets);
+            }
+            if !earlier.is_empty() {
+                earlier.extend(report);
+                hooks::write_report(&report_path, &earlier)?;
+            }
             hurl_embedded::exit_code_to_i32(code)
         };
         print_masked_output(masked_output, &known_secrets(config));
@@ -4275,8 +4351,13 @@ const JSON_RESULTS_VERSION: u32 = 1;
 
 /// Builds the `--json` document from Hurl's JSON report in `report_dir`: Hurl's own
 /// schema (entries, calls, asserts, captures, timings, cookies) with each stored
-/// response body inlined as `bodyText` (UTF-8) or `bodyBase64`.
-fn json_results(report_dir: &Path, exit_code: i32) -> Result<Value> {
+/// response body inlined as `bodyText` (UTF-8) or `bodyBase64`, and each file's run log
+/// ([`runlog`]) as `log`.
+fn json_results(
+    report_dir: &Path,
+    exit_code: i32,
+    logs: &BTreeMap<String, Value>,
+) -> Result<Value> {
     let report_path = report_dir.join("report.json");
     let mut files = match fs::read_to_string(&report_path) {
         Ok(content) => serde_json::from_str::<Value>(&content)
@@ -4287,6 +4368,9 @@ fn json_results(report_dir: &Path, exit_code: i32) -> Result<Value> {
     if let Value::Array(files) = &mut files {
         for file in files {
             inline_bodies(file, report_dir);
+            if let Some(log) = file["filename"].as_str().and_then(|f| logs.get(f)) {
+                file["log"] = log.clone();
+            }
         }
     }
     Ok(serde_json::json!({
@@ -4553,7 +4637,7 @@ mod json_results_tests {
         }]);
         fs::write(dir.path().join("report.json"), report.to_string()).unwrap();
 
-        let doc = json_results(dir.path(), 0).unwrap();
+        let doc = json_results(dir.path(), 0, &BTreeMap::new()).unwrap();
         assert_eq!(doc["version"], 1);
         assert_eq!(doc["exitCode"], 0);
         let calls = &doc["files"][0]["entries"][0]["calls"];
@@ -4565,7 +4649,7 @@ mod json_results_tests {
     #[test]
     fn missing_report_gives_empty_files() {
         let dir = tempfile::tempdir().unwrap();
-        let doc = json_results(dir.path(), 2).unwrap();
+        let doc = json_results(dir.path(), 2, &BTreeMap::new()).unwrap();
         assert_eq!(doc["files"], serde_json::json!([]));
         assert_eq!(doc["exitCode"], 2);
     }
@@ -4581,15 +4665,18 @@ mod redact_tests {
         let report = serde_json::json!([{ "entries": [{
             "captures": [{ "name": "token", "value": "s3cret" }],
             "calls": [{ "response": {
-                "headers": [{ "name": "X-Echo", "value": "key s3cret" }],
+                "headers": [{ "name": "X-Echo", "value": "key s3cret" },
+                    { "name": "Authorization", "value": "Basic dTpzM2NyZXQ=" }],
                 "body": "store/1.txt"
-            }}]
+            }}],
+            "curl_cmd": "curl --data 'pw=p%26a%20ss'"
         }]}]);
         fs::write(dir.path().join("report.json"), report.to_string()).unwrap();
         fs::create_dir_all(dir.path().join("store")).unwrap();
         fs::write(dir.path().join("store/1.txt"), "{\"key\":\"s3cret\"}").unwrap();
         let mut secrets = BTreeMap::new();
         secrets.insert("API_KEY".to_string(), "s3cret".to_string());
+        secrets.insert("PW".to_string(), "p&a ss".to_string());
 
         redact_report(dir.path(), &secrets);
 
@@ -4601,6 +4688,11 @@ mod redact_tests {
             entry["calls"][0]["response"]["headers"][0]["value"],
             "key ***"
         );
+        assert_eq!(
+            entry["calls"][0]["response"]["headers"][1]["value"],
+            "Basic ***"
+        );
+        assert_eq!(entry["curl_cmd"], "curl --data 'pw=***'");
         assert_eq!(entry["captures"][0]["value"], "s3cret");
         assert_eq!(
             fs::read_to_string(dir.path().join("store/1.txt")).unwrap(),

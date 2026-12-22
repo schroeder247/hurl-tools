@@ -283,6 +283,7 @@ const QUERY_REF: i64 = 11;
 const FORM_REF: i64 = 12;
 const COOKIES_REF: i64 = 13;
 const SENT_REF: i64 = 14;
+const JAR_REF: i64 = 15;
 
 const NO_RESPONSE: &str = "No response yet: step over a request first";
 

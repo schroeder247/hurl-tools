@@ -897,6 +897,7 @@ impl HurlDebugAdapter {
         }
         add("Response", 2, Some("registers"));
         add("Response Body", 4, Some("arguments"));
+        add("Cookie Jar", JAR_REF, None);
         add("Project Variables", PROJECT_VAR_REF, None);
         out
     }
@@ -1026,6 +1027,7 @@ impl HurlDebugAdapter {
                     })
                     .collect()
             }
+            JAR_REF => self.jar_variables(),
             _ => match self.session.var_ref_paths.get(&reference).cloned()? {
                 VarRef::Fields(fields) => pairs(&fields),
                 VarRef::Value(value) => self.value_children(&value),
@@ -1033,6 +1035,113 @@ impl HurlDebugAdapter {
                 _ => return None,
             },
         })
+    }
+
+    /// The cookies the next requests send, each with its details and what set it.
+    fn jar_variables(&mut self) -> Vec<Value> {
+        let cookies = self.scratch().map(|s| s.cookies()).unwrap_or_default();
+        if cookies.is_empty() {
+            return vec![serde_json::json!({
+                "name": "(no cookies)", "value": "", "type": "string", "variablesReference": 0,
+                "presentationHint": { "attributes": ["readOnly"] }
+            })];
+        }
+        let names: Vec<_> = cookies
+            .iter()
+            .map(|(c, _)| (c.name.clone(), String::new()))
+            .collect();
+        let mut out = Vec::new();
+        for (name, (c, by)) in numbered(&names).into_iter().zip(cookies) {
+            let mut fields = vec![
+                ("domain".to_string(), c.domain),
+                ("path".to_string(), c.path),
+            ];
+            let expires = chrono::DateTime::from_timestamp(c.expires, 0).filter(|_| c.expires > 0);
+            fields.push((
+                "expires".into(),
+                expires.map_or("with the session".into(), |t| {
+                    t.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+                }),
+            ));
+            let flags = [
+                (c.secure, "Secure"),
+                (c.http_only, "HttpOnly"),
+                (c.include_subdomains, "subdomains too"),
+            ];
+            let flags: Vec<_> = flags.iter().filter(|f| f.0).map(|f| f.1).collect();
+            if !flags.is_empty() {
+                fields.push(("flags".into(), flags.join(", ")));
+            }
+            let by = by.map_or("not known".to_string(), |by| {
+                format!(
+                    "{by}{}",
+                    if by.earlier {
+                        ", in an earlier run"
+                    } else {
+                        ""
+                    }
+                )
+            });
+            fields.push(("origin".into(), by));
+            let value = self.session.shown(&Value::String(c.value));
+            out.push(serde_json::json!({
+                "name": name, "value": plain_text(&value), "type": "string",
+                "variablesReference": self.session.alloc_var_ref(VarRef::Fields(fields))
+            }));
+        }
+        out
+    }
+
+    /// Changes the value of a cookie that [`Self::jar_variables`] shows as `name`.
+    fn edit_cookie(&mut self, name: &str, text: &str) -> std::result::Result<String, String> {
+        if text.contains(SECRET_MASK) {
+            return Err("Dots stand for a secret: leave this value as it is.".into());
+        }
+        if text.contains(';') || text.chars().any(char::is_control) {
+            return Err("A cookie's value can't have a semicolon, tab or line break.".into());
+        }
+        let cookies = self.scratch()?.cookies();
+        let names: Vec<_> = cookies
+            .iter()
+            .map(|(c, _)| (c.name.clone(), String::new()))
+            .collect();
+        let at = numbered(&names).iter().position(|n| n == name);
+        let mut cookie = at
+            .map(|i| cookies[i].0.clone())
+            .ok_or("That cookie is gone.")?;
+        cookie.value = text.to_string();
+        self.change_cookies(&[hurl_script::CookieEdit::Set { cookie }])?;
+        Ok(text.to_string())
+    }
+
+    /// Changes the cookies that the next requests send.
+    pub(crate) fn change_cookies(
+        &mut self,
+        edits: &[hurl_script::CookieEdit],
+    ) -> std::result::Result<(), String> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let jars = self
+            .scratch()?
+            .change_cookies(edits)
+            .map_err(|e| format!("{e:#}"))?;
+        self.keep_cookies(jars);
+        Ok(())
+    }
+
+    /// Hands a change of the jar to the request that is under way: Hurl has read the jar
+    /// before, and writes its own when the request is done.
+    pub(crate) fn keep_cookies(
+        &mut self,
+        (before, after): (Vec<hurl_script::JarCookie>, Vec<hurl_script::JarCookie>),
+    ) {
+        if let Some(f) = self.session.flight.as_mut() {
+            f.reply.cookies = Some(match f.reply.cookies.take() {
+                Some((first, _)) => (first, after),
+                None => (before, after),
+            });
+        }
     }
 
     /// A value as a variable, which expands when it holds others.
@@ -1154,6 +1263,7 @@ impl HurlDebugAdapter {
             REQUEST_REF | HEADERS_REF | QUERY_REF | FORM_REF | COOKIES_REF => {
                 self.edit_request(reference, &name, &value)
             }
+            JAR_REF => self.edit_cookie(&name, &value),
             _ => Err("This value can't be changed.".to_string()),
         };
         match result {

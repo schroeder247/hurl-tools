@@ -294,6 +294,12 @@ M.subcommands = {
             return require("hurl.response").views
         end,
     },
+    steps = {
+        fn = function()
+            require("hurl.response").open_at_cursor("log")
+        end,
+        desc = "Every step of the last run: what was written, what scripts put in, and where it came from",
+    },
     tests = {
         fn = function()
             require("hurl.tests").open()
@@ -305,6 +311,12 @@ M.subcommands = {
             require("hurl.variables").open()
         end,
         desc = "Every variable of the project by level (session, profile, project, inherited), with what overrides what",
+    },
+    cookies = {
+        fn = function()
+            require("hurl.cookies").open()
+        end,
+        desc = "The cookies kept between runs, with what set each one: change, add and delete them",
     },
     problems = {
         fn = function()

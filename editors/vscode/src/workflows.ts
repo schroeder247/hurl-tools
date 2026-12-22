@@ -2,6 +2,7 @@ import { registerAnatomy } from './anatomyView';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { CookiesView } from './cookies';
 import { registerSnippets } from './snippets';
 import { ConfigCheck } from './configCheck';
 import { registerQuickFixes } from './quickFixes';
@@ -117,12 +118,15 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     const variablesView = new VariablesView(secrets, profiles, store, auth);
     const scriptsView = new ScriptsView();
     const responsesView = new ResponsesView(store);
+    const cookiesView = new CookiesView(tool);
     context.subscriptions.push(
-        variablesView, scriptsView, responsesView,
+        variablesView, scriptsView, responsesView, cookiesView,
         vscode.window.createTreeView('hurl.variables', { treeDataProvider: variablesView, showCollapseAll: true }),
         vscode.window.createTreeView('hurl.scripts', { treeDataProvider: scriptsView }),
-        vscode.window.createTreeView('hurl.responses', { treeDataProvider: responsesView })
+        vscode.window.createTreeView('hurl.responses', { treeDataProvider: responsesView }),
+        vscode.window.createTreeView('hurl.cookies', { treeDataProvider: cookiesView, showCollapseAll: true })
     );
+    context.subscriptions.push(store.onDidRecord(() => cookiesView.soon()));
     const viewCommands: Record<string, (node: any) => unknown> = {
         'hurl.var.add': (n) => variablesView.add(n),
         'hurl.var.edit': (n) => variablesView.edit(n),
@@ -151,9 +155,18 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         'hurl.responses.rerun': (n) => responsesView.rerun(n),
         'hurl.responses.openFile': (n) => responsesView.openFile(n),
         'hurl.responses.pin': (n) => responsesView.pin(n, true),
+        'hurl.responses.openLog': (n) => responsesView.openLog(n),
         'hurl.responses.openTrace': (n) => responsesView.openTrace(n),
         'hurl.responses.unpin': (n) => responsesView.pin(n, false),
-        'hurl.responses.delete': (n) => responsesView.delete(n)
+        'hurl.responses.delete': (n) => responsesView.delete(n),
+        'hurl.cookies.show': () => cookiesView.show(),
+        'hurl.cookies.refresh': () => cookiesView.refresh(),
+        'hurl.cookies.add': (n) => cookiesView.add(n),
+        'hurl.cookies.edit': (n) => cookiesView.edit(n),
+        'hurl.cookies.copyValue': (n) => cookiesView.copy(n),
+        'hurl.cookies.openSource': (n) => cookiesView.openSource(n),
+        'hurl.cookies.delete': (n) => cookiesView.remove(n),
+        'hurl.cookies.clear': (n) => cookiesView.clear(n)
     };
     for (const [id, fn] of Object.entries(viewCommands)) {
         context.subscriptions.push(vscode.commands.registerCommand(id, fn));
@@ -570,6 +583,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             { label: '$(symbol-variable) Add Variable...', detail: 'In settings.json, a .env file or the keychain', command: 'hurl.var.add' },
             { label: '$(layers) Add Profile...', detail: 'An environment such as dev or staging', command: 'hurl.profile.add' },
             { label: '$(key) Set Secret...', detail: 'Stored in your OS keychain, never in git', command: 'hurl.setSecret' },
+            { label: '$(globe) Add Cookie...', detail: 'Sent to its host from the next run on', command: 'hurl.cookies.add' },
             { label: '$(shield) Configure Auth...', detail: 'OAuth 2, API key, bearer, Basic and more', command: 'hurl.auth.configure' },
             sep('Scripts'),
             { label: '$(file-code) New Script Hook...', detail: 'JavaScript that runs before or after a request', command: 'hurl.script.new' },

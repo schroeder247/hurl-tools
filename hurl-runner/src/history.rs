@@ -72,10 +72,23 @@ pub fn trace_path(run_file: &Path) -> PathBuf {
     run_file.with_file_name(format!("{stem}.trace.jsonl"))
 }
 
-/// Removes a run and its trace.
+/// The run's log next to a run file: `<stamp>.log.jsonl`, one step per line (see
+/// [`crate::runlog`]); response bodies are in `bodies/`, as those of the run are.
+pub fn log_path(run_file: &Path) -> PathBuf {
+    trace_path(run_file).with_file_name(
+        trace_path(run_file)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .replace(".trace.jsonl", ".log.jsonl"),
+    )
+}
+
+/// Removes a run, its trace and its log.
 fn remove_run(p: &Path) {
     let _ = fs::remove_file(p);
     let _ = fs::remove_file(trace_path(p));
+    let _ = fs::remove_file(log_path(p));
 }
 
 /// Records one run (a cache document for one file) and its trace, and prunes the
@@ -87,6 +100,7 @@ pub fn record(
     config: &HistoryConfig,
     stamp: &str,
     trace: &[crate::trace::TraceEvent],
+    log: Option<&Value>,
 ) -> std::io::Result<Option<PathBuf>> {
     if !config.enabled || config.max_runs == 0 {
         return Ok(None);
@@ -95,6 +109,18 @@ pub fn record(
     crate::create_private_dir(&root.join(DIR))?;
     fs::create_dir_all(&dir)?;
     let bodies = root.join(DIR).join(BODIES);
+    // Keeps a body by the hash of its compact text (the same body, the same file); the
+    // file is pretty-printed for people who open it.
+    let keep = |body: &Value| -> std::io::Result<String> {
+        let text = serde_json::to_string(body).unwrap_or_default();
+        let hash = format!("{:016x}", fnv1a64(text.as_bytes()));
+        let path = bodies.join(format!("{hash}.json"));
+        if !path.exists() {
+            fs::create_dir_all(&bodies)?;
+            fs::write(&path, serde_json::to_string_pretty(body).unwrap_or(text))?;
+        }
+        Ok(hash)
+    };
     let mut run = run.clone();
     if let Ok(origin) = std::env::var(crate::RUN_ORIGIN_ENV) {
         if let Some(obj) = run.as_object_mut() {
@@ -111,16 +137,7 @@ pub fn record(
             continue;
         };
         if let Some(body) = response.remove("body") {
-            // The hash is of the compact text (the same body, the same file); the file is
-            // pretty-printed for people who open it.
-            let text = serde_json::to_string(&body).unwrap_or_default();
-            let hash = format!("{:016x}", fnv1a64(text.as_bytes()));
-            let path = bodies.join(format!("{hash}.json"));
-            if !path.exists() {
-                fs::create_dir_all(&bodies)?;
-                fs::write(&path, serde_json::to_string_pretty(&body).unwrap_or(text))?;
-            }
-            response.insert("body_ref".into(), json!(hash));
+            response.insert("body_ref".into(), json!(keep(&body)?));
         }
     }
     let mut name = format!("{stamp}.json");
@@ -140,6 +157,30 @@ pub fn record(
             .filter_map(|e| serde_json::to_string(e).ok())
             .collect();
         fs::write(trace_path(&file), lines.join("\n") + "\n")?;
+    }
+    if let Some(log) = log {
+        let mut lines = String::new();
+        for step in log["steps"].as_array().into_iter().flatten() {
+            let mut step = step.clone();
+            for response in step
+                .pointer_mut("/entry/calls")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["response"].as_object_mut())
+            {
+                if let Some(Value::String(text)) = response.remove("bodyText") {
+                    let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+                    response.insert("body_ref".into(), json!(keep(&body)?));
+                }
+            }
+            lines.push_str(&step.to_string());
+            lines.push('\n');
+        }
+        if let Some(n) = log["dropped"].as_u64() {
+            lines.push_str(&format!("{}\n", json!({ "dropped": n })));
+        }
+        fs::write(log_path(&file), lines)?;
     }
     prune(root, config)?;
     Ok(Some(file))
@@ -269,6 +310,14 @@ fn gc_bodies(root: &Path) -> std::io::Result<()> {
                 }
             }
         }
+        for line in fs::read_to_string(log_path(&p)).unwrap_or_default().lines() {
+            let step: Value = serde_json::from_str(line).unwrap_or_default();
+            for call in step["entry"]["calls"].as_array().into_iter().flatten() {
+                if let Some(h) = call["response"]["body_ref"].as_str() {
+                    used.insert(format!("{h}.json"));
+                }
+            }
+        }
     }
     for e in entries.flatten() {
         if !used.contains(&e.file_name().to_string_lossy().to_string()) {
@@ -331,6 +380,7 @@ mod tests {
                 &config,
                 &format!("2026121{i}T000000000Z"),
                 &[],
+                None,
             )
             .unwrap();
             if i == 0 {
@@ -390,6 +440,7 @@ mod tests {
                 &config,
                 &format!("2026121{i}T000000000Z"),
                 &[],
+                None,
             )
             .unwrap();
         }
@@ -416,6 +467,7 @@ mod tests {
             &config,
             "s",
             &[],
+            None,
         )
         .unwrap();
         assert!(!dir.path().join(DIR).exists());

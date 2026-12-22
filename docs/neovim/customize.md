@@ -57,7 +57,7 @@ vim.g.hurl = {
 ## Layouts and icons
 
 The plugin opens plain windows and leaves the layout to you. Each one sets `b:hurl_panel` to
-`"response"`, `"tests"`, `"variables"` or `"log"`, for edgy.nvim or a statusline condition:
+`"response"`, `"tests"`, `"variables"`, `"cookies"` or `"log"`, for edgy.nvim or a statusline condition:
 
 ```lua
 require("edgy").setup({

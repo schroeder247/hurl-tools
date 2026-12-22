@@ -204,6 +204,7 @@ are short: Hdrs, Req, Asrt, Capt, Time.
     `4`     Asserts    every assert and script test, with the actual value
     `5`     Captures   the captured values
     `6`     Timings    DNS, connect, TLS, first byte and total
+    `7`     Log        every step of the run: |:Hurl-steps|
 
                                                          *hurl-response-keys*
     <Tab> <S-Tab>   next and previous view
@@ -499,6 +500,18 @@ Results ~
 :Hurl compare           Diff the response of the request under the cursor with
                         an earlier run.
 
+                                                                 *:Hurl-steps*
+:Hurl steps             Every step of the last run, in the response window's
+                        Log view: also requests that scripts ran, tries sent
+                        again and skipped requests. `+` `~` `-` mark what was
+                        added, changed or removed compared with the file, and
+                        after the arrow is what did it (a script's line,
+                        `auth`, a cookie). In this view:
+                            <CR>    open a step, or go to what made a change
+                            o       show the step's response
+                            d       compare the request as written and as sent
+                            zR zM   open, close every step
+
                                                                  *:Hurl-trace*
 :Hurl trace             Open the last run's trace.
 
@@ -584,6 +597,10 @@ Project ~
 :Hurl variables         A panel with every variable of the project, where its
                         value comes from and what it overrides, and the
                         secrets still missing. |hurl-variables-panel|
+
+                                                               *:Hurl-cookies*
+:Hurl cookies           A panel with the cookies kept between runs and what
+                        set each one, to change them. |hurl-cookies-panel|
 
                                                                  *:Hurl-check*
 :Hurl check [dir]       Check the project's configuration. Problems go to the
@@ -802,6 +819,9 @@ Each group follows a standard one, so colorschemes work as they are.
     `HurlViewActive`    the current view                 TabLineSel
     `HurlHeaderName`    the `# @name` in the window's bar  Title
     `HurlHeaderUrl`     the path, without a name         Normal
+    `HurlDiffAdded`     put in by a script, auth or a cookie  Added
+    `HurlDiffChanged`   changed by one                   Changed
+    `HurlDiffRemoved`   taken out by one                 Removed
 
 The run log (|:Hurl-log|):
 
@@ -974,7 +994,7 @@ A profile for one project, from its own |exrc| ~
 <
 Place the panels with edgy.nvim ~
 
-The plugin's windows set `b:hurl_panel` to "response", "tests", "variables" or
+The plugin's windows set `b:hurl_panel` to "response", "tests", "variables", "cookies" or
 "log", for layouts and statusline conditions: >lua
     require("edgy").setup({
       left = {

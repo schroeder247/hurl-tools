@@ -63,6 +63,13 @@ function M.results_of(run, file)
         r.profile = run.doc.profile
         table.insert(out, r)
     end
+    local runlog = require("hurl.runlog")
+    local log = runlog.read(run.path, function(ref)
+        return M.body(run.root, ref)
+    end)
+    if log then
+        runlog.build(results.norm(file), run.root, log, out)
+    end
     return out
 end
 
@@ -213,12 +220,17 @@ function M.diff(left, right, left_name, right_name)
         notify("No differences: same status, headers and body.")
         return false
     end
+    M.diff_lines(M.as_text(left), M.as_text(right), left_name, right_name)
+end
+
+--- Opens two texts side by side in diff mode, in a new tab.
+function M.diff_lines(left, right, left_name, right_name)
     vim.cmd("tabnew")
-    local lbuf = scratch("hurl://compare/" .. left_name, M.as_text(left))
+    local lbuf = scratch("hurl://compare/" .. left_name, left)
     vim.api.nvim_win_set_buf(0, lbuf)
     vim.cmd("diffthis")
     vim.cmd("vertical rightbelow new")
-    local rbuf = scratch("hurl://compare/" .. right_name, M.as_text(right))
+    local rbuf = scratch("hurl://compare/" .. right_name, right)
     local tmp = vim.api.nvim_get_current_buf()
     vim.api.nvim_win_set_buf(0, rbuf)
     if vim.api.nvim_buf_is_valid(tmp) and tmp ~= rbuf then

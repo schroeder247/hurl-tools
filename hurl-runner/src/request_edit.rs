@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use base64::Engine;
-use hurl_core::ast::{Bytes, SectionValue, Template, TemplateElement};
+use hurl_core::ast::{Bytes, OptionKind, SectionValue, Template, TemplateElement};
 use hurl_script::{Header, ParamEdit, RequestEdits};
 use serde_json::Value;
 
@@ -19,6 +19,14 @@ pub struct RequestLayout {
     pub headers: Vec<(usize, String)>,
     /// `[Query]` sections: the section's line and each parameter's line and name.
     pub query_sections: Vec<(usize, Vec<(usize, String)>)>,
+    /// Each cookie of `[Cookies]`: its line and name.
+    pub cookies: Vec<(usize, String)>,
+    /// The line of `[Form]` or `[Multipart]`, which make the body.
+    pub form_line: Option<usize>,
+    /// The line of `[BasicAuth]`.
+    pub basic_auth_line: Option<usize>,
+    /// Lines of `[Options]` that add a header, with the header's name.
+    pub option_headers: Vec<(usize, String)>,
     /// Lines of the body, if any.
     pub body: Option<(usize, usize)>,
     /// The last line that belongs to the request (body included).
@@ -165,10 +173,34 @@ pub fn written_request(
             }
             SectionValue::Cookies(list) => {
                 for c in list {
+                    layout
+                        .cookies
+                        .push((c.name.source_info.start.line, render(&c.name, vars)));
                     cookies.push(Header {
                         name: render(&c.name, vars),
                         value: render(&c.value, vars),
                     });
+                }
+            }
+            SectionValue::FormParams(..) | SectionValue::MultipartFormData(..) => {
+                layout.form_line = Some(s.source_info.start.line);
+            }
+            SectionValue::BasicAuth(_) => {
+                layout.basic_auth_line = Some(s.source_info.start.line);
+            }
+            SectionValue::Options(options) => {
+                for o in options {
+                    let header = match &o.kind {
+                        OptionKind::User(_) | OptionKind::AwsSigV4(_) => "Authorization".into(),
+                        OptionKind::Compressed(_) => "Accept-Encoding".into(),
+                        OptionKind::Header(h) => {
+                            let h = render(h, vars);
+                            h.split(':').next().unwrap_or_default().trim().to_string()
+                        }
+                        _ => continue,
+                    };
+                    let line = o.space0.source_info.start.line;
+                    layout.option_headers.push((line, header));
                 }
             }
             _ => {}
@@ -677,11 +709,13 @@ mod tests {
                     op: "set".into(),
                     name: "X-Sig".into(),
                     value: Some("a#b".into()),
+                    at: None,
                 },
                 ParamEdit {
                     op: "delete".into(),
                     name: "x-old".into(),
                     value: None,
+                    at: None,
                 },
             ],
             query: vec![
@@ -689,11 +723,13 @@ mod tests {
                     op: "set".into(),
                     name: "y".into(),
                     value: Some("9".into()),
+                    at: None,
                 },
                 ParamEdit {
                     op: "delete".into(),
                     name: "z".into(),
                     value: None,
+                    at: None,
                 },
             ],
             body: Some("{\"a\":1}".into()),
@@ -717,6 +753,7 @@ mod tests {
                 op: "add".into(),
                 name: "p".into(),
                 value: Some("1".into()),
+                at: None,
             }],
             body: Some("hi {{x}}".into()),
             ..Default::default()
@@ -745,6 +782,7 @@ mod tests {
                 op: "delete".into(),
                 name: "X-Old".into(),
                 value: None,
+                at: None,
             }],
             ..Default::default()
         };
@@ -762,6 +800,7 @@ mod tests {
         let edits = RequestEdits {
             headers: (0..3)
                 .map(|i| ParamEdit {
+                    at: None,
                     op: "add".into(),
                     name: format!("X-{i}"),
                     value: Some("1".into()),
