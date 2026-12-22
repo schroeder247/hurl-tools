@@ -183,176 +183,228 @@
         "path": "./syntaxes/hurl-log.tmLanguage.json"
       }
     ],
-    "configuration": {
-      "title": "Hurl",
-      "properties": {
-        "hurl.server.path": {
-          "type": "string",
-          "default": "",
-          "scope": "machine-overridable",
-          "order": 0,
-          "markdownDescription": "Path to a `hurl-tools` binary to use instead of the one bundled with the extension. Leave empty to use the bundled binary."
-        },
-        "hurl.terminal.addToPath": {
-          "type": "boolean",
-          "default": true,
-          "scope": "machine-overridable",
-          "order": 1,
-          "markdownDescription": "Put the `hurl-tools` this extension uses (the bundled binary, or `#hurl.server.path#`) on `PATH` in the integrated terminal, so `hurl-tools run`, `check` and the other commands work there. Applies to new terminals. A `hurl.server.path` set in a folder's own settings is not put on `PATH`."
-        },
-        "hurl.lsp.path": {
-          "type": "string",
-          "default": "",
-          "scope": "machine-overridable",
-          "description": "Deprecated: path to a standalone hurl-lsp executable.",
-          "markdownDeprecationMessage": "Use `#hurl.server.path#` instead. The extension bundles one `hurl-tools` binary that provides the language server."
-        },
-        "hurl.dap.path": {
-          "type": "string",
-          "default": "",
-          "scope": "machine-overridable",
-          "description": "Deprecated: path to a standalone hurl-dap executable.",
-          "markdownDeprecationMessage": "Use `#hurl.server.path#` instead. The extension bundles one `hurl-tools` binary that provides the debug adapter."
-        },
-        "hurl.runner.path": {
-          "type": "string",
-          "default": "",
-          "scope": "machine-overridable",
-          "description": "Deprecated: path to a standalone hurl-runner executable.",
-          "markdownDeprecationMessage": "Use `#hurl.server.path#` instead. The extension bundles one `hurl-tools` binary that provides the runner."
-        },
-        "hurl.trace.server": {
-          "type": "string",
-          "enum": [
-            "off",
-            "messages",
-            "verbose"
-          ],
-          "default": "off",
-          "description": "Trace communication between VS Code and the Hurl language server."
-        },
-        "hurl.editor.anatomy": {
-          "type": "boolean",
-          "default": true,
-          "description": "Draw a faint line between requests in .hurl files."
-        },
-        "hurl.codeLens.enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Show Send, Run to Here, Debug and Copy as cURL above each request."
-        },
-        "hurl.log.level": {
-          "type": "string",
-          "enum": [
-            "off",
-            "summary",
-            "headers",
-            "full"
-          ],
-          "enumDescriptions": [
-            "Do not log runs.",
-            "One line per run.",
-            "Requests and responses with headers, without bodies.",
-            "Requests and responses with headers and bodies."
-          ],
-          "default": "full",
-          "markdownDescription": "How much of each run the **Hurl** output channel logs. Secrets are redacted."
-        },
-        "hurl.log.bodyLines": {
-          "type": "integer",
-          "default": 20,
-          "minimum": 0,
-          "markdownDescription": "With `#hurl.log.level#` set to `full`, how many lines of each response body the **Hurl** output channel logs (JSON is pretty-printed first). `0` logs whole bodies. The response viewer always shows the whole body."
-        },
-        "hurl.log.showOnRun": {
-          "type": "string",
-          "enum": [
-            "never",
-            "onFailure",
-            "always"
-          ],
-          "default": "onFailure",
-          "markdownDescription": "When to bring the **Hurl** output channel to the front after a run."
-        },
-        "hurl.response.showAfterRun": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "Open the response viewer after **Run All Requests in File**, on the first failure or else the last response."
-        },
-        "hurl.testing.include": {
-          "type": "array",
-          "items": {
-            "type": "string"
+    "configuration": [
+      {
+        "title": "Editor",
+        "order": 0,
+        "properties": {
+          "hurl.codeLens.enabled": {
+            "type": "boolean",
+            "default": true,
+            "order": 0,
+            "markdownDescription": "Show Send, Run to Here, Debug and Copy as cURL above each request."
           },
-          "default": [
-            "**/*.hurl"
-          ],
-          "markdownDescription": "Globs of the `.hurl` files that are requests and tests."
-        },
-        "hurl.testing.exclude": {
-          "type": "array",
-          "items": {
-            "type": "string"
+          "hurl.form.codeLens": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Show **Edit as Form** above `[Query]`, `[Form]` and `[Multipart]` sections. The command **Hurl: Edit Request as Form** works without it.",
+            "order": 1
           },
-          "default": [],
-          "markdownDescription": "Globs of `.hurl` files to leave out, for example `**/fixtures/**`. `files.exclude` and `search.exclude` also apply."
-        },
-        "hurl.testing.onlyInProjects": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "always",
-            "never"
-          ],
-          "enumDescriptions": [
-            "Once the workspace has a Hurl project (a `.hurl/` folder), only files in projects; otherwise every `.hurl` file.",
-            "Only files in Hurl projects.",
-            "Every `.hurl` file the globs match."
-          ],
-          "default": "auto",
-          "markdownDescription": "Whether `.hurl` files outside Hurl projects (such as fixtures of the app's own tests) count as requests and tests."
-        },
-        "hurl.configCheck.enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Check each project's own configuration (.hurl/settings.json, .env files, schemas, sync lock, cache) and show problems, such as unknown settings, missing files or malformed .env lines, in Problems. The same check runs in CI as `hurl-tools check`."
-        },
-        "hurl.sync.enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Generate and refresh requests from OpenAPI and Swagger descriptions (`sync.sources` in .hurl/settings.json), and report requests that changed upstream in Problems. Turn off to hide the commands and stop the background checks."
-        },
-        "hurl.sync.previewChanges": {
-          "type": "boolean",
-          "default": false,
-          "description": "Review the files an API sync writes in the Refactor Preview before applying them. Every change starts ticked; untick the ones to skip. Off: the sync applies them as one edit that Undo reverts."
-        },
-        "hurl.logLevel": {
-          "type": "string",
-          "enum": [
-            "off",
-            "error",
-            "warn",
-            "info",
-            "debug",
-            "trace"
-          ],
-          "default": "warn",
-          "markdownDescription": "How much `hurl-tools` logs to the Hurl output and the language server log: `warn` shows problems only, `debug` every step, hook, variable and cookie change, `trace` everything. Applies to runs right away and to the language server and debugger after a restart.",
-          "scope": "window"
-        },
-        "hurl.mcp.enabled": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "Offer this workspace's Hurl projects to AI agents in VS Code (such as Copilot agent mode) as an MCP server, `hurl-tools mcp`. Agents can read the project, check requests and run them, limited to the project's hosts, with your approval for requests that change data. Set the rules in `.hurl/settings.json` under `\"mcp\"`. Not offered in Restricted Mode."
-        },
-        "hurl.form.codeLens": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "Show **Edit as Form** above `[Query]`, `[Form]` and `[Multipart]` sections. The command **Hurl: Edit Request as Form** works without it."
+          "hurl.editor.anatomy": {
+            "type": "boolean",
+            "default": true,
+            "description": "Draw a faint line between requests in .hurl files.",
+            "order": 2
+          }
+        }
+      },
+      {
+        "title": "Runs and Responses",
+        "order": 1,
+        "properties": {
+          "hurl.response.showAfterRun": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Open the response viewer after **Run All Requests in File**, on the first failure or else the last response.\n\nSettings of a project, such as redirects, timeouts and retries, are in `.hurl/settings.json`: [open its settings page](command:hurl.openSettings).",
+            "order": 0
+          },
+          "hurl.log.level": {
+            "type": "string",
+            "enum": [
+              "off",
+              "summary",
+              "headers",
+              "full"
+            ],
+            "enumDescriptions": [
+              "Do not log runs.",
+              "One line per run.",
+              "Requests and responses with headers, without bodies.",
+              "Requests and responses with headers and bodies."
+            ],
+            "default": "full",
+            "markdownDescription": "How much of each run the **Hurl** output channel logs. Secrets are redacted.",
+            "order": 1
+          },
+          "hurl.log.bodyLines": {
+            "type": "integer",
+            "default": 20,
+            "minimum": 0,
+            "markdownDescription": "With `#hurl.log.level#` set to `full`, how many lines of each response body the **Hurl** output channel logs (JSON is pretty-printed first). `0` logs whole bodies. The response viewer always shows the whole body.",
+            "order": 2
+          },
+          "hurl.log.showOnRun": {
+            "type": "string",
+            "enum": [
+              "never",
+              "onFailure",
+              "always"
+            ],
+            "default": "onFailure",
+            "markdownDescription": "When to bring the **Hurl** output channel to the front after a run.",
+            "order": 3
+          }
+        }
+      },
+      {
+        "title": "Testing",
+        "order": 2,
+        "properties": {
+          "hurl.testing.include": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "**/*.hurl"
+            ],
+            "markdownDescription": "Globs of the `.hurl` files that are requests and tests.",
+            "order": 0
+          },
+          "hurl.testing.exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "markdownDescription": "Globs of `.hurl` files to leave out, for example `**/fixtures/**`. `files.exclude` and `search.exclude` also apply.",
+            "order": 1
+          },
+          "hurl.testing.onlyInProjects": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "always",
+              "never"
+            ],
+            "enumDescriptions": [
+              "Once the workspace has a Hurl project (a `.hurl/` folder), only files in projects; otherwise every `.hurl` file.",
+              "Only files in Hurl projects.",
+              "Every `.hurl` file the globs match."
+            ],
+            "default": "auto",
+            "markdownDescription": "Whether `.hurl` files outside Hurl projects (such as fixtures of the app's own tests) count as requests and tests.",
+            "order": 2
+          }
+        }
+      },
+      {
+        "title": "Project Checks and API Sync",
+        "order": 3,
+        "properties": {
+          "hurl.configCheck.enabled": {
+            "type": "boolean",
+            "default": true,
+            "order": 0,
+            "markdownDescription": "Check each project's own configuration (.hurl/settings.json, .env files, schemas, sync lock, cache) and show problems, such as unknown settings, missing files or malformed .env lines, in Problems. The same check runs in CI as `hurl-tools check`."
+          },
+          "hurl.sync.enabled": {
+            "type": "boolean",
+            "default": true,
+            "order": 1,
+            "markdownDescription": "Generate and refresh requests from OpenAPI and Swagger descriptions (`sync.sources` in .hurl/settings.json), and report requests that changed upstream in Problems. Turn off to hide the commands and stop the background checks."
+          },
+          "hurl.sync.previewChanges": {
+            "type": "boolean",
+            "default": false,
+            "description": "Review the files an API sync writes in the Refactor Preview before applying them. Every change starts ticked; untick the ones to skip. Off: the sync applies them as one edit that Undo reverts.",
+            "order": 2
+          }
+        }
+      },
+      {
+        "title": "AI Agents",
+        "order": 4,
+        "properties": {
+          "hurl.mcp.enabled": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Offer this workspace's Hurl projects to AI agents in VS Code (such as Copilot agent mode) as an MCP server, `hurl-tools mcp`. Agents can read the project, check requests and run them, limited to the project's hosts, with your approval for requests that change data. Set the rules in the [project's settings](command:hurl.openSettings) under **AI agents**. Not offered in Restricted Mode.",
+            "order": 0
+          }
+        }
+      },
+      {
+        "title": "Tools and Diagnostics",
+        "order": 5,
+        "properties": {
+          "hurl.server.path": {
+            "type": "string",
+            "default": "",
+            "scope": "machine-overridable",
+            "order": 0,
+            "markdownDescription": "Path to a `hurl-tools` binary to use instead of the one bundled with the extension. Leave empty to use the bundled binary."
+          },
+          "hurl.terminal.addToPath": {
+            "type": "boolean",
+            "default": true,
+            "scope": "machine-overridable",
+            "order": 1,
+            "markdownDescription": "Put the `hurl-tools` this extension uses (the bundled binary, or `#hurl.server.path#`) on `PATH` in the integrated terminal, so `hurl-tools run`, `check` and the other commands work there. Applies to new terminals. A `hurl.server.path` set in a folder's own settings is not put on `PATH`."
+          },
+          "hurl.logLevel": {
+            "type": "string",
+            "enum": [
+              "off",
+              "error",
+              "warn",
+              "info",
+              "debug",
+              "trace"
+            ],
+            "default": "warn",
+            "markdownDescription": "How much `hurl-tools` logs to the Hurl output and the language server log: `warn` shows problems only, `debug` every step, hook, variable and cookie change, `trace` everything. Applies to runs right away and to the language server and debugger after a restart.",
+            "scope": "window",
+            "order": 2
+          },
+          "hurl.trace.server": {
+            "type": "string",
+            "enum": [
+              "off",
+              "messages",
+              "verbose"
+            ],
+            "default": "off",
+            "description": "Trace communication between VS Code and the Hurl language server.",
+            "order": 3
+          },
+          "hurl.lsp.path": {
+            "type": "string",
+            "default": "",
+            "scope": "machine-overridable",
+            "description": "Deprecated: path to a standalone hurl-lsp executable.",
+            "markdownDeprecationMessage": "Use `#hurl.server.path#` instead. The extension bundles one `hurl-tools` binary that provides the language server.",
+            "order": 4
+          },
+          "hurl.dap.path": {
+            "type": "string",
+            "default": "",
+            "scope": "machine-overridable",
+            "description": "Deprecated: path to a standalone hurl-dap executable.",
+            "markdownDeprecationMessage": "Use `#hurl.server.path#` instead. The extension bundles one `hurl-tools` binary that provides the debug adapter.",
+            "order": 5
+          },
+          "hurl.runner.path": {
+            "type": "string",
+            "default": "",
+            "scope": "machine-overridable",
+            "description": "Deprecated: path to a standalone hurl-runner executable.",
+            "markdownDeprecationMessage": "Use `#hurl.server.path#` instead. The extension bundles one `hurl-tools` binary that provides the runner.",
+            "order": 6
+          }
         }
       }
-    },
+    ],
     "commands": [
       {
         "command": "hurl.runFile",
@@ -848,6 +900,12 @@
         "icon": "$(clear-all)"
       },
       {
+        "command": "hurl.openSettings",
+        "title": "Open Project Settings",
+        "category": "Hurl",
+        "icon": "$(settings-gear)"
+      },
+      {
         "command": "hurl.vars.openEditor",
         "title": "Edit Variables",
         "category": "Hurl",
@@ -1211,6 +1269,10 @@
           "when": "hurl.workspaceHasHurl"
         },
         {
+          "command": "hurl.openSettings",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
           "command": "hurl.vars.openEditor",
           "when": "hurl.workspaceHasHurl"
         },
@@ -1249,6 +1311,11 @@
           "command": "hurl.openAsNotebook",
           "when": "resourceLangId == hurl",
           "group": "navigation@2"
+        },
+        {
+          "command": "hurl.openSettings",
+          "when": "resourcePath =~ /[\\\\/]\\.hurl[\\\\/]settings\\.json$/",
+          "group": "navigation@1"
         }
       ],
       "editor/context": [
@@ -1445,6 +1512,11 @@
           "group": "navigation@1"
         },
         {
+          "command": "hurl.openSettings",
+          "when": "view == hurl.variables",
+          "group": "navigation@2"
+        },
+        {
           "command": "hurl.vars.showLevels",
           "when": "view == hurl.variables",
           "group": "navigation@3"
@@ -1483,6 +1555,11 @@
           "command": "hurl.sync.run",
           "when": "view == hurl.requests && config.hurl.sync.enabled",
           "group": "1_project@5"
+        },
+        {
+          "command": "hurl.openSettings",
+          "when": "view == hurl.requests && hurl.hasProject",
+          "group": "1_project@6"
         }
       ],
       "view/item/context": [

@@ -48,6 +48,30 @@ Yours alone (`.hurl/.gitignore` keeps them out of Git):
 |:Hurl-check| reads all of it and puts problems, such as a misspelled setting,
 in the quickfix list.
 
+                                                         *hurl-settings-panel*
+|:Hurl-settings| lists every setting of settings.json with the value runs use
+and where it comes from. A dot marks what is set where you are looking: the
+project, until `s` picks a level above it or a profile. The panel's keys:
+
+    <CR>  c     change it: flips true and false, else asks. A list opens in a
+                buffer, one item per line, that |:w| saves
+    D           reset it: remove it from settings.json
+    s           pick whose settings to show and change
+    o           only what is set, or every setting
+    K           every detail
+    e           open settings.json at it
+    <C-x>       the same in a split,
+    <C-v>       a vertical split
+    <C-t>       or a tab
+    p           pick the profile runs use
+    y           copy the setting's name
+    ]]  [[      next and previous section; |zM| folds them all
+    R           refresh
+    q  g?       close the panel, list these keys
+
+A change keeps the file's comments and everything else in it. A password that
+is written in the file shows as dots.
+
 ==============================================================================
 2. Workspaces: several APIs in one repository                *hurl-workspaces*
 

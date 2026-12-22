@@ -891,7 +891,8 @@
                 "header",
                 "query"
               ],
-              "description": "apiKey: where the key goes (default header)"
+              "description": "apiKey: where the key goes (default header)",
+              "default": "header"
             },
             "name": {
               "type": "string",
@@ -913,7 +914,8 @@
                 "deviceCode",
                 "refreshToken"
               ],
-              "description": "oauth2: the grant (default clientCredentials). authorizationCode and deviceCode need a sign-in (Hurl: Sign In, or hurl-tools auth login)."
+              "description": "oauth2: the grant (default clientCredentials). authorizationCode and deviceCode need a sign-in (Hurl: Sign In, or hurl-tools auth login).",
+              "default": "clientCredentials"
             },
             "tokenUrl": {
               "type": "string",
@@ -955,7 +957,8 @@
                 "basic",
                 "body"
               ],
-              "description": "oauth2: send client ID and secret as HTTP Basic (default) or in the form body"
+              "description": "oauth2: send client ID and secret as HTTP Basic (default) or in the form body",
+              "default": "basic"
             },
             "redirectUri": {
               "type": "string",
@@ -999,7 +1002,8 @@
                 "RS384",
                 "RS512"
               ],
-              "description": "jwt: signing algorithm (default HS256)"
+              "description": "jwt: signing algorithm (default HS256)",
+              "default": "HS256"
             },
             "secret": {
               "$ref": "#/$defs/credential",
@@ -1012,7 +1016,8 @@
             "expiresIn": {
               "type": "integer",
               "minimum": 1,
-              "description": "jwt: seconds until exp (default 300)"
+              "description": "jwt: seconds until exp (default 300)",
+              "default": 300
             },
             "keyId": {
               "type": "string",
@@ -1139,7 +1144,8 @@
                 "header",
                 "query"
               ],
-              "description": "apiKey: where the key goes (default header)"
+              "description": "apiKey: where the key goes (default header)",
+              "default": "header"
             },
             "name": {
               "type": "string",
@@ -1161,7 +1167,8 @@
                 "deviceCode",
                 "refreshToken"
               ],
-              "description": "oauth2: the grant (default clientCredentials). authorizationCode and deviceCode need a sign-in (Hurl: Sign In, or hurl-tools auth login)."
+              "description": "oauth2: the grant (default clientCredentials). authorizationCode and deviceCode need a sign-in (Hurl: Sign In, or hurl-tools auth login).",
+              "default": "clientCredentials"
             },
             "tokenUrl": {
               "type": "string",
@@ -1203,7 +1210,8 @@
                 "basic",
                 "body"
               ],
-              "description": "oauth2: send client ID and secret as HTTP Basic (default) or in the form body"
+              "description": "oauth2: send client ID and secret as HTTP Basic (default) or in the form body",
+              "default": "basic"
             },
             "redirectUri": {
               "type": "string",
@@ -1247,7 +1255,8 @@
                 "RS384",
                 "RS512"
               ],
-              "description": "jwt: signing algorithm (default HS256)"
+              "description": "jwt: signing algorithm (default HS256)",
+              "default": "HS256"
             },
             "secret": {
               "$ref": "#/$defs/credential",
@@ -1260,7 +1269,8 @@
             "expiresIn": {
               "type": "integer",
               "minimum": 1,
-              "description": "jwt: seconds until exp (default 300)"
+              "description": "jwt: seconds until exp (default 300)",
+              "default": 300
             },
             "keyId": {
               "type": "string",

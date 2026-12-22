@@ -17,6 +17,7 @@ mod import;
 mod init;
 mod profiles;
 mod schemas;
+mod settings;
 mod sync;
 
 use anyhow::Result;
@@ -171,6 +172,27 @@ enum Command {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// Every setting of .hurl/settings.json with the value runs use and where it comes from:
+    /// the ones that are set, or the ones whose name contains FILTER with what they do
+    Settings {
+        /// Part of a setting's name, such as `retry` or `http.`
+        filter: Option<String>,
+        /// Also list the ones that have their default
+        #[arg(short, long)]
+        all: bool,
+        /// Print the JSON schema of settings.json, for an editor's JSON support
+        #[arg(long)]
+        schema: bool,
+        /// Print everything as JSON (used by the editors' settings pages)
+        #[arg(long)]
+        json: bool,
+        /// Project folder (default: the nearest folder with .hurl/)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Values with this profile selected
+        #[arg(short, long)]
+        profile: Option<String>,
+    },
     /// Convert other formats to Hurl and print it: `import curl [FILE]` reads cURL command
     /// lines (one per line, `\` continues a line) from FILE or stdin.
     Import {
@@ -249,6 +271,7 @@ fn main() -> Result<()> {
         } => init::init_project(&path, &base_url, examples),
         Command::Profiles => profiles::list_profiles(),
         Command::Lsp { .. } => {
+            hurl_lsp::settings_file::set_checker(check::settings_diagnostics);
             hurl_lsp::main();
             Ok(())
         }
@@ -302,6 +325,14 @@ fn main() -> Result<()> {
         }
         Command::Check { root, json } => check::run(root, json),
         Command::Cookies { action, root, json } => cookies::run(action, root, json),
+        Command::Settings {
+            filter,
+            all,
+            schema,
+            json,
+            root,
+            profile,
+        } => settings::run(filter, all, schema, json, root, profile),
         Command::Import {
             from: ImportCommand::Curl { file },
         } => import::run(file.as_deref()),

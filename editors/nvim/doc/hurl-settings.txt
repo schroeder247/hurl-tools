@@ -12,7 +12,8 @@ The file                                                       *hurl-settings*
 
 `.hurl/settings.json` holds a project's options. It is JSON with comments and
 trailing commas allowed. Paths are relative to the folder that holds `.hurl/`.
-|:Hurl-check| finds unknown keys and wrong values. >json
+|:Hurl-check| finds unknown keys and wrong values. |:Hurl-settings| shows and
+changes them in a panel, which says where each value comes from. >json
     {
       "variables": {
         "inline": { "host": "https://api.example.com" },
@@ -352,7 +353,7 @@ auth.token                                          *hurl-settings-auth.token*
 
 auth.in                                                *hurl-settings-auth.in*
     apiKey: where the key goes (default header).
-    Type: "header" | "query".
+    Type: "header" | "query". Default: "header".
 
 auth.name                                            *hurl-settings-auth.name*
     apiKey: header name (default X-API-Key) or query parameter name (default
@@ -371,7 +372,7 @@ auth.flow                                            *hurl-settings-auth.flow*
     oauth2: the grant (default clientCredentials). authorizationCode and
     deviceCode need a sign-in (Hurl: Sign In, or hurl-tools auth login).
     Type: "clientCredentials" | "password" | "authorizationCode" |
-    "deviceCode" | "refreshToken".
+    "deviceCode" | "refreshToken". Default: "clientCredentials".
 
 auth.tokenUrl                                    *hurl-settings-auth.tokenUrl*
     oauth2: token endpoint ({{variables}} allowed).
@@ -408,7 +409,7 @@ auth.audience                                    *hurl-settings-auth.audience*
 auth.clientAuth                                *hurl-settings-auth.clientAuth*
     oauth2: send client ID and secret as HTTP Basic (default) or in the form
     body.
-    Type: "basic" | "body".
+    Type: "basic" | "body". Default: "basic".
 
 auth.redirectUri                              *hurl-settings-auth.redirectUri*
     oauth2 authorizationCode: the registered redirect URI (default
@@ -440,7 +441,8 @@ auth.authParams                                *hurl-settings-auth.authParams*
 
 auth.algorithm                                  *hurl-settings-auth.algorithm*
     jwt: signing algorithm (default HS256).
-    Type: "HS256" | "HS384" | "HS512" | "RS256" | "RS384" | "RS512".
+    Type: "HS256" | "HS384" | "HS512" | "RS256" | "RS384" | "RS512". Default:
+    "HS256".
 
 auth.secret                                        *hurl-settings-auth.secret*
     jwt: HMAC secret, or RSA private key (PEM text or file path).
@@ -453,7 +455,7 @@ auth.claims                                        *hurl-settings-auth.claims*
 
 auth.expiresIn                                  *hurl-settings-auth.expiresIn*
     jwt: seconds until exp (default 300).
-    Type: integer.
+    Type: integer. Default: 300.
 
 auth.keyId                                          *hurl-settings-auth.keyId*
     jwt: kid header.

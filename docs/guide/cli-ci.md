@@ -159,6 +159,7 @@ Add `--profile ci` and `--format junit --output results.xml` to taste.
 | `hurl-tools auth status\|login\|refresh\|logout\|claims` | Auth state and tokens. See [Auth](./auth.md#in-a-terminal-and-ci) |
 | `hurl-tools cookies list\|set\|delete\|clear` | The cookies kept between runs. See [Cookies](#cookies) |
 | `hurl-tools profiles` | Lists profiles |
+| `hurl-tools settings [FILTER] [--all] [--profile NAME] [--json]` | What `.hurl/settings.json` sets and in which file, or what the settings named `FILTER` do. See [Settings](../reference/settings-json.md) |
 | `hurl-tools schemas pull --from FILE` / `schemas list` | Writes body schemas from an OpenAPI file or URL, or lists them |
 | `hurl-tools import curl` | Converts a `curl` command to Hurl |
 | `hurl-tools export json\|html [FILE]` | Prints a `.hurl` file as Hurl's JSON model or highlighted HTML |
