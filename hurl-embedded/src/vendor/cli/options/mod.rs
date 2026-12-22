@@ -23,7 +23,7 @@ mod duration;
 mod env_vars;
 mod error;
 mod secret;
-mod variables;
+pub(crate) mod variables;
 mod variables_file;
 
 use std::collections::HashMap;

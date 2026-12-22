@@ -1,12 +1,18 @@
 [workspace]
 resolver = "2"
 members = ["hurl-lsp", "hurl-runner", "hurl-dap", "hurl-tools-cli", "hurl-embedded", "hurl-script", "hurl-mcp"]
+exclude = ["vendor"]
 
 [workspace.package]
 authors = ["Thomas <thomas@example.com>"]
 edition = "2021"
 license = "Apache-2.0"
 version = "0.1.0"
+
+# The hurl crate with one addition, src/runner/inspect.rs, for the debugger
+# (scripts/vendor-hurl-cli.sh copies the crate and applies scripts/hurl-inspect.patch).
+[patch.crates-io]
+hurl = { path = "vendor/hurl" }
 
 [workspace.dependencies]
 # Async runtime

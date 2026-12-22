@@ -467,6 +467,7 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
+ "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
 ]
@@ -1366,8 +1367,6 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 [[package]]
 name = "hurl"
 version = "8.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5bb6aea313fa5e1d7706926be41c710170686dfb2ce512c35162bf8a06ea025"
 dependencies = [
  "base64 0.23.1",
  "brotli",
@@ -1418,12 +1417,16 @@ dependencies = [
 name = "hurl-embedded"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "chrono",
  "clap",
  "glob",
  "hurl",
  "hurl_core",
  "libc",
  "regex",
+ "serde",
+ "serde_json",
  "tempfile",
  "terminal_size",
  "windows-sys 0.59.0",

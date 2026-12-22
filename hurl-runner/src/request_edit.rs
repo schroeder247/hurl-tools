@@ -480,6 +480,169 @@ fn body_line(text: &str) -> String {
     )
 }
 
+/// Something to add to a file: see [`addition`].
+#[derive(Debug, Clone, Copy)]
+pub enum Addition<'a> {
+    /// An assert of a request's response, as written in `[Asserts]`.
+    Assert(&'a str),
+    /// A capture: `name: query`.
+    Capture(&'a str),
+    /// A request of its own.
+    Request(&'a str),
+}
+
+/// Where `what` goes in `content`, and as which lines: the lines are to be inserted after
+/// line `.0` (1-based; 0 is the top). Asserts and captures go to request `index` (1-based),
+/// whose response had `status`; a request goes after that one, or to the top for 0.
+/// `None` if the file doesn't parse or has no such request.
+pub fn addition(
+    content: &str,
+    index: usize,
+    what: Addition,
+    status: u16,
+) -> Option<(usize, Vec<String>)> {
+    use hurl_core::ast::SectionValue;
+    let file = hurl_core::parser::parse_hurl_file(content).ok()?;
+    let lines: Vec<&str> = content.lines().collect();
+    let line_of = |i: usize| {
+        let next = file.entries.get(i);
+        next.map(|n| n.request.url.source_info.start.line)
+    };
+    let entry = match index.checked_sub(1) {
+        Some(i) => Some(file.entries.get(i)?),
+        None => None,
+    };
+    // The last line of the request before, without the comments that lead the next one.
+    let limit = line_of(index).map_or(lines.len(), |l| l - 1);
+    let end = trim_back(
+        &lines,
+        limit,
+        index.checked_sub(1).and_then(line_of).unwrap_or(0),
+    );
+
+    let (text, captures) = match what {
+        Addition::Request(text) => {
+            let mut out: Vec<String> = text.trim().lines().map(str::to_string).collect();
+            // At the top, after a comment that is about the whole file.
+            let at = match entry {
+                Some(_) => end,
+                None => {
+                    let mut start = limit;
+                    while start > 0 && lines[start - 1].trim_start().starts_with('#') {
+                        start -= 1;
+                    }
+                    start
+                }
+            };
+            if at > 0 && !lines[at - 1].trim().is_empty() {
+                out.insert(0, String::new());
+            }
+            if lines.get(at).is_some_and(|l| !l.trim().is_empty()) {
+                out.push(String::new());
+            }
+            return Some((at, out));
+        }
+        Addition::Assert(text) => (text, false),
+        Addition::Capture(text) => (text, true),
+    };
+    let mut out: Vec<String> = text.trim().lines().map(str::to_string).collect();
+    let header = if captures { "[Captures]" } else { "[Asserts]" };
+    let Some(response) = &entry?.response else {
+        out.insert(0, header.to_string());
+        out.insert(0, format!("HTTP {status}"));
+        return Some((end, out));
+    };
+    let section = response.sections.iter().find(|s| match s.value {
+        SectionValue::Captures(_) => captures,
+        SectionValue::Asserts(_) => !captures,
+        _ => false,
+    });
+    let first = response.version.source_info.start.line;
+    let from = section.map_or(first, |s| s.source_info.start.line);
+    // The section ends where the next one, the body or the next request starts.
+    let next = response
+        .sections
+        .iter()
+        .map(|s| s.source_info.start.line)
+        .filter(|l| section.is_some() && *l > from)
+        .min();
+    let body = response
+        .body
+        .as_ref()
+        .map(|b| b.space0.source_info.start.line);
+    let limit = next.or(body).map_or(limit, |l| l - 1);
+    if section.is_none() {
+        out.insert(0, header.to_string());
+    }
+    Some((trim_back(&lines, limit, from), out))
+}
+
+#[cfg(test)]
+mod addition_tests {
+    use super::*;
+
+    fn add(content: &str, index: usize, what: Addition) -> String {
+        let (at, new) = addition(content, index, what, 201).expect("a place");
+        let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
+        lines.splice(at..at, new);
+        let text = lines.join("\n") + "\n";
+        hurl_core::parser::parse_hurl_file(&text).unwrap_or_else(|_| panic!("parses:\n{text}"));
+        text
+    }
+
+    #[test]
+    fn asserts_and_captures_go_to_their_section() {
+        let file = "GET http://x/1\nHTTP 200\n[Captures]\nid: jsonpath \"$.id\"\n\n[Asserts]\nstatus == 200\n\n# next\nGET http://x/2\n";
+        let assert = Addition::Assert("jsonpath \"$.a\" exists");
+        assert_eq!(
+            add(file, 1, assert),
+            file.replace(
+                "status == 200\n",
+                "status == 200\njsonpath \"$.a\" exists\n"
+            )
+        );
+        assert_eq!(
+            add(file, 1, Addition::Capture("t: body")),
+            file.replace("\"$.id\"\n", "\"$.id\"\nt: body\n")
+        );
+        // No response part yet: it gets one, with the status it had.
+        assert_eq!(
+            add(file, 2, assert),
+            format!("{file}HTTP 201\n[Asserts]\njsonpath \"$.a\" exists\n")
+        );
+    }
+
+    #[test]
+    fn a_new_section_goes_before_the_body() {
+        let file = "GET http://x/1\nHTTP 200\nX-A: b\n{\"id\": 1}\n";
+        assert_eq!(
+            add(file, 1, Addition::Assert("duration < 9")),
+            "GET http://x/1\nHTTP 200\nX-A: b\n[Asserts]\nduration < 9\n{\"id\": 1}\n"
+        );
+        let file = "GET http://x/1\nHTTP 200\n[Asserts]\nstatus == 200\n```\n# text\n```\n";
+        let out = add(file, 1, Addition::Capture("t: body"));
+        assert!(
+            out.contains("status == 200\n[Captures]\nt: body\n```\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn requests_go_between_others_and_leave_their_comments() {
+        let file = "# About\n\n# one\nGET http://x/1\n```\n# text\n```\n\n# two\nGET http://x/2\n";
+        let new = Addition::Request("GET http://x/new\nHTTP 200");
+        assert_eq!(
+            add(file, 1, new),
+            file.replace("```\n\n# two", "```\n\nGET http://x/new\nHTTP 200\n\n# two")
+        );
+        assert_eq!(
+            add(file, 0, new),
+            file.replace("\n# one", "\nGET http://x/new\nHTTP 200\n\n# one")
+        );
+        assert!(add(file, 2, new).ends_with("/2\n\nGET http://x/new\nHTTP 200\n"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

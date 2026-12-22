@@ -1792,6 +1792,46 @@ test("dap: session variables reach the debugger", function()
     eq({ user = "ada" }, got.variables)
 end, { tool = true, dap = true })
 
+test("dap: steps inside a request and takes Hurl in the REPL", function()
+    local dap = require("dap")
+    setup_project()
+    vim.cmd("edit! " .. root .. "/api.hurl")
+    local stops = 0
+    dap.listeners.after.event_stopped["hurl-inside"] = function()
+        stops = stops + 1
+    end
+    require("hurl.dap").debug({ file = root .. "/api.hurl", stop_at_line = 9 })
+    wait(function()
+        local s = dap.session()
+        return stops == 1 and s and s.current_frame
+    end, "a stop")
+    local session = dap.session()
+    dap.step_into()
+    wait(function()
+        return stops == 2 and session.current_frame and session.current_frame.name == "Ready to send"
+    end, "the request before it is sent")
+
+    require("dap.repl").open()
+    local function repl_says(text, input)
+        require("dap.repl").execute(input)
+        wait(function()
+            for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+                if vim.bo[buf].filetype == "dap-repl" then
+                    local lines = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+                    return lines:find(text, 1, true) ~= nil
+                end
+            end
+        end, input .. ": " .. text)
+    end
+    repl_says("200 in ", "GET {{host}}/users/1")
+    repl_says("passed", "status == 200")
+    dap.listeners.after.event_stopped["hurl-inside"] = nil
+    dap.terminate()
+    wait(function()
+        return dap.session() == nil
+    end, "the end")
+end, { tool = true, dap = true })
+
 -- ---------------------------------------------------------------------------
 -- Documentation (scripts/gen-docs.py checks that nothing is missing from it)
 -- ---------------------------------------------------------------------------
