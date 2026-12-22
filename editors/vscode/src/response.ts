@@ -2,12 +2,18 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import { parseJson } from './json';
-import { HurlEntryResult } from './run';
+import { parseEntries } from './model';
+import type { HurlEntryResult } from './run';
 import { movedResult } from './runResults';
 import { bodyFileName, formatBytes, responseBytes } from './responseBody';
 import { openResponseInEditor, responseDocs } from './responseDocs';
 import { valueAtPath } from './responseQuery';
 import { renderResponseHtml } from './responseView';
+import { By, logText, requestSides, RunLog, runLogOf } from './runLog';
+import { inheritedLevels } from './project';
+import { findRequestLine } from './lmToolsModel';
+import { logOf } from './recordedRuns';
+import { projectRoot } from './run';
 import { WebviewAssets } from './webviewKit';
 
 /**
@@ -38,7 +44,7 @@ export interface ResponseSource {
 }
 
 /**
- * Response viewer: a webview with Body, Headers, Cookies, Timings, Asserts, Captures and
+ * Response viewer: a webview with Body, Log, Headers, Cookies, Timings, Asserts, Captures and
  * cURL tabs. One preview panel is reused, like VS Code's preview editors; "Pin" keeps a
  * response open in its own tab.
  */
@@ -52,7 +58,8 @@ export class ResponsePanel {
     private constructor(
         private readonly panel: vscode.WebviewPanel,
         public source: ResponseSource,
-        private pinned: boolean
+        private pinned: boolean,
+        tab?: string
     ) {
         ResponsePanel.all.add(this);
         panel.onDidDispose(() => {
@@ -61,7 +68,7 @@ export class ResponsePanel {
                 ResponsePanel.preview = undefined;
             }
         });
-        panel.webview.onDidReceiveMessage((m: { type: string; line?: number; text?: string }) => {
+        panel.webview.onDidReceiveMessage((m: { type: string; line?: number; text?: string; step?: number; by?: By }) => {
             if (m.type === 'pin') {
                 this.pin();
             } else if (m.type === 'unpin') {
@@ -80,17 +87,25 @@ export class ResponsePanel {
                 void this.saveBody();
             } else if (m.type === 'openInEditor') {
                 void this.openInEditor();
+            } else if (m.type === 'logText') {
+                void this.openLogText();
+            } else if (m.type === 'openBy' && m.by) {
+                void this.openBy(m.step, m.by);
+            } else if (m.type === 'openStep') {
+                this.openStep(m.step);
+            } else if (m.type === 'diffStep') {
+                void this.diffStep(m.step);
             }
         });
-        this.render();
+        this.render(tab);
     }
 
-    /** Shows `source` in the preview panel, creating it if needed. */
-    static show(source: ResponseSource, preserveFocus = true): void {
+    /** Shows `source` in the preview panel, creating it if needed, on `tab` or the usual one. */
+    static show(source: ResponseSource, preserveFocus = true, tab?: string): void {
         const existing = ResponsePanel.preview;
         if (existing) {
             existing.source = source;
-            existing.render();
+            existing.render(tab);
             existing.panel.reveal(undefined, preserveFocus);
             return;
         }
@@ -101,7 +116,7 @@ export class ResponsePanel {
             webviewOptions()
         );
         panel.iconPath = new vscode.ThemeIcon('globe');
-        ResponsePanel.preview = new ResponsePanel(panel, source, false);
+        ResponsePanel.preview = new ResponsePanel(panel, source, false, tab);
     }
 
     /** The panel a webview context-menu command came from: the active one, else the preview. */
@@ -188,6 +203,60 @@ export class ResponsePanel {
         return openResponseInEditor(uri, hurlColumn());
     }
 
+    /** Opens the whole run log as text, to search, copy or save. */
+    async openLogText(): Promise<vscode.TextEditor | undefined> {
+        const run = runLogOf(this.source.result);
+        if (!run) {
+            void vscode.window.showInformationMessage('This response has no log: it is from an older run. Send the request again.');
+            return undefined;
+        }
+        const uri = responseDocs.put(`${path.basename(run.log.file)} log`, { text: logText(run.log), ext: 'log' });
+        return openResponseInEditor(uri, hurlColumn());
+    }
+
+    private node(step: number | undefined): { log: RunLog; node: RunLog['nodes'][number] } | undefined {
+        const log = runLogOf(this.source.result)?.log;
+        const node = log?.nodes.find((n) => n.step.id === step);
+        return log && node && { log, node };
+    }
+
+    /** Shows the response of another step of the run, one a hook sent too, on its Log tab. */
+    openStep(step: number | undefined): void {
+        const at = this.node(step);
+        if (at?.node.entry) {
+            const file = path.resolve(at.log.root, at.node.step.file);
+            this.source = { file, line: at.node.step.line, result: at.node.entry };
+            this.render();
+        }
+    }
+
+    /** Compares the request as its file has it with what was sent, side by side. */
+    async diffStep(step: number | undefined): Promise<void> {
+        const at = this.node(step);
+        if (!at) {
+            return;
+        }
+        const { written, sent } = requestSides(at.node.step);
+        const name = `${path.basename(at.node.step.file)}#${at.node.step.name ?? at.node.step.index}`;
+        const left = responseDocs.put(`${name} as written`, { text: written, ext: 'txt' });
+        const right = responseDocs.put(`${name} as sent`, { text: sent, ext: 'txt' });
+        await vscode.commands.executeCommand('vscode.diff', left, right, `${name}: written ↔ sent`, { viewColumn: hurlColumn(), preview: true });
+    }
+
+    /** Opens what set a value: the line of a script, a request, or a settings or env file. */
+    async openBy(step: number | undefined, by: By): Promise<void> {
+        const at = this.node(step);
+        if (!at) {
+            return;
+        }
+        const target = byTarget(at.log.root, path.resolve(at.log.root, at.node.step.file), by);
+        if (!target || !fs.existsSync(target.file)) {
+            void vscode.window.showWarningMessage(`${by.script ?? by.from ?? 'The file'} is not there any more.`);
+            return;
+        }
+        await revealLine(target.file, target.line);
+    }
+
     private pin(): void {
         if (this.pinned) {
             return;
@@ -220,14 +289,46 @@ export class ResponsePanel {
         return `${pinned ? '' : 'Response: '}${path.basename(s.file)}:${s.line}${status}`;
     }
 
-    private render(): void {
+    private render(tab?: string): void {
         this.panel.title = ResponsePanel.title(this.source, this.pinned);
         this.renderedLine = this.source.line;
-        this.panel.webview.html = renderHtml(this.panel.webview, this.source, this.pinned);
+        this.panel.webview.html = renderHtml(this.panel.webview, this.source, this.pinned, tab);
     }
 }
 
-async function revealLine(file: string, line1: number): Promise<void> {
+/** The file and line that `by` names, for a step of `file` in the project at `root`. */
+export function byTarget(root: string, file: string, by: By): { file: string; line: number } | undefined {
+    if (by.script) {
+        const levels = [root, ...[...inheritedLevels(root)].reverse()].map((l) => path.join(l, '.hurl', 'scripts', by.script ?? ''));
+        return { file: levels.find((f) => fs.existsSync(f)) ?? levels[0], line: by.line ?? 1 };
+    }
+    if (by.kind === 'auth' || by.kind === 'settings') {
+        return { file: path.join(root, '.hurl', 'settings.json'), line: 1 };
+    }
+    if (by.kind === 'variable' && by.from) {
+        return { file: path.resolve(root, by.from), line: 1 };
+    }
+    if (by.kind === 'response' && by.from) {
+        const [name, request] = splitStep(by.from);
+        const target = path.resolve(root, name);
+        return { file: target, line: fs.existsSync(target) ? requestLineOf(fs.readFileSync(target, 'utf8'), request) : 1 };
+    }
+    return by.line ? { file, line: by.line } : undefined;
+}
+
+/** The line of the request a step names, by its `# @name` or else its number. */
+function requestLineOf(text: string, request: string): number {
+    const entry = parseEntries(text).find((e) => String(e.index) === request);
+    return findRequestLine(text, { name: request }) ?? (entry ? entry.line + 1 : 1);
+}
+
+/** `api/_login.hurl#login` → the file and the request's name or number. */
+function splitStep(step: string): [string, string] {
+    const at = step.lastIndexOf('#');
+    return at < 0 ? [step, ''] : [step.slice(0, at), step.slice(at + 1)];
+}
+
+export async function revealLine(file: string, line1: number): Promise<void> {
     const doc = await vscode.workspace.openTextDocument(file);
     const pos = new vscode.Position(Math.max(line1 - 1, 0), 0);
     await vscode.window.showTextDocument(doc, { selection: new vscode.Range(pos, pos), viewColumn: vscode.ViewColumn.One });
@@ -254,12 +355,13 @@ export function webviewOptions(): vscode.WebviewOptions & vscode.WebviewPanelOpt
     return { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(root, 'media')] };
 }
 
-function renderHtml(webview: vscode.Webview, s: ResponseSource, pinned: boolean): string {
+function renderHtml(webview: vscode.Webview, s: ResponseSource, pinned: boolean, tab?: string): string {
     let source = '';
     try {
         source = fs.readFileSync(s.file, 'utf8');
     } catch {
         // The file moved or is gone: asserts show line numbers only.
     }
-    return renderResponseHtml(webviewAssets(webview), { ...s, pinned, source });
+    logOf(s.file, projectRoot(s.file), s.result);
+    return renderResponseHtml(webviewAssets(webview), { ...s, pinned, source, tab });
 }

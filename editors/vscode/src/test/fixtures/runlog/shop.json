@@ -1,0 +1,987 @@
+{
+ "version": 1,
+ "exitCode": 0,
+ "files": [
+  {
+   "filename": "shop.hurl",
+   "entries": [
+    {
+     "index": 1,
+     "line": 3,
+     "calls": [
+      {
+       "request": {
+        "method": "POST",
+        "url": "http://api.test:80/orders?page=2",
+        "headers": [
+         {
+          "name": "Host",
+          "value": "api.test:80"
+         },
+         {
+          "name": "Accept",
+          "value": "*/*"
+         },
+         {
+          "name": "Cookie",
+          "value": "tracking=t-1; sid=abc123"
+         },
+         {
+          "name": "X-Written",
+          "value": "yes"
+         },
+         {
+          "name": "X-Signature",
+          "value": "48aa44657ce039f0651ffe84c6565c08072385f3d1aea2cc26f9975745b982be"
+         },
+         {
+          "name": "X-Api-Key",
+          "value": "***"
+         },
+         {
+          "name": "Content-Type",
+          "value": "application/json"
+         },
+         {
+          "name": "Authorization",
+          "value": "Bearer ***"
+         },
+         {
+          "name": "User-Agent",
+          "value": "hurl/8.1.0"
+         },
+         {
+          "name": "Content-Length",
+          "value": "80"
+         }
+        ],
+        "cookies": [
+         {
+          "name": "tracking",
+          "value": "t-1"
+         },
+         {
+          "name": "sid",
+          "value": "abc123"
+         }
+        ],
+        "query_string": [
+         {
+          "name": "page",
+          "value": "2"
+         }
+        ]
+       },
+       "response": {
+        "http_version": "HTTP/1.1",
+        "status": 200,
+        "headers": [
+         {
+          "name": "Server",
+          "value": "BaseHTTP/0.6 Python/3.13.18"
+         },
+         {
+          "name": "Date",
+          "value": "Tue, 22 Dec 2026 06:23:09 GMT"
+         },
+         {
+          "name": "Content-Type",
+          "value": "application/json"
+         },
+         {
+          "name": "Content-Length",
+          "value": "506"
+         }
+        ],
+        "cookies": [],
+        "bodyText": "{\"path\": \"/orders?page=2\", \"token\": \"tok-987\", \"headers\": {\"Host\": \"api.test:80\", \"Accept\": \"*/*\", \"Cookie\": \"tracking=t-1; sid=abc123\", \"X-Written\": \"yes\", \"X-Signature\": \"48aa44657ce039f0651ffe84c6565c08072385f3d1aea2cc26f9975745b982be\", \"X-Api-Key\": \"***\", \"Content-Type\": \"application/json\", \"Authorization\": \"Bearer ***\", \"User-Agent\": \"hurl/8.1.0\", \"Content-Length\": \"80\"}, \"body\": \"{\\n  \\\"item\\\": \\\"book\\\",\\n  \\\"qty\\\": 5,\\n  \\\"id\\\": \\\"57c4b3f6-55d4-4698-858f-72bdae2aa975\\\"\\n}\"}"
+       },
+       "timings": {
+        "begin_call": "2026-12-22T06:23:09.268602Z",
+        "end_call": "2026-12-22T06:23:09.271489Z",
+        "name_lookup": 94,
+        "connect": 482,
+        "app_connect": 0,
+        "pre_transfer": 692,
+        "start_transfer": 2559,
+        "total": 2653
+       }
+      }
+     ],
+     "captures": [
+      {
+       "name": "path",
+       "value": "/orders?page=2"
+      }
+     ],
+     "asserts": [
+      {
+       "success": true,
+       "line": 6
+      },
+      {
+       "success": true,
+       "line": 6
+      }
+     ],
+     "time": 2,
+     "curl_cmd": "curl --header 'X-Written: yes' --header 'X-Signature: 48aa44657ce039f0651ffe84c6565c08072385f3d1aea2cc26f9975745b982be' --header 'X-Api-Key: ***' --header 'Content-Type: application/json' --header 'Authorization: Bearer ***' --data $'\\x7b\\x0a\\x20\\x20\\x22\\x69\\x74\\x65\\x6d\\x22\\x3a\\x20\\x22\\x62\\x6f\\x6f\\x6b\\x22\\x2c\\x0a\\x20\\x20\\x22\\x71\\x74\\x79\\x22\\x3a\\x20\\x35\\x2c\\x0a\\x20\\x20\\x22\\x69\\x64\\x22\\x3a\\x20\\x22\\x35\\x37\\x63\\x34\\x62\\x33\\x66\\x36\\x2d\\x35\\x35\\x64\\x34\\x2d\\x34\\x36\\x39\\x38\\x2d\\x38\\x35\\x38\\x66\\x2d\\x37\\x32\\x62\\x64\\x61\\x65\\x32\\x61\\x61\\x39\\x37\\x35\\x22\\x0a\\x7d' --cookie /w/api/.hurl/cache/cookies.txt 'http://api.test:80/orders?page=2'",
+     "hooks": [
+      {
+       "phase": "before",
+       "script": "sign.js",
+       "line": 2,
+       "vars": {
+        "token": "tok-987"
+       },
+       "tests": [],
+       "logs": [
+        {
+         "level": "info",
+         "message": "signed"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 2,
+     "line": 12,
+     "calls": [
+      {
+       "request": {
+        "method": "GET",
+        "url": "http://api.test:80/flaky",
+        "headers": [
+         {
+          "name": "Host",
+          "value": "api.test:80"
+         },
+         {
+          "name": "Accept",
+          "value": "*/*"
+         },
+         {
+          "name": "Cookie",
+          "value": "tracking=t-1; sid=abc123"
+         },
+         {
+          "name": "Authorization",
+          "value": "Bearer tok-987"
+         },
+         {
+          "name": "User-Agent",
+          "value": "hurl/8.1.0"
+         }
+        ],
+        "cookies": [
+         {
+          "name": "tracking",
+          "value": "t-1"
+         },
+         {
+          "name": "sid",
+          "value": "abc123"
+         }
+        ],
+        "query_string": []
+       },
+       "response": {
+        "http_version": "HTTP/1.1",
+        "status": 200,
+        "headers": [
+         {
+          "name": "Server",
+          "value": "BaseHTTP/0.6 Python/3.13.18"
+         },
+         {
+          "name": "Date",
+          "value": "Tue, 22 Dec 2026 06:23:09 GMT"
+         },
+         {
+          "name": "Content-Type",
+          "value": "application/json"
+         },
+         {
+          "name": "Content-Length",
+          "value": "207"
+         }
+        ],
+        "cookies": [],
+        "bodyText": "{\"path\": \"/flaky\", \"token\": \"tok-987\", \"headers\": {\"Host\": \"api.test:80\", \"Accept\": \"*/*\", \"Cookie\": \"tracking=t-1; sid=abc123\", \"Authorization\": \"Bearer tok-987\", \"User-Agent\": \"hurl/8.1.0\"}, \"body\": \"\"}"
+       },
+       "timings": {
+        "begin_call": "2026-12-22T06:23:09.421573Z",
+        "end_call": "2026-12-22T06:23:09.423910Z",
+        "name_lookup": 102,
+        "connect": 413,
+        "app_connect": 0,
+        "pre_transfer": 572,
+        "start_transfer": 2018,
+        "total": 2096
+       }
+      }
+     ],
+     "captures": [],
+     "asserts": [
+      {
+       "success": true,
+       "line": 14
+      },
+      {
+       "success": true,
+       "line": 14
+      }
+     ],
+     "time": 2,
+     "curl_cmd": "curl --header 'Authorization: Bearer tok-987' --cookie /w/api/.hurl/cache/cookies.txt 'http://api.test:80/flaky'",
+     "retries": 1
+    },
+    {
+     "index": 3,
+     "line": 18,
+     "calls": [],
+     "captures": [],
+     "asserts": [],
+     "time": 0,
+     "skipped": "not today",
+     "hooks": [
+      {
+       "phase": "before",
+       "script": "skip.js",
+       "line": 17,
+       "vars": {},
+       "tests": [],
+       "logs": []
+      }
+     ]
+    }
+   ],
+   "success": true,
+   "time": 7,
+   "cookies": [],
+   "log": {
+    "steps": [
+     {
+      "id": 1,
+      "file": "shop.hurl",
+      "index": 1,
+      "line": 3,
+      "name": "order",
+      "attempt": 1,
+      "sent": [
+       {
+        "part": "method",
+        "value": "POST",
+        "op": "written",
+        "by": {
+         "kind": "file",
+         "line": 3
+        }
+       },
+       {
+        "part": "url",
+        "value": "http://api.test:80/orders?page=2",
+        "op": "written",
+        "by": {
+         "kind": "file",
+         "line": 3
+        }
+       },
+       {
+        "part": "query",
+        "name": "page",
+        "value": "2",
+        "before": "1",
+        "op": "changed",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 6
+        }
+       },
+       {
+        "part": "header",
+        "name": "Host",
+        "value": "api.test:80",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "header",
+        "name": "Accept",
+        "value": "*/*",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "header",
+        "name": "X-Written",
+        "value": "yes",
+        "op": "written",
+        "by": {
+         "kind": "file",
+         "line": 4
+        }
+       },
+       {
+        "part": "header",
+        "name": "X-Signature",
+        "value": "48aa44657ce039f0651ffe84c6565c08072385f3d1aea2cc26f9975745b982be",
+        "op": "added",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 4
+        }
+       },
+       {
+        "part": "header",
+        "name": "X-Api-Key",
+        "value": "***",
+        "op": "added",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 5
+        }
+       },
+       {
+        "part": "header",
+        "name": "Content-Type",
+        "value": "application/json",
+        "op": "added",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 7
+        }
+       },
+       {
+        "part": "header",
+        "name": "Authorization",
+        "value": "Bearer ***",
+        "op": "added",
+        "by": {
+         "kind": "auth"
+        }
+       },
+       {
+        "part": "header",
+        "name": "User-Agent",
+        "value": "hurl/8.1.0",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "header",
+        "name": "Content-Length",
+        "value": "80",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "cookie",
+        "name": "tracking",
+        "value": "t-1",
+        "op": "added",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 3
+        }
+       },
+       {
+        "part": "cookie",
+        "name": "sid",
+        "value": "abc123",
+        "op": "added",
+        "by": {
+         "kind": "response",
+         "from": "_login.hurl#login"
+        }
+       },
+       {
+        "part": "body",
+        "value": "{\n  \"item\": \"book\",\n  \"qty\": 5,\n  \"id\": \"57c4b3f6-55d4-4698-858f-72bdae2aa975\"\n}",
+        "before": "{\"item\": \"book\", \"qty\": 1}",
+        "op": "changed",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 7
+        }
+       }
+      ],
+      "variables": [
+       {
+        "name": "host",
+        "value": "http://api.test:80",
+        "by": {
+         "kind": "variable",
+         "from": ".hurl/.env"
+        }
+       }
+      ],
+      "effects": [
+       {
+        "what": "variable",
+        "op": "set",
+        "name": "token",
+        "value": "tok-987",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 2
+        }
+       },
+       {
+        "what": "cookie",
+        "op": "set",
+        "name": "tracking",
+        "value": "t-1",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 3
+        }
+       }
+      ],
+      "result": 0
+     },
+     {
+      "id": 2,
+      "parent": 1,
+      "calledBy": {
+       "kind": "script",
+       "script": "sign.js",
+       "line": 1
+      },
+      "phase": "before",
+      "file": "_login.hurl",
+      "index": 1,
+      "line": 2,
+      "name": "login",
+      "attempt": 1,
+      "sent": [
+       {
+        "part": "method",
+        "value": "POST",
+        "op": "written",
+        "by": {
+         "kind": "file",
+         "line": 2
+        }
+       },
+       {
+        "part": "url",
+        "value": "http://api.test:80/login",
+        "op": "written",
+        "by": {
+         "kind": "file",
+         "line": 2
+        }
+       },
+       {
+        "part": "header",
+        "name": "Host",
+        "value": "api.test:80",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "header",
+        "name": "Accept",
+        "value": "*/*",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "header",
+        "name": "Authorization",
+        "value": "Bearer ***",
+        "op": "added",
+        "by": {
+         "kind": "auth"
+        }
+       },
+       {
+        "part": "header",
+        "name": "User-Agent",
+        "value": "hurl/8.1.0",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       }
+      ],
+      "variables": [
+       {
+        "name": "host",
+        "value": "http://api.test:80",
+        "by": {
+         "kind": "variable",
+         "from": ".hurl/.env"
+        }
+       }
+      ],
+      "entry": {
+       "index": 1,
+       "line": 2,
+       "calls": [
+        {
+         "request": {
+          "method": "POST",
+          "url": "http://api.test:80/login",
+          "headers": [
+           {
+            "name": "Host",
+            "value": "api.test:80"
+           },
+           {
+            "name": "Accept",
+            "value": "*/*"
+           },
+           {
+            "name": "Authorization",
+            "value": "Bearer ***"
+           },
+           {
+            "name": "User-Agent",
+            "value": "hurl/8.1.0"
+           }
+          ],
+          "cookies": [],
+          "query_string": []
+         },
+         "response": {
+          "http_version": "HTTP/1.1",
+          "status": 200,
+          "headers": [
+           {
+            "name": "Server",
+            "value": "BaseHTTP/0.6 Python/3.13.18"
+           },
+           {
+            "name": "Date",
+            "value": "Tue, 22 Dec 2026 06:23:09 GMT"
+           },
+           {
+            "name": "Content-Type",
+            "value": "application/json"
+           },
+           {
+            "name": "Content-Length",
+            "value": "174"
+           },
+           {
+            "name": "Set-Cookie",
+            "value": "sid=abc123; Path=/; HttpOnly"
+           }
+          ],
+          "cookies": [
+           {
+            "name": "sid",
+            "value": "abc123",
+            "path": "/",
+            "httponly": true
+           }
+          ],
+          "bodyText": "{\"path\": \"/login\", \"token\": \"tok-987\", \"headers\": {\"Host\": \"api.test:80\", \"Accept\": \"*/*\", \"Authorization\": \"Bearer ***\", \"User-Agent\": \"hurl/8.1.0\"}, \"body\": \"\"}"
+         },
+         "timings": {
+          "begin_call": "2026-12-22T06:23:09.212873Z",
+          "end_call": "2026-12-22T06:23:09.221815Z",
+          "name_lookup": 152,
+          "connect": 399,
+          "app_connect": 0,
+          "pre_transfer": 525,
+          "start_transfer": 8552,
+          "total": 8721
+         }
+        }
+       ],
+       "captures": [
+        {
+         "name": "token",
+         "value": "tok-987"
+        }
+       ],
+       "asserts": [
+        {
+         "success": true,
+         "line": 3
+        },
+        {
+         "success": true,
+         "line": 3
+        }
+       ],
+       "time": 8,
+       "curl_cmd": "curl --request POST --header 'Authorization: Bearer ***' 'http://api.test:80/login'"
+      }
+     },
+     {
+      "id": 3,
+      "file": "shop.hurl",
+      "index": 2,
+      "line": 12,
+      "name": "flaky",
+      "attempt": 1,
+      "retriedBy": {
+       "kind": "script",
+       "script": "again.js",
+       "line": 1
+      },
+      "sent": [
+       {
+        "part": "method",
+        "value": "GET",
+        "op": "written",
+        "by": {
+         "kind": "file",
+         "line": 12
+        }
+       },
+       {
+        "part": "url",
+        "value": "http://api.test:80/flaky",
+        "op": "written",
+        "by": {
+         "kind": "file",
+         "line": 12
+        }
+       },
+       {
+        "part": "header",
+        "name": "Host",
+        "value": "api.test:80",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "header",
+        "name": "Accept",
+        "value": "*/*",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "header",
+        "name": "Authorization",
+        "value": "Bearer tok-987",
+        "op": "written",
+        "by": {
+         "kind": "file",
+         "line": 13
+        }
+       },
+       {
+        "part": "header",
+        "name": "User-Agent",
+        "value": "hurl/8.1.0",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "cookie",
+        "name": "tracking",
+        "value": "t-1",
+        "op": "added",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 3
+        }
+       },
+       {
+        "part": "cookie",
+        "name": "sid",
+        "value": "abc123",
+        "op": "added",
+        "by": {
+         "kind": "response",
+         "from": "_login.hurl#login"
+        }
+       }
+      ],
+      "variables": [
+       {
+        "name": "host",
+        "value": "http://api.test:80",
+        "by": {
+         "kind": "variable",
+         "from": ".hurl/.env"
+        }
+       },
+       {
+        "name": "token",
+        "value": "tok-987",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 2
+        }
+       }
+      ],
+      "effects": [
+       {
+        "what": "variable",
+        "op": "set",
+        "name": "attemptNote",
+        "value": "second",
+        "by": {
+         "kind": "script",
+         "script": "again.js",
+         "line": 1
+        }
+       }
+      ],
+      "entry": {
+       "index": 2,
+       "line": 12,
+       "calls": [
+        {
+         "request": {
+          "method": "GET",
+          "url": "http://api.test:80/flaky",
+          "headers": [
+           {
+            "name": "Host",
+            "value": "api.test:80"
+           },
+           {
+            "name": "Accept",
+            "value": "*/*"
+           },
+           {
+            "name": "Cookie",
+            "value": "tracking=t-1; sid=abc123"
+           },
+           {
+            "name": "Authorization",
+            "value": "Bearer tok-987"
+           },
+           {
+            "name": "User-Agent",
+            "value": "hurl/8.1.0"
+           }
+          ],
+          "cookies": [
+           {
+            "name": "tracking",
+            "value": "t-1"
+           },
+           {
+            "name": "sid",
+            "value": "abc123"
+           }
+          ],
+          "query_string": []
+         },
+         "response": {
+          "http_version": "HTTP/1.1",
+          "status": 503,
+          "headers": [
+           {
+            "name": "Server",
+            "value": "BaseHTTP/0.6 Python/3.13.18"
+           },
+           {
+            "name": "Date",
+            "value": "Tue, 22 Dec 2026 06:23:09 GMT"
+           },
+           {
+            "name": "Content-Type",
+            "value": "application/json"
+           },
+           {
+            "name": "Content-Length",
+            "value": "207"
+           }
+          ],
+          "cookies": [],
+          "bodyText": "{\"path\": \"/flaky\", \"token\": \"tok-987\", \"headers\": {\"Host\": \"api.test:80\", \"Accept\": \"*/*\", \"Cookie\": \"tracking=t-1; sid=abc123\", \"Authorization\": \"Bearer tok-987\", \"User-Agent\": \"hurl/8.1.0\"}, \"body\": \"\"}"
+         },
+         "timings": {
+          "begin_call": "2026-12-22T06:23:09.323424Z",
+          "end_call": "2026-12-22T06:23:09.331135Z",
+          "name_lookup": 4703,
+          "connect": 5029,
+          "app_connect": 0,
+          "pre_transfer": 5237,
+          "start_transfer": 7328,
+          "total": 7457
+         }
+        }
+       ],
+       "captures": [],
+       "asserts": [
+        {
+         "success": true,
+         "line": 14
+        },
+        {
+         "success": false,
+         "message": "Assert status code\n  --> shop.hurl:14:6\n   |\n   | GET {{host}}/flaky\n   | ...\n14 | HTTP 200\n   |      ^^^ actual value is <503>\n   |",
+         "line": 14
+        }
+       ],
+       "time": 7,
+       "curl_cmd": "curl --header 'Authorization: Bearer tok-987' 'http://api.test:80/flaky'",
+       "hooks": [
+        {
+         "phase": "onError",
+         "script": "again.js",
+         "line": 11,
+         "vars": {},
+         "tests": [],
+         "logs": []
+        }
+       ]
+      }
+     },
+     {
+      "id": 4,
+      "file": "shop.hurl",
+      "index": 2,
+      "line": 12,
+      "name": "flaky",
+      "attempt": 2,
+      "sent": [
+       {
+        "part": "method",
+        "value": "GET",
+        "op": "written",
+        "by": {
+         "kind": "file",
+         "line": 12
+        }
+       },
+       {
+        "part": "url",
+        "value": "http://api.test:80/flaky",
+        "op": "written",
+        "by": {
+         "kind": "file",
+         "line": 12
+        }
+       },
+       {
+        "part": "header",
+        "name": "Host",
+        "value": "api.test:80",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "header",
+        "name": "Accept",
+        "value": "*/*",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "header",
+        "name": "Authorization",
+        "value": "Bearer tok-987",
+        "op": "written",
+        "by": {
+         "kind": "file",
+         "line": 13
+        }
+       },
+       {
+        "part": "header",
+        "name": "User-Agent",
+        "value": "hurl/8.1.0",
+        "op": "added",
+        "by": {
+         "kind": "hurl"
+        }
+       },
+       {
+        "part": "cookie",
+        "name": "tracking",
+        "value": "t-1",
+        "op": "added",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 3
+        }
+       },
+       {
+        "part": "cookie",
+        "name": "sid",
+        "value": "abc123",
+        "op": "added",
+        "by": {
+         "kind": "response",
+         "from": "_login.hurl#login"
+        }
+       }
+      ],
+      "variables": [
+       {
+        "name": "host",
+        "value": "http://api.test:80",
+        "by": {
+         "kind": "variable",
+         "from": ".hurl/.env"
+        }
+       },
+       {
+        "name": "token",
+        "value": "tok-987",
+        "by": {
+         "kind": "script",
+         "script": "sign.js",
+         "line": 2
+        }
+       }
+      ],
+      "result": 1
+     },
+     {
+      "id": 5,
+      "file": "shop.hurl",
+      "index": 3,
+      "line": 18,
+      "name": "maybe",
+      "attempt": 1,
+      "endedBy": {
+       "kind": "script",
+       "script": "skip.js",
+       "line": 1
+      },
+      "sent": [],
+      "result": 2
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -360,6 +360,9 @@ function M.finish(req, root, profile, res, on_done)
         touched[path] = true
         results.errors[path] = {}
         local rs = results.from_run(fdoc)
+        if fdoc.log then
+            require("hurl.runlog").build(path, root, fdoc.log, rs)
+        end
         local here = {}
         for _, r in ipairs(rs) do
             r.profile = profile

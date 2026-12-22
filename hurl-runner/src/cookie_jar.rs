@@ -6,7 +6,8 @@
 
 use std::path::Path;
 
-use hurl_script::{CookieEdit, JarCookie};
+use hurl_script::CookieEdit;
+pub use hurl_script::JarCookie;
 
 const HTTP_ONLY: &str = "#HttpOnly_";
 const HEADER: &str = "# Netscape HTTP Cookie File\n";
@@ -63,10 +64,17 @@ pub fn without_redacted(mut cookies: Vec<JarCookie>) -> Vec<JarCookie> {
     cookies
 }
 
+/// The cookies in the file at `path`, none without one. A server may set bytes that are not
+/// UTF-8: only that value is changed by it, not the whole jar lost.
 pub fn read(path: &Path) -> Vec<JarCookie> {
-    std::fs::read_to_string(path)
-        .map(|t| parse(&t))
-        .unwrap_or_default()
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    if let Ok(mut file) = std::fs::File::open(path) {
+        // Not while another run is writing it: half a jar looks like deleted cookies.
+        let _ = file.lock_shared();
+        let _ = file.read_to_end(&mut bytes);
+    }
+    parse(&String::from_utf8_lossy(&bytes))
 }
 
 fn same_domain(a: &str, b: &str) -> bool {
@@ -126,9 +134,15 @@ pub fn merge_run(
 }
 
 /// Writes a run's cookie changes into the shared jar at `shared` (see [`merge_run`]).
-/// Runs at the same time take turns through a lock on the file, so none loses the
-/// cookies another set.
 pub fn merge_into(shared: &Path, before: &[JarCookie], after: &[JarCookie]) -> std::io::Result<()> {
+    edit(shared, |cookies| {
+        *cookies = merge_run(cookies, before, after)
+    })
+}
+
+/// Changes the shared jar at `shared`. Those who change it at the same time (runs, an
+/// editor) take turns through a lock on the file, so none loses the cookies another set.
+pub fn edit(shared: &Path, change: impl FnOnce(&mut Vec<JarCookie>)) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
     if let Some(dir) = shared.parent() {
         std::fs::create_dir_all(dir)?;
@@ -140,18 +154,30 @@ pub fn merge_into(shared: &Path, before: &[JarCookie], after: &[JarCookie]) -> s
         .truncate(false)
         .open(shared)?;
     file.lock()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    let merged = merge_run(&parse(&text), before, after);
+    let mut text = Vec::new();
+    file.read_to_end(&mut text)?;
+    let mut cookies = parse(&String::from_utf8_lossy(&text));
+    change(&mut cookies);
     file.seek(SeekFrom::Start(0))?;
     file.set_len(0)?;
-    file.write_all(serialize(&merged).as_bytes())?;
+    file.write_all(serialize(&cookies).as_bytes())?;
     file.flush()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_that_is_not_utf8_does_not_hide_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = dir.path().join("cookies.txt");
+        let bytes = b"a.test\tFALSE\t/\tFALSE\t0\tbad\t\xff\na.test\tFALSE\t/\tFALSE\t0\tsid\t1\n";
+        std::fs::write(&jar, bytes).unwrap();
+        assert_eq!(read(&jar).len(), 2);
+        edit(&jar, |c| c.retain(|c| c.name != "bad")).unwrap();
+        assert_eq!(read(&jar)[0].value, "1");
+    }
 
     #[test]
     fn sixteen_runs_at_once_lose_no_cookie() {

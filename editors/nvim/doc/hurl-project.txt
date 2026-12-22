@@ -227,8 +227,26 @@ later requests of the project, also from other files and in later runs, so a
 login in one file serves the others. The Headers view lists the cookies a
 response set. To add one yourself, use a [Cookies] section.
 
-`"cookies": { "persist": false }` keeps them within a run, and delete the file
-to start over. See |hurl-settings-cookies|.
+`"cookies": { "persist": false }` keeps them within a run. See
+|hurl-settings-cookies|.
+
+                                                          *hurl-cookies-panel*
+|:Hurl-cookies| lists them by domain, with the script line or the request that
+set each one. An expired cookie is marked: it is not sent any more. A change
+applies from the next run. The panel's keys:
+
+    <CR>        go to what set the cookie
+    <C-x>       the same in a split,
+    <C-v>       a vertical split
+    <C-t>       or a tab
+    K           every detail, and the whole value
+    c           change the value
+    a           add a cookie, to the domain under the cursor
+    D           delete the cookie; on a domain, all of its cookies
+    X           delete every cookie of the project, after asking
+    y           copy the value
+    R           refresh
+    q  g?       close the panel, list these keys
 
 ==============================================================================
 8. Script hooks                                                 *hurl-scripts*

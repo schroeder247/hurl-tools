@@ -64,6 +64,9 @@ Scripts are found in the project's `.hurl/scripts/`, then in the
 project. These lists add up across levels: a project's own `"before"` runs after the
 workspace's, it doesn't replace it. A project with `"inherit": false` gets only its own.
 
+To see what a script changed, open the [Log tab](./responses.md#what-was-written-what-was-put-in) of
+the response: each header, parameter, cookie or body it put in links to the line that did it.
+
 ## What a script can use
 
 | Name | Read | Change |

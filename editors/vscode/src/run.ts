@@ -5,6 +5,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { parseJson } from './json';
 import { explainError } from './logFormat';
+import { buildLog, FileLog } from './runLog';
 import { ToolCommand } from './server';
 import { applyRun, CacheEntry, cachedRun, cacheSource, entryFailed, followRequests, fromCache, movedResult, requestText } from './runResults';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
@@ -67,6 +68,8 @@ export interface HurlFileResult {
     success: boolean;
     time: number;
     cookies: Record<string, unknown>[];
+    /** Every step of the run, those its hooks made too, and what put each part in. */
+    log?: FileLog;
 }
 export interface RunResult {
     file: string;
@@ -230,6 +233,11 @@ export async function runHurl(
                     // Not JSON (an old binary, or a crash), or too large to read.
                     if (e instanceof RangeError) {
                         note = `\nerror: the run's results are too large to show (${e.message}).`;
+                    }
+                }
+                for (const f of doc.files ?? []) {
+                    if (f.log?.steps) {
+                        buildLog(path.resolve(cwd, f.filename), cwd, f.log, f.entries);
                     }
                 }
                 resolve({
