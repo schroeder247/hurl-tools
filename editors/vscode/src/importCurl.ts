@@ -63,7 +63,7 @@ export function registerImportCurl(context: vscode.ExtensionContext, tool: () =>
         const file = editor?.document.languageId === 'hurl' && editor.document.uri.scheme === 'file'
             ? editor.document.uri.fsPath
             : vscode.workspace.workspaceFolders?.[0] && vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, 'new.hurl').fsPath;
-        hurl = tidyImportedCurl(hurl, file ? curlImportContext(projectRoot(file)) : { urls: {}, followsRedirects: true });
+        hurl = tidyImportedCurl(hurl, file ? curlImportContext(projectRoot(file)) : { urls: {}, followsRedirects: false });
         if (editor && editor.document.languageId === 'hurl') {
             const at = editor.selection.active;
             const lineText = editor.document.lineAt(at.line).text;

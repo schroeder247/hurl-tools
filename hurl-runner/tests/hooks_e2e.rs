@@ -53,6 +53,53 @@ fn echo_server() -> String {
     format!("http://{addr}")
 }
 
+/// `run.parallel` in settings: Hurl's workers would read the file from disk, without what
+/// the hook changed.
+#[test]
+fn a_header_only_edit_is_sent_with_parallel_on() {
+    let host = echo_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join(".hurl/scripts")).unwrap();
+    std::fs::write(
+        root.join(".hurl/scripts/env.js"),
+        r#"request.headers.set("X-Env", "from-hook");"#,
+    )
+    .unwrap();
+    let file = root.join("api.hurl");
+    let content = "# @before env.js\nGET {{host}}/echo\nX-Key: 1\nHTTP 200\n[Asserts]\njsonpath \"$.headers['x-env']\" == \"from-hook\"\n";
+    std::fs::write(&file, content).unwrap();
+    let report_dir = root.join("report");
+    std::fs::create_dir_all(&report_dir).unwrap();
+    let run = ScriptedRun {
+        base_args: vec![
+            "--jobs".into(),
+            "4".into(),
+            "--parallel".into(),
+            "--variable".into(),
+            format!("host={host}"),
+        ],
+        report_dir,
+        host: ScriptHost::new(root.join(".hurl/scripts")),
+        vars: BTreeMap::from([("host".to_string(), json!(host))]),
+        sources: BTreeMap::new(),
+        secrets: BTreeMap::new(),
+        profile: None,
+        from_entry: None,
+        to_entry: None,
+        quiet: true,
+        isolated: false,
+        scripts: Default::default(),
+        call_path: String::new(),
+        depth: 0,
+        auth: None,
+    };
+    let entries = hooks::entry_hooks(content, &Default::default()).unwrap();
+    let mut runner = hooks::EntryRunner::new(run, &file, entries);
+    let out = runner.run_entry(1, true).unwrap();
+    assert_eq!(out.exit_code, 0, "{:?}", out.failures);
+}
+
 #[test]
 fn hooks_change_requests_share_cookies_and_record_every_test() {
     let host = echo_server();
