@@ -312,6 +312,18 @@ M.subcommands = {
         end,
         desc = "Every variable of the project by level (session, profile, project, inherited), with what overrides what",
     },
+    settings = {
+        fn = function(_, opts)
+            if opts.rest and opts.rest ~= "" then
+                return require("hurl.settings").command(opts.rest)
+            end
+            require("hurl.settings").open()
+        end,
+        desc = "Every setting of .hurl/settings.json, to change them; with key=value, change one as :set does",
+        complete = function(arg, rest)
+            return #rest <= 1 and require("hurl.settings").complete(arg) or {}
+        end,
+    },
     cookies = {
         fn = function()
             require("hurl.cookies").open()

@@ -21,6 +21,7 @@ mod payloads;
 pub mod query_params;
 mod script_hooks;
 mod semantic;
+pub mod settings_file;
 pub mod spec;
 
 use dashmap::DashMap;
@@ -4918,6 +4919,13 @@ impl HurlLanguageServer {
             return self.get_env_diagnostics(content);
         }
 
+        if settings_file::is_settings(path) {
+            return uri
+                .to_file_path()
+                .map(|file| settings_file::diagnostics(&file, content))
+                .unwrap_or_default();
+        }
+
         // Only run Hurl diagnostics on .hurl files
         if !path.ends_with(".hurl") {
             return Vec::new();
@@ -6223,6 +6231,12 @@ impl LanguageServer for HurlLanguageServer {
                 .await;
         }
 
+        if settings_file::is_settings(path) {
+            let content = self.documents.get(&uri.to_string()).map(|c| c.clone());
+            let position = params.text_document_position_params.position;
+            return Ok(content.and_then(|c| settings_file::hover(&c, position)));
+        }
+
         if !path.ends_with(".hurl") {
             return Ok(None);
         }
@@ -6710,6 +6724,9 @@ impl LanguageServer for HurlLanguageServer {
         &self,
         params: SemanticTokensParams,
     ) -> Result<Option<SemanticTokensResult>> {
+        if settings_file::is_settings(params.text_document.uri.path()) {
+            return Ok(None);
+        }
         let uri = params.text_document.uri.to_string();
         let Some(content) = self.documents.get(&uri).map(|c| c.clone()) else {
             return Ok(None);
@@ -6741,6 +6758,9 @@ impl LanguageServer for HurlLanguageServer {
     }
 
     async fn folding_range(&self, params: FoldingRangeParams) -> Result<Option<Vec<FoldingRange>>> {
+        if settings_file::is_settings(params.text_document.uri.path()) {
+            return Ok(None);
+        }
         let uri = params.text_document.uri.to_string();
         let Some(content) = self.documents.get(&uri).map(|c| c.clone()) else {
             return Ok(None);
@@ -6750,6 +6770,10 @@ impl LanguageServer for HurlLanguageServer {
 
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
         let uri = params.text_document.uri.clone();
+        if settings_file::is_settings(uri.path()) {
+            let fixes = settings_file::fixes(&uri, &params.context.diagnostics);
+            return Ok((!fixes.is_empty()).then_some(fixes));
+        }
         let Some(content) = self.documents.get(&uri.to_string()).map(|c| c.clone()) else {
             return Ok(None);
         };
@@ -6974,6 +6998,12 @@ impl HurlLanguageServer {
     ) -> Result<Option<CompletionResponse>> {
         let uri = &params.text_document_position.text_document.uri;
         let position = params.text_document_position.position;
+
+        if settings_file::is_settings(uri.path()) {
+            let content = self.documents.get(&uri.to_string()).map(|c| c.clone());
+            return Ok(content
+                .map(|c| CompletionResponse::Array(settings_file::completions(&c, position))));
+        }
 
         if !uri.path().ends_with(".hurl") {
             return Ok(None);

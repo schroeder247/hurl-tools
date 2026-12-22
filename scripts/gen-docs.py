@@ -389,7 +389,8 @@ def vim_settings():
         *heading("The file", "hurl-settings"),
         *wrap("`.hurl/settings.json` holds a project's options. It is JSON with comments and trailing commas "
               "allowed. Paths are relative to the folder that holds `.hurl/`. |:Hurl-check| finds unknown keys "
-              "and wrong values.", 0),
+              "and wrong values. |:Hurl-settings| shows and changes them in a panel, which says where each value "
+              "comes from.", 0),
         "",
         *block([
             "{",
@@ -494,9 +495,10 @@ def missing():
     response = re.findall(r'^    map\("([^"]+)"', read(lua + "response.lua"), re.M)
     panel = re.findall(r'^        map\(buf, "([^"]+)"', read(lua + "tests.lua"), re.M)
     variables = re.findall(r'^        map\(buf, "([^"]+)"', read(lua + "variables.lua"), re.M)
+    settings = re.findall(r'^    map\("([^"]+)"', read(lua + "settings.lua"), re.M) + ["<C-x>", "<C-v>", "<C-t>"]
     for name, found in {"subcommands": subs, "mappings": mappings, "options": options, "groups": groups,
                         "response keys": response, "tests panel keys": panel,
-                        "variables panel keys": variables}.items():
+                        "variables panel keys": variables, "settings panel keys": settings}.items():
         if len(found) < 5:
             problems.append(f"scripts/gen-docs.py: found only {len(found)} Neovim {name}; its parsing is out of date")
     for page in ("editors/nvim/doc/hurl.txt", "docs/neovim/reference.md"):
@@ -509,10 +511,14 @@ def missing():
         text = read(page).split(section, 1)[-1][:1500]
         problems += [f"{page}: tests panel key {k} isn't documented" for k in panel
                      if not re.search(rf"(?:^    |  |`){re.escape(k)}(?:  |`)", text, re.M)]
-    for page, section in (("editors/nvim/doc/hurl-project.txt", "*hurl-variables-panel*"),
-                          ("docs/neovim/reference.md", "### In the variables panel")):
+    for page, section, what, panel_keys in (
+        ("editors/nvim/doc/hurl-project.txt", "*hurl-variables-panel*", "variables", variables),
+        ("docs/neovim/reference.md", "### In the variables panel", "variables", variables),
+        ("editors/nvim/doc/hurl-project.txt", "*hurl-settings-panel*", "settings", settings),
+        ("docs/neovim/reference.md", "### In the settings panel", "settings", settings),
+    ):
         text = read(page).split(section, 1)[-1][:1700]
-        problems += [f"{page}: variables panel key {k} isn't documented" for k in variables
+        problems += [f"{page}: {what} panel key {k} isn't documented" for k in panel_keys
                      if not re.search(rf"(?:^    |  |`){re.escape(k)}(?:  |`)", text, re.M)]
     return problems
 

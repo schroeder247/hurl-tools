@@ -6,7 +6,10 @@ Everything is optional. Set options in `vim.g.hurl` before the plugin loads, or 
 
 These options are about Neovim. What a run does, such as timeouts, proxies and retries, belongs
 to the project in [`.hurl/settings.json`](../reference/settings-json), so that it is the same for
-everyone.
+everyone. `:Hurl settings` [changes those](./projects#settings).
+
+A misspelled option or a value of the wrong type is reported when the plugin loads, and in
+`:checkhealth hurl`.
 
 ## Keys
 
@@ -57,7 +60,7 @@ vim.g.hurl = {
 ## Layouts and icons
 
 The plugin opens plain windows and leaves the layout to you. Each one sets `b:hurl_panel` to
-`"response"`, `"tests"`, `"variables"`, `"cookies"` or `"log"`, for edgy.nvim or a statusline condition:
+`"response"`, `"tests"`, `"variables"`, `"cookies"`, `"settings"` or `"log"`, for edgy.nvim or a statusline condition:
 
 ```lua
 require("edgy").setup({
@@ -146,6 +149,9 @@ added by themselves. `lsp_opts` is merged in last:
   },
 }
 ```
+
+The server also attaches to `.hurl/settings.json`, for completion, `K` and checks. When `jsonls`
+attaches there, the plugin steps back, since both would say the same.
 
 ## React to runs
 

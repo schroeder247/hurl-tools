@@ -6,6 +6,7 @@ import { ResponsePanel, setWebviewAssetRoot } from './response';
 import { FormPanel, registerFormPanel } from './formPanel';
 import type { RequestSchemas } from './formView';
 import type { VariablesInfo } from './variablesModel';
+import { registerSettingsPanel, SettingsPanel } from './settingsPanel';
 import { registerVariablesPanel, VariablesPanel } from './variablesPanel';
 import { describeSource, resolveTool, terminalPathDir, ToolCommand } from './server';
 import { entryFailed, logEnv, projectRoot } from './run';
@@ -47,6 +48,8 @@ export interface HurlExtensionApi {
     form(): { state: import('./formView').FormState; apply(op: import('./formModel').FormOp): Promise<boolean>; insertJson(): Promise<void> } | undefined;
     /** The open variable editor: what it shows, and a message as its page sends it. */
     variables(): { state: import('./variablesModel').VariablesState | undefined; send(m: import('./variablesView').VariablesMessage): Promise<void> } | undefined;
+    /** The open settings page: what it shows, and a message as its page sends it. */
+    settings(): { state: import('./settingsModel').SettingsState | undefined; send(m: import('./settingsView').SettingsMessage): Promise<void> } | undefined;
     /** Switches the current response panel to a tab (`body`, `redirects`, `tls`…), as a click on it does. */
     showResponseTab(tab: string): Promise<boolean>;
 }
@@ -96,6 +99,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
         profiles: workflows.profiles,
         onDidRun: store.onDidRecord
     });
+
+    // Every setting of a project's .hurl/settings.json.
+    registerSettingsPanel(context, { tool: () => tool('run'), profiles: workflows.profiles });
 
     // Register commands
     context.subscriptions.push(
@@ -158,6 +164,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
         },
         variables: () => {
             const p = VariablesPanel.active;
+            return p ? { state: p.state(), send: (m) => p.handle(m) } : undefined;
+        },
+        settings: () => {
+            const p = SettingsPanel.active;
             return p ? { state: p.state(), send: (m) => p.handle(m) } : undefined;
         },
         showResponseTab: async (tab) => (await ResponsePanel.current()?.showTab(tab)) ?? false

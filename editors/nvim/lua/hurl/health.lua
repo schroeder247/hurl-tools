@@ -27,6 +27,15 @@ function M.check()
         })
     end
 
+    h.start("Options")
+    local found = require("hurl.config").found
+    for _, problem in ipairs(found) do
+        h.warn(problem, { "See :help hurl-config" })
+    end
+    if #found == 0 then
+        h.ok("vim.g.hurl and setup() options are valid")
+    end
+
     h.start("Language server")
     local lsp = require("hurl.lsp")
     local clients = lsp.clients()
@@ -125,6 +134,19 @@ function M.check()
     local root = project.current_root()
     if project.has_project(root) then
         local state = require("hurl.state")
+        local broken = {}
+        for _, level in ipairs(project.levels(root)) do
+            local settings = vim.fs.joinpath(level, ".hurl", "settings.json")
+            local res = vim.fn.filereadable(settings) == 1
+                and pcall(vim.json.decode, project.strip_jsonc(table.concat(vim.fn.readfile(settings), "\n")))
+            if vim.fn.filereadable(settings) == 1 and not res then
+                table.insert(broken, settings)
+            end
+        end
+        for _, file in ipairs(broken) do
+            h.error(file .. " isn't valid JSON, so runs stop at it", { ":Hurl check shows where" })
+        end
+        h.info(":Hurl settings lists every project setting and where its value comes from")
         h.ok("project " .. root .. (state.profile(root) and (", profile " .. state.profile(root)) or ", no profile"))
         local missing = {}
         for _, s in ipairs(project.required_secrets(root)) do

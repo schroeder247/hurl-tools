@@ -12,8 +12,13 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **The Log tab shows every step of a run, and what was put into each request.** It sits beside the response's Body: requests that scripts ran with `hurl.run()`, tries sent again and skipped requests are all there, each with its own response. Whatever a script, `auth` or a cookie added, changed or removed is marked as a diff and links to the script line or request that did it. **Hurl: Show Run Log** opens it, also for runs in Run history. In Neovim it is the response window's seventh view, `:Hurl steps`.
 - **A Cookies view** in the sidebar lists the cookies kept between runs with what set each one, to edit, add and delete them. In Neovim, `:Hurl cookies`; in the debugger, the **Cookie Jar** scope; in a terminal, `hurl-tools cookies`.
 
+- **A settings page for `.hurl/settings.json`.** **Hurl: Open Project Settings** lists every setting with its default, the value runs use and where it comes from, with a tab for the project, each workspace level and each profile. A change edits only that value, keeps comments, and can be undone. In a terminal, `hurl-tools settings`.
+- **Settings in Neovim.** `:Hurl settings` opens the same list as a panel, and `:Hurl settings http.maxTime=30` changes one as `:set` does, with completion. `.hurl/settings.json` itself gets completion, hover and checks, and misspelled plugin options are reported instead of ignored.
+- **VS Code's own Hurl settings are in groups**: editor, runs and responses, testing, project checks, AI agents, and tools.
+
 ### Changed
-- **Redirects are followed only when you turn them on**, as in plain Hurl. Adding anything to the `http` section of `.hurl/settings.json`, even a timeout, used to turn them on. If your requests rely on that, set `"location": true` there, or `location: true` in a request's `[Options]`. New projects no longer start with it on; a project whose settings say `"location": true` keeps it.
+- **Redirects are followed only when you turn them on**, as in plain Hurl: with `"location": true` in the `http` section of `.hurl/settings.json`, or `location: true` in a request's `[Options]`. Adding anything to that section, even a timeout, used to turn them on.
+- **A profile can turn certificate checks back on** with `"insecure": false`, when the project skips them. It could only turn them off.
 
 ### Fixed
 - **What a hook changes is sent when `run.parallel` is on.** Hurl read the original file, so a header set by a `@before` script was left out.
@@ -23,6 +28,7 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **Secrets are masked when they are encoded**, as in a URL, a form or a JSON string. A password with characters such as `&` or `"` could show in the copied cURL command and in recorded runs.
 - **A cookie that isn't valid UTF-8** no longer hides every other kept cookie, and runs that end at the same moment no longer read a half-written cookie file.
 - **The run trace lists the failed asserts** of a request that `@onError` sent again. The list was empty.
+- **Problems in a `settings.json` with comments** are shown on the right line, and a missing `scripts.onError` file is reported like the other hooks.
 - **`js cookies.delete()` in the Debug Console** changes the cookies the next request sends. It did nothing.
 - **Completion and checks find schemas pulled right after VS Code starts.** They could be missed until a schema file changed again.
 

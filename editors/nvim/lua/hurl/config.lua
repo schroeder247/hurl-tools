@@ -58,6 +58,8 @@ M.defaults = {
         tests = "<LocalLeader>T",
         --- Every variable the project sees, by level, with what overrides what.
         variables = "<LocalLeader>v",
+        --- Every setting of the project, with where each value comes from.
+        settings = "<LocalLeader>,",
         --- The run log: Hurl's and the hooks' output of every run, as it happens.
         log = "<LocalLeader>L",
         --- The requests of the file in the location list, as gO does in help files.
@@ -134,12 +136,104 @@ local function merge(opts)
     return out
 end
 
+--- What an option may be, where its default doesn't say (nil, or several types).
+local TYPES = {
+    cmd = { "string" },
+    mappings = { "table", "boolean" },
+    ["response.position"] = { "auto", "right", "below", "tab", "float" },
+    ui = { "float", "vim" },
+}
+
+--- What is wrong with a table of options: unknown names (with the one that was meant) and
+--- values of another type. A typo would otherwise do nothing, silently.
+---@param opts table
+---@return string[]
+function M.problems(opts)
+    local out = {}
+    local function meant(name, known)
+        local best, low
+        for _, k in ipairs(known) do
+            local a, b = name:lower():gsub("_", ""), k:lower():gsub("_", "")
+            local same = 0
+            for c in a:gmatch(".") do
+                local at = b:find(c, 1, true)
+                if at then
+                    same = same + 1
+                    b = b:sub(1, at - 1) .. b:sub(at + 1)
+                end
+            end
+            local off = #a - same + #b
+            if off <= math.max(1, math.floor(#k / 4)) and (not low or off < low) then
+                best, low = k, off
+            end
+        end
+        return best and (": did you mean " .. best .. "?") or ""
+    end
+    local function walk(given, defaults, prefix)
+        local names = vim.tbl_keys(given)
+        table.sort(names, function(a, b)
+            return tostring(a) < tostring(b)
+        end)
+        for _, name in ipairs(names) do
+            local key, value, default = prefix .. tostring(name), given[name], defaults[name]
+            local types = TYPES[key]
+            if default == nil and not types then
+                local known = vim.tbl_keys(defaults)
+                table.sort(known)
+                table.insert(out, "unknown option " .. key .. meant(tostring(name), known))
+            elseif prefix == "mappings." then
+                local ok = type(value) == "string" or value == false
+                if type(value) == "table" then
+                    ok = true
+                    for _, k in ipairs(value) do
+                        ok = ok and type(k) == "string"
+                    end
+                end
+                if not ok then
+                    table.insert(out, key .. " must be a key, a list of keys or false")
+                end
+            elseif types then
+                local expected = { type(value), value }
+                if not (vim.tbl_contains(types, expected[1]) or vim.tbl_contains(types, expected[2])) then
+                    table.insert(out, key .. " must be " .. table.concat(types, " or "))
+                elseif type(value) == "table" and name == "mappings" then
+                    walk(value, default, "mappings.")
+                end
+            elseif type(value) ~= type(default) then
+                table.insert(out, key .. " must be a " .. type(default) .. ", not a " .. type(value))
+            elseif type(default) == "table" and name ~= "lsp_opts" then
+                walk(value, default, key .. ".")
+            end
+        end
+    end
+    walk(opts, M.defaults, "")
+    return out
+end
+
+--- The problems of the options in use, for :checkhealth.
+M.found = {}
+
+local function check(...)
+    M.found = {}
+    for _, opts in ipairs({ ... }) do
+        vim.list_extend(M.found, M.problems(opts))
+    end
+    if #M.found > 0 then
+        local text = "Hurl options: " .. table.concat(M.found, "\n")
+        vim.schedule(function()
+            vim.notify(text .. "\nSee :help hurl-config.", vim.log.levels.WARN, { title = "Hurl" })
+        end)
+    end
+end
+
 ---@type hurl.Config
 M.options = merge(nil)
+check(global_opts())
 
 ---@param opts hurl.Opts|nil
 function M.set(opts)
     M.options = merge(opts)
+    check(global_opts(), opts or {})
     return M.options
 end
 

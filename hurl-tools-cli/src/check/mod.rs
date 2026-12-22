@@ -12,8 +12,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const SETTINGS_SCHEMA: &str =
-    include_str!("../../../editors/vscode/schemas/hurl.settings.schema.json");
+use crate::settings::SCHEMA as SETTINGS_SCHEMA;
 const CACHE_SCHEMA: &str = include_str!("../../../editors/vscode/schemas/hurl.cache.schema.json");
 const OPERATIONS_SCHEMA: &str =
     include_str!("../../../editors/vscode/schemas/hurl.operations.schema.json");
@@ -158,9 +157,10 @@ pub fn check_project(project: &Path) -> Vec<Finding> {
     let settings = hurl.join("settings.json");
     let mut settings_doc = None;
     if settings.is_file() {
-        settings_doc = check_json(project, &settings, SETTINGS_SCHEMA, &mut out);
+        let text = std::fs::read_to_string(&settings).unwrap_or_default();
+        settings_doc = check_json_text(project, &settings, &text, SETTINGS_SCHEMA, &mut out);
         if let Some(doc) = &settings_doc {
-            check_settings(project, &settings, doc, &mut out);
+            check_settings(project, &settings, &text, doc, &mut out);
         }
     }
     let lock = hurl.join("sync.lock");
@@ -197,12 +197,65 @@ pub fn check_project(project: &Path) -> Vec<Finding> {
 /// Parses `file` and validates it against `schema`. Returns the document when it parses.
 fn check_json(project: &Path, file: &Path, schema: &str, out: &mut Vec<Finding>) -> Option<Value> {
     let text = std::fs::read_to_string(file).ok()?;
+    check_json_text(project, file, &text, schema, out)
+}
+
+/// Checks `text` as the settings.json of `project`, saved or not (for the language server).
+pub fn check_settings_text(project: &Path, text: &str) -> Vec<Finding> {
+    let file = project.join(".hurl/settings.json");
+    let mut out = Vec::new();
+    if text.trim().is_empty() {
+        return out;
+    }
+    if let Some(doc) = check_json_text(project, &file, text, SETTINGS_SCHEMA, &mut out) {
+        check_settings(project, &file, text, &doc, &mut out);
+    }
+    out
+}
+
+/// The findings of [`check_settings_text`] as the language server reports them. The fix for
+/// a misspelled name goes along as `data`.
+pub fn settings_diagnostics(
+    project: &Path,
+    text: &str,
+) -> Vec<hurl_lsp::settings_file::lsp_types::Diagnostic> {
+    use hurl_lsp::settings_file::lsp_types::{
+        Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range,
+    };
+    check_settings_text(project, text)
+        .into_iter()
+        .map(|f| Diagnostic {
+            range: Range::new(
+                Position::new(f.line, f.column),
+                Position::new(f.end_line, f.end_column),
+            ),
+            severity: Some(match f.severity {
+                Severity::Error => DiagnosticSeverity::ERROR,
+                Severity::Warning => DiagnosticSeverity::WARNING,
+                Severity::Info => DiagnosticSeverity::INFORMATION,
+            }),
+            code: Some(NumberOrString::String(f.code.into())),
+            source: Some("hurl".into()),
+            message: f.message,
+            data: f.suggestion.map(Value::String),
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn check_json_text(
+    project: &Path,
+    file: &Path,
+    text: &str,
+    schema: &str,
+    out: &mut Vec<Finding>,
+) -> Option<Value> {
     let rel = rel(project, file);
     // settings.json is JSONC, like VS Code's settings; the generated files are plain JSON.
     let parsed = if file.file_name().is_some_and(|n| n == "settings.json") {
-        hurl_runner::jsonc::parse_at(&text).map_err(|e| (e.line, e.column, e.message))
+        hurl_runner::jsonc::parse_at(text).map_err(|e| (e.line, e.column, e.message))
     } else {
-        serde_json::from_str(&text).map_err(|e| (e.line(), e.column(), e.to_string()))
+        serde_json::from_str(text).map_err(|e| (e.line(), e.column(), e.to_string()))
     };
     let doc: Value = match parsed {
         Ok(d) => d,
@@ -228,7 +281,7 @@ fn check_json(project: &Path, file: &Path, schema: &str, out: &mut Vec<Finding>)
     let Ok(validator) = jsonschema::validator_for(&schema) else {
         return Some(doc);
     };
-    let spans = Spans::of(&text);
+    let spans = Spans::of(text);
     for err in validator.iter_errors(&doc) {
         let pointer = err.instance_path.to_string();
         let (message, at, suggestion) = describe(&err, &pointer, &schema);
@@ -241,7 +294,7 @@ fn check_json(project: &Path, file: &Path, schema: &str, out: &mut Vec<Finding>)
         let (start, end) = marked.or_else(|| spans.value(&pointer)).unwrap_or((0, 0));
         out.push(finding(
             &rel,
-            &text,
+            text,
             start,
             end,
             Severity::Error,
@@ -342,22 +395,21 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-fn escape_pointer(s: &str) -> String {
+pub fn escape_pointer(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")
 }
 
 // ---- Settings ----
 
-fn check_settings(project: &Path, file: &Path, doc: &Value, out: &mut Vec<Finding>) {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    let spans = Spans::of(&text);
+fn check_settings(project: &Path, file: &Path, text: &str, doc: &Value, out: &mut Vec<Finding>) {
+    let spans = Spans::of(text);
     let rel = rel(project, file);
     let mut add =
         |pointer: &str, sev: Severity, code: &'static str, message: String, fix: Option<String>| {
             let (s, e) = spans.value(pointer).unwrap_or((0, 0));
             out.push(finding(
                 &rel,
-                &text,
+                text,
                 s,
                 e,
                 sev,
@@ -408,7 +460,7 @@ fn check_settings(project: &Path, file: &Path, doc: &Value, out: &mut Vec<Findin
             );
         }
     }
-    for when in ["before", "after"] {
+    for when in ["before", "after", "onError"] {
         for (i, s) in doc
             .pointer(&format!("/scripts/{when}"))
             .and_then(Value::as_array)
@@ -846,13 +898,13 @@ fn is_variable_name(name: &str) -> bool {
 // ---- Positions ----
 
 /// Byte spans of every key and value in a JSON text, by JSON pointer.
-struct Spans {
+pub struct Spans {
     keys: BTreeMap<String, (usize, usize)>,
     values: BTreeMap<String, (usize, usize)>,
 }
 
 impl Spans {
-    fn of(text: &str) -> Self {
+    pub fn of(text: &str) -> Self {
         let mut s = Spans {
             keys: BTreeMap::new(),
             values: BTreeMap::new(),
@@ -862,15 +914,30 @@ impl Spans {
         s.value_at(b, &mut i, String::new());
         s
     }
-    fn key(&self, pointer: &str) -> Option<(usize, usize)> {
+    pub fn key(&self, pointer: &str) -> Option<(usize, usize)> {
         self.keys.get(pointer).copied()
     }
     fn value(&self, pointer: &str) -> Option<(usize, usize)> {
         self.values.get(pointer).copied()
     }
     fn ws(b: &[u8], i: &mut usize) {
-        while *i < b.len() && b[*i].is_ascii_whitespace() {
-            *i += 1;
+        // Whitespace, a byte order mark, and the comments settings.json may have.
+        while *i < b.len() {
+            let rest = &b[*i..];
+            *i += if rest[0].is_ascii_whitespace() {
+                1
+            } else if rest.starts_with(b"\xef\xbb\xbf") {
+                3
+            } else if rest.starts_with(b"//") {
+                rest.iter().position(|c| *c == b'\n').unwrap_or(rest.len())
+            } else if rest.starts_with(b"/*") {
+                rest.windows(2)
+                    .skip(2)
+                    .position(|w| w == b"*/")
+                    .map_or(rest.len(), |n| n + 4)
+            } else {
+                return;
+            };
         }
     }
     fn string(b: &[u8], i: &mut usize) -> String {
@@ -947,7 +1014,7 @@ impl Spans {
             }
             Some(_) => {
                 while *i < b.len()
-                    && !matches!(b[*i], b',' | b'}' | b']')
+                    && !matches!(b[*i], b',' | b'}' | b']' | b'/')
                     && !b[*i].is_ascii_whitespace()
                 {
                     *i += 1;
@@ -994,7 +1061,7 @@ fn finding(
 }
 
 /// Line and UTF-16 column of a byte offset.
-fn position(text: &str, offset: usize) -> (u32, u32) {
+pub fn position(text: &str, offset: usize) -> (u32, u32) {
     let offset = offset.min(text.len());
     let before = &text[..text.floor_char_boundary_compat(offset)];
     let line = before.matches('\n').count() as u32;
