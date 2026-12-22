@@ -440,6 +440,12 @@ export class HurlTestController implements vscode.Disposable {
             if (!entry) {
                 // Hurl stopped before this entry: an earlier request failed (the entry is
                 // skipped, not failed), or a parse or runtime error stopped the whole run.
+                if (result.exitCode === 0) {
+                    // The run passed without it: `skip: true` or `repeat: 0` in its [Options].
+                    run.appendOutput(`Skipped line ${line1} by its [Options]\r\n`, new vscode.Location(uri, new vscode.Position(line1 - 1, 0)), t);
+                    run.skipped(t);
+                    continue;
+                }
                 if (byLine.size > 0 && [...byLine.values()].some(entryFailed)) {
                     run.appendOutput(`Not run (line ${line1}): an earlier request failed\r\n`, new vscode.Location(uri, new vscode.Position(line1 - 1, 0)), t);
                     run.skipped(t);

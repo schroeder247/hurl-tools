@@ -4,7 +4,7 @@ import * as http from 'http';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { HurlExtensionApi } from '../extension';
-import { eventually } from './helpers';
+import { eventually, shot } from './helpers';
 import { Prompts } from './prompts';
 
 /**
@@ -27,6 +27,20 @@ describe('Hostile input', function () {
     before(async () => {
         server = http.createServer((req, res) => {
             hits.push(req.url ?? '');
+            if (req.url === '/nasty') {
+                res.setHeader('Content-Type', 'application/json');
+                res.setHeader('X-Html', '<img src=x onerror=alert(1)>');
+                res.end(fs.readFileSync(f('nasty.json')));
+                return;
+            }
+            if (req.url === '/token') {
+                res.end('tok-<&>-1234');
+                return;
+            }
+            if (req.url === '/me') {
+                res.end(req.headers.authorization === 'Bearer tok-<&>-1234' ? 'welcome' : 'who?');
+                return;
+            }
             const answer = () => {
                 res.setHeader('Content-Type', 'application/json');
                 res.end(`{"id": 12345678901234567890, "path": ${JSON.stringify(req.url)}}`);
@@ -196,8 +210,62 @@ describe('Hostile input', function () {
         await eventually('a stop', () => stops[0]);
         assert.deepStrictEqual(stops, ['stopped']);
         assert.ok(!hits.includes('/three'));
+        await sleep(300); // VS Code reads the stack before commands act on it.
         await vscode.debug.stopDebugging();
+        await eventually('the end', () => (vscode.debug.activeDebugSession ? undefined : true));
         sub.dispose();
+    });
+
+    it('sends a redacted capture on while debugging, and never shows it', async () => {
+        const said: string[] = [];
+        let end = false;
+        const sub = vscode.debug.registerDebugAdapterTrackerFactory('hurl', {
+            createDebugAdapterTracker: () => ({
+                onDidSendMessage: (m: { event?: string }) => {
+                    said.push(JSON.stringify(m));
+                    end = end || m.event === 'terminated';
+                }
+            })
+        });
+        try {
+            hits.length = 0;
+            const ed = await vscode.window.showTextDocument(uri('redacted.hurl'));
+            const last = ed.document.getText().split('\n').findIndex((l) => l.startsWith('GET {{host}}/me'));
+            vscode.debug.addBreakpoints([new vscode.SourceBreakpoint(new vscode.Location(ed.document.uri, new vscode.Position(last, 0)))]);
+            await exec('hurl.debugToHere', ed.document.uri, last + 1);
+            await eventually('a stop', () => (said.some((m) => m.includes('"stopped"')) ? true : undefined));
+            await sleep(800);
+            shot('redacted-in-debugger');
+            // The session can end before VS Code hears back from the command, which then rejects.
+            void exec('workbench.action.debug.continue').then(undefined, () => undefined);
+            await eventually('the end', () => (end ? true : undefined));
+            assert.deepStrictEqual(hits, ['/token', '/me']);
+            assert.ok(said.some((m) => /\/me/.test(m) && / 200 /.test(m)), 'the request ran');
+            assert.ok(!said.some((m) => /failed|Assert/i.test(m) && /welcome/.test(m)), 'the server knew the token');
+            assert.ok(!said.join('\n').includes('tok-<&>-1234'), 'the token stays hidden');
+        } finally {
+            sub.dispose();
+            vscode.debug.removeBreakpoints(vscode.debug.breakpoints);
+            if (!end) {
+                await vscode.debug.stopDebugging();
+            }
+            await eventually('the session to close', () => (vscode.debug.activeDebugSession ? undefined : true));
+        }
+    });
+
+    it('draws a hostile response and graph as text', async () => {
+        await vscode.window.showTextDocument(uri('nasty.hurl'));
+        await exec('hurl.runFile', uri('nasty.hurl'));
+        await exec('hurl.showResponse', uri('nasty.hurl'), 2);
+        await sleep(1500);
+        shot('nasty-response');
+        await exec('hurl.showPipeline', uri('nasty.hurl'));
+        await sleep(1500);
+        shot('nasty-graph');
+        await exec('hurl.copyPipelineMermaid', uri('nasty.hurl'));
+        const mermaid = await vscode.env.clipboard.readText();
+        assert.ok(!mermaid.includes('<script'), mermaid);
+        assert.match(mermaid, /tenant/);
     });
 
     it('shows the profile in the Testing view when it changes', async () => {

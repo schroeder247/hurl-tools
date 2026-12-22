@@ -1017,9 +1017,11 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         if (node.type === 'run') {
             const entries = node.run.files.flatMap((f) => f.entries);
             const bad = entries.filter(failed).length;
+            // With no entries: every request skipped by its [Options], or a file Hurl can't read.
+            const ran = entries.length > 0 || node.run.exitCode === 0;
             const item = new vscode.TreeItem(path.basename(node.run.file), entries.length ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
-            item.description = `${entries.length ? `${entries.length} request${entries.length === 1 ? '' : 's'}${bad ? `, ${bad} failed` : ''}` : 'did not run'} · ${node.run.finishedAt.toLocaleTimeString()}`;
-            item.iconPath = new vscode.ThemeIcon(entries.length && !bad ? 'pass' : 'error', new vscode.ThemeColor(entries.length && !bad ? 'testing.iconPassed' : 'testing.iconFailed'));
+            item.description = `${entries.length ? `${entries.length} request${entries.length === 1 ? '' : 's'}${bad ? `, ${bad} failed` : ''}` : ran ? 'nothing sent' : 'did not run'} · ${node.run.finishedAt.toLocaleTimeString()}`;
+            item.iconPath = new vscode.ThemeIcon(ran && !bad ? 'pass' : 'error', new vscode.ThemeColor(ran && !bad ? 'testing.iconPassed' : 'testing.iconFailed'));
             item.tooltip = node.run.stderr.trim() || node.run.file;
             item.contextValue = 'hurlRun';
             if (!entries.length) {
