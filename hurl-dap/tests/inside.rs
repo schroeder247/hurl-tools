@@ -599,6 +599,26 @@ fn the_console_sends_requests_with_the_state_of_the_run() {
     assert_eq!(s.repl("js response.status + vars.get('more')"), "400");
     s.repl("js vars.set('fromJs', 5)");
     assert_eq!(s.repl("{{fromJs}}!"), "5!");
+    s.repl("js const twice = 2 * vars.get('fromJs'); vars.set('twice', twice)");
+    assert_eq!(s.repl("twice"), "10");
+    let thrown = s.evaluate("js throw new Error('no luck')", "repl");
+    assert!(thrown.unwrap_err().contains("no luck"));
+    // Parsing for a second time must not run anything twice.
+    s.repl("js vars.set('n', 1)");
+    let failed = s.evaluate(
+        "js (vars.set('n', vars.get('n') + 1), JSON.parse('{'))",
+        "repl",
+    );
+    assert!(failed.is_err());
+
+    assert_eq!(s.repl("twice == 10"), "true");
+    assert_eq!(s.repl("twice != 10"), "false");
+    assert!(s.evaluate("nope == 10", "repl").is_err());
+    assert_eq!(s.repl("{{newUuid}}").len(), 36);
+    for name in ["newDate", "newUuid", "getEnv"] {
+        let refused = s.evaluate(&format!("{name} = 1"), "repl").unwrap_err();
+        assert!(refused.contains("Hurl function"), "{refused}");
+    }
     assert!(s.repl("help").contains("save"));
     assert!(s.evaluate("mine = {{api_key}}", "repl").is_err());
     assert!(s
