@@ -9,6 +9,7 @@ across minor versions. Release tags are `v<version>`; an odd minor version (0.1.
 ## [Unreleased]
 
 ### Added
+- **`hurl.log.bodyLines`** (default 20): the Hurl output channel logs the first lines of each response body, with a note of how many more; `0` logs whole bodies.
 - **Step Into goes inside a request** (<kbd>F11</kbd>) and follows its data: each hook, the final request before it is sent, the response, then every capture and assert, filter by filter, with the value after each. The Variables pane shows the request (double-click to change what is sent), the time spent on DNS, connecting, TLS and waiting for each call and redirect, and where each variable's value came from.
 - **The Debug Console takes Hurl.** Send a request, try a query, filter or assert on the last response, set a variable or run JavaScript, with the variables and cookies of the paused run. `save` adds what worked to the file.
 - **Conditional breakpoints on requests**: an assert (`status >= 400`, `$.items count == 0`) or a variable (`user_id == 7`). Conditions were ignored.

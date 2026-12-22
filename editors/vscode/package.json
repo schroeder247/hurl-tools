@@ -258,6 +258,12 @@
           "default": "full",
           "markdownDescription": "How much of each run the **Hurl** output channel logs. Secrets are redacted."
         },
+        "hurl.log.bodyLines": {
+          "type": "integer",
+          "default": 20,
+          "minimum": 0,
+          "markdownDescription": "With `#hurl.log.level#` set to `full`, how many lines of each response body the **Hurl** output channel logs (JSON is pretty-printed first). `0` logs whole bodies. The response viewer always shows the whole body."
+        },
         "hurl.log.showOnRun": {
           "type": "string",
           "enum": [
