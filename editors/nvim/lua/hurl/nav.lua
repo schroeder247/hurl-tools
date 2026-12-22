@@ -95,8 +95,8 @@ function M.project_files(root)
 end
 
 local function file_lines(path)
-    local b = vim.fn.bufnr(path)
-    if b ~= -1 and vim.api.nvim_buf_is_loaded(b) then
+    local b = project.buffer(path)
+    if b then
         return vim.api.nvim_buf_get_lines(b, 0, -1, false)
     end
     local ok, lines = pcall(vim.fn.readfile, path)
@@ -195,7 +195,7 @@ function M.foldexpr(lnum)
             levels[start_with_comments(e, lines)] = ">1"
             for i = e.line + 1, e.end_line or e.line do
                 local l = lines[i]
-                if l:match("^%s*%[%a+%]%s*$") or l:match("^%s*HTTP/?[%d%.]*%s+[%d%*]+%s*$") then
+                if project.section_of(l) or project.is_status_line(l) then
                     levels[i] = ">2"
                 elseif levels[i] == "1" and i > e.line then
                     levels[i] = "="

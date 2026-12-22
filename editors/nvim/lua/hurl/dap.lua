@@ -45,6 +45,21 @@ function M.setup()
             options = { cwd = root, env = environment(root) },
         })
     end
+    -- The REPL shows a response's text on one line and then as a tree: the tree is enough.
+    dap.listeners.before.evaluate["hurl.nvim"] = function(session, _, response, request)
+        if session.config.type ~= "hurl" or type(response) ~= "table" or type(request) ~= "table" then
+            return
+        end
+        if request.context == "repl" and (response.variablesReference or 0) > 0 then
+            response.result = tostring(response.result or ""):match("^[^\n]*")
+        end
+        -- `save` wrote to the file: show it.
+        if request.context == "repl" and vim.trim(request.expression or ""):match("^save%f[%W]") then
+            vim.schedule(function()
+                pcall(vim.cmd, "silent! checktime")
+            end)
+        end
+    end
     local function program()
         return vim.api.nvim_buf_get_name(0)
     end
@@ -109,15 +124,11 @@ function M.debug(opts)
     end
     M.setup()
     local file = opts.file or vim.api.nvim_buf_get_name(0)
-    if file == "" then
-        return
+    if not file:match("%.hurl$") then
+        return notify("Open a .hurl file first.", vim.log.levels.WARN)
     end
-    for _, b in ipairs(vim.api.nvim_list_bufs()) do
-        if vim.api.nvim_buf_get_name(b) == file and vim.bo[b].modified then
-            vim.api.nvim_buf_call(b, function()
-                vim.cmd("silent update")
-            end)
-        end
+    if not project.save(file) then
+        return
     end
     local root = project.root(file)
     local vars = state.variables(root)
@@ -134,7 +145,12 @@ function M.debug(opts)
     if opts.stop_at_line then
         conf.stopAtLine = opts.stop_at_line
     end
-    dap.run(conf)
+    -- As a run does: ask for the secrets it uses that aren't set.
+    require("hurl.run").ensure_secrets(root, function(ready)
+        if ready then
+            dap.run(conf)
+        end
+    end, { file })
 end
 
 --- Debugs every request up to the one under the cursor, and stops there.

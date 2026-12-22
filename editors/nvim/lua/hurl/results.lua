@@ -26,8 +26,36 @@ M.ns_diag = vim.api.nvim_create_namespace("hurl.asserts")
 ---@type table<string, table<integer, hurl.Result>>
 M.by_file = {}
 
---- Requests running now, per file: { [line] = true }, or `all = true`.
+--- Runs going on now, per file: each covers the requests from line `from` to line `to`.
+---@type table<string, { from: integer, to: integer }[]>
 M.running = {}
+
+--- Notes a run of a file's requests; call what it returns when the run ends.
+function M.start_running(file, from, to)
+    local span = { from = from or 0, to = to or math.huge }
+    M.running[file] = M.running[file] or {}
+    table.insert(M.running[file], span)
+    return function()
+        M.running[file] = vim.tbl_filter(function(s)
+            return s ~= span
+        end, M.running[file] or {})
+        if #M.running[file] == 0 then
+            M.running[file] = nil
+        end
+    end
+end
+
+--- Whether a run going on now covers a line of `file`.
+function M.running_lines(file)
+    return function(line)
+        for _, s in ipairs(M.running[file] or {}) do
+            if line >= s.from and line <= s.to then
+                return true
+            end
+        end
+        return false
+    end
+end
 
 local function norm(file)
     return require("hurl.project").real(file)
@@ -189,7 +217,7 @@ M.fmt_ms = fmt_ms
 --- The mark for a result: text and highlight group.
 function M.summary(r)
     if r.skipped then
-        return "⊘ skipped: " .. r.skipped, "HurlSkipped"
+        return "⊘ skipped: " .. r.skipped:gsub("%s*\n%s*", " "), "HurlSkipped"
     end
     local resp = M.response(r)
     if not resp then
@@ -299,18 +327,15 @@ function M.render(buf)
     local opts = config.options.results
     local diags = {}
     local results = M.by_file[file] or {}
-    local running = M.running[file] or {}
+    local running = M.running_lines(file)
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
     local entries = require("hurl.project").entries(lines)
     local skipped = {}
     for _, e in ipairs(entries) do
         local r = results[e.line]
         local text, hl
-        if
-            running.all
-            or running[e.line]
-            or ((running.from or running.to) and e.line >= (running.from or 0) and e.line <= (running.to or math.huge))
-        then
+        local runs = running(e.line)
+        if runs then
             text, hl = "⋯ running", "HurlRunning"
         elseif r then
             text, hl = M.summary(r)
@@ -327,7 +352,7 @@ function M.render(buf)
             -- A hook skipped this request: what failed is not an error any more.
             table.insert(skipped, { e.line, e.end_line or e.line })
         end
-        if r and not r.skipped and opts.diagnostics and not (running.all or running[e.line]) then
+        if r and not r.skipped and opts.diagnostics and not runs then
             local seen = {}
             for _, a in ipairs(r.asserts) do
                 if

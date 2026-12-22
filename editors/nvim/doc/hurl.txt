@@ -128,6 +128,8 @@ The request under the cursor is the one whose lines the cursor is in; the
 comments right above a request belong to it.
 
 - Unsaved changes in the file are saved first.
+- Results stay with their request when lines move, during the run or after it.
+  A rerun sends that request, or nothing if it is gone.
 - The run starts in the project's folder and uses its settings, variables and
   profile, plus this session's secrets and variables: |hurl-project|.
 - A file stops at its first failure, as Hurl does, unless the project sets
@@ -235,7 +237,8 @@ Filtering: `f` takes a JSONPath, with the syntax of Hurl's jsonpath query: >
     $.items[0].name              one value
     $.items[-1]  $.items[0:2]    from the end, a slice
     $.items[*].id  $..id         every one, at any depth
-    $.items[?(@.price > 10)]     by condition: == != < <= > >= && =~ /regex/
+    $.items[?(@.price > 10)]     by condition: == != < <= > >= =~ /regex/
+                                 && ||
 <
 or, with jq installed, a jq program such as `.items | length`. The filter
 stays while you send the same request again.
@@ -436,7 +439,8 @@ Without it, requests still debug.
 Running ~
                                                                   *:Hurl-send*
 :[range]Hurl send       Send the request under the cursor. With a range, every
-                        request the lines touch.
+                        request the lines touch: `:12Hurl send` sends the one
+                        on line 12.
 
                                                                    *:Hurl-run*
 :[range]Hurl run [file] Run every request in the file (this one by default),
@@ -461,7 +465,7 @@ Running ~
 :Hurl rerun             Run the last run again.
 
                                                                 *:Hurl-cancel*
-:Hurl cancel            Stop running requests.
+:Hurl cancel            Stop running requests. Quitting Neovim does too.
 
                                                                  *:Hurl-watch*
 :Hurl watch             Run the file each time it is saved. Again: stop.
@@ -750,8 +754,8 @@ response.format_limit                              *hurl-config-format_limit*
     Largest body to format, in bytes.
 
 prompt_secrets                                    *hurl-config-prompt_secrets*
-    Ask for required secrets that aren't set before a run. false: the run
-    goes on without them.
+    Ask for required secrets that aren't set before a run or debugging.
+    false: it goes on without them.
 
 ui                                                            *hurl-config-ui*
     "float" opens every choice and prompt in a small popup at the cursor. In

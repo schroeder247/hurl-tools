@@ -87,14 +87,32 @@ local function parse(path)
                 table.insert(steps, { kind = "filter", expr = path:sub(i + 3, j - 1) })
                 i = j + 2
             else
-                close = path:find("]", i, true)
+                -- The `]` that closes it, not one inside quotes.
+                local quote
+                for j = i + 1, #path do
+                    local ch = path:sub(j, j)
+                    if quote then
+                        quote = ch ~= quote and quote or nil
+                    elseif ch == "'" or ch == '"' then
+                        quote = ch
+                    elseif ch == "]" then
+                        close = j
+                        break
+                    end
+                end
                 if not close then
                     return nil, "a '[' isn't closed"
                 end
                 local inner = vim.trim(path:sub(i + 1, close - 1))
-                local quoted = inner:match("^'(.*)'$") or inner:match('^"(.*)"$')
+                local quoted = inner:match("^'([^']*)'$") or inner:match('^"([^"]*)"$')
                 if quoted then
                     table.insert(steps, { kind = "key", key = quoted })
+                elseif inner:match("^['\"].*,.*['\"]$") then
+                    local names = {}
+                    for q, n in inner:gmatch("(['\"])(.-)%1") do
+                        table.insert(names, q and n)
+                    end
+                    table.insert(steps, { kind = "names", names = names })
                 elseif inner == "*" then
                     table.insert(steps, { kind = "all" })
                 elseif inner:match("^%-?%d*:%-?%d*$") then
@@ -137,8 +155,20 @@ local function literal(s)
     return tonumber(s)
 end
 
---- Evaluates a filter expression (`@.a.b op value`, or `@.a` for "exists") on one item.
+local test_all
+
+--- Evaluates a filter expression on one item: `&&` binds tighter than `||`.
 local function test(expr, item)
+    for _, part in ipairs(vim.split(expr, "||", { plain = true })) do
+        if test_all(part, item) then
+            return true
+        end
+    end
+    return false
+end
+
+--- Comparisons joined by `&&`: `@.a.b op value`, or `@.a` for "exists".
+function test_all(expr, item)
     for _, part in ipairs(vim.split(expr, "&&", { plain = true })) do
         local lhs, op, rhs = part:match("^%s*(@[^=!<>~]*)%s*(=~)%s*(.-)%s*$")
         if not lhs then
@@ -164,7 +194,8 @@ local function test(expr, item)
                 ok = v ~= want
             elseif op == "=~" then
                 local pat = tostring(rhs):match("^/(.*)/$") or tostring(want)
-                ok = type(v) == "string" and vim.regex(pat):match_str(v) ~= nil
+                local good, re = pcall(vim.regex, pat)
+                ok = good and type(v) == "string" and re:match_str(v) ~= nil
             elseif type(v) == "number" and type(want) == "number" then
                 ok = (op == "<" and v < want)
                     or (op == "<=" and v <= want)
@@ -197,7 +228,13 @@ function M.query(doc, path)
             end
         else
             for _, v in ipairs(cur) do
-                if s.kind == "key" then
+                if s.kind == "names" then
+                    for _, name in ipairs(s.names) do
+                        if type(v) == "table" and not is_array(v) and v[name] ~= nil then
+                            table.insert(nxt, v[name])
+                        end
+                    end
+                elseif s.kind == "key" then
                     if type(v) == "table" and not is_array(v) and v[s.key] ~= nil then
                         table.insert(nxt, v[s.key])
                     end

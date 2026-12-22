@@ -3,15 +3,18 @@
 --- keeps its formatting and comments.
 local M = {}
 
+local quote = require("hurl.json").quote
+
 --- A dotenv value, quoted when it would not survive unquoted.
 function M.dotenv_value(value)
     -- Runs read a value as written: no escapes, surrounding quotes make it a string, and a
-    -- bare value is typed (007 would be the number 7). So: bare when it reads back the same,
+    -- bare value is typed (007 would be the number 7, 1e5 100000.0). So: bare when it reads back the same,
     -- else in double quotes, as is. A value can't span lines.
     if value:find("[\r\n]") then
         return nil, "a .env value can't span lines"
     end
-    if value:match("^[%w_./:@+%-]*$") and not value:match("^[%-+]?0%d") and not value:match("^%+") then
+    local number = tonumber(value)
+    if value:match("^[%w_./:@+%-]*$") and (not number or tostring(number) == value) then
         return value
     end
     return '"' .. value .. '"'
@@ -73,10 +76,18 @@ end
 --- A typed value: JSON numbers, booleans and null stay typed, anything else is a string.
 function M.typed(input)
     local t = vim.trim(input)
-    if t:match("^%-?%d+%.?%d*$") or t == "true" or t == "false" or t == "null" then
+    if
+        t:match("^%-?0$")
+        or t:match("^%-?[1-9]%d*$")
+        or t:match("^%-?0%.%d+$")
+        or t:match("^%-?[1-9]%d*%.%d+$")
+        or t == "true"
+        or t == "false"
+        or t == "null"
+    then
         return t
     end
-    return vim.json.encode(input)
+    return quote(input)
 end
 
 -- ---------------------------------------------------------------------------
@@ -131,6 +142,7 @@ local function scan(text)
             elseif c == "," then
                 pos = pos + 1
             elseif c == '"' then
+                local key_at = pos
                 local key = vim.json.decode(str())
                 skip()
                 if text:sub(pos, pos) ~= ":" then
@@ -142,7 +154,7 @@ local function scan(text)
                 local from = pos
                 value(p)
                 spans[p] = spans[p] or {}
-                spans[p].from, spans[p].to = from, pos - 1
+                spans[p].from, spans[p].to, spans[p].key = from, pos - 1, key_at
             else
                 error("unexpected " .. c .. " at " .. pos)
             end
@@ -222,6 +234,11 @@ function M.json_set(text, path, json)
     while depth > 0 and not (spans[table.concat(vim.list_slice(path, 1, depth), "\0")] or {}).open do
         depth = depth - 1
     end
+    -- Something else is there (`"variables": 5`): don't write the key twice.
+    local taken = spans[table.concat(vim.list_slice(path, 1, depth + 1), "\0")]
+    if depth + 1 < #path and taken and taken.from then
+        return nil, table.concat(vim.list_slice(path, 1, depth + 1), ".") .. " isn't an object"
+    end
     local parent = spans[table.concat(vim.list_slice(path, 1, depth), "\0")]
     if not (parent and parent.open) then
         return nil, "can't place " .. table.concat(path, ".")
@@ -229,11 +246,11 @@ function M.json_set(text, path, json)
     -- What goes in: `"k": {"k2": ... value}` for the missing levels.
     local value = json
     for i = #path, depth + 2, -1 do
-        value = "{" .. vim.json.encode(path[i]) .. ": " .. value .. "}"
+        value = "{" .. quote(path[i]) .. ": " .. value .. "}"
     end
     -- An object written on one line gets the new member on that line too.
     if parent.to and not text:sub(parent.open, parent.to):find("\n") then
-        local member = vim.json.encode(path[depth + 1]) .. ": " .. value
+        local member = quote(path[depth + 1]) .. ": " .. value
         local after = text:sub(parent.open + 1)
         local empty = after:match("^%s*}") ~= nil
         return text:sub(1, parent.open)
@@ -252,7 +269,7 @@ function M.json_set(text, path, json)
         end
         value = table.concat(formatted, "\n")
     end
-    local member = vim.json.encode(path[depth + 1]) .. ": " .. value
+    local member = quote(path[depth + 1]) .. ": " .. value
     local after = text:sub(parent.open + 1)
     local empty = after:match("^%s*}") ~= nil
     local insert
@@ -276,8 +293,7 @@ function M.json_remove(text, path)
         return text
     end
     -- Back to the key's opening quote and the start of its line.
-    local key_start = text:sub(1, at.from - 1):match(".*()" .. vim.pesc(vim.json.encode(path[#path])))
-    local from = key_start
+    local from = at.key
     while from > 1 and text:sub(from - 1, from - 1):match("[ \t]") do
         from = from - 1
     end

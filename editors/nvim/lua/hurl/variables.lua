@@ -396,7 +396,7 @@ function M.target_of(src, name, root)
         -- secrets file or settings would land in plain text in a committed file.
         return nil
     elseif src.kind == "selected-profile" or src.kind == "profile" then
-        local p = (src.source or ""):match("^profile: ([^%s]+)")
+        local p = (src.source or ""):gsub("%s+%(not selected%)$", ""):match("^profile: (.+)$")
         if p then
             path = { "profiles", p, "variables", name }
             label = label .. " (profile " .. p .. ")"
@@ -631,20 +631,24 @@ function M.delete()
     if not target then
         return
     end
-    if vim.fn.confirm("Delete " .. it.name .. " from " .. target.label .. "?", "&Delete\n&Cancel", 2) ~= 1 then
-        return
-    end
-    local edit = require("hurl.edit")
-    local ok, err
-    if target.env then
-        ok, err = edit.remove_env(target.file, it.name)
-    else
-        ok, err = edit.remove_settings(target.file, target.path)
-    end
-    if not ok then
-        notify("Couldn't delete " .. it.name .. ": " .. tostring(err), vim.log.levels.ERROR)
-    end
-    vim.defer_fn(M.refresh, 200)
+    require("hurl.pick").select({ "Cancel", "Delete" }, {
+        prompt = "Delete " .. it.name .. " from " .. target.label .. "?",
+    }, function(choice)
+        if choice ~= "Delete" then
+            return
+        end
+        local edit = require("hurl.edit")
+        local ok, err
+        if target.env then
+            ok, err = edit.remove_env(target.file, it.name)
+        else
+            ok, err = edit.remove_settings(target.file, target.path)
+        end
+        if not ok then
+            notify("Couldn't delete " .. it.name .. ": " .. tostring(err), vim.log.levels.ERROR)
+        end
+        vim.defer_fn(M.refresh, 200)
+    end)
 end
 
 function M.set_session()
@@ -716,8 +720,8 @@ function M.open(root)
         return
     end
     M.s.root = root
-    local buf = M.s.buf
-    if not (buf and vim.api.nvim_buf_is_valid(buf)) then
+    local buf = project.live(M.s.buf)
+    if not buf then
         buf = vim.api.nvim_create_buf(false, true)
         M.s.buf = buf
         vim.api.nvim_buf_set_name(buf, "hurl://variables")
@@ -764,7 +768,9 @@ function M.open(root)
             M.render()
         end, "overrides")
         map(buf, "R", M.refresh, "refresh")
-        map(buf, "q", "<Cmd>close<CR>", "close")
+        map(buf, "q", function()
+            project.close_window()
+        end, "close")
         map(buf, "g?", function()
             local out = {}
             for _, h in ipairs(M.help) do
@@ -792,6 +798,10 @@ function M.open(root)
     local win = vim.fn.win_findbuf(buf)[1]
     if win then
         vim.api.nvim_set_current_win(win)
+        -- Other panels may have squeezed it since.
+        if vim.api.nvim_win_get_width(win) < 30 then
+            vim.api.nvim_win_set_width(win, math.min(64, math.floor(vim.o.columns / 2)))
+        end
     else
         vim.cmd("botright vertical 64split")
         vim.api.nvim_win_set_buf(0, buf)

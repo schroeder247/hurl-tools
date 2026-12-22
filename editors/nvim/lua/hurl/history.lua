@@ -307,11 +307,13 @@ function M.clear(all)
         notify("No history to clear.")
         return
     end
-    local answer = vim.fn.confirm("Delete " .. vim.fn.fnamemodify(target, ":~:.") .. "?", "&Yes\n&No", 2)
-    if answer == 1 then
-        vim.fn.delete(target, "rf")
-        notify("Cleared " .. vim.fn.fnamemodify(target, ":~:."))
-    end
+    local name = vim.fn.fnamemodify(target, ":~:.")
+    require("hurl.pick").select({ "Cancel", "Delete" }, { prompt = "Delete " .. name .. "?" }, function(choice)
+        if choice == "Delete" then
+            vim.fn.delete(target, "rf")
+            notify("Cleared " .. name)
+        end
+    end)
 end
 
 return M

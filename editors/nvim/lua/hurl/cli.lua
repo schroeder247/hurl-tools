@@ -157,7 +157,7 @@ function M.new_request(name)
         if not n or vim.trim(n) == "" then
             return
         end
-        n = vim.trim(n)
+        n = vim.trim(n):gsub("^~/", vim.pesc(vim.uv.os_homedir() or "~") .. "/")
         if not n:match("%.hurl$") then
             n = n .. ".hurl"
         end
@@ -169,8 +169,16 @@ function M.new_request(name)
         end
         local base = base_variable(project.root(path))
         local text = base and { "GET {{" .. base .. "}}", "HTTP 200" } or { "GET https://example.org", "HTTP 200" }
-        vim.fn.mkdir(vim.fs.dirname(path), "p")
-        vim.fn.writefile(text, path)
+        local made, err = pcall(function()
+            vim.fn.mkdir(vim.fs.dirname(path), "p")
+            vim.fn.writefile(text, path)
+        end)
+        if not made then
+            return notify(
+                "Couldn't create " .. path .. ": " .. (tostring(err):match("E%d+:.*") or err),
+                vim.log.levels.ERROR
+            )
+        end
         vim.cmd("edit " .. vim.fn.fnameescape(path))
         vim.api.nvim_win_set_cursor(0, { 1, #text[1] })
     end
@@ -235,7 +243,7 @@ end
 ---@param source string|nil register name, default "+"
 function M.paste_curl(source, line1, line2)
     local text
-    if line1 and line2 and line1 ~= line2 then
+    if line1 and line2 then
         text = table.concat(vim.api.nvim_buf_get_lines(0, line1 - 1, line2, false), "\n")
     else
         source = source or (vim.fn.has("clipboard") == 1 and "+" or '"')
@@ -257,7 +265,7 @@ function M.paste_curl(source, line1, line2)
             return
         end
         local lines = M.tidy_imported(vim.trim(res.stdout), root)
-        if line1 and line2 and line1 ~= line2 then
+        if line1 and line2 then
             vim.api.nvim_buf_set_lines(buf, line1 - 1, line2, false, lines)
         else
             local cur = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
@@ -277,8 +285,11 @@ function M.export(format)
         return
     end
     local file = vim.api.nvim_buf_get_name(0)
-    if vim.bo.modified then
-        vim.cmd("silent update")
+    if vim.bo.filetype ~= "hurl" or file == "" then
+        return notify("Open a .hurl file first.", vim.log.levels.WARN)
+    end
+    if not project.save(file) then
+        return
     end
     local args = { "export", format, file }
     if format == "html" then

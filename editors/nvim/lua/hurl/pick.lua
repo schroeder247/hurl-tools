@@ -45,10 +45,13 @@ function M.input(opts, on_confirm)
     if not opts.secret and not M.builtin_input() then
         return vim.ui.input(opts, on_confirm)
     end
-    local title = (opts.prompt or ""):gsub("[:=]?%s*$", "")
-    local default = opts.default and tostring(opts.default) or ""
+    local title = (opts.prompt or ""):gsub("[:=]?%s*$", ""):gsub("\n", " ")
+    local original = opts.default and tostring(opts.default) or ""
+    -- The popup has one line: a default of several shows them joined, and stays as it was
+    -- unless it is edited.
+    local default = original:gsub("\n", "⏎")
     local width = math.max(56, vim.fn.strdisplaywidth(title) + 4, vim.fn.strdisplaywidth(default) + 8)
-    width = math.min(width, vim.o.columns - 4)
+    width = math.max(math.min(width, vim.o.columns - 4), 1)
     local buf = vim.api.nvim_create_buf(false, true)
     vim.bo[buf].bufhidden = "wipe"
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, { default })
@@ -63,20 +66,18 @@ function M.input(opts, on_confirm)
         title = title ~= "" and (" " .. title .. " ") or nil,
         title_pos = title ~= "" and "left" or nil,
     })
-    local ns = vim.api.nvim_create_namespace("hurl.pick.input")
-    local function mask()
-        vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-        local text = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or ""
-        if text ~= "" then
-            vim.api.nvim_buf_set_extmark(buf, ns, 0, 0, {
-                virt_text = { { string.rep("•", vim.fn.strchars(text)), "Normal" } },
-                virt_text_pos = "overlay",
-            })
-        end
-    end
+    vim.api.nvim_set_option_value("wrap", false, { scope = "local", win = win })
     if opts.secret then
-        vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, { buffer = buf, callback = mask })
-        mask()
+        -- Concealed by the window itself: every line, however long, and as it is typed.
+        for o, v in pairs({ conceallevel = 2, concealcursor = "nvic" }) do
+            vim.api.nvim_set_option_value(o, v, { scope = "local", win = win })
+        end
+        vim.fn.matchadd("Conceal", ".", 10, -1, { conceal = "•", window = win })
+        vim.bo[buf].undolevels = -1
+        pcall(function()
+            vim.bo[buf].autocomplete = false
+        end)
+        vim.b[buf].completion = false -- blink.cmp
     end
     local done = false
     local function finish(text)
@@ -97,7 +98,12 @@ function M.input(opts, on_confirm)
         vim.keymap.set(modes, lhs, fn, { buffer = buf, nowait = true, silent = true })
     end
     map({ "i", "n" }, "<CR>", function()
-        finish(vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or "")
+        -- A paste may have brought more lines (often just the last line's end).
+        local text = vim.trim(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"))
+        if not text:find("\n") then
+            text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+        end
+        finish(text == default and original or text)
     end)
     -- One <Esc> cancels, as on the command line.
     map({ "i", "n" }, "<Esc>", function()
@@ -130,10 +136,14 @@ function M.select(items, opts, on_choice)
     if not M.builtin() then
         return vim.ui.select(items, opts, on_choice)
     end
+    if #items == 0 then
+        return on_choice(nil)
+    end
     local lines = {}
-    local width = vim.fn.strdisplaywidth(opts.prompt or "")
+    local title = opts.prompt and opts.prompt:gsub("\n", " "):gsub(":%s*$", "")
+    local width = vim.fn.strdisplaywidth(title or "")
     for i, item in ipairs(items) do
-        local l = string.format(" %d  %s ", i, (opts.format_item or tostring)(item))
+        local l = string.format(" %d  %s ", i, (opts.format_item or tostring)(item)):gsub("\n", "⏎")
         table.insert(lines, l)
         width = math.max(width, vim.fn.strdisplaywidth(l))
     end
@@ -145,11 +155,11 @@ function M.select(items, opts, on_choice)
         relative = "cursor",
         row = 1,
         col = 0,
-        width = math.min(width + 2, vim.o.columns - 4),
+        width = math.max(math.min(width + 2, vim.o.columns - 4), 1),
         height = math.min(#lines, math.max(vim.o.lines - 6, 3)),
         style = "minimal",
         border = "rounded",
-        title = opts.prompt and (" " .. opts.prompt:gsub(":%s*$", "") .. " ") or nil,
+        title = title and (" " .. title .. " ") or nil,
         title_pos = opts.prompt and "left" or nil,
     })
     vim.wo[win].cursorline = true

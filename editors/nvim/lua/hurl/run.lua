@@ -24,7 +24,26 @@ end
 
 --- Asks for the project's required secrets that aren't set yet, one after another, then
 --- calls `done(ok)`. With `files`, only for secrets that a run of them can use.
+---
+--- One project asks at a time: a second popup would close the first.
+local waiting
 function M.ensure_secrets(root, done, files)
+    if waiting then
+        table.insert(waiting, function()
+            M.ensure_secrets(root, done, files)
+        end)
+        return
+    end
+    waiting = {}
+    local answered = done
+    done = function(ok)
+        local queue = waiting or {}
+        waiting = nil
+        answered(ok)
+        for _, next_one in ipairs(queue) do
+            next_one()
+        end
+    end
     if not config.options.prompt_secrets then
         return done(true)
     end
@@ -90,21 +109,6 @@ function M.parse_output(stdout)
     end
 end
 
---- Saves a buffer showing `file`, if it has changes, so the run sees what is on screen.
-local function save(file)
-    for _, b in ipairs(vim.api.nvim_list_bufs()) do
-        if
-            vim.api.nvim_buf_is_loaded(b)
-            and vim.bo[b].modified
-            and results.norm(vim.api.nvim_buf_get_name(b)) == results.norm(file)
-        then
-            vim.api.nvim_buf_call(b, function()
-                vim.cmd("silent noautocmd update")
-            end)
-        end
-    end
-end
-
 local spinner_timer
 --- Fires `User <pattern>` for other plugins and your config (`:help hurl-events`).
 local function emit(pattern, data)
@@ -125,6 +129,8 @@ end
 ---@field profile string|nil defaults to the project's profile
 ---@field label string|nil what the notification calls it
 ---@field anchors table<integer, hurl.Anchor>|nil the file's requests when it ran, by line
+---@field folder string|nil the folder this run is part of (:Hurl run-folder)
+---@field batch { items: table[], id?: integer }|nil the quickfix list runs of one folder share
 ---@field show integer|false|nil request line to open in the response window
 
 --- Runs requests and records the results.
@@ -137,11 +143,13 @@ function M.execute(req, on_done)
     if profile == nil then
         profile = state.profile(root)
     end
-    if file then
-        save(file)
+    if file and not project.buffer(file) and vim.fn.filereadable(file) == 0 then
+        return notify("There's no file " .. vim.fn.fnamemodify(file, ":~:."), vim.log.levels.ERROR)
     end
-    for _, f in ipairs(req.files or {}) do
-        save(f)
+    for _, f in ipairs(file and { file } or req.files or {}) do
+        if not project.save(f) then
+            return
+        end
     end
     req.anchors = file and anchor.of_file(file) or nil
     M.ensure_secrets(root, function(ok)
@@ -183,14 +191,9 @@ function M.execute(req, on_done)
         env.HURL_TOOLS_SECRETS_OUT = secrets_out
 
         -- Marks: "running" on the requests this run sends.
+        local unmark = function() end
         if file then
-            if req.at_line then
-                results.running[file] = { [req.at_line] = true }
-            elseif req.to_line or req.from_line then
-                results.running[file] = { from = req.from_line, to = req.to_line }
-            else
-                results.running[file] = { all = true }
-            end
+            unmark = results.start_running(file, req.at_line or req.from_line, req.at_line or req.to_line)
             results.render_file(file)
         end
 
@@ -218,9 +221,7 @@ function M.execute(req, on_done)
                     break
                 end
             end
-            if file then
-                results.running[file] = nil
-            end
+            unmark()
             if #M.active == 0 and spinner_timer then
                 spinner_timer:stop()
                 spinner_timer:close()
@@ -245,8 +246,8 @@ function M.execute(req, on_done)
         end)
         if not run.obj then
             ended()
+            unmark()
             if file then
-                results.running[file] = nil
                 results.render_file(file)
             end
             return
@@ -256,10 +257,24 @@ function M.execute(req, on_done)
             spinner_timer = uv.new_timer()
             spinner_timer:start(100, 100, vim.schedule_wrap(redraw_status))
         end
-        M.last = vim.deepcopy(req)
+        M.last = vim.tbl_extend("force", {}, req)
+        M.last.batch = nil
         M.last.profile = nil
     end, file and { file } or req.files)
 end
+
+-- Quitting Neovim stops its runs: nothing should go on sending requests unseen.
+vim.api.nvim_create_autocmd("VimLeavePre", {
+    group = vim.api.nvim_create_augroup("hurl.run", { clear = true }),
+    callback = function()
+        for _, r in ipairs(M.active) do
+            r.cancelled = true
+            pcall(function()
+                r.obj:kill(15)
+            end)
+        end
+    end,
+})
 
 --- Stops every run that is going on.
 function M.cancel()
@@ -280,6 +295,24 @@ end
 --- response window.
 function M.finish(req, root, profile, res, on_done)
     M.last_log = res.stderr
+    -- Lines added or removed while it ran: results go to where their request is now.
+    local moved = {}
+    for line, a in pairs(req.anchors or {}) do
+        moved[line] = require("hurl.anchor").line(a) or false
+    end
+    --- Where a line of the file that ran is now; false when its request is gone.
+    local function now(line)
+        local from
+        for l in pairs(moved) do
+            if l <= line and (not from or l > from) then
+                from = l
+            end
+        end
+        if not from then
+            return line
+        end
+        return moved[from] and moved[from] + line - from
+    end
     local doc = M.parse_output(res.stdout)
     local stderr = res.stderr or ""
 
@@ -307,7 +340,12 @@ function M.finish(req, root, profile, res, on_done)
         end
         path = results.norm(path)
         by_file_errors[path] = by_file_errors[path] or {}
-        table.insert(by_file_errors[path], err)
+        if req.file and path == results.norm(req.file) then
+            err.line = now(err.line)
+        end
+        if err.line then
+            table.insert(by_file_errors[path], err)
+        end
         ::next_error::
     end
 
@@ -322,10 +360,25 @@ function M.finish(req, root, profile, res, on_done)
         touched[path] = true
         results.errors[path] = {}
         local rs = results.from_run(fdoc)
+        local here = {}
         for _, r in ipairs(rs) do
             r.profile = profile
+            r.file = path
+            r.anchor = (req.anchors or {})[r.line]
+            local line = r.anchor and now(r.line) or (not r.anchor and r.line)
+            if line then
+                for _, a in ipairs(r.asserts) do
+                    a.line = a.line and a.line + line - r.line
+                end
+                r.line = line
+                table.insert(here, r)
+            end
         end
-        results.record(path, rs, { at_line = req.at_line, to_line = req.to_line, from_line = req.from_line })
+        results.record(path, here, {
+            at_line = req.at_line,
+            to_line = req.to_line and (now(req.to_line) or req.to_line),
+            from_line = req.from_line and (now(req.from_line) or req.from_line),
+        })
         for _, r in ipairs(rs) do
             table.insert(all, r)
             if results.failed(r) then
@@ -391,6 +444,10 @@ function M.finish(req, root, profile, res, on_done)
         notify(first .. "\n(:Hurl log shows the whole output)", vim.log.levels.ERROR)
     elseif n == 0 then
         local first = (errors[1] and errors[1].message) or vim.trim(stderr):match("[^\n]+") or "No requests ran."
+        if code == 0 and first:find("No entry have been executed", 1, true) then
+            first = req.at_line and "Not sent: this request has `skip: true`."
+                or "Nothing to send: every request is skipped."
+        end
         notify(first, code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR)
     else
         local what = n == 1 and "1 request" or (n .. " requests")
@@ -439,7 +496,17 @@ function M.finish(req, root, profile, res, on_done)
 
     -- Quickfix: for runs of more than one file, or when asked.
     if not req.file then
-        vim.fn.setqflist({}, " ", { title = "Hurl: " .. (req.label or "run"), items = qf })
+        -- A folder of several projects is several runs, with one list.
+        local batch = req.batch or { items = {} }
+        vim.list_extend(batch.items, qf)
+        local list = { title = "Hurl: " .. (req.label or "run"), items = batch.items }
+        if batch.id and vim.fn.getqflist({ id = batch.id }).id == batch.id then
+            list.id = batch.id
+            vim.fn.setqflist({}, "r", list)
+        else
+            vim.fn.setqflist({}, " ", list)
+            batch.id = vim.fn.getqflist({ id = 0 }).id
+        end
         if #qf > 0 then
             vim.cmd("botright copen")
             vim.cmd("wincmd p")
@@ -663,8 +730,9 @@ function M.run_folder(dir)
         end
         table.insert(by_root[r], f)
     end
+    local batch = { items = {} }
     for _, r in ipairs(order) do
-        M.execute({ files = by_root[r], root = r, label = vim.fn.fnamemodify(dir, ":~") })
+        M.execute({ files = by_root[r], root = r, folder = dir, batch = batch, label = vim.fn.fnamemodify(dir, ":~") })
     end
 end
 
@@ -684,7 +752,10 @@ function M.rerun()
         notify("Nothing has run yet.", vim.log.levels.WARN)
         return
     end
-    local req = vim.deepcopy(M.last)
+    if M.last.folder then
+        return M.run_folder(M.last.folder)
+    end
+    local req = vim.tbl_extend("force", {}, M.last)
     -- The same requests as last time, on the lines they are on now.
     for _, k in ipairs({ "at_line", "from_line", "to_line" }) do
         local a = req[k] and (req.anchors or {})[req[k]]

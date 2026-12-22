@@ -84,6 +84,17 @@ function M.body_of(resp)
         return resp.bodyText, ft
     end
     if resp.bodyBase64 then
+        -- Text in another encoding (`text/html; charset=iso-8859-1`).
+        local charset = ct:match("charset=[\"']?([%w_%-]+)")
+        if charset and (ct:match("^text/") or ct:match("json") or ct:match("xml")) then
+            local good, text = pcall(function()
+                return vim.iconv(vim.base64.decode(resp.bodyBase64), charset, "utf-8")
+            end)
+            if good and type(text) == "string" and text ~= "" then
+                local shown, ft = M.body_of({ bodyText = text, content_type = ct })
+                return shown, ft
+            end
+        end
         return nil, "binary"
     end
     return "", "text"
@@ -99,6 +110,7 @@ end
 -- ---------------------------------------------------------------------------
 
 local function add(lines, hls, text, hl, from, to)
+    text = text:gsub("\r?\n", "⏎")
     table.insert(lines, text)
     if hl then
         table.insert(hls, { #lines - 1, from or 0, to or -1, hl })
@@ -280,7 +292,9 @@ function view_builders.headers(r, lines, hls)
         add(lines, hls, "TLS certificate", "HurlSection")
         for _, k in ipairs({ "subject", "issuer", "start_date", "expire_date", "serial_number", "subject_alt_name" }) do
             if cert[k] then
-                add(lines, hls, k .. ": " .. tostring(cert[k]), "@property", 0, #k)
+                local v = type(cert[k]) == "table" and table.concat(vim.tbl_map(tostring, cert[k]), ", ")
+                    or tostring(cert[k])
+                add(lines, hls, k .. ": " .. v, "@property", 0, #k)
             end
         end
     end
@@ -336,8 +350,8 @@ function view_builders.asserts(r, lines, hls)
         return
     end
     local src = {}
-    local b = vim.fn.bufnr(r.file)
-    if b > 0 and vim.api.nvim_buf_is_loaded(b) then
+    local b = project.buffer(r.file)
+    if b then
         src = vim.api.nvim_buf_get_lines(b, 0, -1, false)
     elseif vim.fn.filereadable(r.file) == 1 then
         src = vim.fn.readfile(r.file)
@@ -345,10 +359,11 @@ function view_builders.asserts(r, lines, hls)
     -- One row per line: a line with an implicit and an explicit check counts once.
     local rows, by_line = {}, {}
     for _, a in ipairs(r.asserts) do
-        local key = a.test and ("test:" .. a.test) or a.line
+        local at = a.line or r.line or 0
+        local key = a.test and ("test:" .. a.test) or at
         local row = by_line[key]
         if not row then
-            row = { line = a.line, success = true, test = a.test }
+            row = { line = at, success = true, test = a.test }
             by_line[key] = row
             table.insert(rows, row)
         end
@@ -387,7 +402,14 @@ function view_builders.captures(r, lines, hls)
             end
         end
         if type(v) ~= "string" then
-            v = vim.json.encode(v)
+            v = vim.json.encode(v == nil and vim.NIL or v)
+        end
+        if v:find("\n") then
+            add(lines, hls, c.name .. " =", "@variable", 0, #c.name)
+            for _, l in ipairs(vim.split(v, "\r?\n")) do
+                add(lines, hls, "  " .. l)
+            end
+            goto continue
         end
         add(lines, hls, c.name .. " = " .. v, "@variable", 0, #c.name)
         ::continue::
@@ -497,8 +519,8 @@ function M.request_of(r)
         return req.method, req.url or ""
     end
     local text
-    local buf = r.file and vim.fn.bufnr(r.file)
-    if buf and buf > 0 and vim.api.nvim_buf_is_loaded(buf) then
+    local buf = r.file and project.buffer(r.file)
+    if buf then
         text = vim.api.nvim_buf_get_lines(buf, r.line - 1, r.line, false)[1]
     elseif r.file and r.line and vim.fn.filereadable(r.file) == 1 then
         text = vim.fn.readfile(r.file, "", r.line)[r.line]
@@ -516,8 +538,8 @@ function M.request_name(r)
         return nil
     end
     local lines
-    local buf = vim.fn.bufnr(r.file)
-    if buf > 0 and vim.api.nvim_buf_is_loaded(buf) then
+    local buf = project.buffer(r.file)
+    if buf then
         lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
     elseif vim.fn.filereadable(r.file) == 1 then
         lines = vim.fn.readfile(r.file)
@@ -695,7 +717,8 @@ function M.winbar()
 end
 
 local function ensure_buf()
-    if M.s.buf and vim.api.nvim_buf_is_valid(M.s.buf) then
+    M.s.buf = project.live(M.s.buf)
+    if M.s.buf then
         return M.s.buf
     end
     local buf = vim.api.nvim_create_buf(false, true)
@@ -927,7 +950,7 @@ end
 
 function M.close()
     if M.is_open() then
-        pcall(vim.api.nvim_win_close, M.s.win, true)
+        project.close_window(M.s.win)
     end
     M.s.win = nil
 end
@@ -1073,7 +1096,7 @@ end
 
 --- The Hurl query and assert for a body value.
 function M.assert_for(m)
-    local query = "jsonpath " .. vim.json.encode(m.path)
+    local query = "jsonpath " .. project.quote(m.path)
     if m.kind == "array" then
         return query .. " count == " .. m.count, query
     elseif m.kind == "object" then
@@ -1084,8 +1107,12 @@ function M.assert_for(m)
         v = m.raw
     end
     if m.raw and m.raw:match("^%-?%d") then
-        -- Keep the server's spelling of numbers (1.50 stays 1.50).
-        return query .. " == " .. m.raw, query
+        -- Keep the server's spelling of numbers (1.50 stays 1.50); Hurl has no exponents.
+        local raw = m.raw
+        if raw:find("[eE]") then
+            raw = string.format("%.20f", tonumber(raw)):gsub("0+$", ""):gsub("%.$", ".0")
+        end
+        return query .. " == " .. raw, query
     end
     return query .. " == " .. project.literal(v), query
 end
@@ -1128,7 +1155,17 @@ end
 --- on an attribute of that tag, the attribute: `{ path = "/a[1]/@id", text = "7" }`.
 --- Tags may span lines (`<a\n  id="1">`).
 function M.xpath_at(lines, at, col)
-    local text = table.concat(lines, "\n", 1, math.min(#lines, at + 50))
+    local source = table.concat(lines, "\n", 1, math.min(#lines, at + 50))
+    -- Tags are looked for with comments, CDATA and quoted `>` blanked out, byte for byte.
+    local function blank(t)
+        return (t:gsub("[<>]", " "))
+    end
+    local text = source:gsub("<!%-%-.-%-%->", blank):gsub("<!%[CDATA%[.-%]%]>", blank)
+    text = text:gsub('=%s*"[^"<]*"', blank):gsub("=%s*'[^'<]*'", blank)
+    local function plain(t)
+        t = t:gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&quot;", '"'):gsub("&apos;", "'")
+        return (t:gsub("&amp;", "&"))
+    end
     local starts = { 1 }
     for i = 1, #lines do
         starts[i + 1] = starts[i] + #lines[i] + 1
@@ -1171,19 +1208,20 @@ function M.xpath_at(lines, at, col)
                 -- An attribute under the cursor.
                 if col then
                     local line_start = starts[at]
-                    for a0, attr, value, a1 in rest:gmatch("()([%a_][%w:_%.%-]*)%s*=%s*[\"']([^\"']*)[\"']()") do
+                    local tag = source:sub(e0 - #rest, e0 - 1)
+                    for a0, attr, value, a1 in tag:gmatch("()([%a_][%w:_%.%-]*)%s*=%s*[\"']([^\"']*)[\"']()") do
                         local abs0 = s0 + 1 + #close + #name + a0 - 1
                         local abs1 = s0 + 1 + #close + #name + a1 - 1
                         if col >= abs0 - line_start and col < abs1 - line_start then
-                            return { path = xpath .. "/@" .. attr, text = value }
+                            return { path = xpath .. "/@" .. attr, text = plain(value) }
                         end
                     end
                 end
-                local inner = not self_closing and text:match("^([^<]*)</" .. vim.pesc(name) .. ">", e0 + 1)
+                local inner = not self_closing and source:match("^([^<]*)</" .. vim.pesc(name) .. ">", e0 + 1)
                 if inner and inner:find("\n") then
                     inner = nil
                 end
-                return { path = xpath, text = inner or nil }
+                return { path = xpath, text = inner and plain(inner) or nil }
             end
             if not self_closing then
                 table.insert(stack, { step = step, counts = {} })
@@ -1218,15 +1256,25 @@ function M.other_at_cursor()
         if in_cookies then
             local name, value = l:match("^(%S+) = (.*)$")
             if name then
-                local q = "cookie " .. vim.json.encode(name)
-                return q .. " == " .. lit(value), q, name
+                local q = "cookie " .. project.quote(name)
+                return q .. " == " .. lit(value), q, name, value
             end
             return nil
         end
         local name, value = l:match("^([%w!#$%%&'*+%.^_`|~%-]+): (.*)$")
         if name then
-            local q = "header " .. vim.json.encode(name)
-            return q .. " == " .. lit(value), q, name:lower():gsub("%-", "_")
+            local q = "header " .. project.quote(name)
+            -- Sent more than once (Set-Cookie): Hurl's value is the list of them.
+            local times = 0
+            for _, h in ipairs((results.response(M.s.result) or {}).headers or {}) do
+                if h.name:lower() == name:lower() then
+                    times = times + 1
+                end
+            end
+            if times > 1 then
+                return q .. " contains " .. lit(value), q, (name:lower():gsub("[^%w_]", "_")), nil, times
+            end
+            return q .. " == " .. lit(value), q, (name:lower():gsub("[^%w_]", "_")), value
         end
     elseif M.s.view == "body" and vim.bo[M.s.buf].filetype == "xml" then
         local x = M.xpath_at(
@@ -1236,11 +1284,11 @@ function M.other_at_cursor()
         )
         if x then
             if x.text then
-                local q = "xpath " .. vim.json.encode("string(" .. x.path .. ")")
+                local q = "xpath " .. project.quote("string(" .. x.path .. ")")
                 local last = x.path:match("([%a_][%w_%-]*)%[%d+%]$") or x.path:match("@([%w_%-]+)$") or "value"
-                return q .. " == " .. lit(x.text), q, last
+                return q .. " == " .. lit(x.text), q, last, x.text
             end
-            local q = "xpath " .. vim.json.encode(x.path)
+            local q = "xpath " .. project.quote(x.path)
             return q .. " exists", q, (x.path:match("([%a_][%w_%-]*)%[%d+%]$") or "node")
         end
     end
@@ -1325,7 +1373,8 @@ end
 ---@param kind "string"|"number"|"integer"|"boolean"|"null"|"array"|"object"|"node"|nil
 ---@param count integer|nil items, for an array
 ---@param key boolean the cursor is on the key, not the value
-function M.assert_choices(query, literal, kind, count, key)
+---@param value string|nil a string value's text
+function M.assert_choices(query, literal, kind, count, key, value)
     local out = {}
     local function add(a)
         if not vim.tbl_contains(out, a) then
@@ -1356,13 +1405,19 @@ function M.assert_choices(query, literal, kind, count, key)
         add(query .. " != " .. literal)
     end
     if kind == "string" and literal then
-        local ok, v = pcall(vim.json.decode, literal)
-        v = ok and type(v) == "string" and v or nil
+        local ok, decoded = pcall(vim.json.decode, literal)
+        local v = value or (ok and type(decoded) == "string" and decoded) or nil
         add(query .. " isString")
         add(query .. " contains " .. literal)
         if v and #v > 0 then
-            add(query .. " startsWith " .. vim.json.encode(v:sub(1, math.min(#v, 8))))
-            add(query .. " matches /^" .. vim.fn.escape(v, [[\/.*+?()[]{}|^$]]) .. "$/")
+            -- Its first characters, never half of one.
+            local n = math.min(#v, 8)
+            while (v:byte(n + 1) or 0) >= 0x80 and v:byte(n + 1) < 0xC0 do
+                n = n + 1
+            end
+            local start = v:sub(1, n)
+            add(query .. " startsWith " .. project.quote(start))
+            add(query .. " matches " .. project.regex(v))
             if v:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") then
                 add(query .. " isUuid")
             end
@@ -1396,13 +1451,16 @@ end
 
 --- What `A` works on: the query, value, kind and count under the cursor, or nil.
 local function assert_target()
-    local other, oq = M.other_at_cursor()
+    local other, oq, _, ovalue, times = M.other_at_cursor()
+    if times then
+        return { query = oq, kind = "array", count = times, first = other }
+    end
     if other then
-        local literal = other:match(" == (.*)$")
+        local literal = other:sub(#oq + 1):match("^ == (.*)$")
         local kind = literal
                 and (literal:match('^"') and "string" or literal:match("^%-?%d+$") and "integer" or "number")
             or "node"
-        return { query = oq, literal = literal, kind = kind }
+        return { query = oq, literal = literal, kind = kind, value = ovalue }
     end
     local m = need_value()
     if not m then
@@ -1425,12 +1483,20 @@ local function assert_target()
             kind = "null"
         end
     end
-    local literal
+    local literal, value
     if raw and kind ~= "array" and kind ~= "object" then
-        local plain = M.assert_for(m)
-        literal = plain:match(" == (.*)$")
+        local plain, q = M.assert_for(m)
+        literal = plain:sub(#q + 1):match("^ == (.*)$")
+        local ok, decoded = pcall(vim.json.decode, raw)
+        value = ok and type(decoded) == "string" and decoded or nil
     end
-    return { query = "jsonpath " .. vim.json.encode(m.path), literal = literal, kind = kind, count = m.count }
+    return {
+        query = "jsonpath " .. project.quote(m.path),
+        literal = literal,
+        kind = kind,
+        count = m.count,
+        value = value,
+    }
 end
 
 --- `A`: pick the assert for what is under the cursor; the likeliest is first, so `A<CR>`
@@ -1440,7 +1506,10 @@ function M.add_assert()
     if not t then
         return
     end
-    local choices = M.assert_choices(t.query, t.literal, t.kind, t.count, on_key())
+    local choices = M.assert_choices(t.query, t.literal, t.kind, t.count, on_key(), t.value)
+    if t.first then
+        table.insert(choices, 1, t.first)
+    end
     require("hurl.pick").select(choices, { prompt = "Hurl: add assert" }, function(choice)
         if choice then
             insert_into_request("Asserts", choice)
@@ -1503,11 +1572,14 @@ end
 function M.open_in_editor()
     local r = M.s.result
     local resp = r and results.response(r)
-    if not resp or not resp.bodyText then
+    local text, ft
+    if resp then
+        text, ft = M.body_of(resp)
+    end
+    if not text then
         notify("There's no text body to open.", vim.log.levels.WARN)
         return
     end
-    local text, ft = M.body_of(resp)
     local lines = vim.split(text, "\r?\n")
     if ft == "json" then
         lines = json.format(text) or lines
@@ -1525,7 +1597,12 @@ end
 function M.rerun()
     local r = M.s.result
     if r then
-        require("hurl.run").execute({ file = r.file, at_line = r.line, label = "request at line " .. r.line })
+        results.render_file(r.file)
+        local line = r.anchor and require("hurl.anchor").line(r.anchor) or (not r.anchor and r.line) or nil
+        if not line then
+            return notify("This request changed since it ran: send it from its file.", vim.log.levels.WARN)
+        end
+        require("hurl.run").execute({ file = r.file, at_line = line, label = "request at line " .. line })
     end
 end
 

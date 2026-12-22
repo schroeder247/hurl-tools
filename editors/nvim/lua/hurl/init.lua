@@ -348,6 +348,12 @@ function M.select_profile(name)
         if name == "none" then
             return set(nil)
         end
+        local known = project.profiles(root)
+        if not vim.tbl_contains(known, name) then
+            local list = #known > 0 and ("It has " .. table.concat(known, ", ") .. ".") or "It has none."
+            vim.notify("This project has no profile " .. name .. ". " .. list, vim.log.levels.WARN, { title = "Hurl" })
+            return
+        end
         return set(name)
     end
     local profiles = project.profiles(root)
