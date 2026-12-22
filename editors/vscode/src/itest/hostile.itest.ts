@@ -102,6 +102,30 @@ describe('Hostile input', function () {
         assert.ok(!doc.isDirty);
     });
 
+    it('leaves settings and the keychain alone when Configure Auth is not finished', async () => {
+        const before = read('.hurl/settings.json');
+        const secrets = await api.secretNames(f('a.hurl'));
+        // OAuth 2 up to the client secret, then Escape at the scopes.
+        prompts.answer('OAuth 2', 'Every profile', 'Client credentials', 'https://login.example.com/token', 'me', 's3cret');
+        await exec('hurl.auth.configure', f());
+        assert.strictEqual(read('.hurl/settings.json'), before);
+        assert.deepStrictEqual(await api.secretNames(f('a.hurl')), secrets);
+    });
+
+    it('keeps the secret other profiles use when one profile gets its own', async () => {
+        const before = read('.hurl/settings.json');
+        try {
+            prompts.answer('Bearer token', 'Every profile', 'shared');
+            await exec('hurl.auth.configure', f());
+            prompts.answer('Bearer token', 'staging', 'own');
+            await exec('hurl.auth.configure', f());
+            const s = settings();
+            assert.notStrictEqual(s.auth.token.secret, s.profiles.staging.auth.token.secret);
+        } finally {
+            fs.writeFileSync(f('.hurl/settings.json'), before);
+        }
+    });
+
     it('adds an assert to a request whose response line has a comment', async () => {
         await vscode.window.showTextDocument(uri('basic.hurl'));
         await exec('hurl.sendRequest', uri('basic.hurl'), 2);

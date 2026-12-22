@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { LM_TOOL_CURRENT, LM_TOOL_SHOW, findRequestLine, requestAt } from './lmToolsModel';
+import { parseJson } from './json';
 import { ResponsePanel } from './response';
 import { projectRoot, ResultStore } from './run';
 import { CacheEntry, fromCache } from './sidebar';
@@ -80,7 +81,8 @@ export function registerLmTools(
                 if (!file || !fs.existsSync(file)) {
                     return reply('Pass `file` (relative to the workspace), or open the .hurl file in the editor.');
                 }
-                const text = fs.readFileSync(file, 'utf8');
+                // Results follow unsaved edits, so lines are those of the open editor.
+                const text = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file)?.getText() ?? fs.readFileSync(file, 'utf8');
                 const line = input.line === undefined && input.name === undefined && !input.file && editor
                     ? (requestAt(text, editor.selection.active.line)?.line)
                     : findRequestLine(text, input);
@@ -92,7 +94,7 @@ export function registerLmTools(
                     const root = projectRoot(file);
                     const cache = path.join(root, '.hurl', 'cache', `${path.relative(root, file)}.json`);
                     try {
-                        const doc = JSON.parse(fs.readFileSync(cache, 'utf8')) as { entries?: CacheEntry[] };
+                        const doc = parseJson(fs.readFileSync(cache, 'utf8')) as { entries?: CacheEntry[] };
                         const e = doc.entries?.find((x) => x.line === line);
                         entry = e ? fromCache(e) : undefined;
                     } catch {

@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { githubWorkflow, gitlabJob, installCommand, npmScript, workflowFile } from '../ciTemplates';
+import { githubWorkflow, gitlabJob, hasGitlabJob, installCommand, npmScript, workflowFile } from '../ciTemplates';
 
 describe('CI templates', () => {
     it('runs the project from its folder with secrets from the CI secret store', () => {
@@ -15,6 +15,20 @@ describe('CI templates', () => {
         assert.match(gitlabJob('orders', 'orders', []), /^api-tests-orders:/);
         assert.strictEqual(npmScript('api-tests'), 'cd api-tests && hurl-tools run');
         assert.strictEqual(npmScript('.'), 'hurl-tools run');
+    });
+
+    it('quotes names and folders that YAML or a shell would misread', () => {
+        const yml = githubWorkflow('shop: v2 #1', "it's my api", []);
+        assert.match(yml, /^name: "API tests \(shop: v2 #1\)"$/m);
+        assert.match(yml, /working-directory: "it's my api"$/m);
+        assert.match(gitlabJob('p', 'my api', []), /^ {4}- "cd 'my api'"$/m);
+        assert.match(gitlabJob('p', 'api', []), /^ {4}- cd api$/m);
+        assert.strictEqual(npmScript('my api'), 'cd "my api" && hurl-tools run');
+    });
+
+    it('sees a GitLab job that is already there', () => {
+        assert.ok(hasGitlabJob(`stages: []\n${gitlabJob('orders', 'orders', [])}`, 'orders'));
+        assert.ok(!hasGitlabJob(gitlabJob('orders', 'orders', []), 'order'));
     });
 
     it('names the workflow file once, also for a project called api-tests', () => {

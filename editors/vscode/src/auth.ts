@@ -2,17 +2,21 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { AuthStatus, describeAuth, freeSecretName, loopbackOrigin, setAuth } from './authModel';
+import { AuthStatus, describeAuth, freeSecretName, isEndpoint, loopbackOrigin, replaceableSecrets, setAuth } from './authModel';
 import { ProfilePicker } from './profiles';
 import { readSettingsJson } from './projectEdit';
 import { projectRoot, runEnvironment } from './run';
 import { ProjectSecrets } from './secrets';
 import { ToolCommand } from './server';
+import { editText, readText } from './sidebar';
 import { ensureTrusted, RESTRICTED_MESSAGE } from './trust';
 
 const CLAIMS_SCHEME = 'hurl-claims';
 
 type Action = 'status' | 'login' | 'refresh' | 'logout' | 'claims';
+
+/** What the Configure Auth wizard has collected: secrets to store, and the names it can't use. */
+interface Draft { secrets: Record<string, string>; taken: string[] }
 
 interface Event { event: string; url?: string; redirectUri?: string; userCode?: string; result?: unknown; message?: string }
 
@@ -344,19 +348,31 @@ export class AuthManager implements vscode.Disposable {
         }
     }
 
-    /** Asks for a value and keeps it in the keychain; returns its `{ "secret": name }`, or undefined if cancelled. */
-    private async secret(root: string, base: string, title: string): Promise<{ secret: string } | undefined> {
+    /**
+     * Asks for a value to keep in the keychain; returns its `{ "secret": name }`, or undefined if
+     * cancelled. The value waits in `draft` until the wizard is done, so leaving it halfway
+     * changes nothing.
+     */
+    private async secret(draft: Draft, base: string, title: string): Promise<{ secret: string } | undefined> {
         const value = await vscode.window.showInputBox({ title, prompt: 'Kept in your OS keychain, never in the repo (CI: set HURL_SECRET_<name>).', password: true, ignoreFocusOut: true });
         if (value === undefined) {
             return undefined;
         }
-        const name = freeSecretName(base, Object.keys(await this.secrets.own(root)).filter((n) => n !== base));
-        await this.secrets.store(root, name, value);
+        const name = freeSecretName(base, [...draft.taken, ...Object.keys(draft.secrets)]);
+        draft.secrets[name] = value;
         return { secret: name };
     }
 
     private async ask(title: string, value = '', prompt?: string): Promise<string | undefined> {
         return vscode.window.showInputBox({ title, value, prompt, ignoreFocusOut: true });
+    }
+
+    private async askUrl(title: string, prompt?: string): Promise<string | undefined> {
+        const url = await vscode.window.showInputBox({
+            title, value: 'https://', prompt, ignoreFocusOut: true,
+            validateInput: (v) => (isEndpoint(v) ? undefined : 'Enter a full URL, such as https://login.example.com/token, or one that starts with a {{variable}}')
+        });
+        return url?.trim();
     }
 
     /** A quick-pick wizard: method, its settings, credentials to the keychain; writes "auth" to settings.json. */
@@ -383,7 +399,7 @@ export class AuthManager implements vscode.Disposable {
             return;
         }
         const file = path.join(root, '.hurl', 'settings.json');
-        const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+        const text = readText(file);
         const profiles = Object.keys(readSettingsJson(text).profiles ?? {});
         let profile: string | undefined;
         if (profiles.length) {
@@ -396,21 +412,16 @@ export class AuthManager implements vscode.Disposable {
             }
             profile = where.value;
         }
-        const auth = await this.build(root, method.method);
+        const replaced = replaceableSecrets(text, profile);
+        const draft: Draft = { secrets: {}, taken: Object.keys(await this.secrets.own(root)).filter((n) => !replaced.includes(n)) };
+        const auth = await this.build(draft, method.method);
         if (auth === undefined) {
             return;
         }
-        const edited = setAuth(text, auth, profile);
-        const uri = vscode.Uri.file(file);
-        const open = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === uri.fsPath);
-        if (open) {
-            const edit = new vscode.WorkspaceEdit();
-            edit.replace(uri, new vscode.Range(0, 0, open.lineCount, 0), edited);
-            await vscode.workspace.applyEdit(edit);
-            await open.save();
-        } else {
-            await fs.promises.mkdir(path.dirname(file), { recursive: true });
-            await vscode.workspace.fs.writeFile(uri, Buffer.from(edited, 'utf8'));
+        // The file as it is now: it may have changed while the questions were open.
+        await editText(file, (now) => setAuth(now, auth, profile));
+        for (const [name, value] of Object.entries(draft.secrets)) {
+            await this.secrets.store(root, name, value);
         }
         this.forget(root);
         const interactive = method.method === 'oauth2' && ['authorizationCode', 'deviceCode'].includes((auth as { flow?: string }).flow ?? '');
@@ -425,12 +436,12 @@ export class AuthManager implements vscode.Disposable {
     }
 
     /** The "auth" block for `method`, asking for what it needs. Undefined if cancelled. */
-    private async build(root: string, method: string): Promise<unknown> {
+    private async build(draft: Draft, method: string): Promise<unknown> {
         switch (method) {
             case 'none':
                 return 'none';
             case 'bearer': {
-                const token = await this.secret(root, 'auth_token', 'Bearer token');
+                const token = await this.secret(draft, 'auth_token', 'Bearer token');
                 return token && { method, token };
             }
             case 'apiKey': {
@@ -442,7 +453,7 @@ export class AuthManager implements vscode.Disposable {
                 if (!name) {
                     return undefined;
                 }
-                const value = await this.secret(root, 'api_key', 'API key');
+                const value = await this.secret(draft, 'api_key', 'API key');
                 return value && { method, in: where, name, value };
             }
             case 'basic':
@@ -452,7 +463,7 @@ export class AuthManager implements vscode.Disposable {
                 if (username === undefined) {
                     return undefined;
                 }
-                const password = await this.secret(root, 'auth_password', 'Password');
+                const password = await this.secret(draft, 'auth_password', 'Password');
                 return password && { method, username, password };
             }
             case 'jwt': {
@@ -460,7 +471,7 @@ export class AuthManager implements vscode.Disposable {
                 if (!algorithm) {
                     return undefined;
                 }
-                const secret = await this.secret(root, 'jwt_key', algorithm.startsWith('HS') ? 'HMAC secret' : 'RSA private key (PEM text)');
+                const secret = await this.secret(draft, 'jwt_key', algorithm.startsWith('HS') ? 'HMAC secret' : 'RSA private key (PEM text)');
                 if (!secret) {
                     return undefined;
                 }
@@ -489,8 +500,8 @@ export class AuthManager implements vscode.Disposable {
                 if (keys.label.startsWith('From')) {
                     return { method, region, service };
                 }
-                const accessKeyId = await this.secret(root, 'aws_access_key_id', 'AWS access key ID');
-                const secretAccessKey = accessKeyId && (await this.secret(root, 'aws_secret_access_key', 'AWS secret access key'));
+                const accessKeyId = await this.secret(draft, 'aws_access_key_id', 'AWS access key ID');
+                const secretAccessKey = accessKeyId && (await this.secret(draft, 'aws_secret_access_key', 'AWS secret access key'));
                 return secretAccessKey && { method, region, service, accessKeyId, secretAccessKey };
             }
             case 'mtls': {
@@ -517,20 +528,20 @@ export class AuthManager implements vscode.Disposable {
                 }
                 const out: Record<string, unknown> = { method, flow: flow.flow };
                 if (flow.flow === 'authorizationCode') {
-                    const u = await this.ask('Authorization URL', 'https://', 'Where the browser signs in, e.g. https://login.example.com/oauth2/authorize');
+                    const u = await this.askUrl('Authorization URL', 'Where the browser signs in, e.g. https://login.example.com/oauth2/authorize');
                     if (!u) {
                         return undefined;
                     }
                     out.authorizationUrl = u;
                 }
                 if (flow.flow === 'deviceCode') {
-                    const u = await this.ask('Device authorization URL', 'https://');
+                    const u = await this.askUrl('Device authorization URL');
                     if (!u) {
                         return undefined;
                     }
                     out.deviceAuthorizationUrl = u;
                 }
-                const tokenUrl = await this.ask('Token URL', 'https://', 'e.g. https://login.example.com/oauth2/token');
+                const tokenUrl = await this.askUrl('Token URL', 'e.g. https://login.example.com/oauth2/token');
                 if (!tokenUrl) {
                     return undefined;
                 }
@@ -540,10 +551,13 @@ export class AuthManager implements vscode.Disposable {
                     return undefined;
                 }
                 out.clientId = clientId;
-                const confidential = flow.flow === 'clientCredentials'
-                    || (await vscode.window.showQuickPick(['No client secret (public client)', 'Has a client secret'], { title: 'Client secret' }))?.startsWith('Has');
-                if (confidential) {
-                    const s = await this.secret(root, 'client_secret', 'Client secret');
+                const client = flow.flow === 'clientCredentials' ? 'Has a client secret'
+                    : await vscode.window.showQuickPick(['No client secret (public client)', 'Has a client secret'], { title: 'Client secret' });
+                if (!client) {
+                    return undefined;
+                }
+                if (client.startsWith('Has')) {
+                    const s = await this.secret(draft, 'client_secret', 'Client secret');
                     if (!s) {
                         return undefined;
                     }
@@ -555,7 +569,7 @@ export class AuthManager implements vscode.Disposable {
                         return undefined;
                     }
                     out.username = username;
-                    const password = await this.secret(root, 'auth_password', 'Password');
+                    const password = await this.secret(draft, 'auth_password', 'Password');
                     if (!password) {
                         return undefined;
                     }

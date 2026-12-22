@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as path from 'path';
 import type { HurlEntryResult } from '../run';
-import { applyRun, cachedRun, cacheSource, followRequests, movedResult, requestText, runOutcome } from '../runResults';
+import { applyRun, cachedRun, cacheSource, followRequests, movedResult, requestLineNow, requestText, runOutcome, sameRequest } from '../runResults';
 
 const entry = (line: number, ok = true): HurlEntryResult => ({
     index: line,
@@ -13,7 +13,31 @@ const entry = (line: number, ok = true): HurlEntryResult => ({
     curl_cmd: ''
 });
 
+const sent = (line: number, method: string, url: string): HurlEntryResult => {
+    const e = entry(line);
+    e.calls[0].request = { method, url, headers: [] };
+    return e;
+};
+
 describe('run results', () => {
+    it('finds the same request in a run made before the file was edited', () => {
+        const old = [sent(1, 'GET', 'http://x/a?p=1'), sent(4, 'DELETE', 'http://x/b')];
+        assert.strictEqual(sameRequest(old, sent(4, 'GET', 'http://x/a?p=2'))?.line, 1);
+        assert.strictEqual(sameRequest(old, sent(9, 'DELETE', 'http://x/b'))?.line, 4);
+        assert.strictEqual(sameRequest(old, sent(1, 'POST', 'http://x/c')), undefined);
+        // The URL of a request that was edited in place.
+        assert.strictEqual(sameRequest(old, sent(1, 'GET', 'http://x/a2'))?.line, 1);
+    });
+
+    it('never takes another request for a recorded one', () => {
+        const file = 'DELETE {{host}}/users/1\n\nGET {{host}}/users/{{id}}?all=1\nHTTP 200\n';
+        assert.strictEqual(requestLineNow(file, sent(1, 'GET', 'http://x/users/7')), 3);
+        assert.strictEqual(requestLineNow(file, sent(1, 'POST', 'http://x/users/7')), undefined);
+        assert.strictEqual(requestLineNow(file, sent(3, 'GET', 'http://x/set-by-a-hook')), 3);
+        assert.strictEqual(requestLineNow(file, { ...entry(3), calls: [] }), 3);
+        assert.strictEqual(requestLineNow(file, { ...entry(2), calls: [] }), undefined);
+    });
+
     it('drops older results of requests a whole-file run did not reach', () => {
         const latest = new Map([1, 4, 7].map((l) => [l, entry(l)]));
         applyRun(latest, { ran: {} }, [entry(1), entry(4, false)]);
