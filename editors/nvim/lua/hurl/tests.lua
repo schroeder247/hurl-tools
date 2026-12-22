@@ -5,6 +5,7 @@ local M = {}
 
 local project = require("hurl.project")
 local results = require("hurl.results")
+local anchor = require("hurl.anchor")
 
 local ns = vim.api.nvim_create_namespace("hurl.tests")
 
@@ -73,6 +74,7 @@ function M.build(root, failed_only, workspace)
         pcall(results.load_cache, file)
         local ok, text = pcall(vim.fn.readfile, f)
         local entries = ok and project.entries(text) or {}
+        local anchors = ok and anchor.all(file, text) or {}
         local items, passed, failed, skipped, unchecked = {}, 0, 0, 0, 0
         for _, e in ipairs(entries) do
             local r = result_of(file, e)
@@ -134,7 +136,7 @@ function M.build(root, failed_only, workspace)
                     lines,
                     string.format("%s  %s %s%s", pad, mk, short_label(it.e), rest ~= "" and ("  " .. rest) or "")
                 )
-                table.insert(rows, { file = file, line = it.e.line })
+                table.insert(rows, { file = file, line = it.e.line, anchor = anchors[it.e.line] })
                 table.insert(marks, { #lines, it.hl, #pad + 2 + #mk })
             end
         end
@@ -247,7 +249,13 @@ function M.run_row()
     local r = row()
     local run = require("hurl.run")
     if r.line then
-        run.execute({ file = r.file, at_line = r.line, label = "request at line " .. r.line })
+        -- The file may have changed since this list was drawn.
+        local line = anchor.line(r.anchor)
+        if not line then
+            notify("That request changed: the list is up to date now, pick it again.", vim.log.levels.WARN)
+            return M.render()
+        end
+        run.execute({ file = r.file, at_line = line, label = "request at line " .. line })
     elseif r.file then
         run.run_file(r.file)
     elseif r.project then
