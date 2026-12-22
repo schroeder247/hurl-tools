@@ -9,8 +9,9 @@ name: Release
 # Every file has a signed build-provenance attestation and the binaries an SBOM attestation:
 #   gh attestation verify <file> -R schroeder247/hurl-tools
 #
-# Versions: an odd minor (0.1.x, 0.3.x) is a pre-release, an even minor a release, on
-# GitHub and in the stores alike (VS Code's pre-release convention).
+# Versions: every 0.x is a pre-release. From 1.0 on, an odd minor (1.1.x, 1.3.x) is a
+# pre-release and an even minor a release (VS Code's pre-release convention), on GitHub and
+# in the stores alike. scripts/is-prerelease.sh decides.
 #
 # Run it by hand (Actions > Release > Run workflow) for a dry run: everything is built and
 # checked, and the files the release would have are uploaded as the "release" artifact.
@@ -92,12 +93,12 @@ jobs:
           fi
           # The Marketplace takes only major.minor.patch.
           [[ "$cargo" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$cargo is not major.minor.patch"; exit 1; }
-          minor=$(echo "$cargo" | cut -d. -f2)
+          prerelease=$(scripts/is-prerelease.sh "$cargo")
           {
             echo "version=$cargo"
             echo "ship=$ship"
             echo "tag=v$cargo"
-            echo "prerelease=$([ $((minor % 2)) = 1 ] && echo true || echo false)"
+            echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
 
   build:
