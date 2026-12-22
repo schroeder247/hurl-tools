@@ -2,7 +2,8 @@
 
 The extension is a front end for one binary, `hurl-tools`. The same binary runs your
 requests in a terminal and in CI, with the same settings, profiles, `.env` files, secrets,
-scripts and results as the editor. If it passes in VS Code, it passes in CI.
+scripts and results as the editor. If it passes in
+VS Code or Neovim, it passes in CI.
 
 ## Install the CLI
 
@@ -142,7 +143,7 @@ Add `--profile ci` and `--format junit --output results.xml` to taste.
 | `hurl-tools check [--root DIR] [--json]` | Checks every project's `.hurl/` configuration and parses its `.hurl` files, without sending anything |
 | `hurl-tools auth status\|login\|refresh\|logout\|claims` | Auth state and tokens. See [Auth](./auth.md#in-a-terminal-and-ci) |
 | `hurl-tools profiles` | Lists profiles |
-| `hurl-tools schemas pull --from FILE` / `schemas list` | Writes or lists body schemas |
+| `hurl-tools schemas pull --from FILE` / `schemas list` | Writes body schemas from an OpenAPI file or URL, or lists them |
 | `hurl-tools import curl` | Converts a `curl` command to Hurl |
 | `hurl-tools export json\|html [FILE]` | Prints a `.hurl` file as Hurl's JSON model or highlighted HTML |
 | `hurl-tools hurl ...` | The embedded Hurl CLI, exactly like `hurl` |

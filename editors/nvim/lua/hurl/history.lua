@@ -199,6 +199,10 @@ local function scratch(name, lines, ft)
     vim.bo[buf].bufhidden = "wipe"
     vim.bo[buf].modifiable = false
     vim.bo[buf].filetype = ft or "json"
+    -- The status line and headers above the body aren't JSON: keep them out of its errors.
+    vim.api.nvim_buf_call(buf, function()
+        vim.cmd([[silent! syntax region hurlCompareHead start="\%1lHTTP" end="^$" keepend]])
+    end)
     pcall(vim.api.nvim_buf_set_name, buf, name)
     return buf
 end

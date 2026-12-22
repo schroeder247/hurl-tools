@@ -26,6 +26,10 @@ HTTP 200
 request.headers.set("Authorization", `Bearer ${vars.get("token")}`);
 ```
 
+::: tip In Neovim
+`:Hurl hook before bearer` adds the comment to the request under the cursor and opens the script.
+:::
+
 That's a whole script. It runs top to bottom, with `request`, `response`, `vars` and the
 rest already in scope. There's nothing to import or export.
 
@@ -192,6 +196,12 @@ typo is flagged.
 **Breakpoints work in scripts.** Set one in `.hurl/scripts/x.js`, then **Debug** a request
 that uses it: VS Code's JavaScript debugger attaches to the hook as it runs, with the full
 context in Variables. See [Debugging](./testing.md#debugging).
+
+::: tip In Neovim
+The same types serve any JavaScript language server, such as ts_ls or vtsls:
+[Script hooks](../neovim/projects.md#script-hooks). Breakpoints need nvim-dap and
+vscode-js-debug: [Debugging](../neovim/debugging.md#breakpoints-in-script-hooks).
+:::
 
 The **Scripts** view in the Hurl sidebar lists every script and the requests that use it.
 From there you can create one, attach it to a request or delete it.

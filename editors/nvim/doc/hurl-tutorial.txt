@@ -1,0 +1,446 @@
+*hurl-tutorial.txt* *hurl-tutorial*  Hurl in Neovim, from basic to advanced
+
+This is the manual to read from start to finish. Each chapter builds on the
+one before, and you can stop at any point and have something useful. To look
+one thing up, use the reference instead: |hurl.txt|.
+
+                                      Type |gO| to see the table of contents.
+
+BASICS ~
+  1. Install and check ............................. |hurl-tutorial-install|
+  2. Start a project ............................... |hurl-tutorial-project|
+  3. Send a first request ............................ |hurl-tutorial-send|
+  4. Read the response ........................... |hurl-tutorial-response|
+  5. Turn it into a test .......................... |hurl-tutorial-asserts|
+
+EVERYDAY WORK ~
+  6. Chain requests .............................. |hurl-tutorial-captures|
+  7. Variables, profiles and secrets ............ |hurl-tutorial-variables|
+  8. Query, form, JSON and files .................. |hurl-tutorial-bodies|
+  9. Move, edit and run faster ..................... |hurl-tutorial-motion|
+ 10. Look back and compare ........................ |hurl-tutorial-history|
+
+ADVANCED ~
+ 11. Filters, options and templates .............. |hurl-tutorial-language|
+ 12. Script hooks ................................. |hurl-tutorial-scripts|
+ 13. Loops, retries and skips ..................... |hurl-tutorial-control|
+ 14. Sign in once, for every request ................ |hurl-tutorial-auth|
+ 15. Requests from OpenAPI ........................ |hurl-tutorial-openapi|
+ 16. Debug ........................................ |hurl-tutorial-debug|
+ 17. The same run in CI .............................. |hurl-tutorial-ci|
+ 18. Make it yours ............................ |hurl-tutorial-customize|
+
+For a ten-minute hands-on version of chapters 1 to 6, open a .hurl file and
+run `:Tutor hurl`.
+
+==============================================================================
+1. Install and check                                   *hurl-tutorial-install*
+
+You need Neovim 0.10 or newer and two things: the plugin, and `hurl-tools`,
+the program that sends the requests. With lazy.nvim: >lua
+    { "schroeder247/hurl-tools.nvim", ft = "hurl", opts = {} }
+<
+Open any file whose name ends in `.hurl`, so the plugin loads, then: >vim
+    :Hurl install
+    :checkhealth hurl
+<
+The first line downloads hurl-tools (Linux and macOS; on Windows, see
+|hurl-install|). The second tells you what was found and what is optional.
+You are ready when it shows OK for "hurl-tools".
+
+==============================================================================
+2. Start a project                                     *hurl-tutorial-project*
+
+A project is a folder with a `.hurl/` folder in it. That's where settings,
+variables and scripts live, and it is meant to be committed. Make one: >vim
+    :Hurl init ~/code/gitlab-tests
+<
+It asks for the API's base URL. This tutorial uses GitLab's public API, which
+needs no account: >
+    https://gitlab.com/api/v4
+<
+The URL is saved as the variable `host` in `.hurl/.env`, so requests can say
+`{{host}}` and you can point them somewhere else later. The project's settings
+open, `.hurl/settings.json`; there is nothing to change yet. Move into the
+folder: >vim
+    :cd ~/code/gitlab-tests
+<
+==============================================================================
+3. Send a first request                                   *hurl-tutorial-send*
+
+Make a file: >vim
+    :Hurl new project
+<
+It opens `project.hurl` with a request in it. Change the request to: >hurl
+    GET {{host}}/projects/gitlab-org%2Fgitlab
+    HTTP 200
+<
+That is a whole Hurl file. The first line is the method and the URL; `HTTP
+200` is the status you expect. Put the cursor on either line and press <CR>.
+
+Three things happen: a mark such as `✓ 200 · 312 ms` appears at the end of the
+request line, the response opens beside the file, and your cursor stays where
+it was. Press `.` to send it again.
+
+Unsaved changes are saved first, so what you see is what is sent.
+
+==============================================================================
+4. Read the response                                  *hurl-tutorial-response*
+
+Go to the response window (|CTRL-W_w|). It has six views; press the number: >
+    1 Body   2 Headers   3 Request   4 Asserts   5 Captures   6 Timings
+<
+<Tab> and <S-Tab> go through them. In the Body view, press `f` and type a
+JSONPath to look at one part of a large answer: >
+    $.namespace
+<
+`F` shows everything again. `g?` lists every key, `q` closes the window, and
+<LocalLeader>o in the .hurl file brings it back.
+
+<LocalLeader> is `\` unless you set |maplocalleader|, so <LocalLeader>o is
+`\o`.
+
+==============================================================================
+5. Turn it into a test                                 *hurl-tutorial-asserts*
+
+In the Body view, put the cursor on "GitLab" in the `"name"` line and press
+`A`. It lists the asserts that fit; pick the one with `==`, and the request
+gets it: >hurl
+    GET {{host}}/projects/gitlab-org%2Fgitlab
+    HTTP 200
+    [Asserts]
+    jsonpath "$.name" == "GitLab"
+<
+You can write them by hand too; completion offers the keys of the last real
+response inside `jsonpath "$.`. An assert is a query, an optional filter, and
+a predicate: >hurl
+    [Asserts]
+    jsonpath "$.visibility" == "public"
+    jsonpath "$.star_count" > 1000
+    jsonpath "$.topics" isCollection
+    header "Content-Type" contains "json"
+    duration < 5000
+<
+Change "GitLab" to something wrong and press <CR>. The mark turns to `✗`, the
+line gets a diagnostic with the actual and expected values, and the response
+opens on Asserts. `]d` jumps to the next failure, as with any diagnostic.
+
+Every query and predicate is in |hurl-language-queries| and
+|hurl-language-predicates|, and `K` on a word shows its description.
+
+==============================================================================
+6. Chain requests                                     *hurl-tutorial-captures*
+
+Real work passes data along: create a thing, then read it. A capture keeps a
+value of a response as a variable. In the Body view, put the cursor on `"id"`,
+press `C` and name it `project_id`: >hurl
+    GET {{host}}/projects/gitlab-org%2Fgitlab
+    HTTP 200
+    [Captures]
+    project_id: jsonpath "$.id"
+
+    GET {{host}}/projects/{{project_id}}/repository/tags
+    HTTP 200
+    [Asserts]
+    jsonpath "$" count > 0
+<
+Press <LocalLeader>t on the second request: it runs everything from the top to
+the cursor, so `project_id` gets its value first. From then on, <CR> on the
+second request alone uses the value of the last run. <LocalLeader>r runs the
+whole file.
+
+A file stops at its first failure, because later requests usually depend on
+earlier ones.
+
+==============================================================================
+7. Variables, profiles and secrets                   *hurl-tutorial-variables*
+
+`{{host}}` comes from `.hurl/.env`. Press `K` on it to see its value and where
+it was defined; `gd` or |CTRL-]| goes there.
+
+A profile is a named set of changes, for example another host. The project
+starts with two, `dev` and `staging`, both at the URL you gave. Point them at
+your own servers in `.hurl/settings.json`: >json
+    {
+      "profiles": {
+        "dev":     { "variables": { "host": "http://localhost:3000" } },
+        "staging": { "variables": { "host": "https://staging.example.com" } }
+      }
+    }
+<
+<LocalLeader>p picks one. Every run then uses it, Neovim remembers it for the
+project, and your statusline can show it (|hurl-statusline|). `:Hurl profile
+none` goes back.
+
+To try a value without changing any file: >vim
+    :Hurl var session host http://localhost:9000
+    :Hurl var remove host
+<
+<LocalLeader>v shows every variable, where its value comes from and what it
+overrides. There, `c` changes a value in its file and `a` adds one.
+
+Passwords and tokens never go in a file. Name the ones a project needs: >json
+    { "variables": { "requiredSecrets": ["API_KEY"] } }
+<
+and use them as any variable, `{{API_KEY}}`. The first run asks for the value
+and keeps it until you quit Neovim; output shows `***` instead. To keep one
+for good, set `HURL_SECRET_API_KEY` in your shell from your password manager.
+
+More: |hurl-variables|, |hurl-profiles| and |hurl-secrets|.
+
+==============================================================================
+8. Query, form, JSON and files                          *hurl-tutorial-bodies*
+
+Query parameters can go in the URL, or in a section where they are easier to
+read and are encoded for you: >hurl
+    GET {{host}}/projects
+    [Query]
+    search: neovim client
+    per_page: 5
+    HTTP 200
+<
+The other examples in this chapter need an API you can write to. A JSON body
+goes right under the headers: >hurl
+    POST {{host}}/orders
+    Accept: application/json
+    {
+      "sku": "A1",
+      "quantity": 2
+    }
+    HTTP 201
+<
+A web form, and a form with a file: >hurl
+    POST {{host}}/login
+    [Form]
+    user: ada
+    password: {{password}}
+    HTTP 200
+
+    POST {{host}}/avatars
+    [Multipart]
+    name: ada
+    image: file,ada.png; image/png
+    HTTP 201
+<
+A GraphQL query, or any other text, goes between lines of three backticks: >hurl
+    POST {{host}}/graphql
+    ```graphql
+    { currentUser { name } }
+    ```
+    HTTP 200
+<
+XML goes in as it is, but Hurl doesn't fill in variables there. For those, put
+it between backticks too, with `xml` in place of `graphql`.
+
+Got a cURL command from a browser or from API docs? Copy it and run
+|:Hurl-paste-curl|. <LocalLeader>c copies a request the other way.
+
+==============================================================================
+9. Move, edit and run faster                            *hurl-tutorial-motion*
+
+Requests are text objects, so your usual operators work on them:
+
+    ]r  [r      next and previous request (`3]r` works too)
+    dar         delete a request, with its comments
+    yir         copy one
+    var<CR>     select one and send it
+
+Runs, from small to large:
+
+    <CR>                the request; in Visual mode, every request selected
+    <LocalLeader>t      from the top up to here
+    <LocalLeader>e      from here to the end
+    <LocalLeader>r      the file
+    <LocalLeader>a      the project
+    <LocalLeader>l      the last run again, from wherever you are
+
+`.` repeats the send and run keys. <LocalLeader>w turns on watch mode: every
+|:w| runs the file.
+
+In larger projects, |zM| folds each file to a list of requests, `gO` puts them
+in the location list with their results, and <LocalLeader>g finds a request in
+any file of the project. After a project run, failures are in the quickfix
+list: |:cnext| walks through them. <LocalLeader>T opens a panel with every
+request and its last result (|hurl-tests|).
+
+For quick tries that you don't want to keep, `:Hurl scratch` opens a file that
+uses the project's variables and is never committed.
+
+==============================================================================
+10. Look back and compare                              *hurl-tutorial-history*
+
+Every run is kept in `.hurl/history/` (the last 10 of each file).
+<LocalLeader>h opens an earlier one. To see what changed in an API, press `D`
+in the response window, or run `:Hurl compare`, and pick a run: the two
+responses open in |diff-mode|, so `]c` goes to the next change. Close the tab
+when you are done.
+
+`:Hurl trace` opens the last run step by step, with every variable set and
+every script that ran.
+
+==============================================================================
+11. Filters, options and templates                    *hurl-tutorial-language*
+
+Filters change a value between the query and the predicate. They chain: >hurl
+    [Asserts]
+    jsonpath "$.csv" split "," count == 3
+    jsonpath "$.created_at" toDate "%+" daysBeforeNow < 30
+    header "Location" regex /orders\/(\d+)/ toInt > 0
+    certificate "Expire-Date" daysAfterNow > 14
+<
+They work in captures as well. `redact` hides a captured value in output: >hurl
+    [Captures]
+    token: jsonpath "$.token" redact
+<
+`not` turns a predicate around: >hurl
+    [Asserts]
+    jsonpath "$.error" not exists
+<
+Options change how one request is sent: >hurl
+    GET {{host}}/jobs/{{job_id}}
+    [Options]
+    retry: 10
+    retry-interval: 2s
+    HTTP 200
+    [Asserts]
+    jsonpath "$.state" == "done"
+<
+This one polls: it sends the request again, up to ten times, until its asserts
+pass. Defaults for every request go in `.hurl/settings.json`
+(|hurl-settings-http|, |hurl-settings-run|).
+
+`{{newUuid}}` and `{{newDate}}` make a fresh value at each use.
+
+The whole language is in |hurl-language|.
+
+==============================================================================
+12. Script hooks                                       *hurl-tutorial-scripts*
+
+When asserts and captures can't say it, attach a JavaScript file. With the
+cursor in a request: >vim
+    :Hurl hook after check-topics
+<
+A comment appears above the request, and `.hurl/scripts/check-topics.js` opens
+beside it: >hurl
+    # @after check-topics.js
+    GET {{host}}/projects/gitlab-org%2Fgitlab
+    HTTP 200
+<
+A script is a few plain lines, with `request`, `response` and `vars` ready to
+use: >javascript
+    const project = response.json();
+
+    test("has a description", () => {
+      expect(project.description).toBeTruthy();
+    });
+
+    vars.set("branch", project.default_branch);
+<
+`test()` shows with the asserts, and `{{branch}}` works in later requests.
+
+`# @before` runs a script before sending, to compute a header or sign the
+request: >javascript
+    const time = String(Math.floor(Date.now() / 1000));
+    request.headers.set("X-Time", time);
+    request.headers.set("X-Signature",
+      hurl.hmac("sha256", secrets.get("API_SECRET"), time));
+<
+With ts_ls or vtsls, scripts complete and check these names. The whole script
+API is in |hurl-scripts|.
+
+==============================================================================
+13. Loops, retries and skips                           *hurl-tutorial-control*
+
+A script can run another .hurl file, once per item: >javascript
+    // after the request for the project's tags
+    for (const tag of response.json().slice(0, 3)) {
+      hurl.run("_tag.hurl", { vars: { tag: tag.name }, key: tag.name });
+    }
+<
+with, in `_tag.hurl`: >hurl
+    GET {{host}}/projects/{{project_id}}/repository/tags/{{tag}}
+    HTTP 200
+    [Asserts]
+    jsonpath "$.name" == "{{tag}}"
+<
+The leading `_` marks `_tag.hurl` as a helper: it isn't run on its own.
+
+A `# @before` script can leave a request out, and an `# @onError` script
+decides what happens after a failure: >javascript
+    // before: don't touch production
+    if (profile === "prod") skip("changes data");
+
+    // onError: the server was busy
+    if (event.status === 503 && event.canRetry) retry();
+<
+See |hurl-control-flow|.
+
+==============================================================================
+14. Sign in once, for every request                       *hurl-tutorial-auth*
+
+Instead of an `Authorization` header in each request, describe the project's
+auth in `.hurl/settings.json`: >json
+    {
+      "auth": {
+        "method": "oauth2",
+        "flow": "authorizationCode",
+        "authorizationUrl": "https://auth.example.com/authorize",
+        "tokenUrl": "https://auth.example.com/token",
+        "clientId": "my-app"
+      }
+    }
+<
+Then sign in, in a terminal split: >vim
+    :Hurl auth login
+<
+Tokens are fetched, cached and refreshed for you. `# @auth none` above a
+request leaves it out. API keys, Basic, JWT, AWS and client certificates work
+the same way: |hurl-auth|.
+
+==============================================================================
+15. Requests from OpenAPI                              *hurl-tutorial-openapi*
+
+If the API has an OpenAPI or Swagger description, generate the requests: >vim
+    :Hurl sync https://petstore3.swagger.io/api/v3/openapi.json
+<
+It shows the plan and asks before writing. You get one request per operation
+in `.hurl/generated/`, and schemas that complete and check JSON bodies. Run
+`:Hurl sync` again when the API changes: requests you edited are kept. See
+|hurl-sync|.
+
+==============================================================================
+16. Debug                                                *hurl-tutorial-debug*
+
+With nvim-dap installed, set a breakpoint on a request line with
+`:DapToggleBreakpoint` and run `:Hurl debug`, or press <LocalLeader>d to run
+up to the request under the cursor and stop there. Step from request to
+request, look at the captures and the response, and evaluate a JSONPath as a
+watch. See |hurl-dap|.
+
+==============================================================================
+17. The same run in CI                                      *hurl-tutorial-ci*
+
+What Neovim runs is `hurl-tools`, so a terminal or a pipeline runs the same: >sh
+    hurl-tools check
+    hurl-tools run --profile staging
+    hurl-tools run --format junit --output results.xml
+<
+The exit code says whether everything passed. Secrets come from
+`HURL_SECRET_<name>`. A GitHub Actions example is in |hurl-ci|.
+
+==============================================================================
+18. Make it yours                                    *hurl-tutorial-customize*
+
+Everything is an option (|hurl-config|). Some that people change: >lua
+    vim.g.hurl = {
+      response = { position = "below" },       -- or "right", "tab", "float"
+      format_on_save = true,
+      mappings = { send = "<C-CR>" },          -- one key, or
+      -- mappings = false,                     -- none: use the <Plug> mappings
+    }
+<
+Every action has a |<Plug>| mapping (|hurl-mappings|), runs fire
+|hurl-events|, colors are highlight groups (|hurl-highlights|), and the same
+functions are there from Lua (|hurl-lua|). |hurl-recipes| has examples.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
