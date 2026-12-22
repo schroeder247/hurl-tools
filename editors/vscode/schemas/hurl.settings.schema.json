@@ -569,7 +569,7 @@
           "type": "integer",
           "minimum": 1,
           "default": 5000,
-          "description": "Time limit for one hook call, in milliseconds."
+          "description": "Time limit for one hook call, in milliseconds, not counting files it runs with hurl.run()."
         },
         "onError": {
           "type": "array",

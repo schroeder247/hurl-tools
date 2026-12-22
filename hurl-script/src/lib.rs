@@ -609,7 +609,17 @@ impl ScriptHost {
                 current * 2
             });
         }
+        // The hook's clock stops while a file it runs with `hurl.run()` does: that file has
+        // its own limits, and a loop over many test cases isn't a hook that hangs.
+        let (clock_tx, clock_rx) = mpsc::channel::<Clock>();
         if let Some(runner) = runner {
+            let clock = clock_tx.clone();
+            let runner: RunFn = std::sync::Arc::new(move |request: &str| {
+                let _ = clock.send(Clock::Pause);
+                let result = runner(request);
+                let _ = clock.send(Clock::Resume);
+                result
+            });
             runtime.op_state().borrow_mut().put::<RunFn>(runner);
         }
         runtime
@@ -641,22 +651,21 @@ impl ScriptHost {
         // Stop runaway hooks: terminate the isolate after the time limit. A hook paused
         // in a debugger has none.
         let handle = runtime.v8_isolate().thread_safe_handle();
-        let (done_tx, done_rx) = mpsc::channel::<()>();
         let timeout = if attached {
             Duration::from_secs(60 * 60 * 24)
         } else {
             self.timeout
         };
         let watchdog = std::thread::spawn(move || {
-            if done_rx.recv_timeout(timeout).is_err() {
+            let timed_out = runs_out(&clock_rx, timeout);
+            if timed_out {
                 handle.terminate_execution();
-                return true;
             }
-            false
+            timed_out
         });
 
         let result = self.evaluate(&mut runtime, root, script, input).await;
-        let _ = done_tx.send(());
+        let _ = clock_tx.send(Clock::Done);
         let timed_out = watchdog.join().unwrap_or(false);
         if out_of_memory.get() {
             bail!(
@@ -718,6 +727,36 @@ impl ScriptHost {
         }
         let text = local.to_rust_string_lossy(scope);
         serde_json::from_str(&text).context("reading the hook result")
+    }
+}
+
+/// What a hook tells the thread that enforces its time limit.
+#[cfg(feature = "v8")]
+enum Clock {
+    Pause,
+    Resume,
+    Done,
+}
+
+/// Waits until the hook is done (false) or has run for `limit`, not counting pauses (true).
+#[cfg(feature = "v8")]
+fn runs_out(clock: &mpsc::Receiver<Clock>, limit: Duration) -> bool {
+    let mut left = limit;
+    loop {
+        let started = std::time::Instant::now();
+        match clock.recv_timeout(left) {
+            Ok(Clock::Pause) => left = left.saturating_sub(started.elapsed()),
+            Ok(Clock::Resume) => continue,
+            Ok(Clock::Done) => return false,
+            Err(_) => return true,
+        }
+        loop {
+            match clock.recv() {
+                Ok(Clock::Resume) => break,
+                Ok(Clock::Pause) => continue,
+                Ok(Clock::Done) | Err(_) => return false,
+            }
+        }
     }
 }
 

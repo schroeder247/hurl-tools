@@ -175,7 +175,10 @@ For every request, set handlers in `.hurl/settings.json`: `"scripts": { "onError
 |---|---|---|
 | `scripts.maxRetries` | 2 | A request being retried forever |
 | `scripts.maxDepth` | 16 | `hurl.run` calls nesting forever, such as a file that runs itself |
-| `scripts.timeoutMs` | 5000 | A hook call that hangs |
+| `scripts.timeoutMs` | 5000 | A hook call that hangs. Time spent inside `hurl.run` doesn't count |
+
+A loop that keeps calling `hurl.run` isn't stopped by the time limit, so give one that waits
+for something a maximum number of tries.
 
 ![Test Explorer with a skipped request and a request that passed on retry](../images/08-test-explorer-control.jpg)
 

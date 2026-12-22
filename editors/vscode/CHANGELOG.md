@@ -14,6 +14,7 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 
 ### Fixed
 - **`hurl-tools run <folder>` runs hooks.** It skipped every script without saying so.
+- **Loops over many test cases aren't cut off after 5 seconds.** `scripts.timeoutMs` no longer counts the time spent inside `hurl.run()`.
 - **Captured values can't be committed by accident.** A run adds `.hurl/.env.cache` (and `.env.local`, when a script saves to it) to `.hurl/.gitignore` when no rule covers it yet. Only projects made with **Create Hurl Project** were covered.
 
 ## [0.2.0] - 2026-12-21
