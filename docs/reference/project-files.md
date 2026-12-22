@@ -28,7 +28,8 @@ files can sit anywhere below the folder that holds it.
 
 **Commit** everything except the ignored files, and anyone who clones the repo and installs
 the extension can run the same requests. The `.gitignore` that **Create Hurl Project** writes
-already covers the per-user files.
+already covers the per-user files. In a project made by hand, a run adds the rule before it
+first writes captures.
 
 ## What each file is for
 

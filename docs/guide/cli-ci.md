@@ -28,6 +28,7 @@ nothing else is needed.
 
 ```bash
 hurl-tools run users.hurl                 # one file
+hurl-tools run tests/                     # every test in a folder, without helper files
 hurl-tools run                            # every file in files.patterns (see below)
 hurl-tools run --profile staging          # with a profile
 hurl-tools run --to-line 20 users.hurl    # the requests up to line 20

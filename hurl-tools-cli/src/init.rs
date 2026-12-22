@@ -1,23 +1,13 @@
 //! Project initialization command.
 
 use anyhow::{Context, Result};
+use hurl_runner::git_ignore::HURL_GITIGNORE;
 use std::fs;
 use std::path::Path;
 
 /// JSON Schema for `.hurl/settings.json`, written into each project so editors validate it offline.
 const SETTINGS_SCHEMA: &str =
     include_str!("../../editors/vscode/schemas/hurl.settings.schema.json");
-
-/// Keeps per-user files out of git wherever the project lives, even inside an existing repo.
-const HURL_GITIGNORE: &str = "\
-# Per-user Hurl files (auto-generated or local overrides)\n\
-cache/\n\
-history/\n\
-.env.cache\n\
-.env.local\n\
-.env.*.local\n\
-# Generated script types\n\
-types/\n";
 
 /// A new project's settings. `host` lives in .env; the profiles start at the same URL
 /// (picking one changes nothing until you point it at its own server).

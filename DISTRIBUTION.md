@@ -22,7 +22,7 @@ Every VSIX and archive has a signed [build provenance attestation](https://docs.
 and each CLI archive an SBOM attestation:
 
 ```bash
-gh attestation verify hurl-linux-x64-0.2.0.vsix -R schroeder247/hurl-tools
+gh attestation verify hurl-linux-x64-0.2.1.vsix -R schroeder247/hurl-tools
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
@@ -34,8 +34,8 @@ downloaded archive (not about the copy inside a VSIX, which VS Code installs).
 ```bash
 curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash
 # a given version, elsewhere:
-curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/v0.2.0/scripts/install.sh \
-  | HURL_TOOLS_VERSION=0.2.0 HURL_TOOLS_INSTALL_DIR=/usr/local/bin bash
+curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/v0.2.1/scripts/install.sh \
+  | HURL_TOOLS_VERSION=0.2.1 HURL_TOOLS_INSTALL_DIR=/usr/local/bin bash
 ```
 
 With no version it takes the newest release, pre-releases included (set `GITHUB_TOKEN` on
