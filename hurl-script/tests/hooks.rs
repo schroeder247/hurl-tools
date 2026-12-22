@@ -219,7 +219,8 @@ fn runaway_hooks_are_stopped() {
         .run(Path::new("loop.js"), &input(Phase::Before))
         .unwrap_err()
         .to_string();
-    assert!(err.contains("timed out"), "{err}");
+    assert!(err.contains("timed out after 300 ms"), "{err}");
+    assert!(err.contains("scripts.timeoutMs"), "{err}");
 }
 
 /// Without a heap limit V8 aborted the whole process (no results, no cache).

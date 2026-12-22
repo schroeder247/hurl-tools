@@ -51,6 +51,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 # Utilities
 dashmap = "6"
 globwalk = "0.9"
+ignore = "0.4"
 regex = "1.10"
 chrono = "0.4"
 # No remote or file `$ref`s: a schema in a cloned repository must not make the
