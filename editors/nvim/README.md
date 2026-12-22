@@ -235,7 +235,7 @@ In the hurl-tools repository:
 ```bash
 cargo build -p hurl-tools-cli
 cd editors/nvim
-HURL_TOOLS_PATH=$PWD/../../target/debug/hurl-tools nvim --headless -u NONE -l tests/run.lua
+HURL_TOOLS_PATH=$PWD/../../target/debug/hurl-tools nvim --headless -u NONE -S tests/run.lua
 ```
 
 The tests run a small HTTP server inside the test Neovim, so they need no network. With

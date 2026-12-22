@@ -51,6 +51,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, nvim: v0.10.4 }
+          - { os: ubuntu-latest, nvim: v0.11.5 }
           - { os: ubuntu-latest, nvim: stable }
           - { os: macos-15, nvim: stable }
     steps:
@@ -86,4 +87,4 @@ jobs:
           HURL_TOOLS_PATH: ${{ github.workspace }}/target/debug/hurl-tools
         run: |
           export NVIM_DAP="$RUNNER_TEMP/nvim-dap"
-          "${{ steps.nvim.outputs.executable }}" --headless -u NONE -l tests/run.lua
+          "${{ steps.nvim.outputs.executable }}" --headless -u NONE -S tests/run.lua
