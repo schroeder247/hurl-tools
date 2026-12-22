@@ -210,6 +210,10 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
                 }
                 store.record(result);
                 const entry = result.files[0]?.entries.find((e) => e.line === line1);
+                if (!entry && result.exitCode === 0) {
+                    showOutcome(true, `Line ${line1} is skipped by its [Options], so nothing was sent`);
+                    return undefined;
+                }
                 revealLog(!entry || summarize(result).failed > 0);
                 if (entry) {
                     ResponsePanel.show({ file, line: line1, result: entry });
@@ -281,6 +285,10 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         store.record(result);
         const entries = result.files[0]?.entries ?? [];
         const { requests, failed, time } = summarize(result);
+        if (requests === 0 && result.exitCode === 0) {
+            showOutcome(true, `${name}: ${parseEntries(textOf(file)).length ? 'every request is skipped by its [Options]' : 'no requests to run'}`);
+            return;
+        }
         revealLog(requests === 0 || failed > 0);
         if (requests === 0) {
             failedToRun(`${name} did not run`, result.stderr, file);
