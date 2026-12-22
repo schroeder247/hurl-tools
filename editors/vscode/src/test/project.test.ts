@@ -1,6 +1,8 @@
 import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
-import { hookScriptBase, hookTemplate, isOldJsconfig, scriptPhase, isValidSecretName, JSCONFIG, missingSecrets, parseDotenv, parseSettings, profileSummary, projectLocation, projectTypes, proxyEnvFrom, secretEnv } from '../project';
+import { curlImportContext, hookScriptBase, hookTemplate, isOldJsconfig, scriptPhase, isValidSecretName, JSCONFIG, missingSecrets, parseDotenv, parseSettings, profileSummary, projectLocation, projectTypes, proxyEnvFrom, secretEnv } from '../project';
 
 describe('project settings', () => {
     it('reads profiles and required secrets', () => {
@@ -30,6 +32,28 @@ describe('project settings', () => {
 
     it('tolerates invalid JSON', () => {
         assert.deepStrictEqual(parseSettings('{ nope'), { profiles: [], requiredSecrets: [] });
+    });
+});
+
+describe('what Paste cURL fits a request to', () => {
+    it('follows redirects only when settings turn them on, as Hurl does', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hurl-curl-'));
+        try {
+            fs.mkdirSync(path.join(root, '.hurl'));
+            const follows = (settings?: object) => {
+                if (settings) {
+                    fs.writeFileSync(path.join(root, '.hurl', 'settings.json'), JSON.stringify(settings));
+                }
+                return curlImportContext(root).followsRedirects;
+            };
+            assert.strictEqual(follows(), false);
+            assert.strictEqual(follows({ http: { maxTime: 30 } }), false);
+            assert.strictEqual(follows({ http: { location: false } }), false);
+            assert.strictEqual(follows({ http: { location: true } }), true);
+            assert.strictEqual(follows({ http: { locationTrusted: true } }), true);
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+        }
     });
 });
 

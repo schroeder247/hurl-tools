@@ -256,7 +256,8 @@ struct HttpConfig {
     key: Option<PathBuf>,
     #[serde(alias = "limit_rate")]
     limit_rate: Option<u64>,
-    #[serde(default = "default_true")]
+    /// Follow redirects. Off unless asked for, as in Hurl.
+    #[serde(default)]
     location: bool,
     #[serde(default, alias = "location_trusted")]
     location_trusted: bool,
@@ -355,7 +356,7 @@ impl Default for OutputConfig {
 }
 
 /// Run-related configuration options.
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RunConfig {
     #[serde(default, alias = "continue_on_error")]
@@ -391,6 +392,26 @@ struct RunConfig {
     test: bool,
     #[serde(alias = "to_entry")]
     to_entry: Option<u32>,
+}
+
+/// The same values as an empty `run` section, for settings without one.
+impl Default for RunConfig {
+    fn default() -> Self {
+        Self {
+            continue_on_error: false,
+            delay: 0,
+            from_entry: None,
+            ignore_asserts: false,
+            no_jsonpath_coercion: false,
+            jobs: default_jobs(),
+            parallel: false,
+            repeat: default_repeat(),
+            retry: 0,
+            retry_interval: default_retry_interval(),
+            test: false,
+            to_entry: None,
+        }
+    }
 }
 
 /// Variables configuration.
@@ -4296,6 +4317,25 @@ mod tests {
         assert!(args.contains(&"--cookie".to_string()));
         let argv = std::iter::once("hurl".to_string()).chain(args.iter().cloned());
         hurl_embedded::check_args(argv).unwrap_or_else(|e| panic!("Hurl refuses {args:?}: {e}"));
+    }
+
+    /// A missing section means the same as an empty one, and neither changes how Hurl runs.
+    #[test]
+    fn args_same_with_missing_and_empty_sections() {
+        let args = |settings: serde_json::Value| {
+            let config: HurlConfig = serde_json::from_value(settings).unwrap();
+            build_hurl_args(&config, &[PathBuf::from("test.hurl")])
+        };
+        let missing = args(json!({}));
+        assert_eq!(missing, args(json!({"http": {}, "run": {}})));
+        for flag in ["--location", "--retry-interval", "--repeat", "--jobs"] {
+            assert!(
+                !missing.contains(&flag.to_string()),
+                "{flag} in {missing:?}"
+            );
+        }
+        assert!(!args(json!({"http": {"maxTime": 30}})).contains(&"--location".to_string()));
+        assert!(args(json!({"http": {"location": true}})).contains(&"--location".to_string()));
     }
 
     #[test]
