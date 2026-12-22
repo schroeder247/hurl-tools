@@ -354,8 +354,8 @@ end
 function M.open(root)
     root = root or project.current_root()
     M.s.root = root
-    local buf = M.s.buf
-    if not (buf and vim.api.nvim_buf_is_valid(buf)) then
+    local buf = project.live(M.s.buf)
+    if not buf then
         buf = vim.api.nvim_create_buf(false, true)
         M.s.buf = buf
         vim.api.nvim_buf_set_name(buf, "hurl://tests")
@@ -394,7 +394,9 @@ function M.open(root)
         map(buf, "[f", function()
             jump_failure(-1)
         end, "previous failure")
-        map(buf, "q", "<Cmd>close<CR>", "close")
+        map(buf, "q", function()
+            project.close_window()
+        end, "close")
         map(buf, "g?", function()
             local out = {}
             for _, h in ipairs(M.help) do
@@ -415,6 +417,10 @@ function M.open(root)
     local win = vim.fn.win_findbuf(buf)[1]
     if win then
         vim.api.nvim_set_current_win(win)
+        -- Other panels may have squeezed it since.
+        if vim.api.nvim_win_get_width(win) < 30 then
+            vim.api.nvim_win_set_width(win, math.min(50, math.floor(vim.o.columns / 2)))
+        end
     else
         vim.cmd("topleft vertical 50split")
         vim.api.nvim_win_set_buf(0, buf)

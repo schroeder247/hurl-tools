@@ -1056,12 +1056,32 @@ describe('Every Hurl command', function () {
         assert.deepStrictEqual(contributed.filter((id) => !registered.includes(id)), [], 'in package.json but not registered');
     });
 
+    /** What the window looks like when a command does not come back, for the log of a run on CI. */
+    const stallReport = (id: string) => {
+        const now = Date.now();
+        const changed = fs.readdirSync(ws(), { recursive: true, withFileTypes: true })
+            .filter((e) => e.isFile())
+            .map((e) => ({ file: path.join(e.parentPath, e.name), age: now - fs.statSync(path.join(e.parentPath, e.name)).mtimeMs }))
+            .filter((e) => e.age < 60000)
+            .sort((a, b) => b.age - a.age);
+        return [
+            `STALLED: ${id} has not finished after 45 s`,
+            `  prompts so far: ${JSON.stringify(prompts.shown)}`,
+            `  unsaved: ${JSON.stringify(vscode.workspace.textDocuments.filter((d) => d.isDirty).map((d) => d.uri.toString()))}`,
+            `  tabs: ${JSON.stringify(tabs().map((t) => `${t.label}${t.isActive ? ' (active)' : ''}${t.isDirty ? ' (unsaved)' : ''}`))}`,
+            `  written in the last minute: ${JSON.stringify(changed.map((e) => `${path.relative(ws(), e.file)} ${Math.round(e.age / 1000)} s ago`))}`,
+            `  window focused: ${vscode.window.state.focused}`
+        ].join('\n');
+    };
+
     for (const [id, c] of cases) {
         it(`${id} (${c.how})`, async () => {
             let result: { shown: Shown[]; unused: number };
+            const stalled = setTimeout(() => console.log(stallReport(id)), 45000);
             try {
                 await c.run();
             } finally {
+                clearTimeout(stalled);
                 result = prompts.drain();
             }
             const { shown, unused } = result;

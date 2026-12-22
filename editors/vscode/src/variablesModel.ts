@@ -4,9 +4,9 @@
  * the same resolution as runs and hovers); this groups them by place, and maps each to an
  * edit of its file. Pure, so it is unit tested without VS Code.
  */
-import { findNodeAtLocation, getNodeValue, applyEdits, modify, parse, ParseError, parseTree } from 'jsonc-parser';
+import { findNodeAtLocation, getNodeValue, parseTree } from 'jsonc-parser';
 import * as path from 'path';
-import { dotenvProblem, jsonEditOptions, removeDotenv, renameDotenv, setDotenv, typedValue } from './projectEdit';
+import { dotenvProblem, edit, removeDotenv, renameDotenv, renameKey, setDotenv, typedValue } from './projectEdit';
 
 /** One place that sets a variable, as `hurl/variables` returns it, highest precedence first. */
 export interface VariableSourceInfo {
@@ -316,13 +316,6 @@ export function placeAt(target: Place, name: string): Place {
     return target.kind === 'json' ? { ...target, path: [...target.path, name] } : target;
 }
 
-/** True when settings.json text can't be read, so an edit could make it worse. */
-export function jsonBroken(text: string): boolean {
-    const errors: ParseError[] = [];
-    parse(text.replace(/^\uFEFF/, ''), errors, { allowTrailingComma: true });
-    return text.trim() !== '' && errors.length > 0;
-}
-
 /** Whether `text` sets the variable at `place`. */
 export function hasValue(text: string, place: Place, name: string): boolean {
     if (place.kind === 'json') {
@@ -330,15 +323,6 @@ export function hasValue(text: string, place: Place, name: string): boolean {
         return !!tree && !!findNodeAtLocation(tree, place.path);
     }
     return removeDotenv(text, name) !== text;
-}
-
-function editJson(text: string, p: string[], value: unknown): string {
-    const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
-    const base = text.slice(bom.length).trim() ? text.slice(bom.length) : '{}\n';
-    if (jsonBroken(base)) {
-        throw new Error('settings.json has a syntax error. Fix it first, so this edit can\'t make it worse.');
-    }
-    return bom + applyEdits(base, modify(base, p, value, jsonEditOptions(base)));
 }
 
 /** `text` with the value at `place` set. Throws with a message for the user when it can't be. */
@@ -357,14 +341,14 @@ export function setValue(text: string, place: Place, name: string, value: string
         // A number kept as text ("42") stays text; other values are typed as they read.
         const keepText = typeof old === 'string' && typeof typedValue(old) !== 'string';
         const typed = typedValue(value);
-        return editJson(text, place.path, keepText || typed === null ? value : typed);
+        return edit(text, place.path, keepText || typed === null ? value : typed);
     }
     return text;
 }
 
 /** `text` without the value at `place`. */
 export function removeValue(text: string, place: Place, name: string): string {
-    return place.kind === 'env' ? removeDotenv(text, name) : place.kind === 'json' ? editJson(text, place.path, undefined) : text;
+    return place.kind === 'env' ? removeDotenv(text, name) : place.kind === 'json' ? edit(text, place.path, undefined) : text;
 }
 
 /** `text` with the variable at `place` renamed. Throws when the new name is taken there. */
@@ -379,14 +363,7 @@ export function renameValue(text: string, place: Place, from: string, to: string
     if (place.kind === 'env') {
         return renameDotenv(text, from, to);
     }
-    // Only the key changes, so the value keeps its place, formatting and comments.
-    const bom = text.startsWith('\uFEFF') ? 1 : 0;
-    const tree = parseTree(text.slice(bom), [], { allowTrailingComma: true });
-    const key = tree && findNodeAtLocation(tree, place.path)?.parent?.children?.[0];
-    if (!key || jsonBroken(text)) {
-        throw new Error('settings.json changed or has a syntax error. Refresh and try again.');
-    }
-    return text.slice(0, bom + key.offset) + JSON.stringify(to) + text.slice(bom + key.offset + key.length);
+    return renameKey(text, place.path, to);
 }
 
 /** Why `name` can't be a variable, or undefined when it can. */

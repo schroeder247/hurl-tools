@@ -11,11 +11,27 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 ### Changed
 - **A file run with `hurl.run()` that fails now fails the request that ran it**, and so the run and its reports. A loop that didn't check each result passed with exit code 0. Pass `allowFailure: true` when a failure is expected, such as while polling.
 - **`hurl-tools run <folder>` leaves helper files out** (`_name.hurl`, `# @library`, files a hook calls with `vars`), like a run of the whole project, prints a line per file, and fails when the folder has no `.hurl` files.
+- **Paste cURL as Hurl has its own converter** and reads commands from bash, PowerShell and cmd.exe: forms, uploads, `-G`, `--json`, `--data-urlencode`, cookies, client certificates and retries. `$TOKEN` becomes `{{TOKEN}}`, and an option Hurl has no equivalent for is named in a comment instead of being dropped or failing the paste.
+- **The Debug Console** takes `name == value` and `name != value`, `{{newUuid}}` and other functions, and refuses names Hurl reserves.
+- **The pipeline graph** waits for a pause in typing before it draws, keeps its scroll position, shows skipped requests as neither passed nor failed, and links variables set in `[Options]` to the requests that use them.
 
 ### Fixed
 - **`hurl-tools run <folder>` runs hooks.** It skipped every script without saying so.
 - **Loops over many test cases aren't cut off after 5 seconds.** `scripts.timeoutMs` no longer counts the time spent inside `hurl.run()`.
 - **Captured values can't be committed by accident.** A run adds `.hurl/.env.cache` (and `.env.local`, when a script saves to it) to `.hurl/.gitignore` when no rule covers it yet. Only projects made with **Create Hurl Project** were covered.
+- **Edits to `settings.json` keep what is there.** A file that another program just wrote is read again first, one with a syntax error or unsaved changes is left alone, renames can't replace another variable or profile, and API sync keeps comments. Edits could be lost, or reported as done when they weren't.
+- **Results stay on their own request while you edit.** Inserting or removing lines no longer moves a mark or response to the wrong request, and an edited request says that its result is old.
+- **Run Again and Compare find the request a result came from** after the file was edited. Run Again could send whatever now stood on the old line; it says so when the request is gone.
+- **Configure Auth stores nothing until it is finished**, and gives a new credential its own name when another profile or request reads the old one. It used to replace that one's value in the keychain.
+- **Large and exact numbers show as sent** (`12345678901234567890`, `1.10`, `1e400`) in the response viewer, asserts, captures, diffs, notebooks and the log. They were rounded.
+- **`.env` text that looks like a number stays text** when it would change as a number (`007`, `1.10`, `+49170`).
+- **Adding an assert or capture** works on requests with comments on their `HTTP`, section or request lines and with multiline bodies, and escapes quotes, backslashes and `{{`.
+- **Notebooks** run every request in a cell and save Markdown cells as comments. Text in a Markdown cell could break the file.
+- **Requests skipped by their `[Options]`** (`skip: true`) show as skipped in the Testing view. They read as failed in a run that passed.
+- **Stop in the Testing view stops Run Folder** between requests, and **Debug** on one request pauses at it instead of running the ones after.
+- **OpenAPI pull and sync** handle circular schemas (they crashed), two operations with the same name, and names with quotes, spaces or slashes. A schema's id can't place a file outside its folder.
+- **Add CI Workflow** quotes project and folder names that YAML or the shell would misread, and adds a GitLab job once.
+- **An agent's run that the host check stopped** is reported as not ok. With no asserts, it read as passed.
 
 ## [0.2.0] - 2026-12-21
 

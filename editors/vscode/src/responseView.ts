@@ -5,6 +5,7 @@
  */
 import type { HurlCall, HurlCertificate, HurlEntryResult } from './run';
 import { assertRows } from './assertText';
+import { numberText, parseJson } from './json';
 import { bodyKind, formatBytes, hexDump, XML_TREE_SCRIPT } from './responseBody';
 import { queryRows } from './responseText';
 import { esc, icon, makeNonce, methodClass, pageHead, WebviewAssets } from './webviewKit';
@@ -48,7 +49,7 @@ function ctx(jsonPath: string, value: unknown): string {
     // node made the page grow with size × depth (a 1 MB body gave 40 MB of HTML).
     // Commands that need the value read it from the body by its path.
     const shape =
-        value !== null && typeof value === 'object'
+        value !== null && typeof value === 'object' && numberText(value) === undefined
             ? Array.isArray(value)
                 ? { kind: 'array', count: value.length }
                 : { kind: 'object', count: Object.keys(value).length }
@@ -60,13 +61,14 @@ function pathOf(parent: string, key: string | number): string {
     if (typeof key === 'number') {
         return `${parent}[${key}]`;
     }
-    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? `${parent}.${key}` : `${parent}['${key.replace(/'/g, "\\'")}']`;
+    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? `${parent}.${key}` : `${parent}['${key.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}']`;
 }
 
 /** Renders JSON as a collapsible tree; every value carries its JSONPath for the context menu. */
 export function jsonTree(value: unknown, p: string, key?: string): string {
     const label = key !== undefined ? `<span class="k">${esc(key)}</span><span class="p">: </span>` : '';
-    if (value !== null && typeof value === 'object') {
+    const number = numberText(value) !== undefined;
+    if (value !== null && typeof value === 'object' && !number) {
         const isArr = Array.isArray(value);
         const items = isArr
             ? (value as unknown[]).map((v, i) => `<li>${jsonTree(v, pathOf(p, i), String(i))}</li>`)
@@ -75,7 +77,7 @@ export function jsonTree(value: unknown, p: string, key?: string): string {
         const summary = isArr ? `[ ${n} ${n === 1 ? 'item' : 'items'} ]` : `{ ${n} ${n === 1 ? 'key' : 'keys'} }`;
         return `<details open><summary title="${esc(p)}" data-vscode-context="${ctx(p, value)}">${label}<span class="t">${summary}</span></summary><ul>${items.join('')}</ul></details>`;
     }
-    const cls = value === null ? 'n' : typeof value === 'string' ? 's' : typeof value === 'number' ? 'num' : 'b';
+    const cls = value === null ? 'n' : typeof value === 'string' ? 's' : number ? 'num' : 'b';
     return `<span class="leaf" title="${esc(p)}" data-vscode-context="${ctx(p, value)}">${label}<span class="${cls}">${esc(JSON.stringify(value))}</span></span>`;
 }
 
@@ -120,7 +122,7 @@ function bodyHtml(v: ResponseViewInput): string {
     const meta = `${typeLabel ? `${typeLabel} · ` : ''}${formatBytes(Buffer.byteLength(text))}`;
     if (kind === 'json') {
         try {
-            const value = JSON.parse(text);
+            const value = parseJson(text);
             const raw = esc(JSON.stringify(value, null, 2));
             if (text.length > JSON_TREE_LIMIT) {
                 return `${bodyToolbar([], '', `${meta} · too large for the tree`, false)}<pre class="code">${raw}</pre>`;

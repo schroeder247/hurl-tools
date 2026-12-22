@@ -1,7 +1,8 @@
 import * as assert from 'assert';
 import * as path from 'path';
 import { removeDotenv, renameDotenv, setDotenv, typedValue } from '../projectEdit';
-import { buildVariables, hasValue, jsonBroken, nameProblem, placeAt, removeValue, renameValue, setValue, VariableSourceInfo } from '../variablesModel';
+import { buildVariables, hasValue, nameProblem, placeAt, removeValue, renameValue, setValue, VariableSourceInfo } from '../variablesModel';
+import { jsonBroken } from '../projectEdit';
 
 const ws = path.resolve('/w/shop');
 const root = path.join(ws, 'orders');

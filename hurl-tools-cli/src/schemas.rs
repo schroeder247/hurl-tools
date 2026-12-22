@@ -5,9 +5,11 @@
 
 use anyhow::{Context, Result};
 use openapiv3::{OpenAPI, ReferenceOr, Schema, SchemaKind, Type};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+
+use crate::sync::generate::file_stem;
 
 /// Pull schemas from an OpenAPI/Swagger specification.
 pub fn pull_schemas(from: &str, output: &Path) -> Result<()> {
@@ -34,6 +36,7 @@ pub fn pull_schemas(from: &str, output: &Path) -> Result<()> {
 
     let mut generated = 0;
     let mut registry_defs = BTreeMap::new();
+    let mut names = BTreeSet::new();
 
     for (path, path_item) in &spec.paths.paths {
         let path_item = match path_item {
@@ -89,7 +92,7 @@ pub fn pull_schemas(from: &str, output: &Path) -> Result<()> {
             };
 
             // Resolve the schema to JSON
-            let json_schema = resolve_schema_to_json(&spec, schema);
+            let json_schema = resolve_schema_to_json(&spec, schema, &mut Refs::default());
 
             if json_schema.is_null() {
                 continue;
@@ -97,7 +100,15 @@ pub fn pull_schemas(from: &str, output: &Path) -> Result<()> {
 
             // Build the output schema with x-url and x-content-type
             let url_pattern = path_to_url_pattern(path);
-            let schema_name = derive_schema_name(path, method, &op.operation_id);
+            // `/v1/users` and `/v2/users` would both be `users`.
+            // An id such as `../../x` must not lead out of the folder.
+            let base = file_stem(&derive_schema_name(path, method, &op.operation_id));
+            let mut schema_name = base.clone();
+            let mut n = 2;
+            while !names.insert(schema_name.to_lowercase()) {
+                schema_name = format!("{base}-{n}");
+                n += 1;
+            }
 
             let mut output_schema = serde_json::Map::new();
             output_schema.insert(
@@ -148,8 +159,9 @@ pub fn pull_schemas(from: &str, output: &Path) -> Result<()> {
 
     let mut registry = if registry_path.exists() {
         let content = fs::read_to_string(&registry_path)?;
+        // Never replace a registry that has a typo with an empty one.
         serde_json::from_str::<serde_json::Value>(&content)
-            .unwrap_or_else(|_| serde_json::json!({}))
+            .with_context(|| format!("{} is not valid JSON", registry_path.display()))?
     } else {
         serde_json::json!({})
     };
@@ -298,17 +310,45 @@ fn derive_schema_name(path: &str, method: &str, operation_id: &Option<String>) -
     }
 }
 
-/// Resolve a schema reference or inline schema to a JSON value.
-fn resolve_schema_to_json(spec: &OpenAPI, schema_ref: &ReferenceOr<Schema>) -> serde_json::Value {
+/// How deep `$ref`s are followed. Specs whose schemas all refer to each other would grow
+/// without end otherwise.
+const REF_DEPTH: usize = 5;
+/// How many `$ref`s one schema may copy in.
+const REF_BUDGET: usize = 500;
+
+/// The `$ref`s being followed, and how many were.
+#[derive(Default)]
+struct Refs {
+    open: Vec<String>,
+    followed: usize,
+}
+
+/// Resolve a schema reference or inline schema to a JSON value. A schema that contains
+/// itself becomes an open one, which takes any value, at its second visit.
+fn resolve_schema_to_json(
+    spec: &OpenAPI,
+    schema_ref: &ReferenceOr<Schema>,
+    refs: &mut Refs,
+) -> serde_json::Value {
     match schema_ref {
         ReferenceOr::Reference { reference } => {
-            if let Some(schema) = resolve_schema_ref(spec, reference) {
-                schema_to_json_schema(spec, schema)
-            } else {
-                serde_json::Value::Null
+            let Some(schema) = resolve_schema_ref(spec, reference) else {
+                return serde_json::Value::Null;
+            };
+            if refs.open.contains(reference)
+                || refs.open.len() >= REF_DEPTH
+                || refs.followed >= REF_BUDGET
+            {
+                let name = reference.rsplit('/').next().unwrap_or(reference);
+                return serde_json::json!({ "description": format!("(see {name})") });
             }
+            refs.followed += 1;
+            refs.open.push(reference.clone());
+            let json = schema_to_json_schema(spec, schema, refs);
+            refs.open.pop();
+            json
         }
-        ReferenceOr::Item(schema) => schema_to_json_schema(spec, schema),
+        ReferenceOr::Item(schema) => schema_to_json_schema(spec, schema, refs),
     }
 }
 
@@ -338,7 +378,7 @@ fn resolve_request_body_ref<'a>(
 }
 
 /// Convert an OpenAPI Schema to a JSON Schema value.
-fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
+fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema, refs: &mut Refs) -> serde_json::Value {
     let mut result = serde_json::Map::new();
 
     // Add description if present
@@ -378,7 +418,7 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
                 let mut props = serde_json::Map::new();
                 for (name, prop_schema) in &obj.properties {
                     let unboxed = prop_schema.clone().unbox();
-                    let prop_json = resolve_schema_to_json(spec, &unboxed);
+                    let prop_json = resolve_schema_to_json(spec, &unboxed, refs);
                     if !prop_json.is_null() {
                         props.insert(name.clone(), prop_json);
                     }
@@ -406,7 +446,7 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
                         );
                     }
                     openapiv3::AdditionalProperties::Schema(s) => {
-                        let additional_json = resolve_schema_to_json(spec, s);
+                        let additional_json = resolve_schema_to_json(spec, s, refs);
                         if !additional_json.is_null() {
                             result.insert("additionalProperties".to_string(), additional_json);
                         }
@@ -421,7 +461,7 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
             );
             if let Some(ref items) = arr.items {
                 let unboxed = items.clone().unbox();
-                let items_json = resolve_schema_to_json(spec, &unboxed);
+                let items_json = resolve_schema_to_json(spec, &unboxed, refs);
                 if !items_json.is_null() {
                     result.insert("items".to_string(), items_json);
                 }
@@ -526,7 +566,7 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
         SchemaKind::OneOf { one_of } => {
             let variants: Vec<serde_json::Value> = one_of
                 .iter()
-                .map(|s| resolve_schema_to_json(spec, s))
+                .map(|s| resolve_schema_to_json(spec, s, refs))
                 .filter(|v| !v.is_null())
                 .collect();
             if !variants.is_empty() {
@@ -536,7 +576,7 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
         SchemaKind::AnyOf { any_of } => {
             let variants: Vec<serde_json::Value> = any_of
                 .iter()
-                .map(|s| resolve_schema_to_json(spec, s))
+                .map(|s| resolve_schema_to_json(spec, s, refs))
                 .filter(|v| !v.is_null())
                 .collect();
             if !variants.is_empty() {
@@ -549,7 +589,7 @@ fn schema_to_json_schema(spec: &OpenAPI, schema: &Schema) -> serde_json::Value {
             let mut merged_required = Vec::new();
 
             for sub in all_of {
-                let sub_json = resolve_schema_to_json(spec, sub);
+                let sub_json = resolve_schema_to_json(spec, sub, refs);
                 if let serde_json::Value::Object(obj) = sub_json {
                     if let Some(serde_json::Value::Object(props)) = obj.get("properties") {
                         for (k, v) in props {
@@ -739,7 +779,7 @@ mod tests {
     fn schema_string_basic() {
         let spec = empty_spec();
         let schema: Schema = serde_json::from_value(json!({"type": "string"})).unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["type"], "string");
     }
 
@@ -748,7 +788,7 @@ mod tests {
         let spec = empty_spec();
         let schema: Schema =
             serde_json::from_value(json!({"type": "string", "format": "email"})).unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["type"], "string");
         assert_eq!(result["format"], "email");
     }
@@ -758,7 +798,7 @@ mod tests {
         let spec = empty_spec();
         let schema: Schema =
             serde_json::from_value(json!({"type": "string", "enum": ["a", "b", "c"]})).unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["type"], "string");
         assert_eq!(result["enum"], json!(["a", "b", "c"]));
     }
@@ -773,7 +813,7 @@ mod tests {
             "pattern": "^[a-z]+$"
         }))
         .unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["type"], "string");
         assert_eq!(result["minLength"], 1);
         assert_eq!(result["maxLength"], 100);
@@ -784,7 +824,7 @@ mod tests {
     fn schema_integer_basic() {
         let spec = empty_spec();
         let schema: Schema = serde_json::from_value(json!({"type": "integer"})).unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["type"], "integer");
     }
 
@@ -794,7 +834,7 @@ mod tests {
         let schema: Schema =
             serde_json::from_value(json!({"type": "integer", "minimum": 0, "maximum": 100}))
                 .unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["type"], "integer");
         assert_eq!(result["minimum"], 0);
         assert_eq!(result["maximum"], 100);
@@ -804,7 +844,7 @@ mod tests {
     fn schema_number_basic() {
         let spec = empty_spec();
         let schema: Schema = serde_json::from_value(json!({"type": "number"})).unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["type"], "number");
     }
 
@@ -812,7 +852,7 @@ mod tests {
     fn schema_boolean() {
         let spec = empty_spec();
         let schema: Schema = serde_json::from_value(json!({"type": "boolean"})).unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["type"], "boolean");
     }
 
@@ -828,7 +868,7 @@ mod tests {
             "required": ["name"]
         }))
         .unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["type"], "object");
         assert!(result["properties"]["name"].is_object());
         assert!(result["properties"]["age"].is_object());
@@ -843,7 +883,7 @@ mod tests {
             "items": {"type": "string"}
         }))
         .unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["type"], "array");
         assert_eq!(result["items"]["type"], "string");
     }
@@ -857,7 +897,7 @@ mod tests {
             "title": "UserName"
         }))
         .unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["description"], "A user name");
         assert_eq!(result["title"], "UserName");
     }
@@ -871,7 +911,7 @@ mod tests {
             "default": "bob"
         }))
         .unwrap();
-        let result = schema_to_json_schema(&spec, &schema);
+        let result = schema_to_json_schema(&spec, &schema, &mut Refs::default());
         assert_eq!(result["example"], "alice");
         assert_eq!(result["default"], "bob");
     }
@@ -903,7 +943,7 @@ mod tests {
         let spec = empty_spec();
         let string_schema: Schema = serde_json::from_value(json!({"type": "string"})).unwrap();
         let schema_ref = ReferenceOr::Item(string_schema);
-        let result = resolve_schema_to_json(&spec, &schema_ref);
+        let result = resolve_schema_to_json(&spec, &schema_ref, &mut Refs::default());
         assert_eq!(result["type"], "string");
     }
 
@@ -913,7 +953,7 @@ mod tests {
         let schema_ref = ReferenceOr::Reference {
             reference: "#/components/schemas/User".to_string(),
         };
-        let result = resolve_schema_to_json(&spec, &schema_ref);
+        let result = resolve_schema_to_json(&spec, &schema_ref, &mut Refs::default());
         assert_eq!(result["type"], "object");
     }
 
@@ -1013,5 +1053,71 @@ mod tests {
             result.is_ok(),
             "Should succeed without error for GET-only spec"
         );
+    }
+
+    #[test]
+    fn schemas_that_contain_each_other_end() {
+        let all: serde_json::Map<String, serde_json::Value> = (0..12)
+            .map(|i| {
+                let props: serde_json::Map<String, serde_json::Value> = (0..12)
+                    .map(|j| {
+                        let to = format!("#/components/schemas/N{j}");
+                        (format!("p{j}"), serde_json::json!({ "$ref": to }))
+                    })
+                    .collect();
+                let schema = serde_json::json!({ "type": "object", "properties": props });
+                (format!("N{i}"), schema)
+            })
+            .collect();
+        let spec: OpenAPI = serde_json::from_value(serde_json::json!({
+            "openapi": "3.0.0", "info": { "title": "t", "version": "1" }, "paths": {},
+            "components": { "schemas": all }
+        }))
+        .unwrap();
+        let node = ReferenceOr::Reference {
+            reference: "#/components/schemas/N0".to_string(),
+        };
+        let json = resolve_schema_to_json(&spec, &node, &mut Refs::default());
+        assert_eq!(json["properties"]["p0"]["description"], "(see N0)");
+        assert_eq!(json["properties"]["p1"]["type"], "object");
+        assert!(json.to_string().len() < 1_000_000);
+    }
+
+    #[test]
+    fn every_operation_gets_a_file_inside_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = serde_json::json!({
+            "requestBody": { "content": { "application/json": { "schema": { "type": "object" } } } },
+            "responses": {}
+        });
+        let mut evil = body.clone();
+        evil["operationId"] = "../../../evil".into();
+        let spec = serde_json::json!({
+            "openapi": "3.0.3", "info": { "title": "t", "version": "1" },
+            "paths": { "/v1/users": { "post": body }, "/v2/users": { "post": body }, "/x": { "post": evil } }
+        });
+        let from = dir.path().join("api.json");
+        fs::write(&from, spec.to_string()).unwrap();
+        let out = dir.path().join("a/b/schemas/request");
+        pull_schemas(from.to_str().unwrap(), &out).unwrap();
+        let mut files: Vec<String> = fs::read_dir(&out)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                "evil.schema.json",
+                "users-2.schema.json",
+                "users.schema.json"
+            ]
+        );
+
+        // A registry with a typo is left as it is.
+        let registry = out.parent().unwrap().join("schemas.json");
+        fs::write(&registry, "{ \"mine\": 1, ").unwrap();
+        assert!(pull_schemas(from.to_str().unwrap(), &out).is_err());
+        assert_eq!(fs::read_to_string(&registry).unwrap(), "{ \"mine\": 1, ");
     }
 }

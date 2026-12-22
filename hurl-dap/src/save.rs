@@ -187,6 +187,11 @@ impl HurlDebugAdapter {
                 "{name} is not a name: use letters, digits, _ and -."
             ));
         }
+        if hurl_runner::dotenv::RESERVED.contains(&name) {
+            return Err(format!(
+                "{name} is a Hurl function: give the capture another name."
+            ));
+        }
         match &tried {
             Tried::Query(text, _) if name.is_empty() => {
                 return Err(format!(

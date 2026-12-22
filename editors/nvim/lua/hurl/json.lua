@@ -3,6 +3,13 @@
 --- "add assert" and "capture").
 local M = {}
 
+--- A JSON string literal. (vim.json.encode writes `/` as `\\/` before Neovim 0.12.)
+function M.quote(s)
+    return (vim.json.encode(s):gsub("\\(.)", function(c)
+        return c == "/" and "/" or "\\" .. c
+    end))
+end
+
 local function path_key(base, key)
     if key:match("^[A-Za-z_][A-Za-z0-9_]*$") then
         return base .. "." .. key
@@ -22,6 +29,7 @@ end
 ---@return string[]|nil lines, hurl.JsonLine[]|nil meta
 function M.format(text, indent)
     indent = indent or "  "
+    text = text:gsub("^\239\187\191", "")
     local pos, n = 1, #text
     local lines, meta = {}, {}
 
@@ -159,7 +167,7 @@ end
 
 --- Whether a body looks like JSON (by its first character).
 function M.looks_like(text)
-    local c = text:match("^%s*(.)")
+    local c = text:gsub("^\239\187\191", ""):match("^%s*(.)")
     return c == "{" or c == "["
 end
 

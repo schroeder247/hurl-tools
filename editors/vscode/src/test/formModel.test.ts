@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { applyLineEdit, escapeValue, formEdit, FormOp, parseRequestForm, splitKeyValue, unescapeHurl } from '../formModel';
+import { applyLineEdit, escapeKey, escapeValue, formEdit, FormOp, parseRequestForm, splitKeyValue, unescapeHurl } from '../formModel';
 
 const FILE = [
     '# Sign up',                                  // 0
@@ -106,5 +106,37 @@ describe('request form model', () => {
         assert.deepStrictEqual(splitKeyValue('a\\:b: c\\#d # note'), { key: 'a\\:b', value: 'c\\#d', comment: '# note' });
         assert.strictEqual(unescapeHurl('x\\u{41}\\n'), 'xA\n');
         assert.strictEqual(escapeValue('line1\nline2'), 'line1\\nline2');
+    });
+});
+
+describe('names and values Hurl takes only escaped', () => {
+    const names = ['a b', 'x"y', 'a,b', 'a=b', "it's", '100%', '😀', '[0]', 'a[]', '`t`', 'a:b', 'a#b', 'a\\b', 'été', '{j', '$x', '{{ v }}'];
+
+    it('reads every name back as it was typed', () => {
+        for (const kind of ['headers', 'query', 'multipart'] as const) {
+            let text = 'GET http://a\nHTTP 200\n';
+            for (const name of names) {
+                text = applyLineEdit(text, formEdit(text, 0, { op: 'add', kind, name, value: 'v #1 \\ {{x}}' })!);
+            }
+            const fields = parseRequestForm(text, 0)!.sections[kind]!.fields;
+            assert.deepStrictEqual(fields.map((f) => f.name), names, kind);
+            assert.ok(fields.every((f) => f.value === 'v #1 \\ {{x}}'));
+        }
+        assert.strictEqual(escapeKey('a b'), 'a\\u{20}b');
+        assert.strictEqual(escapeKey('[0]'), '\\u{5b}0]');
+        assert.strictEqual(escapeKey('{{a}} b'), '{{a}}\\u{20}b');
+    });
+
+    it('leaves out rows without a name', () => {
+        const text = 'GET http://a\nX: 1\n';
+        assert.strictEqual(formEdit(text, 0, { op: 'add', kind: 'headers', name: ' ', value: 'v' }), undefined);
+        assert.strictEqual(formEdit(text, 0, { op: 'set', kind: 'headers', index: 0, name: '', value: 'v' }), undefined);
+    });
+
+    it('escapes # in file names and control characters in values', () => {
+        const e = formEdit('POST http://a\n', 0, { op: 'add', kind: 'multipart', name: 'f', value: 'a #1.txt', file: true })!;
+        assert.strictEqual(e.lines[1], 'f: file,a\\ \\#1.txt;');
+        assert.strictEqual(escapeValue('a\u0001b'), 'a\\u{1}b');
+        assert.strictEqual(unescapeHurl('\\u{FFFFFFF}'), '\\u{FFFFFFF}');
     });
 });

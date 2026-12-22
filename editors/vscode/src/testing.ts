@@ -2,6 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { entryLabel, parseEntries } from './model';
 import { formatRun } from './logFormat';
+import { logOptions } from './log';
 import { findHurlFiles, isLibraryFile } from './discovery';
 import { calledHelpers } from './helpers';
 import { entryFailed, firstError, HurlEntryResult, projectRoot, ResultStore, runHurl, RunResult } from './run';
@@ -30,6 +31,8 @@ export class HurlTestController implements vscode.Disposable {
     private readonly kinds = new WeakMap<vscode.TestItem, Kind>();
     /** File items by URI string, wherever they sit in the tree. */
     private readonly files = new Map<string, vscode.TestItem>();
+    /** Project items, with one of their files and the folder shown next to them. */
+    private readonly projects = new Map<vscode.TestItem, { file: string; folder: string }>();
     private discovered: Promise<void> | undefined;
     private timer: NodeJS.Timeout | undefined;
     /** Workspace levels: folders with a `.hurl/` that some project inherits from. */
@@ -42,7 +45,8 @@ export class HurlTestController implements vscode.Disposable {
     constructor(
         private readonly tool: () => ToolCommand,
         private readonly store: ResultStore,
-        private readonly profile: (file: string) => string | undefined
+        private readonly profile: (file: string) => string | undefined,
+        profileChanged: vscode.Event<unknown>
     ) {
         const c = vscode.tests.createTestController('hurl', 'Hurl API tests');
         this.controller = c;
@@ -80,6 +84,11 @@ export class HurlTestController implements vscode.Disposable {
                 const item = this.files.get(e.document.uri.toString());
                 if (item) {
                     this.updateFromText(item, e.document.getText());
+                }
+            }),
+            profileChanged(() => {
+                for (const [id, file] of this.projects) {
+                    this.describeProject(id, file);
                 }
             }),
             store.onDidRecord((r) => {
@@ -125,6 +134,7 @@ export class HurlTestController implements vscode.Disposable {
         const uris = found.filter((u) => !isLibraryFile(u.fsPath) && !this.helpers.has(path.resolve(u.fsPath)));
         this.controller.items.replace([]);
         this.files.clear();
+        this.projects.clear();
         // Folders other projects inherit from are workspaces, even when they are projects too.
         this.levels = new Set(uris.flatMap((u) => inheritedLevels(projectRoot(u.fsPath))));
         await Promise.all(uris.map(async (uri) => {
@@ -185,10 +195,10 @@ export class HurlTestController implements vscode.Disposable {
         let parent = this.child(into, `project:${root}`, () => {
             const p = this.make(`project:${root}`, projectName, vscode.Uri.file(root), 'project');
             const rel = folder ? path.relative(folder.uri.fsPath, root) : '';
-            const profile = this.profile(uri.fsPath);
             const nested = into !== this.controller.items;
-            const parts = [rel && !rel.startsWith('..') && !nested ? rel : '', profile ? `profile ${profile}` : ''].filter(Boolean);
-            p.description = vscode.workspace.isTrusted ? parts.join(' · ') || undefined : UNTRUSTED;
+            const at = { file: uri.fsPath, folder: rel && !rel.startsWith('..') && !nested ? rel : '' };
+            this.projects.set(p, at);
+            this.describeProject(p, at);
             return p;
         });
         const dirs = path.relative(root, path.dirname(uri.fsPath)).split(path.sep).filter((d) => d && d !== '.');
@@ -203,6 +213,13 @@ export class HurlTestController implements vscode.Disposable {
         parent.children.add(file);
         this.files.set(uri.toString(), file);
         return file;
+    }
+
+    /** A project's folder and profile, next to its name. */
+    private describeProject(item: vscode.TestItem, at: { file: string; folder: string }): void {
+        const profile = this.profile(at.file);
+        const parts = [at.folder, profile ? `profile ${profile}` : ''].filter(Boolean);
+        item.description = vscode.workspace.isTrusted ? parts.join(' · ') || undefined : UNTRUSTED;
     }
 
     private child(collection: vscode.TestItemCollection, id: string, create: () => vscode.TestItem): vscode.TestItem {
@@ -295,6 +312,22 @@ export class HurlTestController implements vscode.Disposable {
     async run(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
         const run = this.controller.createTestRun(request);
         const plan = this.plan(request);
+        // A run started by a command (Run Folder) has no token of its own: the Testing
+        // view's Stop reaches it through the test run.
+        const stop = new vscode.CancellationTokenSource();
+        const subs = [token.onCancellationRequested(() => stop.cancel()), run.token.onCancellationRequested(() => stop.cancel()), stop];
+        if (token.isCancellationRequested) {
+            stop.cancel();
+        }
+        try {
+            await this.runPlan(run, plan, stop.token);
+        } finally {
+            run.end();
+            subs.forEach((s) => s.dispose());
+        }
+    }
+
+    private async runPlan(run: vscode.TestRun, plan: Map<vscode.TestItem, vscode.TestItem[] | 'all'>, token: vscode.CancellationToken): Promise<void> {
         if (!vscode.workspace.isTrusted) {
             // One notice for the whole run, not one per file.
             void ensureTrusted();
@@ -305,7 +338,6 @@ export class HurlTestController implements vscode.Disposable {
                 (wanted === 'all' ? entries : wanted).forEach((t) => run.errored(t, msg));
                 run.errored(file, msg);
             }
-            run.end();
             return;
         }
         for (const [file, wanted] of plan) {
@@ -334,13 +366,16 @@ export class HurlTestController implements vscode.Disposable {
                 run.errored(file, msg);
                 continue;
             }
+            if (result.cancelled) {
+                [...targets, file].forEach((t) => run.skipped(t));
+                break;
+            }
             this.own.add(result);
             this.store.record(result);
             // The same request and response log as the Hurl output channel, in Test Results.
-            run.appendOutput(formatRun(result, path.basename(file.uri!.fsPath)).replace(/\r?\n/g, '\r\n'), undefined, file);
+            run.appendOutput(formatRun(result, path.basename(file.uri!.fsPath), logOptions()).replace(/\r?\n/g, '\r\n'), undefined, file);
             this.report(run, file, targets, result);
         }
-        run.end();
     }
 
     /** A run started from the editor (Run File, a CodeLens): its results go to Test Results too. */
@@ -364,7 +399,7 @@ export class HurlTestController implements vscode.Disposable {
             });
             const run = this.controller.createTestRun(new vscode.TestRunRequest([file]), `${result.outside ? 'Terminal run' : 'Editor run'}: ${path.basename(uri.fsPath)}`, true);
             targets.forEach((t) => run.started(t));
-            run.appendOutput(formatRun({ ...result, files: [f] }, path.basename(uri.fsPath)).replace(/\r?\n/g, '\r\n'), undefined, file);
+            run.appendOutput(formatRun({ ...result, files: [f] }, path.basename(uri.fsPath), logOptions()).replace(/\r?\n/g, '\r\n'), undefined, file);
             this.report(run, file, targets, { ...result, files: [f] });
             run.end();
         }
@@ -405,6 +440,12 @@ export class HurlTestController implements vscode.Disposable {
             if (!entry) {
                 // Hurl stopped before this entry: an earlier request failed (the entry is
                 // skipped, not failed), or a parse or runtime error stopped the whole run.
+                if (result.exitCode === 0) {
+                    // The run passed without it: `skip: true` or `repeat: 0` in its [Options].
+                    run.appendOutput(`Skipped line ${line1} by its [Options]\r\n`, new vscode.Location(uri, new vscode.Position(line1 - 1, 0)), t);
+                    run.skipped(t);
+                    continue;
+                }
                 if (byLine.size > 0 && [...byLine.values()].some(entryFailed)) {
                     run.appendOutput(`Not run (line ${line1}): an earlier request failed\r\n`, new vscode.Location(uri, new vscode.Position(line1 - 1, 0)), t);
                     run.skipped(t);
@@ -452,14 +493,17 @@ export class HurlTestController implements vscode.Disposable {
 
     private async debug(request: vscode.TestRunRequest): Promise<void> {
         const plan = this.plan(request);
-        for (const [file] of plan) {
+        for (const [file, wanted] of plan) {
+            const first = wanted === 'all' ? undefined : Math.min(...wanted.map((t) => t.range?.start.line ?? 0));
             const folder = vscode.workspace.getWorkspaceFolder(file.uri!);
             await vscode.debug.startDebugging(folder, {
                 type: 'hurl',
                 request: 'launch',
                 name: `Debug ${path.basename(file.uri!.fsPath)}`,
                 program: file.uri!.fsPath,
-                profile: this.profile(file.uri!.fsPath)
+                profile: this.profile(file.uri!.fsPath),
+                // One request: the ones before it run, and it stops there.
+                ...(first === undefined ? {} : { stopAtLine: first + 1 })
             });
             break; // One debug session at a time.
         }
