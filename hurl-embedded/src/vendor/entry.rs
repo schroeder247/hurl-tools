@@ -142,6 +142,8 @@ where
         }
     };
 
+    crate::keep_captured(&runs);
+
     // Compute duration of the test here to not take reports writings into account.
     let duration = start.elapsed();
 

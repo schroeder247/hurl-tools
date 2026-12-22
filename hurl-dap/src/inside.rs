@@ -307,7 +307,8 @@ impl HurlDebugSession {
 
     /// Sets a variable the session shows and evaluates with, and says where it came from.
     pub(crate) fn learn(&mut self, name: &str, value: Value, origin: String) {
-        self.variables.insert(name.to_string(), plain_text(&value));
+        let shown = plain_text(&self.shown(&value));
+        self.variables.insert(name.to_string(), shown);
         self.origins.insert(name.to_string(), origin);
         if let Some(s) = self.scratch.as_mut() {
             s.vars.insert(name.to_string(), value.clone());
@@ -1195,6 +1196,11 @@ impl HurlDebugAdapter {
         match self.session.flight.as_mut() {
             Some(f) => {
                 f.reply.vars.insert(name.to_string(), value.clone());
+                // Not a secret any more, but its old value stays redacted.
+                if let Some(old) = f.reply.secrets.remove(name) {
+                    let former = format!("{}{name}", hurl_script::FORMER_SECRET);
+                    f.reply.secrets.insert(former, old);
+                }
             }
             None => {
                 let runner = self.session.runner().map_err(|e| format!("{e:#}"))?;
@@ -1204,6 +1210,34 @@ impl HurlDebugAdapter {
             }
         }
         self.session.learn(name, value, origin.to_string());
+        Ok(())
+    }
+
+    /// Hands secrets that a request of the console captured to the requests that follow.
+    pub(crate) fn keep_secrets(
+        &mut self,
+        secrets: &BTreeMap<String, String>,
+    ) -> std::result::Result<(), String> {
+        match self.session.flight.as_mut() {
+            Some(f) => f.reply.secrets.extend(secrets.clone()),
+            None => {
+                let runner = self.session.runner().map_err(|e| format!("{e:#}"))?;
+                runner.take_secrets(secrets);
+                let scratch = runner.scratch();
+                self.session.scratch = Some(scratch);
+            }
+        }
+        if let Some(s) = self.session.scratch.as_mut() {
+            for (name, value) in secrets {
+                s.add_secret(name, value);
+            }
+        }
+        for (name, value) in secrets {
+            if !name.starts_with(hurl_script::FORMER_SECRET) {
+                let origin = "captured in the Debug Console".to_string();
+                self.session.learn(name, value.clone().into(), origin);
+            }
+        }
         Ok(())
     }
 

@@ -441,6 +441,21 @@ struct ResponseInfo {
     body_json: Option<Value>,
 }
 
+/// `value` with each of `secrets` in its text as dots.
+fn masked(value: &Value, secrets: &[String]) -> Value {
+    match value {
+        Value::String(s) => Value::String(hurl_embedded::inspect::mask(s, secrets)),
+        Value::Array(items) => items.iter().map(|v| masked(v, secrets)).collect(),
+        Value::Object(items) => Value::Object(
+            items
+                .iter()
+                .map(|(k, v)| (k.clone(), masked(v, secrets)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 impl HurlDebugSession {
     fn new() -> Self {
         Self {
@@ -806,9 +821,33 @@ impl HurlDebugSession {
     }
 
     fn is_secret(&mut self, name: &str) -> bool {
+        if self.captured_secret(name) {
+            return true;
+        }
         self.settings().is_ok_and(|s| {
             s.secrets.contains_key(name) || s.secrets_file_names.iter().any(|n| n == name)
         })
+    }
+
+    /// Whether `name` is a capture marked `redact`.
+    fn captured_secret(&self, name: &str) -> bool {
+        self.scratch.as_ref().is_some_and(|s| {
+            s.secrets()
+                .get(name)
+                .is_some_and(|v| s.vars.get(name).and_then(Value::as_str) == Some(v))
+        })
+    }
+
+    /// `value` as it shows: dots in place of secrets.
+    pub(crate) fn shown(&self, value: &Value) -> Value {
+        let secrets = match (&self.runner, &self.scratch) {
+            (Some(r), _) => r.secrets(),
+            (None, Some(s)) => s.secrets(),
+            _ => return value.clone(),
+        };
+        let mut secrets: Vec<String> = secrets.values().cloned().collect();
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        masked(value, &secrets)
     }
 
     /// Builds the request runner on first use.
@@ -996,7 +1035,7 @@ impl HurlDebugSession {
             self.variables = runner
                 .dynamic_variables()
                 .iter()
-                .map(|(k, v)| (k.clone(), plain_text(v)))
+                .map(|(k, v)| (k.clone(), plain_text(&self.shown(v))))
                 .collect();
         }
 

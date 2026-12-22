@@ -115,6 +115,7 @@ instead.
 | `hurl.editor.anatomy` | `true` | Draw a faint line between requests in `.hurl` files. |
 | `hurl.form.codeLens` | `true` | Show **Edit as Form** above `[Query]`, `[Form]` and `[Multipart]` sections. |
 | `hurl.log.level` | `"full"` | How much of each run the **Hurl** output channel logs. Secrets are redacted. One of `off`, `summary`, `headers`, `full`. |
+| `hurl.log.bodyLines` | `20` | With `full`, how many lines of each response body the output channel logs (JSON pretty-printed); `0` logs whole bodies. The response viewer always shows all of it. |
 | `hurl.log.showOnRun` | `"onFailure"` | When to bring the **Hurl** output channel to the front after a run. One of `never`, `onFailure`, `always`. |
 | `hurl.response.showAfterRun` | `true` | Open the response viewer after **Run All Requests in File**, on the first failure or else the last response. |
 | `hurl.testing.include` | `["**/*.hurl"]` | Globs of the `.hurl` files that are requests and tests. |
