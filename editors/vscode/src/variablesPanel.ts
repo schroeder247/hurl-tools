@@ -50,6 +50,9 @@ export class VariablesPanel implements vscode.Disposable {
     private timer: NodeJS.Timeout | undefined;
     private queue: Promise<unknown> = Promise.resolve();
     private stateNow: VariablesState | undefined;
+    /** Loads started so far, and the one that is shown: a slow one never replaces a newer one. */
+    private loads = 0;
+    private shownLoad = 0;
     private disposed = false;
 
     private constructor(private readonly panel: vscode.WebviewPanel, private root: string, private readonly deps: VariablesPanelDeps) {
@@ -103,14 +106,15 @@ export class VariablesPanel implements vscode.Disposable {
     async refresh(): Promise<void> {
         const root = this.root;
         const state = await this.load();
-        // Another project was picked, or the tab closed, while this one was read.
-        if (!this.disposed && root === this.root) {
+        // Another project was picked, a change was saved, or the tab closed, while this one was read.
+        if (!this.disposed && root === this.root && state === this.stateNow) {
             await this.panel.webview.postMessage({ type: 'state', state });
         }
     }
 
     private async load(): Promise<VariablesState> {
         const root = this.root;
+        const nth = ++this.loads;
         const { source, secrets, profiles } = this.deps;
         const [info, projects] = await Promise.all([source(root).catch(() => undefined), findProjects()]);
         const levels = [root, ...inheritedLevels(root).reverse()];
@@ -130,7 +134,8 @@ export class VariablesPanel implements vscode.Disposable {
             secrets: secretInfo, broken, read: readText, lastChange: this.changes[this.changes.length - 1]?.text
         });
         const state = info ? built.state : { ...built.state, offline: true };
-        if (root === this.root) {
+        if (root === this.root && nth > this.shownLoad) {
+            this.shownLoad = nth;
             this.built = built;
             this.broken = broken;
             this.stateNow = state;
