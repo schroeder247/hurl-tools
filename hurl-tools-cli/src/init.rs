@@ -16,9 +16,6 @@ const SETTINGS_JSON: &str = r#"{
   "files": {
     "patterns": ["**/*.hurl"]
   },
-  "http": {
-    "location": true
-  },
   "profiles": {
     "dev": {
       "variables": {
@@ -283,6 +280,15 @@ mod tests {
         let content = std::fs::read_to_string(&settings_path).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
         assert!(parsed.get("$schema").is_some());
+    }
+
+    #[test]
+    fn init_leaves_redirects_as_hurl_has_them() {
+        let tmp = TempDir::new().unwrap();
+        init_project(tmp.path(), "http://localhost:8080", false).unwrap();
+        let content = std::fs::read_to_string(tmp.path().join(".hurl/settings.json")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
+        assert!(parsed["http"]["location"].is_null());
     }
 
     #[test]

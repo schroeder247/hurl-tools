@@ -102,7 +102,7 @@ http.limitRate                                  *hurl-settings-http.limitRate*
 
 http.location                                    *hurl-settings-http.location*
     Follow HTTP redirects.
-    Type: boolean. Default: true.
+    Type: boolean. Default: false.
 
 http.locationTrusted                      *hurl-settings-http.locationTrusted*
     Follow redirects and send credentials to all hosts.

@@ -62,7 +62,7 @@ HTTP request options
 | `ipv6` | boolean | `false` | Use IPv6 addresses only |
 | `key` | string |  | Private key file path for client certificate |
 | `limitRate` | integer |  | Maximum transfer rate in bytes/second (0 = unlimited) |
-| `location` | boolean | `true` | Follow HTTP redirects |
+| `location` | boolean | `false` | Follow HTTP redirects |
 | `locationTrusted` | boolean | `false` | Follow redirects and send credentials to all hosts |
 | `maxFilesize` | integer |  | Maximum file size to download in bytes (0 = unlimited) |
 | `maxRedirs` | integer | `50` | Maximum number of redirects (-1 = unlimited) |

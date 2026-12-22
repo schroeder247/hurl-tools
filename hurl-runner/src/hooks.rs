@@ -670,15 +670,20 @@ fn workspace_info(root: &Path) -> Option<ProjectInfo> {
 
 /// Takes `--cookie`, `--cookie-jar` and `--secret` out of `args`: the runner passes its
 /// own jar and secrets with every request. Returns the jar named by `--cookie-jar`.
+///
+/// `--parallel` and `--jobs` go too: each call runs one request, and Hurl's parallel
+/// workers read the file themselves, so they would send it without the hooks' changes
+/// (see [`hurl_embedded::run_cli_with_text_from`]).
 fn split_args(args: Vec<String>) -> (Vec<String>, Option<PathBuf>) {
     let mut out = Vec::with_capacity(args.len());
     let mut jar = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--cookie" | "-b" | "--secret" => {
+            "--cookie" | "-b" | "--secret" | "--jobs" => {
                 it.next();
             }
+            "--parallel" => {}
             "--cookie-jar" | "-c" => jar = it.next().map(PathBuf::from),
             _ => out.push(a),
         }
