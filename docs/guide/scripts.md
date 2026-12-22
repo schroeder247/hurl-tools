@@ -210,9 +210,10 @@ From there you can create one, attach it to a request or delete it.
 
 Scripts run in a sandbox, on purpose:
 
-- They can `import` other files in `.hurl/scripts/`, but not npm packages. Hashing and
+- They can `import` other files in `.hurl/scripts/`, including JSON and text files such as
+  [a list of test cases](./control-flow.md#data-driven-runs), but not npm packages. Hashing and
   HMAC are built in ([Sign a request](#sign-a-request)), so `crypto-js` isn't needed.
-- They have no file system, network or process access. To call another endpoint, put it
+- Apart from those imports, they have no file system, network or process access. To call another endpoint, put it
   in a `.hurl` file and use [`hurl.run`](./control-flow.md).
 - Each call has a time limit (`scripts.timeoutMs`, default 5 seconds).
 - In a folder VS Code doesn't trust (Restricted Mode), scripts don't run at all.
