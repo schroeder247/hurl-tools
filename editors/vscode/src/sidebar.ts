@@ -80,11 +80,22 @@ export function readText(file: string): string {
     }
 }
 
+/** Whether an editor tab shows this file, on its own or in a diff. */
+function inTab(uri: vscode.Uri): boolean {
+    const same = (u: vscode.Uri) => u.toString() === uri.toString();
+    return vscode.window.tabGroups.all.some((g) => g.tabs.some(({ input }) =>
+        ((input instanceof vscode.TabInputText || input instanceof vscode.TabInputCustom || input instanceof vscode.TabInputNotebook) && same(input.uri)) ||
+        (input instanceof vscode.TabInputTextDiff && (same(input.original) || same(input.modified)))));
+}
+
 /** Writes through VS Code, so open editors update and the change can be undone there. */
 export async function writeText(file: string, text: string): Promise<void> {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     const uri = vscode.Uri.file(file);
-    const open = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === uri.fsPath);
+    // A document stays listed for a moment after its editor closes. An edit then leaves it
+    // unsaved with no editor, and its save never returns, so write past it: VS Code reads a
+    // clean document again when its file changes.
+    const open = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === uri.fsPath && (d.isDirty || inTab(d.uri)));
     if (!open) {
         await vscode.workspace.fs.writeFile(uri, Buffer.from(text, 'utf8'));
         return;

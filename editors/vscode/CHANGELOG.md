@@ -6,7 +6,15 @@ All notable changes to the Hurl extension for VS Code. The format follows
 version only fixes bugs, and settings, commands and the `.hurl/` layout keep working
 across minor versions. Release tags are `v<version>`; every 0.x version is a pre-release.
 
-## [Unreleased]
+## [0.2.1] - 2026-12-21
+
+Fixes from testing 0.2.0 hard in both editors. Worth updating for: 0.2.0 could lose unsaved
+edits to variables, and sent `zip=007` from a `.env` file as `7`. Still a pre-release, and not
+on the Marketplace or Open VSX: install the `.vsix` from this release.
+
+[hurl-tools.nvim](https://github.com/schroeder247/hurl-tools.nvim) gets fixes too: no error on
+Neovim 0.11 when a `.hurl` file opens, results that stay on their own request when the file
+changes during a run, and runs that stop when you quit.
 
 ### Changed
 - **A file run with `hurl.run()` that fails now fails the request that ran it**, and so the run and its reports. A loop that didn't check each result passed with exit code 0. Pass `allowFailure: true` when a failure is expected, such as while polling.
@@ -27,6 +35,7 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **`.env` text that looks like a number stays text** when it would change as a number (`007`, `1.10`, `+49170`).
 - **Adding an assert or capture** works on requests with comments on their `HTTP`, section or request lines and with multiline bodies, and escapes quotes, backslashes and `{{`.
 - **Notebooks** run every request in a cell and save Markdown cells as comments. Text in a Markdown cell could break the file.
+- **Commands that edit `settings.json` or `.env` no longer hang** when the file's editor was just closed and the file changed on disk. The save could wait forever, and the window then refused to close.
 - **Requests skipped by their `[Options]`** (`skip: true`) show as skipped in the Testing view. They read as failed in a run that passed.
 - **Stop in the Testing view stops Run Folder** between requests, and **Debug** on one request pauses at it instead of running the ones after.
 - **OpenAPI pull and sync** handle circular schemas (they crashed), two operations with the same name, and names with quotes, spaces or slashes. A schema's id can't place a file outside its folder.
