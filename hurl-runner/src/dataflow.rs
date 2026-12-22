@@ -18,8 +18,13 @@ pub const HTTP_METHODS: &[&str] = &[
 static METHOD_LINE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^\s*([A-Z][A-Z0-9_-]*)\s+(\S.*?)\s*$").unwrap());
 static STATUS_LINE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^\s*HTTP(/[\d.]+)?\s+(\d{3}|\*)\s*$").unwrap());
-static SECTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*\[([A-Za-z]+)\]\s*$").unwrap());
+    Lazy::new(|| Regex::new(r"^\s*HTTP(/[\d.]+)?\s+(\d{3}|\*)\s*(#.*)?$").unwrap());
+static SECTION: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^\s*\[([A-Za-z]+)\]\s*(#.*)?$").unwrap());
+static URL_COMMENT: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+#.*$").unwrap());
+/// A variable that a request's `[Options]` set, for it and the requests after it.
+static VARIABLE_OPTION: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^\s*variable\s*:\s*([A-Za-z_][\w-]*)\s*=").unwrap());
 static CAPTURE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:").unwrap());
 static KEY: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*([A-Za-z_][\w.-]*)\s*:").unwrap());
@@ -43,7 +48,8 @@ pub struct Entry {
 
 fn method_line(text: &str) -> Option<(String, String)> {
     let m = METHOD_LINE.captures(text)?;
-    let (method, target) = (m[1].to_string(), m[2].to_string());
+    let method = m[1].to_string();
+    let target = URL_COMMENT.replace(&m[2], "").into_owned();
     // Any upper-case word before a URL-ish token is a request line in Hurl; require a known
     // method or a URL/template target, so body text is not taken for one.
     if HTTP_METHODS.contains(&method.as_str())
@@ -88,19 +94,14 @@ pub fn parse_entries(text: &str) -> Vec<Entry> {
 
     for (i, raw) in lines.iter().enumerate() {
         let trimmed = raw.trim();
-        if let Some(rest) = trimmed.strip_prefix("```") {
-            if !in_multiline && rest.contains("```") {
-                collect_uses(raw, entries.last_mut());
-                continue;
-            }
-            in_multiline = !in_multiline;
+        if !in_multiline && (trimmed.starts_with('#') || trimmed.is_empty()) {
             continue;
         }
-        if in_multiline {
+        // A body starts with its fence; an assert has one after its predicate (body == ```).
+        let inside = in_multiline;
+        in_multiline ^= raw.matches("```").count() % 2 == 1;
+        if inside || trimmed.starts_with("```") {
             collect_uses(raw, entries.last_mut());
-            continue;
-        }
-        if trimmed.starts_with('#') || trimmed.is_empty() {
             continue;
         }
         if let Some((method, url)) = method_line(raw) {
@@ -386,6 +387,11 @@ pub fn build_data_flow(
                     static_cookies.push(k[1].to_string());
                 } else if section == "Captures" {
                     capture_line.insert(k[1].to_string(), i);
+                }
+            }
+            if section == "Options" {
+                if let Some(v) = VARIABLE_OPTION.captures(line) {
+                    producer.insert(v[1].to_string(), (e.index, "capture", i));
                 }
             }
         }

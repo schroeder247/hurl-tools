@@ -85,13 +85,26 @@ export async function writeText(file: string, text: string): Promise<void> {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     const uri = vscode.Uri.file(file);
     const open = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === uri.fsPath);
-    if (open) {
-        const edit = new vscode.WorkspaceEdit();
-        edit.replace(uri, new vscode.Range(0, 0, open.lineCount, 0), text);
-        await vscode.workspace.applyEdit(edit);
-        await open.save();
-    } else {
+    if (!open) {
         await vscode.workspace.fs.writeFile(uri, Buffer.from(text, 'utf8'));
+        return;
+    }
+    await caughtUp(open);
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(uri, new vscode.Range(0, 0, open.lineCount, 0), text);
+    if (!(await vscode.workspace.applyEdit(edit)) || !(await open.save())) {
+        throw new Error(`${path.basename(file)} could not be saved. The change is still in its editor.`);
+    }
+}
+
+/**
+ * Waits until an open editor shows what is on disk. VS Code refuses to save over a file that
+ * another program has just written until its own copy has been read again.
+ */
+async function caughtUp(doc: vscode.TextDocument): Promise<void> {
+    const lines = (t: string) => t.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+    for (let i = 0; i < 40 && !doc.isDirty && lines(doc.getText()) !== lines(readText(doc.uri.fsPath)); i++) {
+        await new Promise((done) => setTimeout(done, 50));
     }
 }
 

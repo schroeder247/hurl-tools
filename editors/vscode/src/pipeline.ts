@@ -7,7 +7,7 @@ import { pipelineFlow } from './pipelineModel';
 import { DEFAULT_OPTIONS, PipelineOptions, renderGroupedPipeline } from './pipelineRender';
 import { readProfiles } from './profiles';
 import { hurlColumn } from './response';
-import { projectRoot, ResultStore } from './run';
+import { entryFailed, projectRoot, ResultStore } from './run';
 
 /** The active profile of a project, from the status bar picker. */
 export type ProfileOf = (root: string) => string | undefined;
@@ -35,6 +35,7 @@ export class PipelinePanel {
         profileChanged?: vscode.Event<string>
     ) {
         panel.onDidDispose(() => {
+            clearTimeout(this.timer);
             this.subs.forEach((s) => s.dispose());
             PipelinePanel.current = undefined;
         });
@@ -69,7 +70,7 @@ export class PipelinePanel {
             }
         });
         this.subs.push(
-            vscode.workspace.onDidChangeTextDocument((e) => e.document === this.doc && this.render()),
+            vscode.workspace.onDidChangeTextDocument((e) => e.document === this.doc && this.renderSoon()),
             vscode.window.onDidChangeActiveTextEditor((e) => {
                 if (e?.document.languageId === 'hurl' && e.document !== this.doc) {
                     this.doc = e.document;
@@ -96,7 +97,17 @@ export class PipelinePanel {
         PipelinePanel.current = new PipelinePanel(panel, doc, store, profileOf, profileChanged);
     }
 
+    private timer: NodeJS.Timeout | undefined;
+    private shown = '';
+
+    /** Draws once typing pauses: the whole page changes each time. */
+    private renderSoon(): void {
+        clearTimeout(this.timer);
+        this.timer = setTimeout(() => this.render(), 200);
+    }
+
     private render(): void {
+        clearTimeout(this.timer);
         const file = this.doc.uri.fsPath;
         const root = projectRoot(file);
         const profile = this.profileOf(root);
@@ -106,12 +117,11 @@ export class PipelinePanel {
         for (const n of flow.nodes) {
             const r = results?.get(n.line + 1);
             if (r) {
-                const ok = r.calls.length > 0 && r.asserts.every((a) => a.success);
-                state.set(n.index, ok ? 'ok' : 'ko');
+                state.set(n.index, entryFailed(r) ? 'ko' : 'ok');
             }
         }
         this.panel.title = `Pipeline: ${path.basename(file)}`;
-        this.panel.webview.html = renderGroupedPipeline(flow, {
+        const page = (nonce: string) => renderGroupedPipeline(flow, {
             file,
             fileLabel: path.basename(file),
             profile,
@@ -120,7 +130,13 @@ export class PipelinePanel {
             expanded: this.expanded,
             options: this.options,
             hasSettings: (dir) => fs.existsSync(path.join(dir, '.hurl', 'settings.json'))
-        }, Math.random().toString(36).slice(2));
+        }, nonce);
+        // An edit that changes nothing here leaves the page, and what is selected in it, alone.
+        const now = page('');
+        if (now !== this.shown) {
+            this.shown = now;
+            this.panel.webview.html = page(Math.random().toString(36).slice(2));
+        }
     }
 }
 
