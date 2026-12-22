@@ -745,3 +745,62 @@ fn an_invalidated_event_follows_a_request_in_the_console() {
     assert!(!s.output().contains("k3y"));
     assert!(Path::new(&s.file).exists());
 }
+
+#[test]
+fn redacted_captures_are_sent_for_real_and_show_as_dots() {
+    let server = serve();
+    let flow = "GET {{host}}/login\nHTTP 200\n[Captures]\ntoken: jsonpath \"$.token\" redact\nsid: cookie \"sid\" redact\n\n# @before call.js\nGET {{host}}/one\nX-T: {{token}}\nX-I: {{inner}}\nHTTP 200\n\nGET {{host}}/two\nX-T: {{token}}\nX-Mine: {{mine}}\nHTTP 200\n";
+    let call = "vars.set('inner', hurl.run('_login.hurl').captures.t);\n";
+    let mut s = Session::start(&server, flow, &[("call.js", call)], json!([8]));
+    std::fs::write(
+        s.file.with_file_name("_login.hurl"),
+        "GET {{host}}/login\nHTTP 200\n[Captures]\nt: jsonpath \"$.token\" redact\n",
+    )
+    .unwrap();
+    const DOTS: &str = "••••••";
+    assert_eq!(s.value(&["Captured Variables", "token"]), DOTS);
+    assert_eq!(s.value(&["Captured Variables", "sid"]), DOTS);
+    assert!(s
+        .value(&["Used by This Request", "token"])
+        .starts_with(DOTS));
+    for context in ["watch", "hover", "repl"] {
+        assert_eq!(s.evaluate("token", context).unwrap(), DOTS);
+        assert_eq!(
+            s.evaluate("{{token}}!", context).unwrap(),
+            format!("{DOTS}!")
+        );
+    }
+    assert!(!s.repl("js vars.get('token')").contains("abc"));
+    assert!(s.evaluate("mine = {{token}}", "repl").is_err());
+
+    // The console sends the real one, and can capture its own.
+    s.repl("GET {{host}}/three\nX-T: {{token}}");
+    assert!(server.last().contains("X-T: abc"), "{}", server.last());
+    s.repl("GET {{host}}/items\nHTTP 200\n[Captures]\nmine: jsonpath \"$.items[1].name\" redact");
+    assert_eq!(s.repl("mine"), DOTS);
+    assert!(!s.output().contains("mine = \"b\""), "{}", s.output());
+
+    s.breakpoints(json!([13]));
+    s.go("continue");
+    let sent = server.last();
+    assert!(
+        sent.starts_with("GET /one ")
+            && sent.contains("X-T: abc")
+            && sent.contains("X-I: abc")
+            && sent.contains("sid=s1"),
+        "{sent}"
+    );
+    assert_eq!(s.value(&["Captured Variables", "inner"]), DOTS);
+    assert_eq!(s.go("stepIn"), "Ready to send 13");
+    assert_eq!(s.value(&["Request", "headers", "X-T"]), DOTS);
+    // A new one, captured while the request waits, is for the requests after it.
+    s.repl("GET {{host}}/login\nHTTP 200\n[Captures]\nlate: jsonpath \"$.token\" redact");
+    assert_eq!(s.repl("late"), DOTS);
+    s.go("next");
+    let sent = server.last();
+    assert!(
+        sent.contains("X-T: abc") && sent.contains("X-Mine: b"),
+        "{sent}"
+    );
+    assert!(!s.output().contains("abc"), "{}", s.output());
+}
