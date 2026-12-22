@@ -13,6 +13,7 @@ import { dataFlowOf, openAt, PipelinePanel } from './pipeline';
 import { AuthManager } from './auth';
 import { ProfilePicker } from './profiles';
 import { ResponsePanel } from './response';
+import { responseDocs } from './responseDocs';
 import { contextValue, responseAssert, responseQuery, ResponseValueContext, suggestedCaptureName } from './responseQuery';
 import { entryFailed, projectRoot, ResultStore, RunOptions, runHurl, setAuthPrompt, setRunEnvironment, setSecretSaver } from './run';
 import { ProjectSecrets } from './secrets';
@@ -65,7 +66,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             }
         });
     });
-    const tests = new HurlTestController(tool, store, profile);
+    const tests = new HurlTestController(tool, store, profile, profiles.onDidChange);
     const lenses = new HurlCodeLensProvider(store);
     const scriptTypes = new ScriptTypes(context.extensionPath);
     const log = new RequestLog();
@@ -97,6 +98,11 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         ...registerNotebook(tool, store, profile),
         scriptTypes,
         store.onDidChange((file) => scriptTypes.refreshFor(file)),
+        store.watchEdits(),
+        store.onDidMove(({ file, lines }) => {
+            ResponsePanel.moved(file, lines);
+            responseDocs.moved(file, lines);
+        }),
         store.onDidChange((file) => ResponsePanel.refresh(file, (line) => store.get(file, line))),
         log,
         store.onDidRecord((r) => log.append(r)),
@@ -188,11 +194,20 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         }
         const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file);
         await doc?.save();
+        // Formatting on save can move the request.
+        const saved = parseEntries(textOf(file)).find((e) => e.index === index);
+        if (saved && saved.line + 1 !== line1) {
+            opts = { ...opts, ...(opts.atLine === line1 && { atLine: saved.line + 1 }), ...(opts.toLine === line1 && { toLine: saved.line + 1 }) };
+            line1 = saved.line + 1;
+        }
         outcome.hide();
         return vscode.window.withProgress(
             { location: vscode.ProgressLocation.Window, title, cancellable: true },
             async (_p, token) => {
                 const result = await runHurl(tool(), file, { ...opts, profile: profile(file) }, token);
+                if (result.cancelled) {
+                    return undefined;
+                }
                 store.record(result);
                 const entry = result.files[0]?.entries.find((e) => e.line === line1);
                 revealLog(!entry || summarize(result).failed > 0);
@@ -260,6 +275,9 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             { location: vscode.ProgressLocation.Notification, title: `Running ${name}`, cancellable: true },
             (_p, token) => runHurl(tool(), file, { profile: explicitProfile ?? profile(file) }, token)
         );
+        if (result.cancelled) {
+            return;
+        }
         store.record(result);
         const entries = result.files[0]?.entries ?? [];
         const { requests, failed, time } = summarize(result);
@@ -393,12 +411,12 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             return;
         }
         let entry = store.get(t.file, t.line1);
-        if (!entry) {
+        if (!entry || store.edited(t.file, t.line1)) {
             // Hurl makes the cURL command as it sends the request: don't send one by
             // surprise (a DELETE, a POST that creates something).
             const send = 'Send and Copy';
             const pick = await vscode.window.showWarningMessage(
-                "This request hasn't been sent yet. Its cURL command comes from sending it.",
+                `This request ${entry ? 'changed since it was sent' : "hasn't been sent yet"}. Its cURL command comes from sending it.`,
                 { modal: true },
                 send
             );

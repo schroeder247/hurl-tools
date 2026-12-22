@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as path from 'path';
 import type { HurlEntryResult } from '../run';
-import { applyRun, cachedRun, cacheSource, runOutcome } from '../runResults';
+import { applyRun, cachedRun, cacheSource, followRequests, movedResult, requestText, runOutcome } from '../runResults';
 
 const entry = (line: number, ok = true): HurlEntryResult => ({
     index: line,
@@ -56,5 +56,33 @@ describe('run results', () => {
     it('says how each run went, for Compare Runs', () => {
         assert.strictEqual(runOutcome([entry(1), entry(4)]), '$(pass) 2 requests, all passed');
         assert.strictEqual(runOutcome([entry(1), entry(4, false)]), '$(error) 1 of 2 failed');
+    });
+});
+
+describe('followRequests', () => {
+    const file = '# top\nGET http://a/1\nHTTP 200\n\nGET http://a/2\nHTTP 200\n\nGET http://a/3\nHTTP 200\n';
+    const follow = (after: string) => Object.fromEntries(followRequests(file, after));
+
+    it('moves with lines added and removed', () => {
+        assert.deepStrictEqual(follow(`# more\n${file}`), { 2: 3, 5: 6, 8: 9 });
+        assert.deepStrictEqual(follow(file.replace('HTTP 200\n\nGET http://a/2', 'HTTP 200\n[Asserts]\nstatus == 200\n\nGET http://a/2')), { 2: 2, 5: 7, 8: 10 });
+    });
+
+    it('drops requests that are deleted and keeps one whose line is edited', () => {
+        assert.deepStrictEqual(follow(file.replace('GET http://a/2\nHTTP 200\n\n', '')), { 2: 2, 8: 5 });
+        assert.deepStrictEqual(follow(file.replace('a/2', 'a/two')), { 2: 2, 5: 5, 8: 8 });
+    });
+
+    it('finds requests again in a file that was rewritten or reordered', () => {
+        const [one, two, three] = ['GET http://a/1\nHTTP 201', 'GET http://a/2\nHTTP 201', 'GET http://a/3\nHTTP 201'];
+        assert.deepStrictEqual(follow(`${three}\n\n${one}\n\n${two}\n`), { 2: 4, 5: 7, 8: 1 });
+        assert.deepStrictEqual(follow('```\n' + file), {});
+    });
+
+    it('moves asserts with their request, and tells what was sent', () => {
+        const r = { index: 1, line: 2, calls: [], captures: [], asserts: [{ line: 3, success: true }], time: 1, curl_cmd: '' };
+        assert.deepStrictEqual(movedResult(r, 5).asserts, [{ line: 6, success: true }]);
+        assert.strictEqual(requestText(file, 5), 'GET http://a/2');
+        assert.strictEqual(requestText(file, 6), undefined);
     });
 });

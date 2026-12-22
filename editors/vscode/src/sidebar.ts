@@ -2,14 +2,16 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { findHurlFiles } from './discovery';
+import { parseJson } from './json';
 import { parseEntries } from './model';
 import { hookTemplate, scriptPhase, isValidSecretName, parseDotenv, inheritedLevels, readSettings } from './project';
 import {
     addProfile, attachHook, removeDotenv, removeProfile, removeSettingsVariable, renameDotenv, renameProfile,
-    renameSettingsVariable, requireSecret, setDotenv, unrequireSecret, setSettingsVariable, settingsVariables, typedValue
+    renameSettingsVariable, requireSecret, setDotenv, unrequireSecret, setSettingsVariable, settingsVariables, typedValue, readSettingsJson
 } from './projectEdit';
 import { AuthManager } from './auth';
 import { describeAuth } from './authModel';
+import { nameProblem } from './variablesModel';
 import { ProfilePicker } from './profiles';
 import { hurlColumn, ResponsePanel } from './response';
 import { openResponseInEditor, ResponseDocs, responseDocs } from './responseDocs';
@@ -93,9 +95,36 @@ export async function writeText(file: string, text: string): Promise<void> {
     }
 }
 
-const NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/;
-const askName = (title: string, value = '') =>
-    vscode.window.showInputBox({ title, value, prompt: 'Used as {{name}} in .hurl files', validateInput: (v) => (NAME.test(v) ? undefined : 'Use letters, digits, - and _, not starting with a digit') });
+/** A file's text with the unsaved edits of an open editor. */
+function currentText(file: string): string {
+    const same = vscode.Uri.file(file).fsPath;
+    return vscode.workspace.textDocuments.find((d) => d.uri.fsPath === same)?.getText() ?? readText(file);
+}
+
+/** The profiles in a project's own settings.json, without those of the levels above. */
+function ownProfiles(root: string): string[] {
+    return Object.keys(readSettingsJson(readText(settingsFile(root))).profiles ?? {});
+}
+
+/**
+ * Changes one of a project's files with `change`, which throws when it can't. A file with
+ * unsaved edits in an editor is left alone: the change is made to the saved text.
+ */
+export async function editText(file: string, change: (text: string) => string): Promise<void> {
+    const same = vscode.Uri.file(file).fsPath;
+    if (vscode.workspace.textDocuments.some((d) => d.isDirty && d.uri.fsPath === same)) {
+        throw new Error(`${path.basename(file)} has unsaved changes in an editor. Save or revert it first.`);
+    }
+    const before = readText(file);
+    const after = change(before);
+    if (after !== before) {
+        await writeText(file, after);
+    }
+}
+
+/** Asks for a name. `taken` ones are refused with `why`: they would replace what has them. */
+const askName = (title: string, value = '', taken: string[] = [], why = 'already set', prompt: string | undefined = 'Used as {{name}} in .hurl files') =>
+    vscode.window.showInputBox({ title, value, prompt, validateInput: (v) => nameProblem(v) ?? (v !== value && taken.includes(v) ? `${v} is ${why}` : undefined) });
 
 /** After a rename, says that requests may still use the old name and offers to find them. */
 export async function findVariableUses(root: string, from: string, to: string): Promise<void> {
@@ -387,6 +416,15 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
 
     // Commands. Each reads the file, changes one thing and writes it back.
 
+    /** The variables a layer's file sets, as text. */
+    private valuesIn(layer: Layer): Record<string, string> {
+        if (layer.kind === 'settings') {
+            const vars = settingsVariables(readText(settingsFile(layer.root)), { profile: layer.profile });
+            return Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+        }
+        return layer.kind === 'env' ? parseDotenv(readText(path.join(layer.root, '.hurl', layer.file))) : {};
+    }
+
     /** Adds a variable; `node.name` (from a quick fix) skips asking for the name. */
     async add(node?: VarNode & { name?: string }): Promise<void> {
         const layer = node?.type === 'layer' ? node.layer : node?.type === 'var' ? node.layer : await this.pickLayer();
@@ -401,7 +439,9 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
             await this.writeSecret(layer.root, name);
             return;
         }
-        const value = await vscode.window.showInputBox({ title: `Value of ${name}`, prompt: layer.kind === 'settings' ? 'Numbers and true/false are stored as such' : undefined });
+        // Taken here: this changes its value, so show it.
+        const old = this.valuesIn(layer)[name];
+        const value = await vscode.window.showInputBox({ title: old === undefined ? `Value of ${name}` : `${name} is already set. New value`, value: old, prompt: layer.kind === 'settings' ? 'Numbers and true/false are stored as such' : undefined });
         if (value !== undefined) {
             await this.write(layer, name, value);
         }
@@ -425,16 +465,16 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         if (node.type !== 'var' || node.layer.kind === 'secrets' || node.layer.kind === 'cache') {
             return;
         }
-        const to = await askName(`Rename ${node.name}`, node.name);
+        const l = node.layer;
+        const to = await askName(`Rename ${node.name}`, node.name, Object.keys(this.valuesIn(l)));
         if (!to || to === node.name) {
             return;
         }
-        const l = node.layer;
         if (l.kind === 'settings') {
-            await writeText(settingsFile(l.root), renameSettingsVariable(readText(settingsFile(l.root)), { profile: l.profile }, node.name, to));
+            await editText(settingsFile(l.root), (text) => renameSettingsVariable(text, { profile: l.profile }, node.name, to));
         } else {
             const file = path.join(l.root, '.hurl', l.file);
-            await writeText(file, renameDotenv(readText(file), node.name, to));
+            await editText(file, (text) => renameDotenv(text, node.name, to));
         }
         void findVariableUses(l.root, node.name, to);
         this.refresh();
@@ -454,7 +494,7 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
             if (ok === 'Delete' || ok === 'Delete and Stop Requiring') {
                 await this.secrets.removeName(l.root, node.name);
                 if (ok === 'Delete and Stop Requiring') {
-                    await writeText(settingsFile(l.root), unrequireSecret(readText(settingsFile(l.root)), node.name));
+                    await editText(settingsFile(l.root), (text) => unrequireSecret(text, node.name));
                 }
                 this.refresh();
             }
@@ -465,10 +505,10 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
             return;
         }
         if (l.kind === 'settings') {
-            await writeText(settingsFile(l.root), removeSettingsVariable(readText(settingsFile(l.root)), { profile: l.profile }, node.name));
+            await editText(settingsFile(l.root), (text) => removeSettingsVariable(text, { profile: l.profile }, node.name));
         } else if (l.kind === 'env' || l.kind === 'cache') {
             const file = path.join(l.root, '.hurl', l.kind === 'env' ? l.file : '.env.cache');
-            await writeText(file, removeDotenv(readText(file), node.name));
+            await editText(file, (text) => removeDotenv(text, node.name));
         }
         this.refresh();
     }
@@ -508,9 +548,9 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         if (!root) {
             return;
         }
-        const name = await askName('New profile');
+        const name = await askName('New profile', '', ownProfiles(root), 'already a profile', 'Its variables replace the shared ones while it is selected');
         if (name) {
-            await writeText(settingsFile(root), addProfile(readText(settingsFile(root)), name));
+            await editText(settingsFile(root), (text) => addProfile(text, name));
             this.refresh();
         }
     }
@@ -519,9 +559,9 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         if (node.type !== 'profile') {
             return;
         }
-        const to = await askName(`Rename profile ${node.name}`, node.name);
+        const to = await askName(`Rename profile ${node.name}`, node.name, ownProfiles(node.root), 'already a profile', '');
         if (to && to !== node.name) {
-            await writeText(settingsFile(node.root), renameProfile(readText(settingsFile(node.root)), node.name, to));
+            await editText(settingsFile(node.root), (text) => renameProfile(text, node.name, to));
             if (this.profiles.forRoot(node.root) === node.name) {
                 await this.profiles.setForRoot(node.root, to);
             }
@@ -534,7 +574,7 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         }
         const ok = await vscode.window.showWarningMessage(`Delete profile ${node.name} and its variables?`, { modal: true }, 'Delete');
         if (ok === 'Delete') {
-            await writeText(settingsFile(node.root), removeProfile(readText(settingsFile(node.root)), node.name));
+            await editText(settingsFile(node.root), (text) => removeProfile(text, node.name));
             if (this.profiles.forRoot(node.root) === node.name) {
                 await this.profiles.setForRoot(node.root, undefined);
             }
@@ -567,10 +607,10 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
 
     private async write(layer: Layer, name: string, value: string): Promise<void> {
         if (layer.kind === 'settings') {
-            await writeText(settingsFile(layer.root), setSettingsVariable(readText(settingsFile(layer.root)), { profile: layer.profile }, name, typedValue(value)));
+            await editText(settingsFile(layer.root), (text) => setSettingsVariable(text, { profile: layer.profile }, name, typedValue(value)));
         } else if (layer.kind === 'env') {
             const file = path.join(layer.root, '.hurl', layer.file);
-            await writeText(file, setDotenv(readText(file), name, value));
+            await editText(file, (text) => setDotenv(text, name, value));
         }
         this.refresh();
     }
@@ -585,7 +625,7 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         }
         await this.secrets.store(root, name, value);
         // Teammates get asked for it too: record the name (never the value) in settings.json.
-        await writeText(settingsFile(root), requireSecret(readText(settingsFile(root)), name));
+        await editText(settingsFile(root), (text) => requireSecret(text, name));
     }
 
     dispose(): void {
@@ -710,7 +750,7 @@ export class ScriptsView implements vscode.TreeDataProvider<ScriptNode>, vscode.
             if (projectRoot(u.fsPath) !== node.root) {
                 continue;
             }
-            for (const e of parseEntries(readText(u.fsPath))) {
+            for (const e of parseEntries(currentText(u.fsPath))) {
                 picks.push({ label: `${e.method} ${e.url}`, description: `${vscode.workspace.asRelativePath(u, false)}:${e.line + 1}`, file: u.fsPath, line: e.line });
             }
         }
@@ -732,7 +772,7 @@ export class ScriptsView implements vscode.TreeDataProvider<ScriptNode>, vscode.
                 return;
             }
         }
-        await writeText(target.file, attachHook(readText(target.file), target.line, phase, name));
+        await writeText(target.file, attachHook(currentText(target.file), target.line, phase, name));
         const pos = new vscode.Position(target.line, 0);
         await vscode.window.showTextDocument(vscode.Uri.file(target.file), { selection: new vscode.Range(pos, pos) });
         this.refresh();
@@ -936,7 +976,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         }
         if (node.type === 'cacheFile') {
             try {
-                const doc = JSON.parse(readText(node.file)) as { entries?: CacheEntry[] };
+                const doc = parseJson(readText(node.file)) as { entries?: CacheEntry[] };
                 return (doc.entries ?? []).map((e) => ({ type: 'entry', file: node.source, entry: fromCache(e), origin: 'cache', when: 'cache', id: 'c' }));
             } catch {
                 return [];
@@ -1034,13 +1074,13 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
     /** A history run's entries, with each body read back from .hurl/history/bodies/. */
     private readHistoryRun(root: string, file: string): HurlEntryResult[] {
         try {
-            const doc = JSON.parse(readText(file)) as { entries?: CacheEntry[] };
+            const doc = parseJson(readText(file)) as { entries?: CacheEntry[] };
             return (doc.entries ?? []).map((e) => {
                 const ref = e.response?.body_ref;
                 let body = e.response?.body;
                 if (ref && /^[0-9a-f]+$/.test(ref)) {
                     try {
-                        body = JSON.parse(readText(path.join(root, '.hurl', 'history', 'bodies', `${ref}.json`)));
+                        body = parseJson(readText(path.join(root, '.hurl', 'history', 'bodies', `${ref}.json`)));
                     } catch {
                         body = undefined;
                     }

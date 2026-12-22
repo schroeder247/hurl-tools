@@ -84,3 +84,22 @@ describe('jsonEditOptions', () => {
         assert.strictEqual(add('{}\n', ['a'], 1), '{\n  "a": 1\n}\n');
     });
 });
+
+describe('edits that could lose something', () => {
+    it('quotes text that Hurl would read as another number', () => {
+        for (const v of ['1234e56', '1e+21', 'inf', 'NaN', '+1', '.5', '5.', '-0', '007']) {
+            assert.strictEqual(dotenvValue(v), `"${v}"`);
+            assert.strictEqual(typedValue(v), v);
+        }
+        assert.deepStrictEqual(['12', '-3', '1.5', 'e5', 'information'].map(dotenvValue), ['12', '-3', '1.5', 'e5', 'information']);
+    });
+
+    it('refuses to edit JSON with a syntax error', () => {
+        assert.throws(() => setSettingsVariable('{ "variables": { "a": 1 ', {}, 'b', 1), /settings\.json has a syntax error/);
+    });
+
+    it('renames in place, with comments', () => {
+        const text = '{\n  "profiles": {\n    // local\n    "dev": { "insecure": true },\n    "prod": {}\n  }\n}\n';
+        assert.strictEqual(renameProfile(text, 'dev', 'local'), text.replace('"dev"', '"local"'));
+    });
+});

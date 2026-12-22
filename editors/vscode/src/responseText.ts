@@ -4,6 +4,7 @@
  * as comments above the body, so both stay highlighted). No `vscode` import, so these are
  * unit-tested with plain mocha.
  */
+import { parseJson } from './json';
 import { bodyKind, formatBytes } from './responseBody';
 
 interface Header { name: string; value: string }
@@ -70,7 +71,7 @@ export function responseBody(result: TextResult): ResponseText {
     const kind = bodyKind(type, text);
     if (kind === 'json') {
         try {
-            return { text: JSON.stringify(JSON.parse(text), null, 2), ext: 'json' };
+            return { text: JSON.stringify(parseJson(text), null, 2), ext: 'json' };
         } catch {
             return { text, ext: 'txt' };
         }

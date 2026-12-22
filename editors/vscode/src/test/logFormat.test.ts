@@ -144,3 +144,22 @@ describe('run problems', () => {
         assert.strictEqual(explainError('Assert status code'), 'Assert status code');
     });
 });
+
+describe('long bodies in the log', () => {
+    const run = (bodyText: string) => ({
+        file: 'a.hurl', exitCode: 0, stderr: '', finishedAt: new Date(0),
+        files: [{ entries: [{ line: 1, captures: [], asserts: [], time: 1, calls: [{
+            request: { method: 'GET', url: 'http://a', headers: [] },
+            response: { http_version: 'HTTP/1.1', status: 200, headers: [{ name: 'content-type', value: 'application/json' }], bodyText }
+        }] }] }]
+    });
+
+    it('cuts long lines too when it cuts lines', () => {
+        const text = JSON.stringify(Array.from({ length: 100 }, () => 'x'.repeat(100000)));
+        assert.ok(formatRun(run(text), 'a', { bodyLines: 20 }).length < 2 * MAX_BODY);
+    });
+
+    it('shows long numbers as they came', () => {
+        assert.match(formatRun(run('{"id":12345678901234567890}'), 'a'), /12345678901234567890/);
+    });
+});

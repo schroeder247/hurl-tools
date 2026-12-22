@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { inheritedLevels, isValidSecretName, missingSecrets, readSettings, secretEnv } from './project';
 import { requireSecret } from './projectEdit';
 import { projectRoot } from './run';
-import { readText, writeText } from './sidebar';
+import { editText } from './sidebar';
 
 /**
  * Per-project secrets kept in VS Code's SecretStorage (the OS keychain), never in the repo.
@@ -120,7 +120,7 @@ export class ProjectSecrets implements vscode.Disposable {
         // the name (never the value) in the project's settings.json.
         if (fs.existsSync(path.join(root, '.hurl')) && !readSettings(root).requiredSecrets.includes(name)) {
             const settings = path.join(root, '.hurl', 'settings.json');
-            await writeText(settings, requireSecret(readText(settings), name));
+            await editText(settings, (text) => requireSecret(text, name));
         }
         vscode.window.setStatusBarMessage(`Hurl secret ${name} saved`, 3000);
     }

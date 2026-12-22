@@ -1,19 +1,17 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { applyEdits, modify } from 'jsonc-parser';
 import { githubWorkflow, gitlabJob, npmScript, workflowFile } from './ciTemplates';
 import { readSettings } from './project';
-import { jsonEditOptions, readSettingsJson } from './projectEdit';
-import { findProjects, readText, writeText } from './sidebar';
+import { edit, readSettingsJson } from './projectEdit';
+import { editText, findProjects, readText, writeText } from './sidebar';
 
 /** Makes `hurl-tools run` with no arguments run the project's .hurl files. */
 async function ensurePatterns(root: string): Promise<void> {
     const file = path.join(root, '.hurl', 'settings.json');
-    const text = readText(file) || '{}\n';
-    const patterns = readSettingsJson(text).files?.patterns;
+    const patterns = readSettingsJson(readText(file)).files?.patterns;
     if (!Array.isArray(patterns) || patterns.length === 0) {
-        await writeText(file, applyEdits(text, modify(text, ['files', 'patterns'], ['**/*.hurl'], jsonEditOptions(text))));
+        await editText(file, (text) => edit(text, ['files', 'patterns'], ['**/*.hurl']));
     }
 }
 
@@ -55,13 +53,11 @@ export async function addCi(): Promise<void> {
         await writeText(target, githubWorkflow(name, dir, secrets, extensionVersion()));
     } else if (choice.id === 'gitlab') {
         target = path.join(repo, '.gitlab-ci.yml');
-        const existing = readText(target);
-        await writeText(target, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${existing ? '\n' : ''}${gitlabJob(name, dir, secrets, extensionVersion())}`);
+        await editText(target, (existing) => `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${existing ? '\n' : ''}${gitlabJob(name, dir, secrets, extensionVersion())}`);
     } else {
         target = pkg!;
-        const text = readText(target);
         const fromPkg = path.relative(path.dirname(target), root).split(path.sep).join('/') || '.';
-        await writeText(target, applyEdits(text, modify(text, ['scripts', 'test:api'], npmScript(fromPkg), jsonEditOptions(text))));
+        await editText(target, (text) => edit(text, ['scripts', 'test:api'], npmScript(fromPkg), 'package.json'));
     }
     await vscode.window.showTextDocument(vscode.Uri.file(target));
     if (secrets.length && choice.id !== 'npm') {
