@@ -8,6 +8,28 @@ across minor versions. Release tags are `v<version>`; an odd minor version (0.1.
 
 ## [Unreleased]
 
+### Changed
+- **Paste cURL as Hurl has its own converter** and reads commands from bash, PowerShell and cmd.exe: forms, uploads, `-G`, `--json`, `--data-urlencode`, cookies, client certificates and retries. `$TOKEN` becomes `{{TOKEN}}`, and an option Hurl has no equivalent for is named in a comment instead of being dropped or failing the paste.
+- **The Debug Console** takes `name == value` and `name != value`, `{{newUuid}}` and other functions, and refuses names Hurl reserves.
+- **The pipeline graph** waits for a pause in typing before it draws, keeps its scroll position, shows skipped requests as neither passed nor failed, and links variables set in `[Options]` to the requests that use them.
+
+### Fixed
+- **Edits to `settings.json` keep what is there.** A file that another program just wrote is read again first, one with a syntax error or unsaved changes is left alone, renames can't replace another variable or profile, and API sync keeps comments. Edits could be lost, or reported as done when they weren't.
+- **Results stay on their own request while you edit.** Inserting or removing lines no longer moves a mark or response to the wrong request, and an edited request says that its result is old.
+- **Run Again and Compare find the request a result came from** after the file was edited. Run Again could send whatever now stood on the old line; it says so when the request is gone.
+- **Configure Auth stores nothing until it is finished**, and gives a new credential its own name when another profile or request reads the old one. It used to replace that one's value in the keychain.
+- **Large and exact numbers show as sent** (`12345678901234567890`, `1.10`, `1e400`) in the response viewer, asserts, captures, diffs, notebooks and the log. They were rounded.
+- **`.env` text that looks like a number stays text** when it would change as a number (`007`, `1.10`, `+49170`).
+- **Adding an assert or capture** works on requests with comments on their `HTTP`, section or request lines and with multiline bodies, and escapes quotes, backslashes and `{{`.
+- **Notebooks** run every request in a cell and save Markdown cells as comments. Text in a Markdown cell could break the file.
+- **Requests skipped by their `[Options]`** (`skip: true`) show as skipped in the Testing view. They read as failed in a run that passed.
+- **Stop in the Testing view stops Run Folder** between requests, and **Debug** on one request pauses at it instead of running the ones after.
+- **OpenAPI pull and sync** handle circular schemas (they crashed), two operations with the same name, and names with quotes, spaces or slashes. A schema's id can't place a file outside its folder.
+- **Add CI Workflow** quotes project and folder names that YAML or the shell would misread, and adds a GitLab job once.
+- **An agent's run that the host check stopped** is reported as not ok. With no asserts, it read as passed.
+
+## [0.2.0] - 2026-12-21
+
 ### Added
 - **`hurl.log.bodyLines`** (default 20): the Hurl output channel logs the first lines of each response body, with a note of how many more; `0` logs whole bodies.
 - **Step Into goes inside a request** (<kbd>F11</kbd>) and follows its data: each hook, the final request before it is sent, the response, then every capture and assert, filter by filter, with the value after each. The Variables pane shows the request (double-click to change what is sent), the time spent on DNS, connecting, TLS and waiting for each call and redirect, and where each variable's value came from.
