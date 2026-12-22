@@ -145,7 +145,7 @@ describe('Hostile input', function () {
         await exec('hurl.sendRequest', uri('basic.hurl'), 2);
         await exec('hurl.response.addAssert', { jsonPath: '$.path', value: '"/one"' });
         const doc = await vscode.workspace.openTextDocument(uri('basic.hurl'));
-        assert.match(doc.getText(), /HTTP 200 # fine\n\[Asserts\]\njsonpath "\$\.path" == "\/one"\n\nGET/);
+        assert.match(doc.getText().replace(/\r\n/g, '\n'), /HTTP 200 # fine\n\[Asserts\]\njsonpath "\$\.path" == "\/one"\n\nGET/);
         await exec('undo');
     });
 

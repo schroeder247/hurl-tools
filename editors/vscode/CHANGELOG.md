@@ -6,15 +6,7 @@ All notable changes to the Hurl extension for VS Code. The format follows
 version only fixes bugs, and settings, commands and the `.hurl/` layout keep working
 across minor versions. Release tags are `v<version>`; every 0.x version is a pre-release.
 
-## [0.2.0] - 2026-12-21
-
-The second pre-release, still not on the Marketplace or Open VSX: install the `.vsix` from this
-release. The highlights:
-
-- **A debugger that steps inside a request**, takes Hurl in the Debug Console and works over Remote SSH, WSL and containers.
-- **A visual editor for variables**, profiles and secrets.
-- **Neovim**: [hurl-tools.nvim](https://github.com/schroeder247/hurl-tools.nvim), a full plugin on the same `hurl-tools` binary and the same `.hurl/` projects (Neovim 0.10 or later).
-- **[Guides](https://schroeder247.github.io/hurl-tools/) from basic to advanced** for both editors.
+## [Unreleased]
 
 ### Changed
 - **Paste cURL as Hurl has its own converter** and reads commands from bash, PowerShell and cmd.exe: forms, uploads, `-G`, `--json`, `--data-urlencode`, cookies, client certificates and retries. `$TOKEN` becomes `{{TOKEN}}`, and an option Hurl has no equivalent for is named in a comment instead of being dropped or failing the paste.
@@ -37,6 +29,14 @@ release. The highlights:
 - **An agent's run that the host check stopped** is reported as not ok. With no asserts, it read as passed.
 
 ## [0.2.0] - 2026-12-21
+
+The second pre-release, still not on the Marketplace or Open VSX: install the `.vsix` from this
+release. The highlights:
+
+- **A debugger that steps inside a request**, takes Hurl in the Debug Console and works over Remote SSH, WSL and containers.
+- **A visual editor for variables**, profiles and secrets.
+- **Neovim**: [hurl-tools.nvim](https://github.com/schroeder247/hurl-tools.nvim), a full plugin on the same `hurl-tools` binary and the same `.hurl/` projects (Neovim 0.10 or later).
+- **[Guides](https://schroeder247.github.io/hurl-tools/) from basic to advanced** for both editors.
 
 ### Added
 - **Variable editor.** **Hurl: Edit Variables** (the pencil on the Variables & Profiles view) lists every variable the project sees, grouped by where its value comes from, with the values it overrides and those of other profiles. Edit a value in place and it saves where it is stored: a `.env` line, `settings.json` at any level, a profile, or the keychain. Environment variables and captured values are read-only. Undo takes back changes to files, newest first.
