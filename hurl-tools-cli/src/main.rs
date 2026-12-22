@@ -10,6 +10,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod check;
 mod config;
+mod curl;
 mod export;
 mod import;
 mod init;
