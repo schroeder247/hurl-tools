@@ -237,8 +237,9 @@ function M.completion(client, bufnr)
     end
     local auto = vim.fn.exists("+autocomplete") == 1
     vim.lsp.completion.enable(true, client.id, bufnr, { autotrigger = not auto })
-    vim.bo[bufnr].complete = "o"
     if auto then
+        -- 'complete' takes "o" only since 0.12, as 'autocomplete' does.
+        vim.bo[bufnr].complete = "o"
         vim.bo[bufnr].autocomplete = true
     end
     -- A menu that doesn't take over typing; buffer-local where Neovim allows it.
