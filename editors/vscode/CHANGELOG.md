@@ -14,6 +14,7 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **The pipeline graph** waits for a pause in typing before it draws, keeps its scroll position, shows skipped requests as neither passed nor failed, and links variables set in `[Options]` to the requests that use them.
 
 ### Fixed
+- **Commands that edit `settings.json` or `.env` no longer hang** when the file's editor was just closed and the file changed on disk. The save could wait forever, and the window then refused to close.
 - **Edits to `settings.json` keep what is there.** A file that another program just wrote is read again first, one with a syntax error or unsaved changes is left alone, renames can't replace another variable or profile, and API sync keeps comments. Edits could be lost, or reported as done when they weren't.
 - **Results stay on their own request while you edit.** Inserting or removing lines no longer moves a mark or response to the wrong request, and an edited request says that its result is old.
 - **Run Again and Compare find the request a result came from** after the file was edited. Run Again could send whatever now stood on the old line; it says so when the request is gone.
