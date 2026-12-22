@@ -7,6 +7,7 @@ M.panels = {
     ["hurl-tests"] = { icon = "󰙨", name = "HurlTests" },
     ["hurl-variables"] = { icon = "󰫧", name = "HurlVariables" },
     ["hurl-cookies"] = { icon = "󰆘", name = "HurlCookies" },
+    ["hurl-settings"] = { icon = "󰒓", name = "HurlSettings" },
 }
 
 local done = false

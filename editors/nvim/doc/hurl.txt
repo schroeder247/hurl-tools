@@ -335,6 +335,11 @@ backticks. `format_on_save` does it on every |:w|.
 `codelens = true` shows Run and Debug above each request.
 |vim.lsp.codelens.run()| runs the one under the cursor.
 
+                                                          *hurl-settings-json*
+`.hurl/settings.json` has completion, |K| and checks as well. A JSON language
+server (jsonls) gets the same from the file's "$schema": when one attaches,
+this one leaves the file to it.
+
 Options for the client itself go in `lsp_opts`: |hurl-recipe-lsp|.
 
 ==============================================================================
@@ -602,6 +607,22 @@ Project ~
 :Hurl cookies           A panel with the cookies kept between runs and what
                         set each one, to change them. |hurl-cookies-panel|
 
+                                                              *:Hurl-settings*
+:Hurl settings          A panel with every setting of `.hurl/settings.json`,
+                        its value and where that comes from, to change them.
+                        |hurl-settings-panel|
+:Hurl settings {name}   Change one setting, asking for the value, or open the
+                        panel at a section, such as `auth`. Names and values
+                        complete. As with |:set|:
+    :Hurl settings http.maxTime=30              set it
+    :Hurl settings http.location!               flip true and false
+    :Hurl settings run.retry&                   reset it
+    :Hurl settings run.retry?                   show it, and what it does
+    :Hurl settings http.headers+=X-Trace: 1     add to a list
+    :Hurl settings http.headers-=X-Trace: 1     remove from it
+                        These change the project's own settings.json. The
+                        panel changes profiles and the levels above too.
+
                                                                  *:Hurl-check*
 :Hurl check [dir]       Check the project's configuration. Problems go to the
                         quickfix list and become diagnostics.
@@ -646,6 +667,7 @@ keeps for filetype plugins (`\` unless you set |maplocalleader|), so your
     <LocalLeader>g        find a request                <Plug>(hurl-find)
     <LocalLeader>T        the project's results         <Plug>(hurl-tests)
     <LocalLeader>v        the project's variables       <Plug>(hurl-variables)
+    <LocalLeader>,        the project's settings        <Plug>(hurl-settings)
     <LocalLeader>L        the run log (toggle)          <Plug>(hurl-log)
     gd                    go to a definition            <Plug>(hurl-definition)
     <LocalLeader>c        copy as cURL                  <Plug>(hurl-copy-curl)
@@ -786,7 +808,10 @@ ui                                                            *hurl-config-ui*
 
 Options are about Neovim. What a run does (timeouts, proxies, retries,
 variables) belongs to the project, in |hurl-settings|, so that it is the same
-for everyone.
+for everyone. |:Hurl-settings| changes it.
+
+A misspelled option or a value of the wrong type is reported when the plugin
+loads, and in |:Hurl-health|.
 
 ==============================================================================
 15. Statusline                                               *hurl-statusline*
@@ -994,8 +1019,8 @@ A profile for one project, from its own |exrc| ~
 <
 Place the panels with edgy.nvim ~
 
-The plugin's windows set `b:hurl_panel` to "response", "tests", "variables", "cookies" or
-"log", for layouts and statusline conditions: >lua
+The plugin's windows set `b:hurl_panel` to "response", "tests", "variables",
+"cookies", "settings" or "log", for layouts and statusline conditions: >lua
     require("edgy").setup({
       left = {
         {

@@ -10,6 +10,28 @@ commas are fine, in the editor, at run time and in `hurl-tools check`.
 Settings merge from the workspace level down to the project, key by key; see
 [Workspaces](../guide/workspaces.md#how-inheritance-works).
 
+## Change them without the file
+
+Every setting is also on a page, with its default, the value runs use and where that value
+comes from: this project, a [workspace level](../guide/workspaces.md) above it, or the profile
+in use.
+
+![The settings page: tabs for the project, the workspace and each profile, and the HTTP settings](../images/settings-page.jpg)
+
+- **VS Code:** run **Hurl: Open Project Settings**, or use the gear on `settings.json` and on
+  the **Variables & Profiles** view. The tabs choose what a change is saved to. The search finds
+  settings by name or description, **Only what is set** hides the rest, and **Undo** takes back
+  changes one by one.
+- **Neovim:** `:Hurl settings` opens [the same list](../neovim/projects.md#settings), and
+  `:Hurl settings http.maxTime=30` changes one.
+- **Terminal:** `hurl-tools settings` prints what is set and in which file. Add part of a name,
+  such as `hurl-tools settings retry`, to read what those settings do, or `--profile dev` to see
+  what a profile makes of them.
+
+A change edits only that value. Comments and the rest of the file stay as they are, and a file
+with a syntax error is left alone. A password or token written in the file is never shown: the
+page offers to keep it as a [secret](../guide/variables.md#secrets) instead.
+
 ## Example
 
 ```json

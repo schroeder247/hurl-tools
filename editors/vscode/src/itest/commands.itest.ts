@@ -901,6 +901,22 @@ describe('Every Hurl command', function () {
                 assert.strictEqual(host()!.value, row.value);
             }
         }],
+        ['hurl.openSettings', {
+            how: 'palette, api.hurl open: a change in the page lands in settings.json, and Undo takes it back',
+            run: async () => {
+                await open('api.hurl');
+                await exec('hurl.openSettings');
+                await eventually('the settings tab', () => webview('hurl.settingsEditor'));
+                const setting = () => api.settings()?.state?.settings.find((s) => s.key === 'run.repeat');
+                await eventually('run.repeat in the page', setting);
+                const before = lf(fs.readFileSync(f('.hurl/settings.json'), 'utf8'));
+                await api.settings()!.send({ type: 'set', key: 'run.repeat', place: '0:', value: 3 });
+                assert.strictEqual(setting()!.value, 3);
+                assert.match(fs.readFileSync(f('.hurl/settings.json'), 'utf8'), /"repeat": 3/);
+                await api.settings()!.send({ type: 'undo' });
+                assert.strictEqual(lf(fs.readFileSync(f('.hurl/settings.json'), 'utf8')), before);
+            }
+        }],
         ['hurl.vars.showLevels', {
             how: 'palette from a nested project; opens the workspace level\'s settings',
             run: async () => {

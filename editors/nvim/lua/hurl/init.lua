@@ -202,6 +202,12 @@ M.actions = {
         end,
         "Previous request",
     },
+    settings = {
+        function()
+            require("hurl.settings").open()
+        end,
+        "Every setting of the project",
+    },
     variables = {
         function()
             require("hurl.variables").open()

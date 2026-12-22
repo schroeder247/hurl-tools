@@ -129,6 +129,7 @@ with `.`.
 | `<LocalLeader>T` | The tests panel: every request of the project with its last result |
 | `<LocalLeader>L` | The run log: Hurl's output and what scripts logged, for every run |
 | `<LocalLeader>v` | The variables panel: every value, where it comes from and what it overrides |
+| `<LocalLeader>,` | The settings panel: every setting of the project and where its value comes from |
 | `gd` | Go to where a `{{variable}}` is set, or to a hook's script |
 | `<LocalLeader>c` | Copy the request as cURL |
 | `<LocalLeader>d` | Debug up to the request under the cursor |
@@ -169,6 +170,7 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 | `:Hurl var set [name] [value]` | Change a variable where it is stored (`.env`, settings or profile), or add one |
 | `:Hurl var session\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |
 | `:Hurl variables` | See and edit every variable of the project, where its value comes from and what it overrides |
+| `:Hurl settings [key=value]` | Every setting of `.hurl/settings.json`, with where its value comes from, to change them; with `key=value`, `key!`, `key&` or `key+=item`, change one as `:set` does |
 | `:Hurl steps` | Every step of the last run: what was written, what scripts put in, and which line did it |
 | `:Hurl cookies` | The cookies kept between runs, with what set each one: change, add and delete them |
 | `:Hurl response [view]`, `log [clear]` | The response window; the log of every run, as it happens |

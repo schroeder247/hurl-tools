@@ -11,6 +11,8 @@ end
 
 vim.filetype.add({
     extension = { hurl = "hurl" },
+    -- Comments and trailing commas are allowed in it.
+    pattern = { [".*/%.hurl/settings%.json"] = "jsonc" },
 })
 
 vim.api.nvim_create_user_command("Hurl", function(opts)
@@ -43,6 +45,17 @@ vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
     callback = function(ev)
         require("hurl").ensure()
         require("hurl.lsp").attach(ev.buf)
+    end,
+})
+
+-- .hurl/settings.json gets completion, hover and checks too, unless a JSON language server
+-- does that from the file's "$schema": then both would say everything twice.
+vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
+    group = group,
+    pattern = "*/.hurl/settings.json",
+    callback = function(ev)
+        require("hurl").ensure()
+        require("hurl.lsp").attach_settings(ev.buf)
     end,
 })
 

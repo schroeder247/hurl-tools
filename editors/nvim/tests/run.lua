@@ -1417,6 +1417,328 @@ test("cookies: the panel shows what set each one, and changes the jar", function
     ok(good, err)
 end, { tool = true })
 
+--- Waits for the language server. Neovim before 0.12 loses track of its buffers when one is
+--- wiped before the server has started, which the end of a short test does.
+local function attached()
+    wait(function()
+        local client = vim.lsp.get_clients({ bufnr = 0, name = "hurl" })[1]
+        return client and client.initialized
+    end, "the language server")
+end
+
+--- A workspace with one project: a comment, a profile, a plain-text password and a list.
+local function settings_project()
+    setup_project()
+    local ws = vim.fn.resolve(vim.fn.tempname())
+    local dir = ws .. "/shop"
+    vim.fn.mkdir(ws .. "/.hurl", "p")
+    vim.fn.mkdir(dir .. "/.hurl", "p")
+    vim.fn.writefile({ '{ "http": { "location": true }, "run": { "retry": 4 } }' }, ws .. "/.hurl/settings.json")
+    vim.fn.writefile({
+        "{",
+        "  // Kept, whatever changes.",
+        '  "http": { "headers": ["X-A: 1"] },',
+        '  "auth": { "method": "basic", "username": "u", "password": "hunter2" },',
+        '  "profiles": { "dev": { "insecure": true } }',
+        "}",
+    }, dir .. "/.hurl/settings.json")
+    vim.fn.writefile({ "GET http://127.0.0.1:1/a", "HTTP 200" }, dir .. "/a.hurl")
+    vim.cmd("edit " .. dir .. "/a.hurl")
+    attached()
+    local file = dir .. "/.hurl/settings.json"
+    return dir, file, ws
+end
+
+local function file_text(file)
+    return table.concat(vim.fn.readfile(file), "\n")
+end
+
+test("config: unknown options and wrong types are named", function()
+    local config = require("hurl.config")
+    eq({}, config.problems({}))
+    eq({}, config.problems(vim.deepcopy(config.defaults)), "the defaults are fine")
+    eq({}, config.problems({ mappings = false, cmd = "/x/hurl-tools", ui = "vim", lsp_opts = { on_attach = print } }))
+    eq({}, config.problems({ mappings = { run_all = false, send = { "<CR>", "<F5>" } } }))
+    local found = table.concat(
+        config.problems({
+            format_onsave = true,
+            zzz = 1,
+            format_on_save = "yes",
+            response = { position = "left" },
+            mappings = { settings = 4 },
+        }),
+        "\n"
+    )
+    ok(found:find("unknown option format_onsave: did you mean format_on_save?", 1, true), found)
+    ok(found:find("unknown option zzz\n", 1, true) or found:find("unknown option zzz$"), found)
+    ok(found:find("format_on_save must be a boolean, not a string", 1, true), found)
+    ok(found:find("response.position must be auto or", 1, true), found)
+    ok(found:find("mappings.settings must be a key", 1, true), found)
+end)
+
+test("settings: typed values are read by kind", function()
+    local parse = require("hurl.settings").parse
+    local function refused(s, text)
+        local v, err = parse(s, text)
+        ok(v == nil and err, vim.inspect({ text, v }))
+    end
+    eq(true, (parse({ key = "a", kind = "boolean" }, "on")))
+    eq(false, (parse({ key = "a", kind = "boolean" }, " FALSE ")))
+    refused({ key = "a", kind = "boolean" }, "maybe")
+    eq(5, (parse({ key = "a", kind = "integer" }, "5")))
+    for _, bad in ipairs({ "", "0x10", "1.5", "1e3", "inf", "nan", "five" }) do
+        refused({ key = "a", kind = "integer" }, bad)
+    end
+    refused({ key = "a", kind = "integer", minimum = 0 }, "-1")
+    refused({ key = "a", kind = "integer", maximum = 9 }, "10")
+    eq(1.5, (parse({ key = "a", kind = "number" }, "1.5")))
+    refused({ key = "a", kind = "enum", enum = { "x" } }, "y")
+    eq({ secret = "API_KEY" }, (parse({ key = "a", kind = "credential" }, "secret:API_KEY")))
+    refused({ key = "a", kind = "credential" }, "secret:a b")
+    eq("https://x", (parse({ key = "a", kind = "credential" }, "https://x")))
+    eq({ "A: 1", "B: 2" }, (parse({ key = "a", kind = "list" }, "A: 1\n\n B: 2 ")))
+    refused({ key = "variables.requiredSecrets", kind = "list" }, "no spaces")
+    refused({ key = "a", kind = "map" }, "x")
+end)
+
+test("settings: :Hurl settings changes one as :set does", function()
+    local dir, file = settings_project()
+    local function run(cmd, note)
+        notes = {}
+        vim.cmd("Hurl settings " .. cmd)
+        wait(function()
+            for _, n in ipairs(notes) do
+                if n.msg:find(note, 1, true) then
+                    return true
+                end
+            end
+        end, cmd .. " to say " .. note)
+    end
+    run("run.retry?", "run.retry = 4")
+    run("http.location?", "(workspace)")
+    run("run.retry=2", "run.retry = 2")
+    ok(file_text(file):find('"retry": 2', 1, true), file_text(file))
+    ok(file_text(file):find("// Kept, whatever changes.", 1, true), "the comment stays")
+    run("http.maxTime 30", "http.maxTime = 30")
+    run("http.location!", "http.location = false")
+    run("http.headers+=X-B: a = b", "http.headers")
+    ok(file_text(file):find('"X-B: a = b"', 1, true), file_text(file))
+    run("http.headers-=X-A: 1", "http.headers")
+    ok(not file_text(file):find("X-A", 1, true), file_text(file))
+    run("http.headers-=nope", "isn't in http.headers")
+    run("run.retry&", "Reset run.retry")
+    ok(not file_text(file):find('"run"', 1, true), "an empty section goes too: " .. file_text(file))
+    run("run.retry&", "isn't set in")
+    -- What it can't do changes nothing, and says why.
+    local before = file_text(file)
+    run("run.retry=lots", "whole number")
+    run("run.nope=1", "No setting is called run.nope")
+    run("run.retry!", "isn't true or false")
+    run("run.retry+=1", "isn't a list")
+    run("???", "Write it as")
+    eq(before, file_text(file))
+    -- A password never shows.
+    run("auth.password?", "••••••")
+    for _, n in ipairs(notes) do
+        ok(not n.msg:find("hunter2", 1, true), n.msg)
+    end
+    -- Broken JSON is left alone.
+    vim.fn.writefile({ '{ "http": { ' }, file)
+    run("run.retry=1", "run.retry")
+    eq('{ "http": { ', file_text(file))
+    ok(dir)
+end, { tool = true })
+
+test("settings: the profile in use is named when it wins", function()
+    local dir, file = settings_project()
+    local state = require("hurl.state")
+    state.set_profile(dir, "dev")
+    notes = {}
+    vim.cmd("Hurl settings http.insecure=false")
+    wait(function()
+        return last_note():find("Runs use the value of profile dev", 1, true) ~= nil
+    end, "the warning")
+    ok(file_text(file):find('"insecure": false', 1, true), file_text(file))
+    state.set_profile(dir, nil)
+end, { tool = true })
+
+test("settings: names and values complete", function()
+    settings_project()
+    local names = vim.fn.getcompletion("Hurl settings http.lo", "cmdline")
+    ok(vim.tbl_contains(names, "http.location"), vim.inspect(names))
+    eq({ "auth.flow=password" }, vim.fn.getcompletion("Hurl settings auth.flow=pass", "cmdline"))
+    eq({ "http.location=true" }, vim.fn.getcompletion("Hurl settings http.location=t", "cmdline"))
+end, { tool = true })
+
+test("settings: the panel shows where values come from, and changes them", function()
+    local dir, file, ws = settings_project()
+    local settings, pick = require("hurl.settings"), require("hurl.pick")
+    vim.cmd("Hurl settings")
+    wait(function()
+        return vim.bo.filetype == "hurl-settings" and vim.api.nvim_buf_line_count(0) > 5
+    end, "the panel")
+    local buf, win = vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win()
+    local function text()
+        return table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+    end
+    local function on(name)
+        for i, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+            if l:match("^  %S*%s+" .. name .. "%s") then
+                vim.api.nvim_set_current_win(win)
+                vim.api.nvim_win_set_cursor(win, { i, 0 })
+                return l
+            end
+        end
+        error("no line for " .. name .. " in\n" .. text())
+    end
+    local function press(keys)
+        vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+    end
+    ok(on("location"):find("(workspace)", 1, true), "inherited")
+    ok(on("headers"):find("●", 1, true), "set here")
+    ok(not text():find("hunter2", 1, true), "the password is hidden")
+    press("K")
+    -- <CR> flips it here, over the workspace's value.
+    on("location")
+    press("<CR>")
+    wait(function()
+        return file_text(file):find('"location": false', 1, true) and on("location"):find("●", 1, true)
+    end, "location to flip")
+    press("D")
+    wait(function()
+        return not file_text(file):find("location", 1, true) and on("location"):find("(workspace)", 1, true)
+    end, "location to go back")
+    -- A list opens in a buffer that :w saves, and an empty one resets it.
+    on("headers")
+    press("<CR>")
+    eq("acwrite", vim.bo.buftype)
+    eq({ "X-A: 1" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "X-C: 3", 'X-"D": 4' })
+    vim.cmd("write")
+    eq(false, vim.bo.modified)
+    ok(file_text(file):find([["X-\"D\": 4"]], 1, true), file_text(file))
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, {})
+    vim.cmd("write")
+    ok(not file_text(file):find("header", 1, true), file_text(file))
+    vim.cmd("close")
+    -- The profile: only what one can hold, written under it.
+    local select, input = pick.select, pick.input
+    local good, err = pcall(function()
+        pick.select = function(items, _, cb)
+            for _, l in ipairs(items) do
+                if l.profile == "dev" then
+                    return cb(l)
+                end
+            end
+        end
+        vim.api.nvim_set_current_win(win)
+        press("s")
+        ok(text():find("profile dev", 1, true), text())
+        ok(not text():find("  location ", 1, true), "a profile can't hold location")
+        pick.input = function(_, cb)
+            cb("7")
+        end
+        on("retry")
+        press("c")
+        wait(function()
+            return file_text(file):find('"retry": 7', 1, true)
+        end, "the profile's retry")
+        local doc = vim.json.decode(require("hurl.project").strip_jsonc(file_text(file)))
+        eq(7, doc.profiles.dev.retry)
+        -- A level above.
+        pick.select = function(items, _, cb)
+            for _, l in ipairs(items) do
+                if l.level == 1 then
+                    return cb(l)
+                end
+            end
+        end
+        press("s")
+        on("retry")
+        press("D")
+        wait(function()
+            return not file_text(ws .. "/.hurl/settings.json"):find("retry", 1, true)
+        end, "the workspace's retry to go")
+        press("o")
+        wait(function()
+            return vim.api.nvim_buf_line_count(buf) < 6 and text():find("● location", 1, true)
+        end, "only what is set")
+        press("o")
+        press("]]")
+        press("zM")
+        press("zR")
+        press("e")
+        eq(ws .. "/.hurl/settings.json", vim.fn.resolve(vim.api.nvim_buf_get_name(0)))
+        attached()
+    end)
+    pick.select, pick.input = select, input
+    ok(good, err)
+    ok(dir)
+end, { tool = true })
+
+test("lsp: settings.json has completion, hover and checks, unless jsonls does it", function()
+    local _, file = settings_project()
+    local lsp = require("hurl.lsp")
+    vim.cmd("edit " .. file)
+    eq("jsonc", vim.bo.filetype)
+    local buf = vim.api.nvim_get_current_buf()
+    local function client()
+        return vim.lsp.get_clients({ bufnr = buf })[1]
+    end
+    wait(function()
+        return client() and client().initialized
+    end, "the server")
+    vim.api.nvim_buf_set_lines(buf, 2, 3, false, { '  "http": { "locaton": true },' })
+    wait(function()
+        for _, d in ipairs(vim.diagnostic.get(buf)) do
+            if d.message:find("locaton", 1, true) then
+                eq(2, d.lnum)
+                return true
+            end
+        end
+    end, "the typo's problem")
+    local res = vim.lsp.buf_request_sync(buf, "textDocument/hover", {
+        textDocument = { uri = vim.uri_from_bufnr(buf) },
+        position = { line = 3, character = 14 },
+    }, 5000)
+    ok(vim.inspect(res):find("contents", 1, true) and vim.inspect(res):find("auth.method", 1, true), vim.inspect(res))
+    -- A JSON server that attaches later takes over.
+    local fake = vim.lsp.start({
+        name = "jsonls",
+        cmd = function(dispatchers)
+            return {
+                request = function(method, _, cb)
+                    if method == "initialize" then
+                        cb(nil, { capabilities = { textDocumentSync = { openClose = true, change = 2 } } })
+                    elseif method == "shutdown" then
+                        cb(nil, nil)
+                    end
+                    return true, 1
+                end,
+                notify = function(method)
+                    if method == "exit" then
+                        dispatchers.on_exit(0, 0)
+                    end
+                    return true
+                end,
+                is_closing = function()
+                    return false
+                end,
+                terminate = function() end,
+            }
+        end,
+    }, { bufnr = buf })
+    ok(fake)
+    wait(function()
+        local names = vim.tbl_map(function(c)
+            return c.name
+        end, vim.lsp.get_clients({ bufnr = buf }))
+        return vim.deep_equal({ "jsonls" }, names)
+    end, "ours to step back")
+    eq(0, #vim.diagnostic.get(buf), "its problems are gone")
+    ok(lsp)
+end, { tool = true })
+
 test("scripts: :Hurl hook adds a hook, its script and the types", function()
     setup_project()
     vim.cmd("edit! " .. root .. "/api.hurl")

@@ -61,6 +61,7 @@ in `:help hurl`.
 | `:Hurl var list`, `:Hurl var remove [name]` | Shows the session's variables, removes one |
 | `:Hurl variables` | Opens the [variables panel](./projects#every-variable-and-where-it-comes-from) |
 | `:Hurl cookies` | Opens the [cookies panel](./projects#cookies) |
+| `:Hurl settings [setting]` | Opens the [settings panel](./projects#settings), or changes one setting: `key=value`, `key!`, `key&`, `key+=item`, `key-=item`; `key?` shows it |
 | `:Hurl auth status\|login\|refresh\|logout\|claims` | The project's [auth](../guide/auth) |
 | `:Hurl sync [spec]` | Creates or refreshes requests from [OpenAPI](../guide/api-sync) |
 | `:Hurl check [dir]` | Checks the project's configuration, to the quickfix list |
@@ -96,6 +97,7 @@ so your `<Leader>` keys keep working. The option name goes in
 | `<LocalLeader>g` | Find a request | | `find` | `<Plug>(hurl-find)` |
 | `<LocalLeader>T` | The tests panel | | `tests` | `<Plug>(hurl-tests)` |
 | `<LocalLeader>v` | The variables panel | | `variables` | `<Plug>(hurl-variables)` |
+| `<LocalLeader>,` | The project's settings | | `settings` | `<Plug>(hurl-settings)` |
 | `<LocalLeader>L` | The run log, show and hide | | `log` | `<Plug>(hurl-log)` |
 | `gd` | Go to where a variable is set, or to a hook's script | | `definition` | `<Plug>(hurl-definition)` |
 | `<LocalLeader>c` | Copy as cURL | | `copy_curl` | `<Plug>(hurl-copy-curl)` |
@@ -174,7 +176,27 @@ These are fixed.
 | `R` | Refreshes |
 | `q`, `g?` | Close, list the keys |
 
+### In the settings panel
+
+| Key | Does |
+|---|---|
+| `<CR>`, `c` | Changes the setting: flips `true` and `false`, else asks. A list opens in a buffer that `:w` saves |
+| `D` | Resets it: removes it from `settings.json` |
+| `s` | Picks whose settings to show and change: the project, a level above, a profile |
+| `o` | Shows only what is set, or every setting |
+| `K` | Shows every detail |
+| `e` | Opens `settings.json` at the setting |
+| `<C-x>`, `<C-v>`, `<C-t>` | Do the same in a split, a vertical split or a tab |
+| `p` | Picks the profile runs use |
+| `y` | Copies the setting's name |
+| `]]`, `[[` | Next and previous section; `zM` folds them all |
+| `R` | Refreshes |
+| `q`, `g?` | Close, list the keys |
+
 ## Options
+
+A misspelled option or a value of the wrong type is reported when the plugin loads and in
+`:checkhealth hurl`.
 
 | Option | Default | Does |
 |---|---|---|

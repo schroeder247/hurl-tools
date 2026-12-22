@@ -16,6 +16,7 @@ explain them once, for everyone; this page is the Neovim side of each.
 | Sign in | `:Hurl auth login` | [Auth](../guide/auth) |
 | Add a script to a request | `:Hurl hook after check.js` | [Scripts and hooks](../guide/scripts) |
 | Generate requests from OpenAPI | `:Hurl sync openapi.yaml` | [API sync](../guide/api-sync) |
+| See and change every setting | `:Hurl settings` or `<LocalLeader>,` | [Settings](../reference/settings-json) |
 | Check the configuration | `:Hurl check` | [Settings](../reference/settings-json) |
 
 ## Profiles
@@ -26,6 +27,37 @@ back to no profile.
 
 Show it in your [statusline](./customize#statusline), so you never send to production by
 accident.
+
+## Settings
+
+`:Hurl settings` opens every setting of [`.hurl/settings.json`](../reference/settings-json), with
+the value runs use and where it comes from. A `●` marks what is set here, and the line under the
+cursor says what the setting does.
+
+![The settings panel: HTTP settings, with a value from the workspace](../images/nvim-settings.jpg)
+
+- `<CR>` changes a setting: it flips `true` and `false`, offers the choices, or asks for the value.
+  A list opens in a small buffer, one item per line, that `:w` saves.
+- `D` resets it, which removes it from the file.
+- `s` picks whose settings to show and change: the project, a level above it, or a profile.
+- `o` shows only what is set, and `K` everything about one setting.
+- `e` opens `settings.json` at it.
+
+[All its keys](./reference#in-the-settings-panel). One setting is quicker to change from the
+command line, which works as `:set` does and completes names and values with `<Tab>`:
+
+| Command | Does |
+|---|---|
+| `:Hurl settings http.maxTime=30` | Sets it for the project |
+| `:Hurl settings http.location!` | Flips `true` and `false` |
+| `:Hurl settings http.headers+=X-Trace: 1` | Adds to a list; `-=` removes |
+| `:Hurl settings run.retry&` | Resets it |
+| `:Hurl settings run.retry?` | Shows the value, where it comes from and what it does |
+| `:Hurl settings auth` | Opens the panel at a section |
+
+In `settings.json` itself, completion offers the keys and values, `K` explains them, and mistakes are
+marked as you type. If you use `jsonls`, it does this from the file's `$schema`, and the plugin
+leaves it to that.
 
 ## Values for this session
 
