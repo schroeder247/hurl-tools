@@ -87,7 +87,8 @@ it, read from `.hurl/cache/`. So you can log in once and then send any later req
 own. **Hurl: Clear Captured Values** forgets them.
 
 On the command line, `hurl-tools run --cache-captures` writes captures to `.hurl/.env.cache`
-so the next run, or another file, can use them.
+so the next run, or another file, can use them. Git ignores that file: a run adds it to
+`.hurl/.gitignore` when no rule covers it yet.
 
 ## Secrets
 

@@ -315,6 +315,9 @@ interface HurlBuiltins {
      * returns its result. The runner executes it; the file stays plain Hurl. The path is
      * relative to this file, then to the project. Throws when the file is missing, does
      * not parse, or calls nest deeper than `scripts.maxDepth` (16).
+     *
+     * When the file fails, so does the request this hook belongs to, unless you pass
+     * `allowFailure: true` to handle the result yourself.
      * @example for (const id of [1, 2, 3]) hurl.run("items/get.hurl", { vars: { id }, key: id });
      */
     run(file: string, options?: HurlRunOptions): HurlRunResult;
@@ -327,6 +330,11 @@ interface HurlRunOptions {
     vars?: Record<string, unknown>;
     /** Tells repeated runs of one file apart in the trace and results, e.g. a loop's item id. */
     key?: string | number;
+    /**
+     * A failure of the file doesn't fail this hook's request: look at `failed` yourself.
+     * For polling, or for a check that is meant to fail.
+     */
+    allowFailure?: boolean;
 }
 
 /** One request of a file run with `hurl.run()`. */

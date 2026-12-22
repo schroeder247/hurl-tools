@@ -24,6 +24,7 @@ pub mod auth;
 pub mod cookie_jar;
 pub mod dataflow;
 pub mod dotenv;
+pub mod git_ignore;
 pub mod header_check;
 pub mod history;
 pub mod hooks;
@@ -95,8 +96,12 @@ struct Args {
 /// Arguments for running Hurl files.
 #[derive(clap::Args, Debug)]
 struct RunArgs {
-    /// Input .hurl files (if omitted, uses files.patterns from config)
+    /// Input .hurl files or folders (if omitted, uses files.patterns from config)
     files: Vec<PathBuf>,
+
+    /// The folders among `files` as given, which their .hurl files have replaced
+    #[arg(skip)]
+    folders: Vec<PathBuf>,
 
     /// Settings file to use instead of the project's `.hurl/settings.json` (found in the current or a parent directory)
     #[arg(short, long)]
@@ -1174,6 +1179,7 @@ where
     // If no arguments at all, still try run_hurl — glob patterns from config may provide files
     let run_args = args.run.unwrap_or_else(|| RunArgs {
         files: Vec::new(),
+        folders: Vec::new(),
         config: None,
         profile: None,
         output: None,
@@ -1197,6 +1203,7 @@ where
 
 fn run_hurl(mut args: RunArgs) -> Result<()> {
     logging::init(args.log_level.as_deref());
+    expand_folders(&mut args)?;
     if args.config.is_none() && !args.files.is_empty() {
         // Each file runs in its own project: the nearest folder with .hurl/ above it.
         let cwd = std::env::current_dir().unwrap_or_default();
@@ -1859,6 +1866,68 @@ pub fn is_library_file(file: &Path) -> bool {
     false
 }
 
+/// Replaces the folders among `args.files` with the tests in them, so they run like files
+/// named one by one: in their own project and with their hooks. As in a run of the whole
+/// project, helper files and what is under `.hurl/` stay out, unless named themselves.
+fn expand_folders(args: &mut RunArgs) -> Result<()> {
+    if !args.files.iter().any(|f| f.is_dir()) {
+        return Ok(());
+    }
+    let mut named = Vec::new();
+    let mut found = Vec::new();
+    for f in std::mem::take(&mut args.files) {
+        if f.is_dir() {
+            let mut inside = Vec::new();
+            hurl_files_in(&f, &mut inside)
+                .with_context(|| format!("reading the folder {}", f.display()))?;
+            inside.sort();
+            args.files.extend(inside.iter().cloned());
+            found.extend(inside);
+            args.folders.push(f);
+        } else {
+            named.push(f.clone());
+            args.files.push(f);
+        }
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let named: std::collections::HashSet<PathBuf> =
+        named.iter().map(|f| absolute(f, &cwd)).collect();
+    let helpers = called_helpers(&found, &cwd);
+    let mut seen = std::collections::HashSet::new();
+    args.files.retain(|f| {
+        let abs = absolute(f, &cwd);
+        (named.contains(&abs) || !(is_library_file(f) || helpers.contains(&abs)))
+            && seen.insert(abs)
+    });
+    if args.files.is_empty() {
+        let folders: Vec<String> = args
+            .folders
+            .iter()
+            .map(|f| f.display().to_string())
+            .collect();
+        anyhow::bail!("No .hurl files to run in {}", folders.join(", "));
+    }
+    Ok(())
+}
+
+/// The `.hurl` files in `dir` and its subfolders, except `.hurl/` ones. Links to folders
+/// are not followed, so a link to a folder above can't loop.
+fn hurl_files_in(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            if entry.file_name() != ".hurl" {
+                hurl_files_in(&path, files)?;
+            }
+        } else if path.extension().is_some_and(|e| e == "hurl") && path.is_file() {
+            // `./users.hurl` as `users.hurl` in messages and reports.
+            files.push(path.strip_prefix(".").unwrap_or(&path).to_path_buf());
+        }
+    }
+    Ok(())
+}
+
 /// The folder with `.hurl/` nearest above `file` (`cwd` when there is none).
 fn file_project(file: &Path, cwd: &Path) -> PathBuf {
     let abs = if file.is_absolute() {
@@ -1893,6 +1962,7 @@ fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Resu
     let given: Vec<std::ffi::OsString> = args
         .files
         .iter()
+        .chain(&args.folders)
         .map(|f| f.clone().into_os_string())
         .collect();
     // The original command line without its files, then each group's files.
@@ -1907,12 +1977,37 @@ fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Resu
         "--cache-file",
         "--secrets-file",
     ];
+    // The value of any other option may be spelled like a file or folder that was given
+    // (`--profile staging staging`).
+    const VALUE_OPTIONS: [&str; 12] = [
+        "-c",
+        "--config",
+        "-p",
+        "--profile",
+        "-f",
+        "--format",
+        "--at-line",
+        "--to-line",
+        "--from-line",
+        "--secret",
+        "--variable",
+        "--log-level",
+    ];
     let mut path_next = false;
-    for a in argv.filter(|a| !given.contains(a)) {
+    let mut value_next = false;
+    for a in argv {
         let text = a.to_string_lossy().into_owned();
         if path_next {
             options.push(cwd.join(&a).into_os_string());
             path_next = false;
+        } else if value_next {
+            options.push(a);
+            value_next = false;
+        } else if given.contains(&a) {
+            continue;
+        } else if VALUE_OPTIONS.contains(&text.as_str()) {
+            options.push(a);
+            value_next = true;
         } else if PATH_OPTIONS.contains(&text.as_str()) {
             options.push(a);
             path_next = true;
@@ -2050,12 +2145,13 @@ fn run_hurl_with_report(
         .context("creating the run's report folder")?;
     let report_dir = report.path().to_path_buf();
     let started = std::time::Instant::now();
-    // A suite in the terminal (several files, or part of a multi-project run): a line per
-    // file and totals, like `hurl --test`, instead of the last response body of the run.
-    let summarize = (args.files.len() > 1 || std::env::var_os(SUITE_ENV).is_some())
-        && !args.json
-        && !config.run.test
-        && config.output.output_file.is_none();
+    // A suite in the terminal (several files, a folder, or part of a multi-project run): a
+    // line per file and totals, like `hurl --test`, instead of the last response body.
+    let summarize =
+        (args.files.len() > 1 || !args.folders.is_empty() || std::env::var_os(SUITE_ENV).is_some())
+            && !args.json
+            && !config.run.test
+            && config.output.output_file.is_none();
     if summarize {
         config.output.no_output = true;
     }
@@ -3625,11 +3721,18 @@ fn update_env_cache(
     if let Some(parent) = cache_file.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
+    // Captures are often tokens: ignored by Git before the first one is written.
+    if let Err(e) = git_ignore::keep_out_of_git(cache_file) {
+        logging::warn_user(&format!(
+            "could not add {} to .hurl/.gitignore ({e}): don't commit it, it can hold tokens",
+            cache_file.display()
+        ));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
         .open(cache_file)
         .with_context(|| format!("Failed to open cache file: {}", cache_file.display()))?;
     file.lock()

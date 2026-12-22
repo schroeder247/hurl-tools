@@ -937,7 +937,8 @@ impl EntryRunner {
         );
         let started = std::time::Instant::now();
         let found = NestedSecrets::default();
-        let runner = self.nested_runner(&path, found.clone());
+        let failed = FailedRuns::default();
+        let runner = self.nested_runner(&path, found.clone(), failed.clone());
         let result = self
             .run
             .host
@@ -949,6 +950,11 @@ impl EntryRunner {
         }
         let out = match result {
             Ok(mut out) => {
+                // An onError handler decides about its request itself (`retry`, `skip`...).
+                if phase != Phase::Error {
+                    let failed = failed.lock().map(|f| f.clone()).unwrap_or_default();
+                    out.tests.extend(failed);
+                }
                 if !found.is_empty() {
                     for log in &mut out.logs {
                         log.message = redact_secrets(&log.message, &self.run.secrets);
@@ -995,8 +1001,13 @@ impl EntryRunner {
 
     /// Serves `hurl.run()` for a hook of the step at `path`: runs another file with this
     /// run's settings, variables and cookie jar.
-    /// `found` gets the secrets it captures.
-    fn nested_runner(&self, path: &str, found: NestedSecrets) -> hurl_script::RunFn {
+    /// `found` gets the secrets it captures, `failed` the runs that fail their caller.
+    fn nested_runner(
+        &self,
+        path: &str,
+        found: NestedSecrets,
+        failed: FailedRuns,
+    ) -> hurl_script::RunFn {
         let mut run = self.run.clone();
         run.base_args
             .extend(["--cookie-jar".into(), self.jar.display().to_string()]);
@@ -1012,6 +1023,7 @@ impl EntryRunner {
             root: PathBuf::from(&self.project.root),
             caller_path: path.to_string(),
             found,
+            failed,
         };
         std::sync::Arc::new(move |request: &str| {
             let call = call.clone();
@@ -1872,6 +1884,10 @@ impl EntryRunner {
 /// Secrets that the files a hook ran with `hurl.run()` know, their captures included.
 type NestedSecrets = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
 
+/// The `hurl.run()` calls of a hook that failed, as failed tests of the hook, so a loop
+/// that doesn't look at its results can't pass. Calls with `allowFailure` stay out.
+type FailedRuns = std::sync::Arc<std::sync::Mutex<Vec<hurl_script::TestOutcome>>>;
+
 /// What this process's runs captured that must not be saved.
 #[derive(Default)]
 pub(crate) struct Noted {
@@ -1916,6 +1932,8 @@ struct NestedCall {
     caller_path: String,
     /// Gets the secrets of the run.
     found: NestedSecrets,
+    /// Gets the run when it fails.
+    failed: FailedRuns,
 }
 
 /// `hurl.run()` runs only `.hurl` files inside the workspace (the repository, else the
@@ -1946,6 +1964,9 @@ struct NestedRequest {
     vars: BTreeMap<String, Value>,
     #[serde(default)]
     key: Option<Value>,
+    /// The caller handles a failure itself: it doesn't fail the caller's request.
+    #[serde(default, rename = "allowFailure")]
+    allow_failure: bool,
 }
 
 impl NestedCall {
@@ -2019,6 +2040,7 @@ impl NestedCall {
         let mut captures = serde_json::Map::new();
         let mut steps = Vec::new();
         let mut tests = Vec::new();
+        let mut first_failure = None;
         for e in &entries {
             let t = std::time::Instant::now();
             let o = runner.run_entry(e.index, false);
@@ -2050,12 +2072,25 @@ impl NestedCall {
             tests.extend(o.checks.iter().map(|c| {
                 serde_json::json!({"name": c.name, "passed": c.passed, "message": c.message, "line": c.line})
             }));
+            if o.exit_code != 0 && o.skipped.is_none() && first_failure.is_none() {
+                first_failure = Some(failure_text(e.line, &o));
+            }
             code = worst(code, o.exit_code);
             if o.stops_file(continue_on_error) {
                 break;
             }
         }
         runner.finish()?;
+        if code != 0 && !req.allow_failure {
+            if let Ok(mut failed) = self.failed.lock() {
+                failed.push(hurl_script::TestOutcome {
+                    name: format!("{shown}{key}"),
+                    passed: false,
+                    message: first_failure,
+                    line: None,
+                });
+            }
+        }
         let ms = started.elapsed().as_millis() as u64;
         trace::event(
             "call.return",
@@ -2073,6 +2108,57 @@ impl NestedCall {
             "tests": tests,
             "ms": ms,
         }))
+    }
+}
+
+/// Why a request failed, in one line: the first failed hook, assert or connection error.
+fn failure_text(line: u32, o: &EntryOutcome) -> String {
+    let assert = || {
+        let asserts = o.report_entry.as_ref()?["asserts"].as_array()?;
+        let failed = asserts
+            .iter()
+            .find(|a| a["success"] == Value::Bool(false))?;
+        let message = failed["message"].as_str().unwrap_or("assert failed");
+        Some((
+            failed["line"].as_u64().unwrap_or(line.into()),
+            message.to_string(),
+        ))
+    };
+    let (line, message) = o
+        .failures
+        .first()
+        .map(|(_, m)| (line.into(), m.clone()))
+        .or_else(assert)
+        .unwrap_or_else(|| (line.into(), "the request failed".to_string()));
+    format!("line {line}: {}", one_line(&message))
+}
+
+/// Hurl's report of a failed assert (a title, the source around it, `^^^ actual value is
+/// <500>` or `actual:` and `expected:` lines) as its title and what was wrong.
+fn one_line(message: &str) -> String {
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !message.contains("\n  --> ") && !message.contains("\n --> ") {
+        return words(message);
+    }
+    let mut lines = message.lines();
+    let title = words(lines.next().unwrap_or_default());
+    let details: Vec<String> = lines
+        .filter_map(|l| {
+            let l = l.split_once('|')?.1.trim();
+            let marked = l
+                .strip_prefix('^')
+                .map(|r| r.trim_start_matches('^').trim());
+            let compared = || (l.starts_with("actual:") || l.starts_with("expected:")).then_some(l);
+            marked
+                .or_else(compared)
+                .filter(|d| !d.is_empty())
+                .map(words)
+        })
+        .collect();
+    if details.is_empty() {
+        title
+    } else {
+        format!("{title}: {}", details.join(", "))
     }
 }
 
@@ -2407,6 +2493,9 @@ pub fn persist_variable(root: &Path, name: &str, value: &Value, local: bool) -> 
         anyhow::bail!("can't persist {name}: a .env value can't span several lines");
     }
     fs::create_dir_all(path.parent().unwrap_or(root))?;
+    if local {
+        crate::git_ignore::keep_out_of_git(&path).context("adding it to .hurl/.gitignore")?;
+    }
     let text = if text
         .chars()
         .any(|c| c.is_whitespace() || c == '#' || c == '"' || c == '\'')
@@ -3082,5 +3171,25 @@ mod hook_error_tests {
         let e = "TypeError: x\n    at helper (file:///p/.hurl/scripts/lib/h.js:2:3)\n    at file:///p/.hurl/scripts/sub/boom.js:7:5";
         assert!(hook_error("sub/boom.js", e).starts_with("sub/boom.js:7:5: TypeError"));
         assert_eq!(hook_error("a.js", "no stack"), "a.js: no stack");
+    }
+}
+
+#[cfg(test)]
+mod one_line_tests {
+    use super::one_line;
+
+    #[test]
+    fn hurls_assert_reports_fit_on_a_line() {
+        let status = "Assert status code\n  --> _u.hurl:2:6\n   |\n   | GET http://x/{{id}}\n 2 | HTTP 404\n   |      ^^^ actual value is <200>\n   |";
+        assert_eq!(
+            one_line(status),
+            "Assert status code: actual value is <200>"
+        );
+        let value = "Assert failure\n  --> a.hurl:4:0\n   |\n   | GET http://x\n   | ...\n 4 | jsonpath \"$.name\" == \"Bob\"\n   |   actual:   string <user1>\n   |   expected: string <Bob>\n   |";
+        assert_eq!(
+            one_line(value),
+            "Assert failure: actual: string <user1>, expected: string <Bob>"
+        );
+        assert_eq!(one_line("x.js: test 'a'\n failed"), "x.js: test 'a' failed");
     }
 }

@@ -6,6 +6,16 @@ All notable changes to the Hurl extension for VS Code. The format follows
 version only fixes bugs, and settings, commands and the `.hurl/` layout keep working
 across minor versions. Release tags are `v<version>`; every 0.x version is a pre-release.
 
+## [Unreleased]
+
+### Changed
+- **A file run with `hurl.run()` that fails now fails the request that ran it**, and so the run and its reports. A loop that didn't check each result passed with exit code 0. Pass `allowFailure: true` when a failure is expected, such as while polling.
+- **`hurl-tools run <folder>` leaves helper files out** (`_name.hurl`, `# @library`, files a hook calls with `vars`), like a run of the whole project, prints a line per file, and fails when the folder has no `.hurl` files.
+
+### Fixed
+- **`hurl-tools run <folder>` runs hooks.** It skipped every script without saying so.
+- **Captured values can't be committed by accident.** A run adds `.hurl/.env.cache` (and `.env.local`, when a script saves to it) to `.hurl/.gitignore` when no rule covers it yet. Only projects made with **Create Hurl Project** were covered.
+
 ## [0.2.0] - 2026-12-21
 
 The second pre-release, still not on the Marketplace or Open VSX: install the `.vsix` from this
