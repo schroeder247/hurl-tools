@@ -21,8 +21,13 @@ use hurl_core::text::Format;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::Captured;
+
 /// Environment variable that asks a child to report; its value is the line marker.
 const INSPECT_ENV: &str = "HURL_TOOLS_INSPECT";
+
+/// After the marker, on the line that holds a [`Captured`] instead of an [`Event`].
+const CAPTURED: &str = "captured:";
 
 /// Shown in place of a secret's value.
 pub const SECRET_MASK: &str = "••••••";
@@ -338,6 +343,17 @@ pub(crate) fn observe_if_asked() {
     }
 }
 
+/// Ends what a child reports: what it captured, for the parent alone (secrets included).
+pub(crate) fn report_captured(captured: &Captured) {
+    if let Ok(marker) = std::env::var(INSPECT_ENV) {
+        let json = serde_json::to_string(captured).unwrap_or_default();
+        let mut out = std::io::stdout().lock();
+        let _ = out
+            .write_all(format!("\n{marker}{CAPTURED}{json}\n").as_bytes())
+            .and_then(|()| out.flush());
+    }
+}
+
 impl Reporter {
     fn send(&self, event: &Event) -> Vec<Edit> {
         let json = serde_json::to_string(event).unwrap_or_default();
@@ -371,7 +387,8 @@ impl Reporter {
     }
 }
 
-fn mask(text: &str, secrets: &[String]) -> String {
+/// Replaces each of `secrets` in `text` with [`SECRET_MASK`].
+pub fn mask(text: &str, secrets: &[String]) -> String {
     let mut text = text.to_string();
     for s in secrets.iter().filter(|s| !s.is_empty()) {
         if text.contains(s.as_str()) {
@@ -611,12 +628,12 @@ fn error_text(e: &RunnerError) -> String {
 
 /// Runs `command` (see [`crate::self_command`]) and calls `on_event` for each step. Where
 /// the child waits, it goes on when `on_event` returns, with the changes it returned.
-/// Returns the exit code and what Hurl wrote to standard error. When `on_event` fails, the
+/// Returns the exit code, what Hurl wrote to standard error and what it captured. When `on_event` fails, the
 /// child is stopped and nothing more is sent.
 pub fn run_inspected(
     mut command: Command,
     on_event: &mut dyn FnMut(Event) -> std::io::Result<Vec<Edit>>,
-) -> std::io::Result<(i32, String)> {
+) -> std::io::Result<(i32, String, Captured)> {
     let marker = format!(
         "hurl-inspect-{}-{:x}:",
         std::process::id(),
@@ -636,15 +653,15 @@ pub fn run_inspected(
         let _ = child.kill();
     }
     let status = child.wait()?;
-    let stderr = result?;
-    Ok((status.code().unwrap_or(3), stderr))
+    let (stderr, captured) = result?;
+    Ok((status.code().unwrap_or(3), stderr, captured))
 }
 
 fn follow(
     child: &mut Child,
     marker: &str,
     on_event: &mut dyn FnMut(Event) -> std::io::Result<Vec<Edit>>,
-) -> std::io::Result<String> {
+) -> std::io::Result<(String, Captured)> {
     let missing = || Error::other("the child has no pipes");
     let mut stdin = child.stdin.take().ok_or_else(missing)?;
     let stdout = child.stdout.take().ok_or_else(missing)?;
@@ -656,6 +673,7 @@ fn follow(
     });
     let mut reader = BufReader::new(stdout);
     let mut line = Vec::new();
+    let mut captured = Captured::default();
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
@@ -664,6 +682,10 @@ fn follow(
         let Some(event) = line.strip_prefix(marker.as_bytes()) else {
             continue;
         };
+        if let Some(json) = event.strip_prefix(CAPTURED.as_bytes()) {
+            captured = serde_json::from_slice(json)?;
+            continue;
+        }
         let event: Event = serde_json::from_slice(event)?;
         let waits = event.waits();
         let edits = on_event(event)?;
@@ -673,7 +695,7 @@ fn follow(
             stdin.flush()?;
         }
     }
-    Ok(errors.join().unwrap_or_default())
+    Ok((errors.join().unwrap_or_default(), captured))
 }
 
 // ---------------------------------------------------------------------------

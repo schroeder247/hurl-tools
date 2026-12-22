@@ -18,7 +18,8 @@ This page covers what the editor does with it.
 Above every request, CodeLens offers:
 
 - **Send**: runs this request only. Captures from earlier requests are reused from their
-  last run, so you don't have to re-run a login every time.
+  last run, so you don't have to re-run a login every time. One marked `redact` is never saved: use
+  **Run to here** for a request that needs it.
 - **Run to here**: runs every request from the top of the file through this one, so
   captures are fresh.
 - **Debug**: the same, but stops at breakpoints. See [Debugging](./testing.md#debugging).

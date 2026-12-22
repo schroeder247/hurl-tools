@@ -520,7 +520,8 @@
     const secrets = Object.freeze({
       get: (name) => secretValues[name],
       has: (name) => name in secretValues,
-      names: () => Object.keys(secretValues),
+      // Values that are only kept to be redacted have no name of their own.
+      names: () => Object.keys(secretValues).filter((n) => !n.startsWith("__redacted_")),
       set: (name, value) => {
         checkName("secret", name);
         secretValues[name] = String(value);
