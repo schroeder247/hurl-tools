@@ -50,6 +50,16 @@ describe('request log', () => {
         assert.match(formatRun(r, 'a'), /… \(10 more characters/);
     });
 
+    it('cuts a body after bodyLines lines, and logs it whole with 0', () => {
+        const r = run();
+        r.files[0].entries[0].calls[0].response.bodyText = JSON.stringify({ items: Array.from({ length: 30 }, (_, i) => i) });
+        r.files[0].entries[0].calls[0].response.headers = [{ name: 'Content-Type', value: 'application/json' }];
+        const cut = formatRun(r, 'a', { bodyLines: 5 });
+        assert.match(cut, /\n {4}2,\n… 29 more lines \(the response viewer shows all of it/);
+        assert.doesNotMatch(cut, /\n {4}29\n/);
+        assert.match(formatRun(r, 'a', { bodyLines: 0 }), /\n {4}29\n/);
+    });
+
     it('reports a run that did not start, with Hurl\'s error', () => {
         const text = formatRun(run({ files: [], exitCode: 2, stderr: 'error: Parsing error\n  --> api.hurl:1:1' }), 'api.hurl');
         assert.match(text, /error: Parsing error/);
