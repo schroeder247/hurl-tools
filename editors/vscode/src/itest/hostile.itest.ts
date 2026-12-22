@@ -88,6 +88,20 @@ describe('Hostile input', function () {
         }
     });
 
+    it('changes an open settings.json that another program has just written', async () => {
+        const doc = await vscode.workspace.openTextDocument(uri('.hurl/settings.json'));
+        await vscode.window.showTextDocument(doc);
+        const saved = settings();
+        saved.variables.inline.fromOutside = 'kept';
+        fs.writeFileSync(f('.hurl/settings.json'), JSON.stringify(saved, null, 2));
+        prompts.answer('area');
+        await exec('hurl.var.rename', { type: 'var', layer: { kind: 'settings', root: f() }, name: 'region', value: 'eu-west-1' });
+        const inline = settings().variables.inline;
+        assert.strictEqual(inline.fromOutside, 'kept');
+        assert.strictEqual(inline.area, 'eu-west-1');
+        assert.ok(!doc.isDirty);
+    });
+
     it('adds an assert to a request whose response line has a comment', async () => {
         await vscode.window.showTextDocument(uri('basic.hurl'));
         await exec('hurl.sendRequest', uri('basic.hurl'), 2);

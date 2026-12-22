@@ -239,7 +239,7 @@ export function buildPipeline(entries: HurlEntry[]): Pipeline {
 /** Renders a pipeline as a Mermaid flowchart, for READMEs and pull requests. */
 export function pipelineToMermaid(p: Pipeline): string {
     const out = ['flowchart TD'];
-    const q = (s: string) => s.replace(/"/g, '#quot;');
+    const q = (s: string) => s.replace(/"/g, '#quot;').replace(/</g, '#lt;').replace(/>/g, '#gt;');
     for (const i of p.inputs) {
         out.push(`    in_${i.name}(["${q(i.name)}"])`);
     }

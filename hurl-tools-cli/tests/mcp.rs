@@ -375,6 +375,15 @@ async fn the_gate_keeps_runs_on_the_projects_hosts() {
         "{text}"
     );
     assert!(run["blockedByGate"].is_array(), "{text}");
+
+    // A blocked request with no asserts has not passed: it never reached the API.
+    let (_, run, text) = call(
+        &client,
+        "hurl_send",
+        json!({"text": "GET http://example.invalid/x\n"}),
+    )
+    .await;
+    assert_eq!(run["ok"], false, "{text}");
     client.cancel().await.ok();
 
     // Even with every host allowed, metadata addresses stay out of reach.

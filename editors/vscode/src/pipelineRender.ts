@@ -417,6 +417,10 @@ ${chips.join('\n')}
 ${later.join('\n')}</svg>`}
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
+// The page is drawn anew as the file changes: stay where it was scrolled to.
+const at = vscode.getState();
+if (at) scrollTo(at.x, at.y);
+addEventListener('scroll', () => vscode.setState({ x: scrollX, y: scrollY }));
 const svg = document.getElementById('g');
 const open = (n) => vscode.postMessage({type:'open', file:n.dataset.file, line:n.dataset.line === undefined ? undefined : Number(n.dataset.line), character:n.dataset.ch === undefined ? undefined : Number(n.dataset.ch), folder:n.dataset.folder, cmd:n.dataset.cmd});
 const act = (n, f) => {

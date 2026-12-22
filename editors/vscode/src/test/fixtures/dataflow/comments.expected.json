@@ -1,0 +1,61 @@
+{
+  "nodes": [
+    {
+      "index": 1,
+      "label": "GET /login",
+      "line": 0,
+      "reads": [
+        "host"
+      ],
+      "captures": [
+        "token"
+      ],
+      "hooks": [],
+      "cookiesSent": [
+        "theme"
+      ],
+      "cookiesSet": [],
+      "values": {}
+    },
+    {
+      "index": 2,
+      "label": "GET /me",
+      "line": 13,
+      "reads": [
+        "host",
+        "tenant",
+        "token"
+      ],
+      "captures": [],
+      "hooks": [],
+      "cookiesSent": [],
+      "cookiesSet": [],
+      "values": {}
+    }
+  ],
+  "inputs": [
+    {
+      "name": "host",
+      "usedBy": [
+        1,
+        2
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": 1,
+      "to": 2,
+      "variable": "tenant",
+      "kind": "capture",
+      "line": 2
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "variable": "token",
+      "kind": "capture",
+      "line": 7
+    }
+  ]
+}
