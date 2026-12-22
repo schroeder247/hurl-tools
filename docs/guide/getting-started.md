@@ -120,10 +120,10 @@ secrets, script hooks, forms and OpenAPI, and a one-page cheat sheet of keys and
 
 ## The Hurl sidebar
 
-The **Hurl** icon in the Activity Bar opens four views: **Requests**, **Variables &
-Profiles**, **Scripts** and **Responses**. The **+** at the top of the first three is one
+The **Hurl** icon in the Activity Bar opens five views: **Requests**, **Variables &
+Profiles**, **Scripts**, **Responses** and [**Cookies**](./responses.md#cookies). The **+** at the top is one
 menu for everything you can add: a request file, a pull from OpenAPI/Swagger, a variable,
-profile, secret or auth, a script hook, a new project or a CI workflow. **Hurl: Add...** in
+profile, secret, cookie or auth, a script hook, a new project or a CI workflow. **Hurl: Add...** in
 the Command Palette offers the same list. Each one goes to the project of the file you have
 open, or asks which project when the workspace has several.
 

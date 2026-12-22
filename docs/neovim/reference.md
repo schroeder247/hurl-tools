@@ -25,7 +25,8 @@ in `:help hurl`.
 
 | Command | Does |
 |---|---|
-| `:Hurl response [view]` | Shows the response of the request under the cursor: `body`, `headers`, `request`, `asserts`, `captures` or `timings` |
+| `:Hurl response [view]` | Shows the response of the request under the cursor: `body`, `headers`, `request`, `asserts`, `captures`, `timings` or `log` |
+| `:Hurl steps` | Shows [every step of the last run](./responses#what-was-written-what-was-put-in): what was written, what was put in, and by what |
 | `:Hurl tests` | Opens the [tests panel](#in-the-tests-panel): every request of the project with its last result |
 | `:Hurl problems` | Puts every failure and error of the last results in the quickfix list |
 | `:Hurl log [clear]` | Shows or hides the [run log](./responses#the-run-log), or empties it |
@@ -59,6 +60,7 @@ in `:help hurl`.
 | `:Hurl var session [name] [value]` | Sets a variable for this session only |
 | `:Hurl var list`, `:Hurl var remove [name]` | Shows the session's variables, removes one |
 | `:Hurl variables` | Opens the [variables panel](./projects#every-variable-and-where-it-comes-from) |
+| `:Hurl cookies` | Opens the [cookies panel](./projects#cookies) |
 | `:Hurl auth status\|login\|refresh\|logout\|claims` | The project's [auth](../guide/auth) |
 | `:Hurl sync [spec]` | Creates or refreshes requests from [OpenAPI](../guide/api-sync) |
 | `:Hurl check [dir]` | Checks the project's configuration, to the quickfix list |
@@ -110,7 +112,7 @@ These are fixed.
 
 | Key | Does |
 |---|---|
-| `1` to `6` | Body, Headers, Request, Asserts, Captures, Timings |
+| `1` to `7` | Body, Headers, Request, Asserts, Captures, Timings, Log |
 | `<Tab>`, `<S-Tab>` | Next and previous view |
 | `]r`, `[r` | The next and previous request's result |
 | `<CR>`, `gd` | Go to the request in its file |
@@ -120,6 +122,8 @@ These are fixed.
 | `R` | Send again |
 | `D` | Compare with an earlier run |
 | `S`, `E` | Save the body, open it in a tab |
+| `<CR>`, `o`, `d` | In the Log: open a step or what made a change, show the step's response, compare written and sent |
+| `zR`, `zM` | In the Log: open and close every step |
 | `q`, `g?` | Close, list the keys |
 
 ### In the tests panel
@@ -152,6 +156,21 @@ These are fixed.
 | `e` | Opens the file the value is in, or the level's settings |
 | `y` | Copies the value, unless it is a secret |
 | `o` | Shows or hides the overridden values |
+| `R` | Refreshes |
+| `q`, `g?` | Close, list the keys |
+
+### In the cookies panel
+
+| Key | Does |
+|---|---|
+| `<CR>` | Goes to what set the cookie |
+| `<C-x>`, `<C-v>`, `<C-t>` | Do the same in a split, a vertical split or a tab |
+| `K` | Shows every detail and the whole value |
+| `c` | Changes the value |
+| `a` | Adds a cookie, to the domain under the cursor |
+| `D` | Deletes the cookie. On a domain, all of its cookies, after asking |
+| `X` | Deletes every cookie of the project, after asking |
+| `y` | Copies the value |
 | `R` | Refreshes |
 | `q`, `g?` | Close, list the keys |
 
@@ -192,6 +211,7 @@ These are fixed.
 | `HurlMuted` | Notes and timings | `Comment` |
 | `HurlView`, `HurlViewActive` | The view names in the window bar | `TabLine`, `TabLineSel` |
 | `HurlHeaderName`, `HurlHeaderUrl` | The request's `# @name` in the window bar, or its path | `Title`, `Normal` |
+| `HurlDiffAdded`, `HurlDiffChanged`, `HurlDiffRemoved` | In the Log view, what a script, `auth` or a cookie put in, changed or took out | `Added`, `Changed`, `Removed` |
 
 These color the [run log](./responses#the-run-log):
 

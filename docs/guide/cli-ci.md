@@ -82,6 +82,20 @@ hurl-tools run -v users.hurl                       # Hurl's verbose request/resp
 
 `HURL_TOOLS_LOG=debug` does the same as `--log-level` for any command.
 
+The results of `hurl-tools run --json` have a `log` for each file: every step of the run, and for each
+part of its request whether it was written in the file or what put it in.
+
+## Cookies
+
+```bash
+hurl-tools cookies                                 # the kept cookies, and what set each one
+hurl-tools cookies set api.example.com theme dark  # add or change one; - reads the value from stdin
+hurl-tools cookies delete theme
+hurl-tools cookies clear --domain api.example.com
+```
+
+Add `--json` for scripts, and `--root <folder>` for another project.
+
 ## Secrets and variables in CI
 
 Secrets come from `HURL_SECRET_<name>` environment variables, and are masked in all
@@ -143,6 +157,7 @@ Add `--profile ci` and `--format junit --output results.xml` to taste.
 | `hurl-tools sync` | Generates and refreshes requests from OpenAPI or Swagger. See [API sync](./api-sync.md) |
 | `hurl-tools check [--root DIR] [--json]` | Checks every project's `.hurl/` configuration and parses its `.hurl` files, without sending anything |
 | `hurl-tools auth status\|login\|refresh\|logout\|claims` | Auth state and tokens. See [Auth](./auth.md#in-a-terminal-and-ci) |
+| `hurl-tools cookies list\|set\|delete\|clear` | The cookies kept between runs. See [Cookies](#cookies) |
 | `hurl-tools profiles` | Lists profiles |
 | `hurl-tools schemas pull --from FILE` / `schemas list` | Writes body schemas from an OpenAPI file or URL, or lists them |
 | `hurl-tools import curl` | Converts a `curl` command to Hurl |

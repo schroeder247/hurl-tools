@@ -106,7 +106,7 @@ describe('Start page and sidebar', function () {
     };
 
     it('has one Add button per view, a drop-down with every add action', async () => {
-        for (const view of ['hurl.requests', 'hurl.variables', 'hurl.scripts']) {
+        for (const view of ['hurl.requests', 'hurl.variables', 'hurl.scripts', 'hurl.cookies']) {
             assert.deepStrictEqual(addButtons(view).map((m) => m.submenu ?? m.command), ['hurl.add'], view);
         }
         assert.strictEqual(addButtons('hurl.responses').length, 0);
@@ -181,6 +181,43 @@ describe('Start page and sidebar', function () {
         await exec('notifications.hideToasts');
         await shot('sidebar-p3-added');
         const shown = prompts.drain().shown.filter((s) => s.kind === 'error');
+        assert.deepStrictEqual(shown, []);
+    });
+
+    it('pass 4: the Log tab says what a hook put in, the Cookies view what set each cookie', async () => {
+        await exec('workbench.action.closeAllEditors');
+        fs.writeFileSync(f('_login.hurl'), '# @name login\nPOST {{host}}/login\nHTTP 200\n[Captures]\ntoken: jsonpath "$.token"\n');
+        fs.writeFileSync(f('.hurl', 'scripts', 'sign.js'), [
+            'const login = hurl.run("_login.hurl");',
+            'vars.set("token", login.captures.token);',
+            'cookies.set("tracking", "t-1", { domain: "127.0.0.1" });',
+            'request.headers.set("X-Signature", hurl.hash("sha256", request.body.text()));',
+            'request.query.set("page", "2");',
+            'request.body.set({ item: "book", qty: 5 });', ''
+        ].join('\n'));
+        fs.writeFileSync(f('.hurl', 'scripts', 'again.js'), 'if (event.canRetry) retry();\n');
+        fs.writeFileSync(f('shop.hurl'), [
+            '# @name order', '# @before sign.js', 'POST {{host}}/echo?page=1', 'X-Written: yes', '{"item": "book", "qty": 1}', 'HTTP 200', '',
+            '# @name profile', 'GET {{host}}/me', 'HTTP 200', ''
+        ].join('\n'));
+        await vscode.window.showTextDocument(vscode.Uri.file(f('shop.hurl')));
+        const before = api.lastRun();
+        await exec('hurl.runFile');
+        const run = await eventually('the run', () => (api.lastRun() !== before ? api.lastRun() : undefined), 60000);
+        const file = run.files[0];
+        assert.ok(file.success, JSON.stringify(file.entries.flatMap((e) => e.asserts)));
+        const [order, login] = file.log!.steps;
+        assert.deepStrictEqual([order.name, login.name, login.parent], ['order', 'login', order.id]);
+        const by = (name: string) => order.sent.find((p) => p.name === name)?.by;
+        assert.deepStrictEqual([by('X-Signature')?.script, by('X-Signature')?.line, by('X-Written')?.kind], ['sign.js', 4, 'file']);
+        await exec('hurl.responses.openLog', { type: 'entry', file: f('shop.hurl'), entry: file.entries[0], run });
+        await exec('notifications.hideToasts');
+        await exec('hurl.cookies.focus');
+        await shot('sidebar-p4-log-and-cookies', 2500);
+        const jar = fs.readFileSync(f('.hurl', 'cache', 'cookies.txt'), 'utf8');
+        assert.match(jar, /\ttracking\tt-1/);
+        assert.match(jar, /\tsid\ts-123/);
+        const shown = prompts.drain().shown.filter((x) => x.kind === 'error');
         assert.deepStrictEqual(shown, []);
     });
 });

@@ -136,6 +136,20 @@
     all: () => list.map((h) => ({ ...h })),
     toObject: () => Object.fromEntries(list.map((h) => [h.name, h.value])),
   });
+  // The line of a script that called into this file, for the run log: the first frame of
+  // the stack in the scripts folder (`scriptsUrl`), so a shared module counts as itself.
+  let scriptsUrl = "";
+  const place = () => {
+    try {
+      const at = scriptsUrl && ops.op_hurl_place(scriptsUrl);
+      if (!at) return undefined;
+      const colon = at.lastIndexOf(":");
+      return { script: decodeURIComponent(at.slice(0, colon)), line: Number(at.slice(colon + 1)) };
+    } catch {
+      return undefined; // Without a place, the change still counts.
+    }
+  };
+
   // The same list, changeable: each change is also recorded for the runner.
   const editablePairs = (list, edits, what) => {
     const api = pairsApi(list);
@@ -149,17 +163,17 @@
         const v = noNewline(what, String(value));
         drop(name);
         list.push({ name: String(name), value: v });
-        edits.push({ op: "set", name: String(name), value: v });
+        edits.push({ op: "set", name: String(name), value: v, at: place() });
       },
       add: (name, value) => {
         noNewline(what, String(name));
         const v = noNewline(what, String(value));
         list.push({ name: String(name), value: v });
-        edits.push({ op: "add", name: String(name), value: v });
+        edits.push({ op: "add", name: String(name), value: v, at: place() });
       },
       delete: (name) => {
         drop(name);
-        edits.push({ op: "delete", name: String(name) });
+        edits.push({ op: "delete", name: String(name), at: place() });
       },
     });
   };
@@ -203,6 +217,10 @@
 
   // The request of a before hook: every part can change.
   const pendingRequestApi = (q, edits) => {
+    const mark = (part) => {
+      const at = place();
+      if (at) (edits.at ??= {})[part] = at;
+    };
     const headers = (q.headers ?? []).map((h) => ({ ...h }));
     const query = (q.query ?? []).map((h) => ({ ...h }));
     let method = q.method;
@@ -223,6 +241,7 @@
         json: () => JSON.parse(body ?? "null"),
         bytes: () => utf8(body ?? ""),
         set: (value) => {
+          mark("body");
           if (typeof value === "string") {
             body = value;
             edits.body = value;
@@ -241,6 +260,7 @@
         if (!/^[A-Za-z]+$/.test(String(m))) throw new Error(`invalid method ${show(m)}`);
         method = String(m).toUpperCase();
         edits.method = method;
+        mark("method");
       },
     });
     Object.defineProperty(req, "url", {
@@ -249,6 +269,7 @@
       set: (u) => {
         url = noNewline("url", String(u));
         edits.url = url;
+        mark("url");
       },
     });
     return Object.seal(req);
@@ -480,6 +501,8 @@
 
   globalThis.__hurlInvoke = async (mod, raw) => {
     const input = JSON.parse(raw);
+    scriptsUrl = input.scriptsUrl ?? "";
+    const places = { vars: {}, secrets: {}, cookies: [], decision: null };
     const logs = [];
     const tests = [];
     const setVars = {};
@@ -502,6 +525,9 @@
     const setVar = (name, value) => {
       checkName("variable", name);
       setVars[name] = value;
+      const at = place();
+      if (at) places.vars[name] = at;
+      else delete places.vars[name];
       sources[name] = "hook";
     };
     const vars = Object.freeze({
@@ -526,6 +552,8 @@
         checkName("secret", name);
         secretValues[name] = String(value);
         secretWrites[name] = String(value);
+        const at = place();
+        if (at) places.secrets[name] = at;
       },
     });
     // project.variables.host: the resolved value; assigning sets it for this run.
@@ -598,14 +626,17 @@
         if (old) Object.assign(old, cookie);
         else jar.push(cookie);
         cookieEdits.push({ op: "set", cookie });
+        places.cookies.push(place() ?? null);
       },
       delete: (name, domain) => {
         for (let i = jar.length - 1; i >= 0; i--) if (matches(jar[i], name, domain)) jar.splice(i, 1);
         cookieEdits.push({ op: "delete", name: String(name), domain: domain ?? null });
+        places.cookies.push(place() ?? null);
       },
       clear: () => {
         jar.length = 0;
         cookieEdits.push({ op: "clear" });
+        places.cookies.push(place() ?? null);
       },
     });
 
@@ -617,7 +648,7 @@
       const ops = globalThis.Deno?.core?.ops;
       if (!ops?.op_hurl_run) throw new Error("hurl.run() is not available here");
       const raw = ops.op_hurl_run(
-        JSON.stringify({ file, vars: options.vars ?? {}, key: options.key ?? null, allowFailure: options.allowFailure === true }),
+        JSON.stringify({ file, vars: options.vars ?? {}, key: options.key ?? null, allowFailure: options.allowFailure === true, at: place() }),
       );
       const result = JSON.parse(raw);
       if (result.__error) throw new Error(`hurl.run(${show(file)}): ${result.__error}`);
@@ -635,6 +666,7 @@
       run: runFile,
       stop: (reason) => {
         stop = String(reason ?? "stopped by a hook");
+        places.decision = place() ?? null;
       },
       version: input.run?.hurlVersion,
       newUuid: uuid,
@@ -713,13 +745,16 @@
     };
     const retry = (options = {}) => {
       onlyOnError("retry");
+      places.decision = place() ?? null;
       decided = { action: "retry", ...(options?.vars ? { vars: options.vars } : {}) };
     };
     const abort = (reason) => {
       onlyOnError("abort");
+      places.decision = place() ?? null;
       decided = { action: "abort", ...(reason != null ? { reason: String(reason) } : {}) };
     };
     const skipRequest = (reason) => {
+      places.decision = place() ?? null;
       if (input.phase === "onError") {
         decided = { action: "skip", ...(reason != null ? { reason: String(reason) } : {}) };
         return;
@@ -766,6 +801,7 @@
       persist,
       secrets: secretWrites,
       cookies: cookieEdits,
+      places,
       skip,
       stop,
       decision:

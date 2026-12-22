@@ -186,6 +186,12 @@ For every request, set handlers in `.hurl/settings.json`: `"scripts": { "onError
 
 ![Test Explorer with a skipped request and a request that passed on retry](../images/08-test-explorer-control.jpg)
 
+## See what a loop or a retry did
+
+The [Log tab](./responses.md#what-was-written-what-was-put-in) of the response viewer lists every
+step of the run: each `hurl.run()` call under the request that made it, with its own response, each
+try of a request that was sent again, and what skipped the others.
+
 ## The run trace
 
 Every run records one ordered trace: each request, hook, `hurl.run` call, retry, skip,

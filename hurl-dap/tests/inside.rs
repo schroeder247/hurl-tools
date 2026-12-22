@@ -325,6 +325,16 @@ impl Session {
         )
     }
 
+    fn set_in(&mut self, scope: &str, name: &str, value: &str) -> Value {
+        let scopes = self.request("scopes", json!({"frameId": 1}));
+        let scopes = scopes["body"]["scopes"].as_array().unwrap().clone();
+        let found = scopes.iter().find(|s| s["name"] == scope).unwrap();
+        self.request(
+            "setVariable",
+            json!({"variablesReference": found["variablesReference"], "name": name, "value": value}),
+        )
+    }
+
     fn evaluate(&mut self, expression: &str, context: &str) -> Result<String, String> {
         let r = self.request(
             "evaluate",
@@ -493,6 +503,38 @@ fn the_final_request_can_be_changed_before_it_is_sent() {
     );
     s.repl("GET {{host}}/echo\nX-Key: {{api_key}}");
     assert!(server.last().contains("k3y-secret"));
+}
+
+#[test]
+fn the_cookie_jar_shows_what_set_each_cookie_and_can_be_changed() {
+    let server = serve();
+    let flow = "# @name login\nGET {{host}}/login\nHTTP 200\n\nGET {{host}}/echo\nHTTP 200\n\nGET {{host}}/echo\nHTTP 200\n\nGET {{host}}/echo\nHTTP 200\n";
+    let mut s = Session::start(&server, flow, &[], json!([5]));
+    assert_eq!(s.value(&["Cookie Jar", "sid"]), "s1");
+    let origin = s.value(&["Cookie Jar", "sid", "origin"]);
+    assert!(
+        origin.starts_with("set by ") && origin.ends_with("#login"),
+        "{origin}"
+    );
+    let r = s.set_in("Cookie Jar", "sid", "mine");
+    assert_eq!(r["body"]["value"], "mine", "{r}");
+    assert_eq!(s.set_in("Cookie Jar", "sid", "a; b")["success"], false);
+    assert_eq!(s.set_in("Cookie Jar", "nope", "a")["success"], false);
+    assert_eq!(s.value(&["Cookie Jar", "sid", "origin"]), "set by hand");
+    s.go("next");
+    assert!(
+        server.last().contains("Cookie: sid=mine"),
+        "{}",
+        server.last()
+    );
+
+    // While a request is under way, a change is for those that follow.
+    assert_eq!(s.go("stepIn"), "Ready to send 8");
+    s.repl("js cookies.delete(\"sid\")");
+    s.go("stepOut");
+    s.go("next");
+    assert!(!server.last().contains("Cookie:"), "{}", server.last());
+    assert_eq!(s.value(&["Cookie Jar", "(no cookies)"]), "");
 }
 
 #[test]

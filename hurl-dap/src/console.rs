@@ -17,6 +17,7 @@ Type any of these here:
   save                             add the assert or request that just worked to the file
   save name                        add the query that just worked as a capture
   js response.json().items.length  JavaScript, with what a hook has in scope
+  js cookies.delete(\"sid\")       change the cookies that the next requests send
 A request can have more lines (Shift+Enter), such as headers, a body and [Captures].
 ";
 
@@ -359,7 +360,7 @@ impl HurlDebugAdapter {
     }
 
     /// The state requests typed here run with.
-    fn scratch(&mut self) -> std::result::Result<hooks::Scratch, String> {
+    pub(crate) fn scratch(&mut self) -> std::result::Result<hooks::Scratch, String> {
         if self.session.scratch.is_none() {
             let runner = self.session.runner().map_err(|e| format!("{e:#}"))?;
             let scratch = runner.scratch();
@@ -389,13 +390,7 @@ impl HurlDebugAdapter {
             // Captures and hooks: they are there for the requests that follow.
             self.keep_variable(name, value.clone(), "set in the Debug Console")?;
         }
-        if let Some(f) = self.session.flight.as_mut() {
-            let (before, after) = done.cookies;
-            f.reply.cookies = Some(match f.reply.cookies.take() {
-                Some((first, _)) => (first, after),
-                None => (before, after),
-            });
-        }
+        self.keep_cookies(done.cookies);
         let mut error = None;
         for o in &done.outcomes {
             for (script, level, message) in &o.logs {
@@ -489,6 +484,7 @@ impl HurlDebugAdapter {
         for (name, value) in out.set {
             self.keep_variable(&name, value, "set in the Debug Console")?;
         }
+        self.change_cookies(&out.cookies)?;
         match out.value.map(|v| self.session.shown(&v)) {
             Some(v) => {
                 let reference = self.value_variable("", &v)["variablesReference"]

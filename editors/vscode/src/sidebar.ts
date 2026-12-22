@@ -16,6 +16,8 @@ import { ProfilePicker } from './profiles';
 import { hurlColumn, ResponsePanel } from './response';
 import { openResponseInEditor, ResponseDocs, responseDocs } from './responseDocs';
 import { runForDiff } from './responseText';
+import { readRecordedRun, runLogPath, runTracePath } from './recordedRuns';
+import { runLogOf } from './runLog';
 import { CacheEntry, entryFailed, fromCache, HurlEntryResult, projectRoot, ResultStore, RunResult } from './run';
 import { requestLineNow, runOutcome, sameRequest } from './runResults';
 
@@ -64,7 +66,7 @@ export async function targetProject(title = 'Which Hurl project?'): Promise<stri
     return pick?.root;
 }
 
-function projectItem(root: string): vscode.TreeItem {
+export function projectItem(root: string): vscode.TreeItem {
     const item = new vscode.TreeItem(path.basename(root), vscode.TreeItemCollapsibleState.Expanded);
     item.description = vscode.workspace.asRelativePath(root, true);
     item.iconPath = new vscode.ThemeIcon('folder-library');
@@ -909,9 +911,6 @@ function sameJson(text: string | undefined): string | undefined {
 }
 
 
-/** The trace hurl-tools writes next to a recorded run: `<stamp>.trace.jsonl`. */
-export const runTracePath = (runFile: string) => runFile.replace(/\.json$/, '.trace.jsonl');
-
 const pinsFile = (root: string) => path.join(root, '.hurl', 'history', 'pins.json');
 const historyRel = (root: string, file: string) => path.relative(path.join(root, '.hurl', 'history'), file).split(path.sep).join('/');
 
@@ -993,7 +992,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         }
         if (node.type === 'historyRun') {
             const when = historyStamp(node.file)?.toLocaleString() ?? path.basename(node.file);
-            return this.readHistoryRun(node.root, node.file).map((entry) => ({ type: 'entry', file: node.source, entry, origin: 'history', when, id: `h:${node.file}` }));
+            return readRecordedRun(node.root, node.file).map((entry) => ({ type: 'entry', file: node.source, entry, origin: 'history', when, id: `h:${node.file}` }));
         }
         if (node.type === 'run') {
             return node.run.files.flatMap((f) => f.entries.map((entry) => ({ type: 'entry' as const, file: path.resolve(path.dirname(node.run.file), f.filename), entry, run: node.run, origin: 'session' as const, when: node.run.finishedAt.toLocaleTimeString(), id: `s:${+node.run.finishedAt}` })));
@@ -1050,7 +1049,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             return item;
         }
         if (node.type === 'historyRun') {
-            const entries = this.readHistoryRun(node.root, node.file);
+            const entries = readRecordedRun(node.root, node.file);
             const bad = entries.filter(failed).length;
             const when = historyStamp(node.file);
             const item = new vscode.TreeItem(when ? when.toLocaleString() : path.basename(node.file), entries.length ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
@@ -1095,27 +1094,6 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             }
         }
         return [...seen.values()].sort((a, b) => (a as { source: string }).source.localeCompare((b as { source: string }).source));
-    }
-
-    /** A history run's entries, with each body read back from .hurl/history/bodies/. */
-    private readHistoryRun(root: string, file: string): HurlEntryResult[] {
-        try {
-            const doc = parseJson(readText(file)) as { entries?: CacheEntry[] };
-            return (doc.entries ?? []).map((e) => {
-                const ref = e.response?.body_ref;
-                let body = e.response?.body;
-                if (ref && /^[0-9a-f]+$/.test(ref)) {
-                    try {
-                        body = parseJson(readText(path.join(root, '.hurl', 'history', 'bodies', `${ref}.json`)));
-                    } catch {
-                        body = undefined;
-                    }
-                }
-                return fromCache(e, body);
-            });
-        } catch {
-            return [];
-        }
     }
 
     /** The .hurl file a node is about. */
@@ -1204,7 +1182,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             }
             for (const r of await this.getChildren(h)) {
                 if (r.type === 'historyRun') {
-                    const e = sameRequest(this.readHistoryRun(r.root, r.file), node.entry);
+                    const e = sameRequest(readRecordedRun(r.root, r.file), node.entry);
                     const at = historyStamp(r.file);
                     if (e) {
                         all.push({ entry: e, when: `${at?.toLocaleString() ?? path.basename(r.file)}${r.pinned ? ' (pinned)' : ''}`, id: `h:${r.file}`, origin: 'history', at: at && +at });
@@ -1286,7 +1264,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             return undefined;
         }
         const pick = await vscode.window.showQuickPick(runs.map((r) => {
-            const entries = this.readHistoryRun(r.root, r.file);
+            const entries = readRecordedRun(r.root, r.file);
             const bad = entries.filter(failed).length;
             return { label: historyStamp(r.file)?.toLocaleString() ?? path.basename(r.file), description: `${entries.length} requests${bad ? `, ${bad} failed` : ''}${r.pinned ? ' · pinned' : ''}`, r };
         }), { title: `${title}: ${path.basename(file)}` });
@@ -1370,7 +1348,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             if (h.type === 'historyFile' && path.resolve(h.source) === path.resolve(file)) {
                 for (const r of await this.getChildren(h)) {
                     if (r.type === 'historyRun') {
-                        const entries = this.readHistoryRun(r.root, r.file);
+                        const entries = readRecordedRun(r.root, r.file);
                         const at = historyStamp(r.file);
                         out.push({ label: at?.toLocaleString() ?? path.basename(r.file), description: `${runOutcome(entries)}${r.pinned ? ' · pinned' : ''}`, entries, id: `h:${r.file}`, origin: 'history', at: at && +at });
                     }
@@ -1398,7 +1376,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         const all = await this.runsOf(file);
         const mine = node.type === 'run'
             ? node.run.files.flatMap((f) => f.entries)
-            : node.type === 'historyRun' ? this.readHistoryRun(node.root, node.file)
+            : node.type === 'historyRun' ? readRecordedRun(node.root, node.file)
                 : (await this.getChildren(node)).flatMap((c) => (c.type === 'entry' ? [c.entry] : []));
         const id = node.type === 'run' ? `s:${+node.run.finishedAt}` : node.type === 'historyRun' ? `h:${node.file}` : 'c';
         const self = all.find((r) => r.id === id);
@@ -1421,6 +1399,41 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
     }
 
     /** Opens the trace of a recorded run: every step, hook, variable, cookie and error, in order. */
+    /**
+     * Shows a run's log: every step it took, with what was written and what scripts and
+     * settings put in. Without a node: of the last result of the request at the cursor, or
+     * of a recorded run.
+     */
+    async openLog(node?: ResponseNode): Promise<void> {
+        let entries: HurlEntryResult[] = [];
+        let file: string | undefined;
+        const ed = vscode.window.activeTextEditor;
+        if (!node && ed?.document.languageId === 'hurl') {
+            file = ed.document.uri.fsPath;
+            const at = parseEntries(ed.document.getText()).map((e) => e.line + 1);
+            const cursor = ed.selection.active.line + 1;
+            // The request at the cursor first, then those before it, then those after.
+            const near = [...at.filter((l) => l <= cursor).reverse(), ...at.filter((l) => l > cursor)];
+            entries = near.map((l) => this.store.get(ed.document.uri.fsPath, l)).filter((e): e is HurlEntryResult => !!e);
+        }
+        if (!entries.length) {
+            node ??= await this.pickRun('Show the log of a run', (r) => fs.existsSync(runLogPath(r.file)));
+            if (!node) {
+                return;
+            }
+            file = this.sourceOf(node);
+            entries = node.type === 'entry' ? [node.entry]
+                : node.type === 'historyRun' ? readRecordedRun(node.root, node.file)
+                    : node.type === 'run' ? node.run.files.flatMap((f) => f.entries) : [];
+        }
+        const entry = entries.find((e) => runLogOf(e) && entryFailed(e)) ?? entries.find((e) => runLogOf(e)) ?? entries[0];
+        if (!file || !entry) {
+            void vscode.window.showInformationMessage('This run has no log: it sent nothing, or was recorded by an older hurl-tools.');
+            return;
+        }
+        ResponsePanel.show({ file, line: entry.line, result: entry }, false, 'log');
+    }
+
     async openTrace(node?: ResponseNode): Promise<void> {
         node ??= await this.pickRun('Open the trace of a run', (r) => fs.existsSync(runTracePath(r.file)));
         if (node?.type !== 'historyRun') {
@@ -1468,6 +1481,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             await vscode.workspace.fs.delete(vscode.Uri.file(target), { recursive: true });
             if (node.type === 'historyRun') {
                 fs.rmSync(runTracePath(node.file), { force: true });
+                fs.rmSync(runLogPath(node.file), { force: true });
             }
             const pins = readPins(node.root);
             const left = pins.filter((p) => p !== rel && !p.startsWith(`${rel}/`));
@@ -1491,7 +1505,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
                     if (!fs.readdirSync(p).length) {
                         fs.rmdirSync(p);
                     }
-                } else if (d.isFile() && dir !== base && d.name.endsWith('.json')) {
+                } else if (d.isFile() && dir !== base && /\.(json|log\.jsonl)$/.test(d.name)) {
                     for (const m of readText(p).matchAll(/"body_ref":\s*"([0-9a-f]+)"/g)) {
                         used.add(m[1]);
                     }

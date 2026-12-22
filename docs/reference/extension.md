@@ -53,13 +53,27 @@ Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
 | Compare with Previous Response / Compare with Another Response... / Compare Runs... | Diffs in VS Code's diff editor |
 | Pin Run / Unpin Run / Delete Recorded Results... | Manage run history |
 | Open Run Trace | The ordered trace of a run |
+| Show Run Log | Every step of the run, with [what was written and what was put in](../guide/responses.md#what-was-written-what-was-put-in) |
 | Clear Session History / Clear Response Cache / Clear Run History | Forget results |
+
+### Cookies
+
+Without a cookie selected in the [Cookies view](../guide/responses.md#cookies), each asks which one.
+
+| Command | Does |
+|---|---|
+| Show Cookies | Opens the Cookies view |
+| Add Cookie... / Edit Cookie... / Delete Cookie | Changes the cookies kept between runs |
+| Copy Cookie Value | Copies the whole value |
+| Open What Set the Cookie | Goes to the script line, or the request whose response set it |
+| Clear Cookies... | Deletes every cookie of the project, or of a domain |
+| Refresh Cookies | Reads the cookies again |
 
 ### Projects, variables and secrets
 
 | Command | Does |
 |---|---|
-| Add... | One menu for everything you can add: a request file, variable, profile, secret, auth, script hook, project, OpenAPI pull or CI workflow (also the **+** in the sidebar) |
+| Add... | One menu for everything you can add: a request file, variable, profile, secret, cookie, auth, script hook, project, OpenAPI pull or CI workflow (also the **+** in the sidebar) |
 | Create Hurl Project... | Sets up `.hurl/` in a folder |
 | New Request File... | Creates a `.hurl` file |
 | Select Profile... | Picks the active profile (also in the status bar) |

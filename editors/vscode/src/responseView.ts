@@ -1,6 +1,6 @@
 /**
  * The response viewer's page: a summary bar (method, URL, status, time, size, actions),
- * then Body, Headers, Query, Cookies, Timings, Asserts, Captures and cURL tabs. Pure
+ * then Body, Log, Headers, Query, Cookies, Timings, Asserts, Captures and cURL tabs. Pure
  * HTML from a result, no `vscode` import, so it renders in unit tests and mockups.
  */
 import type { HurlCall, HurlCertificate, HurlEntryResult } from './run';
@@ -8,6 +8,8 @@ import { assertRows } from './assertText';
 import { numberText, parseJson } from './json';
 import { bodyKind, formatBytes, hexDump, XML_TREE_SCRIPT } from './responseBody';
 import { queryRows } from './responseText';
+import { runLogOf } from './runLog';
+import { LOG_CSS, runLogHtml } from './runLogView';
 import { esc, icon, makeNonce, methodClass, pageHead, WebviewAssets } from './webviewKit';
 
 export interface ResponseViewInput {
@@ -18,6 +20,8 @@ export interface ResponseViewInput {
     pinned: boolean;
     /** The .hurl file's text, to show each assert as written. */
     source: string;
+    /** The tab to open on; without it, the body, or the asserts when one failed. */
+    tab?: string;
 }
 
 const REASONS: Record<number, string> = {
@@ -393,7 +397,7 @@ iframe{width:100%;height:70vh;border:1px solid var(--border);border-radius:6px;b
 .cert-cn{font-family:var(--mono);font-size:1.1em}
 .tags.pad{padding:12px}
 .small-note{font-size:12px;margin:8px 2px}
-`;
+${LOG_CSS}`;
 
 /** The response page for one entry's result. */
 export function renderResponseHtml(a: WebviewAssets, v: ResponseViewInput): string {
@@ -409,7 +413,7 @@ export function renderResponseHtml(a: WebviewAssets, v: ResponseViewInput): stri
     const resHeaders = (res?.headers ?? []).map((h) => [h.name, h.value] as [string, string]);
     // On a failure, open on what went wrong instead of the body.
     const firstFailure = v.result.asserts.find((x) => !x.success);
-    const startTab = firstFailure ? 'asserts' : 'body';
+    const startTab = v.tab ?? (firstFailure ? 'asserts' : 'body');
     const tab = (id: string, label: string, count?: number, ko?: number) =>
         `<button role="tab" data-tab="${id}"${id === startTab ? ' class="on"' : ''}>${label}${ko ? `<span class="badge ko">${ko}</span>` : count !== undefined ? `<span class="badge">${count}</span>` : ''}</button>`;
     const size = res?.bodyBase64 !== undefined
@@ -420,6 +424,7 @@ export function renderResponseHtml(a: WebviewAssets, v: ResponseViewInput): stri
     const name = v.file.split(/[\\/]/).pop() ?? v.file;
     const redirects = v.result.calls.length - 1;
     const certificate = res?.certificate;
+    const run = runLogOf(v.result);
     const retries = v.result.retries ? `<span class="stat">${icon('refresh')} ${v.result.retries} ${v.result.retries === 1 ? 'retry' : 'retries'}</span>` : '';
 
     let banner = '';
@@ -451,10 +456,11 @@ ${v.pinned ? `<button class="icon-btn on" id="unpin" title="Pinned: let the next
 </span></div>
 ${banner}
 <nav class="tabs" role="tablist">
-${tab('body', 'Body')}${tab('headers', 'Headers', resHeaders.length)}${query.length ? tab('query', 'Query', query.length) : ''}${tab('cookies', 'Cookies', cookies.length)}
+${tab('body', 'Body')}${tab('log', 'Log', run && run.log.nodes.length + run.log.dropped)}${tab('headers', 'Headers', resHeaders.length)}${query.length ? tab('query', 'Query', query.length) : ''}${tab('cookies', 'Cookies', cookies.length)}
 ${tab('timings', 'Timings')}${redirects > 0 ? tab('redirects', 'Redirects', redirects) : ''}${certificate ? tab('tls', 'TLS') : ''}${tab('asserts', 'Asserts', assertCount, failed)}${tab('captures', 'Captures', captures.length)}${tab('curl', 'cURL')}
 </nav></div>
 <section id="body"${startTab === 'body' ? ' class="on"' : ''}>${bodyHtml(v)}</section>
+<section id="log"${startTab === 'log' ? ' class="on"' : ''}>${run ? runLogHtml(run.log, run.id) : empty('list-tree', 'This result has no log: it is from an older run. Send the request again to see every step and where each value came from.')}</section>
 <section id="headers">${kvCard('Response headers', resHeaders, 'No response headers.', 'h')}${kvCard('Request headers', reqHeaders, 'No request headers.', 'h')}</section>
 ${query.length ? `<section id="query">${kvCard('Query parameters', query, '')}</section>` : ''}
 <section id="cookies">${cookiesHtml(cookies)}</section>
@@ -471,8 +477,10 @@ for (const b of document.querySelectorAll('.tabs button')) b.addEventListener('c
   document.querySelectorAll('.tabs button,section').forEach(e => e.classList.remove('on'));
   b.classList.add('on'); document.getElementById(b.dataset.tab).classList.add('on');
   window.scrollTo(0, 0);
+  if (b.dataset.tab === 'log') document.querySelector('.ls.here')?.scrollIntoView({ block: 'center' });
 });
 window.addEventListener('message', (e) => { if (e.data?.type === 'tab') document.querySelector('.tabs button[data-tab="' + e.data.tab + '"]')?.click(); });
+if (document.querySelector('#log.on')) document.querySelector('.ls.here')?.scrollIntoView({ block: 'center' });
 for (const a of document.querySelectorAll('[data-goto]')) a.addEventListener('click', (e) => { e.preventDefault(); document.querySelector('.tabs button[data-tab="' + a.dataset.goto + '"]')?.click(); });
 for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => {
   const sec = b.closest('section');
@@ -482,8 +490,16 @@ for (const b of document.querySelectorAll('.seg button')) b.addEventListener('cl
 });
 for (const a of document.querySelectorAll('[data-line]')) a.addEventListener('click', (e) => { e.preventDefault(); post('reveal', { line: Number(a.dataset.line) }); });
 for (const b of document.querySelectorAll('[data-copy]')) b.addEventListener('click', () => post('copy', { text: b.dataset.copy }));
+for (const a of document.querySelectorAll('[data-by],[data-diff],[data-open]')) a.addEventListener('click', (e) => {
+  e.preventDefault(); e.stopPropagation();
+  const d = a.dataset;
+  if (d.by) post('openBy', { step: Number(d.step), by: JSON.parse(d.by) });
+  else if (d.diff) post('diffStep', { step: Number(d.diff) });
+  else post('openStep', { step: Number(d.open) });
+});
 const on = (id, type) => document.getElementById(id)?.addEventListener('click', () => post(type));
 on('pin', 'pin'); on('unpin', 'unpin'); on('copyCurl', 'copyCurl'); on('copyCurl2', 'copyCurl'); on('showLog', 'showLog');
+on('logText', 'logText');
 on('saveBody', 'saveBody'); on('openInEditor', 'openInEditor');
 ${XML_TREE_SCRIPT}
 // Filter: keep the rows whose text matches, with their parents, and open them.

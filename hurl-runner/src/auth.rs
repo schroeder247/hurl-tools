@@ -362,6 +362,16 @@ impl Applied {
         out
     }
 
+    /// The header this adds to one request, unless it has its own or auth is off. Hurl
+    /// makes the value itself for some methods (basic, digest, SigV4).
+    pub fn entry_header(&self, request: &RequestAuth) -> Option<&str> {
+        let own = self.own_header();
+        let makes = self.header.is_some() || self.args.len() > self.cert_args().len();
+        let has_own = request.headers.iter().any(|h| h.eq_ignore_ascii_case(own))
+            || (own.eq_ignore_ascii_case("Authorization") && request.basic_auth);
+        (makes && !request.off && !has_own).then_some(own)
+    }
+
     /// The query parameter to add to one request, unless it has its own or auth is off.
     pub fn entry_query(&self, request: &RequestAuth) -> Option<(String, String)> {
         let (name, _) = self.query.as_ref()?;

@@ -20,6 +20,8 @@ use anyhow::{bail, Result};
 #[cfg(feature = "v8")]
 use deno_core::error::ModuleLoaderError;
 #[cfg(feature = "v8")]
+use deno_core::v8;
+#[cfg(feature = "v8")]
 use deno_core::{
     resolve_import, FsModuleLoader, JsRuntime, ModuleLoadOptions, ModuleLoadReferrer,
     ModuleLoadResponse, ModuleLoader, ModuleResolveResponse, ModuleSource, ModuleSourceCode,
@@ -257,14 +259,40 @@ pub struct LogLine {
     pub message: String,
 }
 
+/// The place in a script that did something: the script's name relative to its scripts
+/// folder (a module a hook imports counts as itself) and the 1-based line.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct At {
+    pub script: String,
+    pub line: u32,
+}
+
+/// Where a hook did what it did, for the run log.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Places {
+    /// The last `vars.set` or `vars.persist` of each variable.
+    #[serde(default)]
+    pub vars: BTreeMap<String, At>,
+    #[serde(default)]
+    pub secrets: BTreeMap<String, At>,
+    /// One for each of [`HookOutput::cookies`], in the same order.
+    #[serde(default)]
+    pub cookies: Vec<Option<At>>,
+    /// Where `skip()`, `hurl.stop()`, `retry()` or `abort()` was called.
+    #[serde(default)]
+    pub decision: Option<At>,
+}
+
 /// One change to a header or query parameter list.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct ParamEdit {
     /// `set` (replace every one of that name), `add` or `delete`.
     pub op: String,
     pub name: String,
     #[serde(default)]
     pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<At>,
 }
 
 /// How a `before` hook changed its request.
@@ -284,6 +312,9 @@ pub struct RequestEdits {
     /// A Content-Type to add when the request has none (set for JSON bodies).
     #[serde(rename = "contentType", default)]
     pub content_type: Option<String>,
+    /// Where `method`, `url` and `body` were last set.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub at: BTreeMap<String, At>,
 }
 
 impl RequestEdits {
@@ -349,6 +380,8 @@ pub struct HookOutput {
     /// What an `onError` handler returned: `{ action: "retry" | "skip" | "continue" | "abort", ... }`.
     #[serde(default)]
     pub decision: Option<Value>,
+    #[serde(default)]
+    pub places: Places,
 }
 
 /// Starts the JavaScript engine. V8 must start on a thread that outlives, and is an
@@ -378,11 +411,33 @@ fn op_hurl_run(state: &mut OpState, #[string] request: String) -> String {
     }
 }
 
+/// Where a script called the function that asks, as `lib/sign.js:4` (its URL below
+/// `scripts_url`), or an empty string. It walks V8's own frames: making the text of an
+/// `Error`'s stack takes most of a millisecond, which a loop would pay every time.
+#[cfg(feature = "v8")]
+#[deno_core::op2]
+#[string]
+fn op_hurl_place(scope: &mut v8::PinScope, #[string] scripts_url: &str) -> String {
+    let Some(stack) = v8::StackTrace::current_stack_trace(scope, 16) else {
+        return String::new();
+    };
+    (0..stack.get_frame_count())
+        .filter_map(|i| stack.get_frame(scope, i))
+        .find_map(|frame| {
+            let url = frame.get_script_name(scope)?.to_rust_string_lossy(scope);
+            let script = url.strip_prefix(scripts_url)?;
+            (!script.ends_with("__hurl_hook__.js"))
+                .then(|| format!("{script}:{}", frame.get_line_number()))
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(feature = "v8")]
 deno_core::extension!(
     hurl_ops,
     ops = [
         op_hurl_run,
+        op_hurl_place,
         crypto::ops::op_hurl_digest,
         crypto::ops::op_hurl_hmac,
         crypto::ops::op_hurl_hmac_verify,
@@ -693,6 +748,11 @@ impl ScriptHost {
             .map_err(|_| anyhow!("bad scripts folder"))?;
         let mut payload = serde_json::to_value(input)?;
         payload["script"] = Value::String(display_name(root, script));
+        payload["scriptsUrl"] = Value::String(
+            ModuleSpecifier::from_directory_path(root)
+                .map(|u| u.to_string())
+                .unwrap_or_default(),
+        );
         let code = format!(
             "import * as hook from {url};\nglobalThis.__hurlResult = await globalThis.__hurlInvoke(hook, {raw});\n",
             url = serde_json::to_string(script_url.as_str())?,

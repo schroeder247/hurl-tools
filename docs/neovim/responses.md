@@ -19,9 +19,32 @@ the current view. In a window under 60 columns the view names are short, such as
 | `4` | Asserts | Every assert and script test, with the actual value |
 | `5` | Captures | The captured values |
 | `6` | Timings | DNS, connect, TLS, first byte and total |
+| `7` | Log | Every step of the run: [what was written, what was put in](#what-was-written-what-was-put-in) |
 
 `<Tab>` and `<S-Tab>` go through them. `]r` and `[r` show the next and previous request's result,
 and `<CR>` goes to the request in its file.
+
+## What was written, what was put in
+
+The other views show one request. The Log view, on `7` or with `:Hurl steps`, shows the whole run:
+every request in the order it ran, also those a script ran with `hurl.run()`, tries that were sent
+again, and requests a hook skipped.
+
+![The Log view: what a hook changed, with the script line of each change](../images/nvim-run-steps.jpg)
+
+`+` was added, `~` changed and `-` removed, compared with the request in your file. After the `←` is
+what did it: a script and its line, `auth`, a file with variables, or the request whose response set
+a cookie. Secrets show as `***`.
+
+| Key | Does |
+|---|---|
+| `<CR>` | On a step, opens or closes it. On a change, goes to what made it |
+| `o` | Shows the step's response |
+| `d` | Compares the request as written with the one sent, in diff mode |
+| `zR`, `zM` | Open and close every step |
+| `yv` | Copies the value |
+
+Runs from the history have their log too.
 
 ## Write tests from what came back
 

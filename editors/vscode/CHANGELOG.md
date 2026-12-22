@@ -6,6 +6,19 @@ All notable changes to the Hurl extension for VS Code. The format follows
 version only fixes bugs, and settings, commands and the `.hurl/` layout keep working
 across minor versions. Release tags are `v<version>`; every 0.x version is a pre-release.
 
+## [Unreleased]
+
+### Added
+- **The Log tab shows every step of a run, and what was put into each request.** It sits beside the response's Body: requests that scripts ran with `hurl.run()`, tries sent again and skipped requests are all there, each with its own response. Whatever a script, `auth` or a cookie added, changed or removed is marked as a diff and links to the script line or request that did it. **Hurl: Show Run Log** opens it, also for runs in Run history. In Neovim it is the response window's seventh view, `:Hurl steps`.
+- **A Cookies view** in the sidebar lists the cookies kept between runs with what set each one, to edit, add and delete them. In Neovim, `:Hurl cookies`; in the debugger, the **Cookie Jar** scope; in a terminal, `hurl-tools cookies`.
+
+### Fixed
+- **Results of a file with hooks are no longer lost** when a file without hooks runs after it in the same run. They were missing from `--json`, reports and the editors.
+- **Secrets are masked when they are encoded**, as in a URL, a form or a JSON string. A password with characters such as `&` or `"` could show in the copied cURL command and in recorded runs.
+- **A cookie that isn't valid UTF-8** no longer hides every other kept cookie, and runs that end at the same moment no longer read a half-written cookie file.
+- **The run trace lists the failed asserts** of a request that `@onError` sent again. The list was empty.
+- **`js cookies.delete()` in the Debug Console** changes the cookies the next request sends. It did nothing.
+
 ## [0.2.1] - 2026-12-21
 
 Fixes from testing 0.2.0 hard in both editors. Worth updating for: 0.2.0 could lose unsaved

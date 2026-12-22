@@ -100,7 +100,48 @@ pub struct Captured {
     pub secrets: Vec<String>,
     /// The cookies in the Netscape format, when the written jar has some redacted.
     pub cookies: Option<String>,
+    /// The body of every request, as it went out: Hurl's reports have none.
+    #[serde(skip)]
+    pub sent: Vec<SentBodies>,
 }
+
+/// The bodies a request of a file sent, one for each call (a redirect is a call too).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SentBodies {
+    /// The file, as Hurl's report names it.
+    pub file: String,
+    pub calls: Vec<SentBody>,
+}
+
+/// One body that was sent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SentBody {
+    /// Its start, at most [`SENT_BODY_LIMIT`] bytes; `None` when it is not text.
+    pub text: Option<String>,
+    /// The size of all of it, in bytes.
+    pub size: usize,
+}
+
+impl SentBody {
+    fn of(bytes: &[u8]) -> Self {
+        let kept = &bytes[..bytes.len().min(SENT_BODY_LIMIT)];
+        let text = match std::str::from_utf8(kept) {
+            Ok(text) => Some(text),
+            // Cut inside a character.
+            Err(e) if e.error_len().is_none() && kept.len() < bytes.len() => {
+                std::str::from_utf8(&kept[..e.valid_up_to()]).ok()
+            }
+            Err(_) => None,
+        };
+        Self {
+            text: text.map(str::to_string),
+            size: bytes.len(),
+        }
+    }
+}
+
+/// The most of a sent body that is kept.
+pub const SENT_BODY_LIMIT: usize = 64 * 1024;
 
 thread_local! {
     static CAPTURED: std::cell::RefCell<Captured> = std::cell::RefCell::default();
@@ -127,6 +168,16 @@ fn keep_captured(runs: &[HurlRun]) {
         }
         out.secrets.extend(result.variables.secrets());
         cookies.push_str(&result.cookie_store.to_netscape());
+        out.sent.extend(result.entries.iter().map(|e| {
+            SentBodies {
+                file: run.filename.to_string(),
+                calls: e
+                    .calls
+                    .iter()
+                    .map(|c| SentBody::of(&c.request.body))
+                    .collect(),
+            }
+        }));
     }
     out.secrets.sort();
     out.secrets.dedup();
