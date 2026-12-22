@@ -7,7 +7,8 @@ M.max_lines = 5000
 local buf
 
 local function ensure()
-    if buf and vim.api.nvim_buf_is_valid(buf) then
+    buf = require("hurl.project").live(buf)
+    if buf then
         return buf
     end
     buf = vim.api.nvim_create_buf(false, true)
@@ -20,7 +21,9 @@ local function ensure()
     local function map(lhs, fn, desc)
         vim.keymap.set("n", lhs, fn, { buffer = buf, silent = true, nowait = true, desc = "Hurl log: " .. desc })
     end
-    map("q", "<Cmd>close<CR>", "close")
+    map("q", function()
+        require("hurl.project").close_window()
+    end, "close")
     map("C", M.clear, "clear")
     map("<CR>", function()
         local file, line = M.target()
@@ -77,6 +80,9 @@ local targets = {}
 local function append_chunks(rows)
     local texts = {}
     for i, chunks in ipairs(rows) do
+        for _, c in ipairs(chunks) do
+            c[1] = c[1]:gsub("\r?\n", " ")
+        end
         local t = {}
         for _, c in ipairs(chunks) do
             table.insert(t, c[1])
@@ -91,10 +97,22 @@ local function append_chunks(rows)
         if row >= 0 then
             for _, c in ipairs(chunks) do
                 if c[2] and #c[1] > 0 then
-                    vim.api.nvim_buf_set_extmark(b, ns, row, col, { end_col = col + #c[1], hl_group = c[2] })
+                    vim.api.nvim_buf_set_extmark(b, ns, row, col, {
+                        end_col = col + #c[1],
+                        hl_group = c[2],
+                        -- Gone with its line, once the log is full and old lines are cut.
+                        invalidate = true,
+                        undo_restore = false,
+                    })
                 end
                 if c[3] then
-                    local id = vim.api.nvim_buf_set_extmark(b, ns, row, 0, {})
+                    local id = vim.api.nvim_buf_set_extmark(
+                        b,
+                        ns,
+                        row,
+                        0,
+                        { end_col = #texts[i], invalidate = true, undo_restore = false }
+                    )
                     targets[id] = c[3]
                 end
                 col = col + #c[1]
@@ -259,7 +277,7 @@ end
 function M.toggle()
     local win = buf and vim.api.nvim_buf_is_valid(buf) and vim.fn.win_findbuf(buf)[1]
     if win then
-        vim.api.nvim_win_close(win, false)
+        require("hurl.project").close_window(win)
     else
         M.open()
     end
