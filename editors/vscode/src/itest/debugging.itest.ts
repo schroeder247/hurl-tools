@@ -171,4 +171,102 @@ describe('Debugging a file with hooks', function () {
         await sessionEnd();
         assert.deepStrictEqual(seen, []);
     });
+
+    /** The top stack frame, once the step that was just asked for has stopped. */
+    async function top(what: string): Promise<{ id: number; name: string; line: number; column: number; endColumn?: number }> {
+        const { session, threadId } = await nextStop(what);
+        return (await session.customRequest('stackTrace', { threadId })).stackFrames[0];
+    }
+
+    async function stepIn(what: string) {
+        void vscode.commands.executeCommand('workbench.action.debug.stepInto');
+        return top(what);
+    }
+
+    /** Types into the Debug Console, as a person does. */
+    async function typeInConsole(text: string): Promise<void> {
+        await vscode.commands.executeCommand('workbench.debug.action.focusRepl');
+        await sleep(300);
+        await vscode.commands.executeCommand('type', { text });
+        await sleep(300);
+        await vscode.commands.executeCommand('hideSuggestWidget');
+        await vscode.commands.executeCommand('repl.action.acceptInput');
+        await sleep(700);
+    }
+
+    it('steps inside a request, from its hook to each filter', async () => {
+        breakAt(file, line('GET', 0));
+        await start();
+        await nextStop('the breakpoint on check');
+        const ready = await stepIn('ready to send');
+        assert.strictEqual(ready.name, 'Ready to send');
+        const session = vscode.debug.activeDebugSession!;
+        const scopes: { name: string; variablesReference: number }[] = (await session.customRequest('scopes', { frameId: ready.id })).scopes;
+        assert.ok(scopes.some((s) => s.name === 'Request'), JSON.stringify(scopes));
+        await sleep(500);
+        shot('debug-ready-to-send');
+        const before = seen.length;
+        const changed = await session.customRequest('setVariable', {
+            variablesReference: scopes.find((s) => s.name === 'Request')!.variablesReference, name: 'url', value: '{{host}}/orders/other'
+        });
+        assert.match(changed.value, /\/orders\/other$/);
+        assert.strictEqual(seen.length, before, 'it is not sent yet');
+        assert.strictEqual((await stepIn('the response')).name, 'Response 200');
+        assert.strictEqual(seen[seen.length - 1], 'GET /orders/other');
+        assert.match((await stepIn('the assert')).name, /^Assert .*\(fails\)$/);
+        const query = await stepIn('its query');
+        assert.strictEqual(query.name, 'jsonpath "$.status"');
+        const predicate = await stepIn('its predicate');
+        assert.strictEqual(predicate.name, '== "shipped"');
+        assert.strictEqual(vscode.window.activeTextEditor?.selection.active.line, line('jsonpath'));
+        await sleep(700);
+        shot('debug-filter-by-filter');
+    });
+
+    it('sends requests from the Debug Console and saves what worked', async () => {
+        const original = fs.readFileSync(file.fsPath, 'utf8');
+        // The file keeps its own line ends: a checkout on Windows has CRLF.
+        const saved = () => fs.readFileSync(file.fsPath, 'utf8').replace(/\r\n/g, '\n');
+        try {
+            breakAt(file, line('GET', 1));
+            // Past the assert that fails: "check" is changed to what the API answers.
+            fs.writeFileSync(file.fsPath, original.replace('"shipped"', '"pending"'));
+            await sleep(500);
+            await start();
+            await nextStop('the breakpoint on after');
+            await vscode.commands.executeCommand('workbench.action.closePanel');
+            const before = seen.length;
+            await typeInConsole('GET {{host}}/orders/ord_9\nAuthorization: Bearer {{token}}');
+            assert.strictEqual(seen[seen.length - 1], 'GET /orders/ord_9');
+            await typeInConsole('$.total > 40');
+            await typeInConsole('save');
+            await sleep(700);
+            shot('debug-console-prompt');
+            assert.strictEqual(seen.length, before + 1);
+            assert.ok(
+                saved().includes(
+                    'GET {{host}}/orders/ord_9\nAuthorization: Bearer {{token}}\nHTTP 200\n[Asserts]\njsonpath "$.total" > 40\n\n# @name after\n'
+                ),
+                saved()
+            );
+            const { session, threadId } = stops[taken - 1];
+            const [frame] = (await session.customRequest('stackTrace', { threadId })).stackFrames;
+            assert.match(frame.name, /^Entry 5: /);
+            assert.strictEqual(saved().split('\n')[frame.line - 1], 'GET {{host}}/orders/{{order_id}}');
+        } finally {
+            await vscode.debug.stopDebugging();
+            await sessionEnd();
+            fs.writeFileSync(file.fsPath, original);
+            await sleep(500);
+        }
+    });
+
+    it('stops at a breakpoint only when its condition holds', async () => {
+        const at = (l: number, condition: string) =>
+            new vscode.SourceBreakpoint(new vscode.Location(file, new vscode.Position(l, 0)), true, condition);
+        vscode.debug.addBreakpoints([at(line('POST', 1), 'user_id == 8'), at(line('HTTP 200', 1), '$.total > 40')]);
+        await start();
+        assert.strictEqual((await top('the response of check')).name, 'Response 200');
+        assert.deepStrictEqual(seen, ['POST /login', 'POST /orders', 'GET /orders/ord_1']);
+    });
 });

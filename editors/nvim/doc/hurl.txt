@@ -353,17 +353,47 @@ configurations: "Debug Hurl file", and the same stopping at the first request.
     |:Hurl-debug-to|    run up to the request under the cursor and stop there
                     (<LocalLeader>d)
 
-Set breakpoints on any line of a request with nvim-dap's
-`toggle_breakpoint()`, and step over to go to the next request. Scopes show
-the captures, the project's variables (secrets as dots), the response (JSON as
-a tree) and the request as sent. As a watch or in the REPL, type a JSONPath
-such as `$.data[0].id`, a variable (`host` or `{{host}}`), `status`, or text
-with variables such as `{{host}}/users/{{id}}`.
+Set breakpoints with nvim-dap's `toggle_breakpoint()`, and step over to go to
+the next request. One on the `HTTP` line, a capture or an assert pauses there,
+once the response is in; on the other lines of a request it pauses before the
+request. Scopes show the captures, the project's variables (secrets as dots)
+and the response (JSON as a tree). As a watch, type a JSONPath such as
+`$.data[0].id`, a query with filters (`jsonpath "$.items" count`), a variable
+(`host` or `{{host}}`), `status`, or text with variables such as
+`{{host}}/users/{{id}}`.
 
 When a request or one of its asserts fails, the debugger stops there, so you
 can look at what came back. The next step or continue ends the session. With
 `"run": { "continueOnError": true }` in settings.json, a failed assert doesn't
 stop it.
+
+                                                             *hurl-dap-inside*
+`require("dap").step_into()` goes inside a request. It pauses before each
+hook, on the final request before it is sent, on the response, and on each
+capture and assert; once more goes through its filters one by one. Before the
+request is sent, set a value under Request in the scopes to change what goes
+out. The Wire scope has the times for DNS, connecting, TLS and waiting.
+
+                                                         *hurl-dap-conditions*
+A breakpoint's condition is an assert (`status >= 400`, `$.items count == 0`)
+or compares variables (`user_id == 7`): >lua
+    vim.keymap.set("n", "<LocalLeader>B", function()
+      require("dap").set_breakpoint(vim.fn.input("Pause when: "))
+    end)
+<
+                                                               *hurl-dap-repl*
+The REPL, `require("dap").repl.open()`, takes Hurl while paused:
+
+    GET {{host}}/users/1        send a request with the run's variables
+    $.items count == 3          try a query, a filter or an assert on the
+                                last response
+    token = abc                 set a variable for the requests that follow
+    js response.status          run JavaScript
+    save                        add the assert or request that just worked
+                                to the file
+    save token                  add the query that just worked as a capture
+
+`save` writes the file on disk; with 'autoread', |:checktime| shows it.
 
                                                           *hurl-dap-configs*
 A configuration of your own: >lua

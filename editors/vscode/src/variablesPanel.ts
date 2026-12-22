@@ -50,6 +50,9 @@ export class VariablesPanel implements vscode.Disposable {
     private timer: NodeJS.Timeout | undefined;
     private queue: Promise<unknown> = Promise.resolve();
     private stateNow: VariablesState | undefined;
+    /** Counts reads of the state, to keep an older one from replacing a newer. */
+    private loads = 0;
+    private newest = 0;
     private disposed = false;
 
     private constructor(private readonly panel: vscode.WebviewPanel, private root: string, private readonly deps: VariablesPanelDeps) {
@@ -111,6 +114,7 @@ export class VariablesPanel implements vscode.Disposable {
 
     private async load(): Promise<VariablesState> {
         const root = this.root;
+        const load = ++this.loads;
         const { source, secrets, profiles } = this.deps;
         const [info, projects] = await Promise.all([source(root).catch(() => undefined), findProjects()]);
         const levels = [root, ...inheritedLevels(root).reverse()];
@@ -131,6 +135,11 @@ export class VariablesPanel implements vscode.Disposable {
         });
         const state = info ? built.state : { ...built.state, offline: true };
         if (root === this.root) {
+            // A read that began before an edit can end after the one that followed the edit.
+            if (load < this.newest && this.stateNow) {
+                return this.stateNow;
+            }
+            this.newest = load;
             this.built = built;
             this.broken = broken;
             this.stateNow = state;
