@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 hurl-embedded = { path = "../hurl-embedded" }
 hurl-runner = { path = "../hurl-runner", default-features = false }
+chrono.workspace = true
 hurl-script = { path = "../hurl-script", default-features = false }
 serde.workspace = true
 serde_json.workspace = true

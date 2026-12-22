@@ -86,6 +86,10 @@ request, and **Restart** and **Stop** work at any time, also while paused inside
 Settings and the profile apply as they do in a run: HTTP options, secrets, sign-in, and the
 cookies earlier runs saved. Cookies set while debugging are not saved for later runs.
 
+**Cookie Jar** in the Variables pane lists the cookies the next request can send, with what set each
+one. Double-click a value to change it for this session, or type `js cookies.delete("sid")` in the
+Debug Console.
+
 When a request or one of its asserts fails, the debugger pauses there, so you can look at what came
 back. The next step or continue ends the session. With `"run": { "continueOnError": true }` in
 `.hurl/settings.json`, a failed assert doesn't pause it. Hook output and failed hook tests show in the **Debug Console**.

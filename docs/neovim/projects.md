@@ -11,6 +11,7 @@ explain them once, for everyone; this page is the Neovim side of each.
 | Switch between dev, staging and prod | `<LocalLeader>p` or `:Hurl profile staging` | [Profiles](../guide/workspaces#profiles) |
 | See and edit every variable | `<LocalLeader>v` or `:Hurl variables` | [Variables](../guide/variables) |
 | Try a value without editing a file | `:Hurl var session host http://localhost:3000` | [Variables](../guide/variables) |
+| See, change or delete a cookie | `:Hurl cookies` | [Cookies](../guide/responses#cookies) |
 | Set a secret | `:Hurl secret set API_KEY` | [Secrets](../guide/variables#secrets) |
 | Sign in | `:Hurl auth login` | [Auth](../guide/auth) |
 | Add a script to a request | `:Hurl hook after check.js` | [Scripts and hooks](../guide/scripts) |
@@ -56,6 +57,12 @@ A value too long for the panel shows in full while the cursor is on it. The pane
 you save files, run requests and switch profiles. Values set in `.hurl` files, such as captures,
 are folded; `<CR>` on their heading shows them.
 [All its keys](./reference#in-the-variables-panel).
+
+## Cookies
+
+`:Hurl cookies` lists the cookies kept between runs, by domain, with what set each one. `<CR>` goes to
+that script line or request, `K` shows every detail, `c` changes the value, `a` adds a cookie and `D`
+deletes one. `g?` lists the keys. A change applies from the next run.
 
 ## Secrets
 

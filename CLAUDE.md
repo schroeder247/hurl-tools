@@ -174,6 +174,7 @@ impl ArgBuilder {
 - **Debug Console**: Send requests, try queries and asserts, set variables, run JavaScript, `save` to the file
 - **Conditional Breakpoints**: Asserts or variable comparisons
 - **Variable Inspection**: View captured variables at each step
+- **Cookie Jar**: The kept cookies with what set each one, editable while paused
 - **Response Body Tree**: Expandable JSON tree of response body in Variables pane
 - **JSONPath Watch**: Evaluate JSONPath expressions in Watch pane (e.g., `$.data.users[0].name`)
 - **Captured Variable Watch**: Reference captured variables by name in Watch pane

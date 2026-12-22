@@ -768,3 +768,133 @@ jsonpath "$.headers.a" == "plain"
         }
     }
 }
+
+#[test]
+fn the_run_log_says_what_put_each_part_in() {
+    let host = echo_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let scripts = root.join(".hurl/scripts");
+    std::fs::create_dir_all(scripts.join("lib")).unwrap();
+    std::fs::write(
+        scripts.join("lib/sign.js"),
+        "export function sign(request) {\n  request.headers.set('X-Sig', 'k3y');\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        scripts.join("order.js"),
+        "import { sign } from './lib/sign.js';\nconst r = hurl.run('_login.hurl', { vars: { user: 'ada' }, key: 7 });\nvars.set('token', r.captures.token);\nsign(request);\nrequest.query.set('page', '2');\nrequest.headers.delete('X-Old');\nrequest.body.set('changed');\n",
+    )
+    .unwrap();
+    std::fs::write(
+        scripts.join("again.js"),
+        "\nif (event.canRetry) retry({ vars: { code: 200 } });\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("_login.hurl"),
+        "GET {{host}}/login?u={{user}}\nHTTP 200\n[Captures]\ntoken: jsonpath \"$.target\"\n",
+    )
+    .unwrap();
+    let content = "# @name order\n# @before order.js\nPOST {{host}}/a?page=1\nX-Old: 1\nX-Token: {{token}}\n```\nwritten\n```\nHTTP 200\n\n# @onError again.js\nGET {{host}}/status/{{code}}\nHTTP 200\n";
+    let file = root.join("shop.hurl");
+    std::fs::write(&file, content).unwrap();
+    let entries = hooks::entry_hooks(content, &Default::default()).unwrap();
+    let report_dir = root.join("report");
+    std::fs::create_dir_all(&report_dir).unwrap();
+    let secrets = BTreeMap::from([("key".to_string(), "k3y".to_string())]);
+    let run = ScriptedRun {
+        base_args: ["host", "code"]
+            .iter()
+            .zip([host.as_str(), "500"])
+            .flat_map(|(k, v)| ["--variable".to_string(), format!("{k}={v}")])
+            .collect(),
+        report_dir,
+        host: ScriptHost::new(scripts),
+        vars: BTreeMap::from([
+            ("host".to_string(), json!(host)),
+            ("code".to_string(), json!(500)),
+        ]),
+        sources: BTreeMap::from([("host".to_string(), ".hurl/.env".to_string())]),
+        secrets: secrets.clone(),
+        profile: None,
+        from_entry: None,
+        to_entry: None,
+        quiet: true,
+        isolated: false,
+        scripts: Default::default(),
+        call_path: String::new(),
+        depth: 0,
+        auth: None,
+    };
+    assert_eq!(hooks::run_file(run, &file, &entries).unwrap(), 0);
+
+    let log = hurl_runner::runlog::take(&file.display().to_string(), &secrets).unwrap();
+    let steps = log["steps"].as_array().unwrap();
+    let shape: Vec<_> = steps
+        .iter()
+        .map(|s| {
+            let status = &s["entry"]["calls"][0]["response"]["status"];
+            (
+                s["line"].as_u64(),
+                s["attempt"].as_u64(),
+                status.as_u64(),
+                s["result"].as_u64(),
+            )
+        })
+        .collect();
+    // The order, the login it ran, the failed attempt and the one that worked.
+    assert_eq!(
+        shape,
+        [
+            (Some(3), Some(1), None, Some(0)),
+            (Some(1), Some(1), Some(200), None),
+            (Some(12), Some(1), Some(500), None),
+            (Some(12), Some(2), None, Some(1)),
+        ],
+        "{log:#}"
+    );
+    let part = |step: usize, part: &str, name: &str| {
+        steps[step]["sent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["part"] == part && p["name"].as_str().unwrap_or("") == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {part} {name}: {log:#}"))
+    };
+    let script = |name: &str, line: u32| json!({"kind": "script", "script": name, "line": line});
+    assert_eq!(
+        part(0, "query", "page"),
+        json!({"part": "query", "name": "page", "op": "changed", "before": "1", "value": "2", "by": script("order.js", 5)})
+    );
+    assert_eq!(
+        part(0, "header", "X-Sig"),
+        json!({"part": "header", "name": "X-Sig", "op": "added", "value": "***", "by": script("lib/sign.js", 2)})
+    );
+    assert_eq!(part(0, "header", "X-Old")["op"], "removed");
+    assert_eq!(part(0, "body", "")["before"], "written\n");
+    assert_eq!(part(0, "body", "")["value"], "changed");
+    assert_eq!(
+        part(0, "header", "X-Token")["by"],
+        json!({"kind": "file", "line": 5})
+    );
+    assert!(part(0, "cookie", "sid")["by"]["from"]
+        .as_str()
+        .unwrap()
+        .ends_with("_login.hurl#1"));
+    assert_eq!(steps[0]["variables"][1]["by"], script("order.js", 3));
+    assert_eq!(steps[1]["parent"], steps[0]["id"]);
+    assert_eq!(steps[1]["calledBy"], script("order.js", 2));
+    assert_eq!(steps[1]["key"], "7");
+    assert_eq!(
+        steps[1]["variables"][1]["by"],
+        json!({"kind": "call", "script": "order.js", "line": 2})
+    );
+    assert_eq!(steps[2]["retriedBy"], script("again.js", 2));
+    assert_eq!(steps[2]["entry"]["hooks"][0]["script"], "again.js");
+    assert!(steps[2]["entry"]["calls"][0]["response"]["bodyText"]
+        .as_str()
+        .unwrap()
+        .contains("/status/500"));
+}

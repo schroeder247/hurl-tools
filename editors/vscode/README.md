@@ -47,9 +47,10 @@ jsonpath "$.name" == "Ada"
 - **Edit Variables**: every variable in one tab, with where its value comes from and what it overrides; each edit saves to the `.env`, `settings.json`, profile or keychain it's stored in ([guide](https://schroeder247.github.io/hurl-tools/guide/variables#the-variable-editor))
 - Profiles (dev, staging, ...), secrets in the OS keychain, built-in auth (OAuth 2, API keys, JWT, AWS SigV4, Basic, Digest, NTLM, mTLS)
 - JavaScript script hooks (`# @before sign.js`) with IntelliSense and breakpoints, control flow with retries and skips
+- A run log that marks what was written and what a script, auth or cookie put in, down to the script line
 - Same results in CI with `hurl-tools run`
 
-**The Hurl sidebar** lists requests, variables and profiles, scripts and responses. Its
+**The Hurl sidebar** lists requests, variables and profiles, scripts, responses and cookies. Its
 **+** button opens one menu for everything you can add: a request file, variable,
 profile, secret, auth, script hook, project or CI workflow (also **Hurl: Add...**).
 

@@ -169,6 +169,8 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 | `:Hurl var set [name] [value]` | Change a variable where it is stored (`.env`, settings or profile), or add one |
 | `:Hurl var session\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |
 | `:Hurl variables` | See and edit every variable of the project, where its value comes from and what it overrides |
+| `:Hurl steps` | Every step of the last run: what was written, what scripts put in, and which line did it |
+| `:Hurl cookies` | The cookies kept between runs, with what set each one: change, add and delete them |
 | `:Hurl response [view]`, `log [clear]` | The response window; the log of every run, as it happens |
 | `:Hurl profile [name\|none]` | The project's profile |
 | `:Hurl secret set\|remove\|list [name]` | Secrets for this session |

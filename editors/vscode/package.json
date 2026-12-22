@@ -788,10 +788,64 @@
         "category": "Hurl"
       },
       {
+        "command": "hurl.responses.openLog",
+        "title": "Show Run Log",
+        "category": "Hurl",
+        "icon": "$(list-tree)"
+      },
+      {
         "command": "hurl.responses.openTrace",
         "title": "Open Run Trace",
         "category": "Hurl",
         "icon": "$(list-tree)"
+      },
+      {
+        "command": "hurl.cookies.show",
+        "title": "Show Cookies",
+        "category": "Hurl",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "hurl.cookies.refresh",
+        "title": "Refresh Cookies",
+        "category": "Hurl",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "hurl.cookies.add",
+        "title": "Add Cookie...",
+        "category": "Hurl",
+        "icon": "$(add)"
+      },
+      {
+        "command": "hurl.cookies.edit",
+        "title": "Edit Cookie...",
+        "category": "Hurl",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "hurl.cookies.copyValue",
+        "title": "Copy Cookie Value",
+        "category": "Hurl",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "hurl.cookies.openSource",
+        "title": "Open What Set the Cookie",
+        "category": "Hurl",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "hurl.cookies.delete",
+        "title": "Delete Cookie",
+        "category": "Hurl",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "hurl.cookies.clear",
+        "title": "Clear Cookies...",
+        "category": "Hurl",
+        "icon": "$(clear-all)"
       },
       {
         "command": "hurl.vars.openEditor",
@@ -820,6 +874,38 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "hurl.cookies.show",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.cookies.refresh",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.cookies.add",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.cookies.edit",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.cookies.copyValue",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.cookies.openSource",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.cookies.delete",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "command": "hurl.cookies.clear",
+          "when": "hurl.workspaceHasHurl"
+        },
         {
           "command": "hurl.auth.signIn",
           "when": "hurl.workspaceHasHurl"
@@ -1117,6 +1203,10 @@
           "when": "hurl.workspaceHasHurl"
         },
         {
+          "command": "hurl.responses.openLog",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
           "command": "hurl.responses.openTrace",
           "when": "hurl.workspaceHasHurl"
         },
@@ -1320,8 +1410,18 @@
       ],
       "view/title": [
         {
+          "command": "hurl.cookies.refresh",
+          "when": "view == hurl.cookies",
+          "group": "navigation@4"
+        },
+        {
+          "command": "hurl.cookies.clear",
+          "when": "view == hurl.cookies",
+          "group": "2_cookies@1"
+        },
+        {
           "submenu": "hurl.add",
-          "when": "view =~ /^hurl\\.(requests|variables|scripts)$/",
+          "when": "view =~ /^hurl\\.(requests|variables|scripts|cookies)$/",
           "group": "navigation@0"
         },
         {
@@ -1386,6 +1486,51 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "hurl.cookies.edit",
+          "when": "view == hurl.cookies && viewItem =~ /^hurlCookie(\\.source)?$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.cookies.delete",
+          "when": "view == hurl.cookies && viewItem =~ /^hurlCookie(\\.source)?$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "hurl.cookies.openSource",
+          "when": "view == hurl.cookies && viewItem == hurlCookie.source",
+          "group": "1_open@1"
+        },
+        {
+          "command": "hurl.cookies.edit",
+          "when": "view == hurl.cookies && viewItem =~ /^hurlCookie(\\.source)?$/",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "hurl.cookies.copyValue",
+          "when": "view == hurl.cookies && viewItem =~ /^hurlCookie(\\.source)?$/",
+          "group": "2_edit@2"
+        },
+        {
+          "command": "hurl.cookies.delete",
+          "when": "view == hurl.cookies && viewItem =~ /^hurlCookie(\\.source)?$/",
+          "group": "3_delete@1"
+        },
+        {
+          "command": "hurl.cookies.add",
+          "when": "view == hurl.cookies && viewItem == hurlCookieDomain",
+          "group": "inline@1"
+        },
+        {
+          "command": "hurl.cookies.add",
+          "when": "view == hurl.cookies && viewItem == hurlCookieDomain",
+          "group": "1_add@1"
+        },
+        {
+          "command": "hurl.cookies.clear",
+          "when": "view == hurl.cookies && viewItem == hurlCookieDomain",
+          "group": "3_delete@1"
+        },
         {
           "command": "hurl.auth.configure",
           "when": "view == hurl.variables && viewItem =~ /^hurlAuth/",
@@ -1667,6 +1812,16 @@
           "group": "9_clear@1"
         },
         {
+          "command": "hurl.responses.openLog",
+          "when": "view == hurl.responses && viewItem =~ /^(hurlRun|hurlHistoryRun|hurlResponse)/",
+          "group": "inline@0"
+        },
+        {
+          "command": "hurl.responses.openLog",
+          "when": "view == hurl.responses && viewItem =~ /^(hurlRun|hurlHistoryRun|hurlResponse)/",
+          "group": "1_open@9"
+        },
+        {
           "command": "hurl.responses.openTrace",
           "when": "view == hurl.responses && viewItem =~ /^hurlHistoryRun/",
           "group": "2_compare@9"
@@ -1729,6 +1884,11 @@
         {
           "command": "hurl.auth.configure",
           "group": "2_values@4"
+        },
+        {
+          "command": "hurl.cookies.add",
+          "when": "hurl.hasProject",
+          "group": "2_values@5"
         },
         {
           "command": "hurl.script.new",
@@ -2055,6 +2215,10 @@
     ],
     "viewsWelcome": [
       {
+        "view": "hurl.cookies",
+        "contents": "No cookies kept. The ones a server or script sets stay between runs, and show here with what set them.\n[Add Cookie](command:hurl.cookies.add)"
+      },
+      {
         "view": "hurl.requests",
         "contents": "No .hurl files in this workspace yet.\n[Create Hurl Project](command:hurl.initProject)\n[New Request File](command:hurl.newRequest)\nA project keeps its settings, environments and scripts in a .hurl folder, at the root of a repo or in any subfolder. [Learn more](command:hurl.gettingStarted)"
       },
@@ -2113,6 +2277,14 @@
           "name": "Responses",
           "icon": "icons/activitybar.svg",
           "contextualTitle": "Hurl",
+          "when": "hurl.workspaceHasHurl"
+        },
+        {
+          "id": "hurl.cookies",
+          "name": "Cookies",
+          "icon": "icons/activitybar.svg",
+          "contextualTitle": "Hurl",
+          "visibility": "collapsed",
           "when": "hurl.workspaceHasHurl"
         }
       ]

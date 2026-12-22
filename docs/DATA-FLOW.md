@@ -18,7 +18,7 @@ flowchart LR
     before["@before hook<br/>vars.set / steps"]
     after["@after hook<br/>vars.set / test()"]
     caps["[Captures]"]
-    jar["Cookie jar<br/>(per run today; per scope: planned)"]
+    jar["Cookie jar<br/>(.hurl/cache/cookies.txt)"]
   end
   subgraph outputs["Outputs (gitignored)"]
     cache[".hurl/cache/&lt;file&gt;.hurl.json<br/>latest result per request"]
@@ -52,7 +52,7 @@ flowchart LR
 | Captures | `[Captures]` of a request | `{{name}}` in later requests of the same file; hooks (`vars`, `steps`) | the cache (`captures`), `.env.cache` with `--cache-captures`; one marked `redact` is saved nowhere | no |
 | Hook values | `vars.set("x", …)` in a `# @before` / `# @after` script | later requests and hooks | the cache (`hooks` records) | no |
 | `steps` | each request's response in this run, else the cache | hooks (`steps.login.response.json()`), generated `.hurl/types/*.d.ts` | the cache | no |
-| Cookies | `Set-Cookie` in responses; `[Cookies]` in a request | later requests of the same run; `cookie "name"` queries | Hurl's cookie jar for the run (`cookies.input` / `cookies.output` to persist) | no |
+| Cookies | `Set-Cookie` in responses; `[Cookies]` in a request | later requests of the project, in this run and later ones; `cookie "name"` queries | the project's jar, `.hurl/cache/cookies.txt` (`cookies.persist: false` keeps them within a run) | no |
 | Latest results | every run | response viewer, Test Explorer, IntelliSense (JSONPath, headers), hook types, diffs | `.hurl/cache/<file>.hurl.json` (one result per request) | no |
 | Run history | every run (`history.maxRuns`, `history.maxSizeMb`) | **Compare with...**, **Compare Runs...**, Responses view | `.hurl/history/` (runs, `bodies/` by hash, `pins.json`) | no |
 | Request/response schemas | you, or `hurl-tools sync` | body completion and validation, assert JSONPath completion | `.hurl/schemas/**/*.schema.json`, `schemas.json` registry | yes |
@@ -80,4 +80,3 @@ Cookies and captured values come from the last run (the cache). Everything else 
 
 ## Planned
 
-- **A persistent cookie jar per scope:** sessions survive across files and runs, and you can edit cookies from the sidebar.

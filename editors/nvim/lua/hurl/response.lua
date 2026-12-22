@@ -1,5 +1,5 @@
 --- The response window: one result at a time, in views you switch with <Tab>
---- (Body, Headers, Request, Asserts, Captures, Timings), with actions on the JSON value
+--- (Body, Headers, Request, Asserts, Captures, Timings, Log), with actions on the JSON value
 --- under the cursor.
 local config = require("hurl.config")
 local json = require("hurl.json")
@@ -10,7 +10,7 @@ local M = {}
 
 local ns = vim.api.nvim_create_namespace("hurl.response")
 
-M.views = { "body", "headers", "request", "asserts", "captures", "timings" }
+M.views = { "body", "headers", "request", "asserts", "captures", "timings", "log" }
 local short_titles = {
     body = "Body",
     headers = "Hdrs",
@@ -18,6 +18,7 @@ local short_titles = {
     asserts = "Asrt",
     captures = "Capt",
     timings = "Time",
+    log = "Log",
 }
 local titles = {
     body = "Body",
@@ -26,6 +27,7 @@ local titles = {
     asserts = "Asserts",
     captures = "Captures",
     timings = "Timings",
+    log = "Log",
 }
 
 ---@type { buf: integer|nil, win: integer|nil, result: hurl.Result|nil, view: string, meta: table, body: string|nil }
@@ -450,6 +452,186 @@ function view_builders.timings(r, lines, hls)
     end
 end
 
+--- The whole run: every step, with what was written and what was put in, and by what.
+--- `meta.log[line]` has what a line is about: its `node`, and its `row` below the step's.
+function view_builders.log(r, lines, hls, meta)
+    local log, current = require("hurl.runlog").of(r)
+    meta.log = {}
+    if not log then
+        add(lines, hls, "This result has no log: it is from an older run. R sends the request again.", "HurlMuted")
+        return
+    end
+    -- The step shown is open; the others are one line each until <CR> opens them.
+    if M.s.log ~= log then
+        M.s.log, M.s.open_steps = log, {}
+    end
+    if M.s.open_steps[current] == nil then
+        M.s.open_steps[current] = true
+    end
+    local width = (M.is_open() and vim.api.nvim_win_get_width(M.s.win) or 100) - 1
+    local cells = vim.fn.strdisplaywidth
+    for _, node in ipairs(log.nodes) do
+        local here = node.step.id == current
+        local open = M.s.open_steps[node.step.id]
+        local text, at = open and "▾ " or "▸ ", {}
+        for _, c in ipairs(M.log_head(node, here)) do
+            local piece = c[1]:gsub("\r?\n", "⏎")
+            table.insert(at, { #text, #text + #piece, c[2] })
+            text = text .. piece
+        end
+        table.insert(lines, text)
+        for _, h in ipairs(at) do
+            if h[3] then
+                table.insert(hls, { #lines - 1, h[1], h[2], h[3] })
+            end
+        end
+        meta.log[#lines] = { node = node }
+        if here then
+            meta.cursor = #lines
+        end
+        local pad = string.rep("  ", node.depth + 1)
+        for _, group in ipairs(open and require("hurl.runlog").rows(node) or {}) do
+            add(lines, hls, pad .. group.title, "HurlSection")
+            meta.log[#lines] = { node = node }
+            for _, row in ipairs(group.rows) do
+                local by = row.by and not row.body and ("  ← " .. require("hurl.runlog").by_text(row.by)) or ""
+                local start = pad .. row.op .. " "
+                local value = row.text:gsub("\r?\n", "⏎")
+                -- Where it came from stays in sight: a long value is cut (yv copies it whole).
+                local room = math.max(width - cells(start) - cells(by), 16)
+                if not row.body and cells(value) > room then
+                    value = vim.fn.strcharpart(value, 0, room - 1) .. "…"
+                end
+                add(lines, hls, start .. value .. by)
+                local n = #lines - 1
+                local group_hl = ({
+                    ["+"] = "HurlDiffAdded",
+                    ["-"] = "HurlDiffRemoved",
+                    ["~"] = "HurlDiffChanged",
+                    ["!"] = "HurlFail",
+                })[row.op]
+                if group_hl then
+                    table.insert(hls, { n, #pad, #start + #value, group_hl })
+                elseif row.muted then
+                    table.insert(hls, { n, 0, -1, "HurlMuted" })
+                end
+                if by ~= "" then
+                    table.insert(hls, { n, #start + #value, -1, "HurlMuted" })
+                end
+                meta.log[#lines] = { node = node, row = row }
+            end
+        end
+    end
+    if log.dropped > 0 then
+        add(
+            lines,
+            hls,
+            string.format("%d more requests ran: the log keeps the first %d.", log.dropped, #log.nodes),
+            "HurlMuted"
+        )
+    end
+end
+
+function M.log_head(node, here)
+    return require("hurl.runlog").head(node, here)
+end
+
+--- What the log line under the cursor is about.
+local function log_item()
+    if M.s.view ~= "log" or not M.is_open() then
+        return nil
+    end
+    return (M.s.meta.log or {})[vim.api.nvim_win_get_cursor(M.s.win)[1]]
+end
+
+--- Draws the log again with the cursor on the same step.
+local function redraw_log(id)
+    M.draw()
+    for line, item in pairs(M.s.meta.log or {}) do
+        if item.node.step.id == id and not item.row then
+            local text = vim.api.nvim_buf_get_lines(M.s.buf, line - 1, line, false)[1] or ""
+            if text:match("^▾") or text:match("^▸") then
+                return pcall(vim.api.nvim_win_set_cursor, M.s.win, { line, 0 })
+            end
+        end
+    end
+end
+
+--- <CR> in the log: opens or closes a step; on a change, goes to what made it.
+function M.log_enter()
+    local item = log_item()
+    if not item then
+        return M.goto_source()
+    end
+    if not item.row then
+        local id = item.node.step.id
+        M.s.open_steps[id] = not M.s.open_steps[id]
+        return redraw_log(id)
+    end
+    M.log_goto()
+end
+
+--- gd in the log: goes to the script line, file or request that set the value (on a
+--- step's own line, to its request).
+function M.log_goto()
+    local item = log_item()
+    if not item then
+        return M.goto_source()
+    end
+    local step = item.node.step
+    local by = item.row and item.row.by or (not item.row and { kind = "file", line = step.line })
+    local file, line = nil, nil
+    if by then
+        file, line = require("hurl.runlog").target(M.s.log, step, by)
+    end
+    if not file or vim.fn.filereadable(file) == 0 then
+        notify(by and ("Nothing to open: " .. require("hurl.runlog").by_text(by)) or "Nothing to open here.")
+        return
+    end
+    project.open_file(file, line)
+end
+
+--- Opens or closes every step of the log.
+function M.log_all(open)
+    if M.s.view ~= "log" or not M.s.log then
+        return
+    end
+    local item = log_item()
+    for _, node in ipairs(M.s.log.nodes) do
+        M.s.open_steps[node.step.id] = open
+    end
+    redraw_log(item and item.node.step.id)
+end
+
+--- Shows the response of the step under the cursor, one a hook sent too.
+function M.log_open()
+    local item = log_item()
+    if not item then
+        return notify("In the Log view, o shows the response of the step under the cursor.")
+    end
+    local r = item.node.result
+    if not r or #r.calls == 0 then
+        return notify("This step has no response.")
+    end
+    M.s.result, M.s.view, M.s.filter = r, "body", nil
+    M.draw()
+end
+
+--- Compares the request of the step under the cursor as written with what was sent.
+function M.log_diff()
+    local item = log_item()
+    if not item then
+        return notify("In the Log view, d compares a step's request as written with what was sent.")
+    end
+    local written, sent = require("hurl.runlog").sides(item.node.step)
+    if vim.deep_equal(written, sent) then
+        return notify("Sent as written: nothing was put in or changed.")
+    end
+    local step = item.node.step
+    local name = vim.fn.fnamemodify(step.file, ":t") .. "#" .. (step.name or step.index)
+    require("hurl.history").diff_lines(written, sent, name .. "@written", name .. "@sent")
+end
+
 -- ---------------------------------------------------------------------------
 -- Window
 -- ---------------------------------------------------------------------------
@@ -621,6 +803,7 @@ end
 --- The view tabs, as virtual-text chunks: the line under the header.
 function M.tabs()
     local r = M.s.result
+    local log = r and require("hurl.runlog").attached(r)
     local chunks = { { " " } }
     local short = M.is_open() and vim.api.nvim_win_get_width(M.s.win) < 60
     for _, v in ipairs(M.views) do
@@ -629,6 +812,8 @@ function M.tabs()
             t = t .. " ✗" .. failed_count(r)
         elseif r and v == "captures" and #r.captures > 0 then
             t = t .. " " .. #r.captures
+        elseif log and v == "log" then
+            t = t .. " " .. (#log.nodes + log.dropped)
         elseif v == "body" and M.s.filter then
             t = t .. " ⧩"
         end
@@ -908,6 +1093,9 @@ function M.draw()
         -- A virtual line above line 1 shows only when the window is scrolled to it.
         pcall(vim.api.nvim_win_call, M.s.win, function()
             vim.fn.winrestview({ topline = 1, topfill = #virt })
+            if meta.cursor and meta.cursor > 1 then
+                vim.api.nvim_win_set_cursor(0, { meta.cursor, 0 })
+            end
         end)
         pcall(vim.cmd, "redrawstatus!")
     end
@@ -956,19 +1144,21 @@ function M.close()
 end
 
 --- Shows the result of the request under the cursor; runs it when there's none.
-function M.open_at_cursor()
+---@param view string|nil the view to show it in
+function M.open_at_cursor(view)
     local file, e = require("hurl.run").request_at_cursor()
     if not e then
         if M.s.result then
-            return M.show(M.s.result)
+            return M.show(M.s.result, view)
         end
         return
     end
     results.load_cache(file)
     local r = results.get(file, e.line)
     if r then
-        M.show(r)
+        M.show(r, view)
     else
+        M.s.view = view or M.s.view
         require("hurl.run").send()
     end
 end
@@ -1304,6 +1494,11 @@ function M.copy_path()
 end
 
 function M.copy_value()
+    local item = log_item()
+    if item and item.row and item.row.value then
+        project.copy(item.row.value)
+        return notify("Copied " .. item.row.value:gsub("\r?\n", "⏎"):sub(1, 80))
+    end
     local m = need_value()
     if not m then
         return
@@ -1608,7 +1803,10 @@ end
 
 M.help = {
     { "<Tab> / <S-Tab>", "next / previous view" },
-    { "1 … 6", "Body, Headers, Request, Asserts, Captures, Timings" },
+    { "1 … 7", "Body, Headers, Request, Asserts, Captures, Timings, Log" },
+    { "Log: <CR>", "open or close a step; on a change, go to the script line or file that made it" },
+    { "Log: o / d", "show the step's response / compare its request as written with what was sent" },
+    { "Log: zR / zM", "open / close every step" },
     { "]r / [r", "the next / previous request's result" },
     { "<CR> / gd", "go to the request in its file" },
     { "yp", "copy the JSONPath of the value under the cursor" },
@@ -1656,8 +1854,16 @@ function M.keymaps(buf)
             M.step(-1)
         end
     end, "previous request's result")
-    map("<CR>", M.goto_source, "go to the request")
-    map("gd", M.goto_source, "go to the request")
+    map("<CR>", M.log_enter, "go to the request (in the log: open a step, or what made a change)")
+    map("gd", M.log_goto, "go to the request (in the log: to what made a change)")
+    map("o", M.log_open, "show the response of the log's step")
+    map("d", M.log_diff, "compare the log step's request as written with what was sent")
+    map("zR", function()
+        M.log_all(true)
+    end, "open every step of the log")
+    map("zM", function()
+        M.log_all(false)
+    end, "close every step of the log")
     map("yp", M.copy_path, "copy JSONPath")
     map("yv", M.copy_value, "copy value")
     map("A", M.add_assert, "add assert")

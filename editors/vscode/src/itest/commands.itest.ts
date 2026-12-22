@@ -440,6 +440,30 @@ describe('Every Hurl command', function () {
                 await eventually('the trace from the palette', () => (active()?.uri.fsPath.endsWith('.trace.jsonl') ? true : undefined));
             }
         }],
+        ['hurl.responses.openLog', {
+            how: 'Responses view, show the log of a history run; then of a response, and from the Command Palette',
+            run: async () => {
+                const runs = await eventually('recorded runs with logs', () => {
+                    const r = historyRuns().filter((p) => fs.existsSync(p.replace(/\.json$/, '.log.jsonl')));
+                    return r.length ? r : undefined;
+                });
+                await closeAll();
+                await exec('hurl.responses.openLog', historyNode(runs[0]));
+                await eventually('the response tab', () => webview('hurl.response'));
+                const run = await newRun(() => exec('hurl.sendRequest', uri('api.hurl'), 2));
+                await closeAll();
+                await exec('hurl.responses.openLog', { type: 'entry', file: f('api.hurl'), entry: run.files[0].entries[0], run });
+                await eventually('the response tab again', () => webview('hurl.response'));
+                await closeAll();
+                await open('api.hurl', 2);
+                await exec('hurl.responses.openLog');
+                await eventually('the log from the palette', () => webview('hurl.response'));
+                const log = run.files[0].log;
+                assert.strictEqual(log?.steps.length, 1);
+                assert.strictEqual(log.steps[0].sent.find((p) => p.part === 'url')?.op, 'written');
+                await closeAll();
+            }
+        }],
         ['hurl.responses.unpin', {
             how: 'Responses view, unpin it; then pin and unpin from the Command Palette',
             run: async () => {
@@ -796,6 +820,73 @@ describe('Every Hurl command', function () {
             }
         }],
         ['hurl.vars.refresh', { how: 'Variables view title', run: async () => { await exec('hurl.vars.refresh'); } }],
+        ['hurl.cookies.show', {
+            how: 'palette',
+            run: async () => {
+                await exec('hurl.cookies.show');
+            }
+        }],
+        ['hurl.cookies.add', {
+            how: 'Add menu, typing each part; then on a domain in the Cookies view',
+            run: async () => {
+                await open('api.hurl');
+                prompts.answer('shop.test', 'sid', 'a=b "c" é');
+                await exec('hurl.cookies.add');
+                assert.match(read('.hurl/cache/cookies.txt'), /^shop\.test\tFALSE\t\/\tFALSE\t0\tsid\ta=b "c" é$/m);
+                prompts.answer('--theme', '');
+                await exec('hurl.cookies.add', { type: 'domain', root: ws(), domain: 'shop.test', cookies: [] });
+                assert.match(read('.hurl/cache/cookies.txt'), /\t--theme\t$/m);
+            }
+        }],
+        ['hurl.cookies.edit', {
+            how: 'palette, picking the cookie',
+            run: async () => {
+                await open('api.hurl');
+                prompts.answer('sid', '-new');
+                await exec('hurl.cookies.edit');
+                assert.match(read('.hurl/cache/cookies.txt'), /\tsid\t-new$/m);
+            }
+        }],
+        ['hurl.cookies.copyValue', {
+            how: 'palette, picking the cookie',
+            run: async () => {
+                await open('api.hurl');
+                prompts.answer('sid');
+                await exec('hurl.cookies.copyValue');
+                assert.strictEqual(await clip(), '-new');
+            }
+        }],
+        ['hurl.cookies.openSource', {
+            how: 'click a cookie that a response set',
+            run: async () => {
+                await exec('hurl.cookies.openSource', { type: 'cookie', root: ws(), cookie: { domain: 'x', path: '/', name: 'x', value: '', expires: 0, by: { kind: 'response', from: 'api.hurl#1' } } });
+                assert.strictEqual(vscode.window.activeTextEditor?.document.uri.fsPath, f('api.hurl'));
+            }
+        }],
+        ['hurl.cookies.refresh', {
+            how: 'Cookies view title',
+            run: async () => {
+                await exec('hurl.cookies.refresh');
+            }
+        }],
+        ['hurl.cookies.delete', {
+            how: 'palette, picking the cookie',
+            run: async () => {
+                await open('api.hurl');
+                prompts.answer('--theme');
+                await exec('hurl.cookies.delete');
+                assert.ok(!read('.hurl/cache/cookies.txt').includes('--theme'));
+            }
+        }],
+        ['hurl.cookies.clear', {
+            how: 'Cookies view title, then Delete',
+            run: async () => {
+                await open('api.hurl');
+                prompts.answer('Delete');
+                await exec('hurl.cookies.clear');
+                assert.ok(!read('.hurl/cache/cookies.txt').includes('sid'));
+            }
+        }],
         ['hurl.vars.openEditor', {
             how: 'palette, api.hurl open: an edit in the page lands in the .env the value is in',
             run: async () => {

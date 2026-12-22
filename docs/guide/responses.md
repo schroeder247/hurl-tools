@@ -22,6 +22,7 @@ and the viewer opens on **Asserts**.
 | Tab | Shows |
 |---|---|
 | **Body** | A tree for JSON, XML and HTML (with a **Filter** box); raw text; an HTML or image preview; a hex view for binary |
+| **Log** | Every step of the run, with what was written and what was put in. See [below](#what-was-written-what-was-put-in) |
 | **Headers** | Response and request headers, each with a copy button |
 | **Query** | The query parameters sent, when there were any |
 | **Cookies** | Cookies received, with Domain, Path, Expires, Secure and HttpOnly |
@@ -64,6 +65,52 @@ Right-click any value in a JSON tree, or any node in an XML or HTML tree:
 This is the fastest way to write tests: send once, then click the values you care about.
 XML with a default namespace gets Hurl's `_:` prefix for you.
 
+## What was written, what was put in
+
+The viewer shows one response. Its **Log** tab shows the whole run: every request in the order it
+ran, also those a script ran with `hurl.run()`, tries that `@onError` sent again, and requests a
+hook skipped. Each has its own response. Click a step to open it.
+
+![The Log tab: a hook changed the query, headers and body, each with a link to its line](../images/run-log.jpg)
+
+An open step compares the request in your file with the one that was sent:
+
+| Mark | Means |
+|---|---|
+| none | Written in the file, with its line |
+| **+** | Added: by a script, by `auth`, or as a cookie from the jar |
+| **~** | Changed, with the old and the new value. A body shows as a line diff |
+| **-** | Removed |
+
+On the right is what did it, as a link: `sign.js:4` is the line of the script, `_login.hurl#login`
+the request whose response set the cookie. Below come the **variables it used**, with the file each
+came from, and **what it set**: captures, variables, saved values and cookies.
+
+- **Compare Written and Sent** opens the two requests in VS Code's diff editor.
+- The globe on a step shows that step's response.
+- **Hurl: Show Run Log** opens the log of the request at the cursor. It is also on each run and
+  response in the **Responses** view, so runs from **Run history** have theirs.
+
+Headers that Hurl adds to every request (`Host`, `Accept`...) are on one quiet line. Secrets show as
+`***`, also where a script put them in. A run keeps up to 5,000 steps and 16 MB of the bodies that
+only the log has; the log says how many more ran.
+
+## Cookies
+
+The **Cookies** view in the Hurl sidebar lists the cookies kept between runs, by domain, with what
+set each one. Click a cookie to go to that script line or request, or hover for its value, path and
+expiry. An expired cookie is marked: it isn't sent any more.
+
+- **Edit Cookie...** changes the value, and **Delete Cookie** removes it. Try a request with an old
+  session, or without one.
+- **Add Cookie...** is in the **+** menu and on each domain.
+- **Clear Cookies...** in the view's `...` menu starts over. On a domain, it clears that one.
+
+A change applies from the next run. In the debugger, the **Cookie Jar** scope has the same list while
+[you are paused](./testing.md#inside-a-request), and from a terminal it's
+[`hurl-tools cookies`](./cli-ci.md#cookies). To keep no cookies between runs, set
+`"cookies": { "persist": false }` in `.hurl/settings.json`.
+
 ## The request log
 
 **Output → Hurl** logs each request and response of every run: headers, bodies, asserts
@@ -88,7 +135,7 @@ Right-click a response to open it, open its body in an editor, compare it, or ru
 
 ## Run history
 
-Each run of a file is recorded in `.hurl/history/`: every request, response and trace.
+Each run of a file is recorded in `.hurl/history/`: every request, response, log and trace.
 By default the last 10 runs of each file are kept, up to 50 MB in total, oldest first out.
 Identical bodies are stored once.
 

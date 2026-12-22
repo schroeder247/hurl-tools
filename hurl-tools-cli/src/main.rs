@@ -10,6 +10,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod check;
 mod config;
+mod cookies;
 mod curl;
 mod export;
 mod import;
@@ -158,6 +159,18 @@ enum Command {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// The cookies kept between runs (.hurl/cache/cookies.txt) and what set each one:
+    /// list, set or delete them
+    Cookies {
+        #[command(subcommand)]
+        action: Option<cookies::Action>,
+        /// Project folder (default: the nearest folder with .hurl/)
+        #[arg(long, global = true)]
+        root: Option<PathBuf>,
+        /// Print the cookies as JSON (after a change, as they are then)
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Convert other formats to Hurl and print it: `import curl [FILE]` reads cURL command
     /// lines (one per line, `\` continues a line) from FILE or stdin.
     Import {
@@ -288,6 +301,7 @@ fn main() -> Result<()> {
             std::process::exit(code);
         }
         Command::Check { root, json } => check::run(root, json),
+        Command::Cookies { action, root, json } => cookies::run(action, root, json),
         Command::Import {
             from: ImportCommand::Curl { file },
         } => import::run(file.as_deref()),

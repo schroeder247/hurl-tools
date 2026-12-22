@@ -1237,6 +1237,186 @@ test("events and highlight groups", function()
     eq("DiagnosticOk", hl.link, "linked by default")
 end)
 
+--- A project whose hook signs a request: it runs another file, sets a header, a query
+--- parameter, the body and a cookie.
+local function signed_project()
+    setup_project()
+    local root = vim.fn.resolve(vim.fn.tempname())
+    vim.fn.mkdir(root .. "/.hurl/scripts", "p")
+    vim.fn.writefile(
+        { '{ "variables": { "inline": { "host": "http://127.0.0.1:' .. port .. '" } } }' },
+        root .. "/.hurl/settings.json"
+    )
+    vim.fn.writefile({
+        'hurl.run("_login.hurl");',
+        'request.headers.set("X-Signature", "s1g");',
+        'request.query.set("page", "2");',
+        "request.body.set({ qty: 5 });",
+        'cookies.set("tracking", "t-1", { domain: "127.0.0.1" });',
+    }, root .. "/.hurl/scripts/sign.js")
+    vim.fn.writefile({ "# @name login", "GET {{host}}/login", "HTTP 200" }, root .. "/_login.hurl")
+    vim.fn.writefile({
+        "# @name order",
+        "# @before sign.js",
+        "POST {{host}}/orders?page=1",
+        "X-Written: yes",
+        '{"qty": 1}',
+        "HTTP 200",
+        "",
+        "# @name after",
+        "GET {{host}}/after",
+        "HTTP 200",
+    }, root .. "/shop.hurl")
+    return root
+end
+
+local function run_signed(root)
+    vim.cmd("edit " .. root .. "/shop.hurl")
+    run_and_wait({ file = root .. "/shop.hurl" })
+end
+
+local function find_line(buf, text)
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+        if l:find(text, 1, true) then
+            return i, l
+        end
+    end
+    error("no line with " .. text .. " in:\n" .. table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"), 2)
+end
+
+test("log view: every step, what a hook changed, and where that is", function()
+    local root = signed_project()
+    run_signed(root)
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    vim.cmd("Hurl steps")
+    local buf = vim.api.nvim_get_current_buf()
+    if vim.bo[buf].filetype == "hurl" then
+        for _, w in ipairs(vim.api.nvim_list_wins()) do
+            if vim.b[vim.api.nvim_win_get_buf(w)].hurl_panel or vim.bo[vim.api.nvim_win_get_buf(w)].buftype ~= "" then
+                vim.api.nvim_set_current_win(w)
+                buf = vim.api.nvim_get_current_buf()
+            end
+        end
+    end
+    local order = find_line(buf, "order /orders")
+    local login, text = find_line(buf, "login /login")
+    ok(text:find("run by @before sign.js:1", 1, true), text)
+    ok(find_line(buf, "after /after") > math.min(order, login), "the steps in order")
+    local _, header = find_line(buf, "X-Signature: s1g")
+    ok(header:find("sign.js:2", 1, true), header)
+    local _, query = find_line(buf, "Query page: 1 → 2")
+    ok(query:find("sign.js:3", 1, true), query)
+    find_line(buf, '"qty": 5')
+    find_line(buf, '"qty": 1')
+    find_line(buf, "X-Written: yes")
+    -- <CR> on a row opens the script at the line that did it.
+    vim.api.nvim_win_set_cursor(0, { (find_line(buf, "X-Signature: s1g")), 0 })
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "x", false)
+    eq(root .. "/.hurl/scripts/sign.js", vim.fn.resolve(vim.api.nvim_buf_get_name(0)))
+    eq(2, vim.api.nvim_win_get_cursor(0)[1])
+end, { tool = true })
+
+test("log view: a recorded run has its log too", function()
+    local root = signed_project()
+    run_signed(root)
+    local history = require("hurl.history")
+    local file = root .. "/shop.hurl"
+    local results = history.results_of(history.runs(file)[1], file)
+    local log = require("hurl.runlog").of(results[1])
+    ok(log, "the log beside the run")
+    eq(3, #log.nodes)
+    eq("login", log.nodes[2].step.name or "")
+    ok(log.nodes[2].result and log.nodes[2].result.calls[1].response.status == 200, "the nested response")
+end, { tool = true })
+
+test("log view: names and values with line breaks don't break it", function()
+    local runlog = require("hurl.runlog")
+    local by = { kind = "script", script = "a.js", line = 1 }
+    local log = runlog.build("/w/a.hurl", "/w", {
+        steps = {
+            {
+                id = 1,
+                file = "a.hurl",
+                index = 1,
+                line = 1,
+                attempt = 1,
+                sent = {
+                    { part = "header", name = "X", op = "changed", before = "1\n2", value = "3\r\n4", by = by },
+                    { part = "body", op = "added", size = 9, by = by },
+                },
+                effects = { { what = "variable", op = "set", name = "v", value = "a\nb", by = by } },
+            },
+            { id = 2, file = "a.hurl", index = 2, line = 5, attempt = 1, sent = {}, endedBy = by, name = "x" },
+        },
+    }, {})
+    ok(runlog.rows(log.nodes[1])[1].rows[2].text:find("9 bytes, not text", 1, true))
+    local head = table.concat(vim.tbl_map(function(c)
+        return c[1]
+    end, runlog.head(log.nodes[2], false)))
+    eq("2 x   skipped by a.js:1", head)
+    eq("set by hand", runlog.by_text({ kind = "hand" }))
+end)
+
+test("cookies: the panel shows what set each one, and changes the jar", function()
+    local root = signed_project()
+    run_signed(root)
+    local cookies = require("hurl.cookies")
+    vim.cmd("Hurl cookies")
+    wait(function()
+        return vim.bo.filetype == "hurl-cookies"
+    end, "the panel")
+    local buf = vim.api.nvim_get_current_buf()
+    local _, tracking = find_line(buf, "tracking")
+    ok(tracking:find("t-1", 1, true) and tracking:find("sign.js:5", 1, true), tracking)
+    local at, session = find_line(buf, "session")
+    ok(session:find("abc", 1, true) and session:find("shop.hurl#", 1, true), session)
+
+    local pick = require("hurl.pick")
+    local input, select = pick.input, pick.select
+    local answers
+    pick.input = function(_, cb)
+        cb(table.remove(answers, 1))
+    end
+    pick.select = function(_, _, cb)
+        cb(table.remove(answers, 1))
+    end
+    local good, err = pcall(function()
+        local function shows(text, yes)
+            wait(function()
+                return (table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"):find(text, 1, true) ~= nil)
+                    == yes
+            end, (yes and "" or "no ") .. text)
+        end
+        vim.api.nvim_win_set_cursor(0, { at, 0 })
+        answers = { "changed=1 2" }
+        cookies.change()
+        shows("changed=1 2", true)
+        shows("set by hand", true)
+        -- A value the jar can't hold is refused, and says so.
+        answers = { "a;b" }
+        cookies.change()
+        wait(function()
+            return last_note():find("can't contain", 1, true) ~= nil
+        end, "the reason")
+        answers = { "mine = x" }
+        cookies.add()
+        shows("mine", true)
+        vim.api.nvim_win_set_cursor(0, { (find_line(buf, "mine")), 0 })
+        cookies.delete()
+        shows("mine", false)
+        -- <CR> opens the script's line.
+        vim.api.nvim_win_set_cursor(0, { (find_line(buf, "tracking")), 0 })
+        cookies.source()
+        eq(root .. "/.hurl/scripts/sign.js", vim.fn.resolve(vim.api.nvim_buf_get_name(0)))
+        eq(5, vim.api.nvim_win_get_cursor(0)[1])
+        answers = { "Delete" }
+        cookies.clear()
+        shows("No cookies kept", true)
+    end)
+    pick.input, pick.select = input, select
+    ok(good, err)
+end, { tool = true })
+
 test("scripts: :Hurl hook adds a hook, its script and the types", function()
     setup_project()
     vim.cmd("edit! " .. root .. "/api.hurl")
