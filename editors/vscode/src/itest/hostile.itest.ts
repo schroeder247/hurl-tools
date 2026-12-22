@@ -116,6 +116,27 @@ describe('Hostile input', function () {
         assert.ok(!doc.isDirty);
     });
 
+    it('writes a settings.json whose editor just closed without saving it through VS Code', async () => {
+        const doc = await vscode.workspace.openTextDocument(uri('.hurl/settings.json'));
+        await vscode.window.showTextDocument(doc);
+        await exec('workbench.action.closeActiveEditor');
+        const saved = settings();
+        saved.variables.inline.afterClose = 'kept';
+        fs.writeFileSync(f('.hurl/settings.json'), JSON.stringify(saved, null, 2));
+        // VS Code still lists the closed document. A save of it could wait forever.
+        let saves = 0;
+        const sub = vscode.workspace.onWillSaveTextDocument((e) => { saves += e.document.uri.fsPath === doc.uri.fsPath ? 1 : 0; });
+        try {
+            prompts.answer('afterwards');
+            await exec('hurl.var.rename', { type: 'var', layer: { kind: 'settings', root: f() }, name: 'afterClose', value: 'kept' });
+        } finally {
+            sub.dispose();
+        }
+        assert.strictEqual(settings().variables.inline.afterwards, 'kept');
+        assert.strictEqual(saves, 0);
+        assert.ok(!doc.isDirty);
+    });
+
     it('leaves settings and the keychain alone when Configure Auth is not finished', async () => {
         const before = read('.hurl/settings.json');
         const secrets = await api.secretNames(f('a.hurl'));
