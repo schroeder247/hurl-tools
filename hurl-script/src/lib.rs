@@ -351,6 +351,14 @@ pub struct HookOutput {
     pub decision: Option<Value>,
 }
 
+/// Starts the JavaScript engine. V8 must start on a thread that outlives, and is an
+/// ancestor of, every thread that runs scripts: a program that runs hooks on several
+/// threads calls this first on its main one.
+pub fn start_engine() {
+    #[cfg(all(feature = "v8", not(test)))]
+    JsRuntime::init_platform(None);
+}
+
 /// Runs a `.hurl` file for `hurl.run()` in a hook: gets the request as JSON
 /// (`{ file, vars, key, profile }`) and returns the result as JSON, or an error message.
 pub type RunFn = std::sync::Arc<dyn Fn(&str) -> std::result::Result<String, String> + Send + Sync>;
@@ -440,6 +448,11 @@ impl ScriptHost {
     /// Offers each hook call to a JavaScript debugger (see [`Debugging`]).
     pub fn with_debugging(mut self, debugging: Debugging) -> Self {
         self.debugging = Some(debugging);
+        self
+    }
+
+    pub fn without_debugging(mut self) -> Self {
+        self.debugging = None;
         self
     }
 
