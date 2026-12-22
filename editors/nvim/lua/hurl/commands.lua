@@ -148,7 +148,8 @@ M.subcommands = {
             if opts.range and opts.range > 0 and opts.line1 ~= opts.line2 then
                 return run().run_range(opts.line1, opts.line2)
             end
-            run().send()
+            -- `:12Hurl send` is the request on line 12, wherever the cursor is.
+            run().send(opts.range and opts.range > 0 and opts.line1 or nil)
         end,
         desc = "Send the request under the cursor (with a range: every request in it)",
     },
