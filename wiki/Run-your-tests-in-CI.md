@@ -126,7 +126,7 @@ Two more commands are worth a step each:
 
 When the API is the app in this repository, the job starts it first, waits until it answers,
 and runs the requests against it. For a Node app whose project was created with
-`hurl-tools init` (its `dev` profile points `host` at `http://localhost:3000`):
+`hurl-tools init`, with `host` in its `dev` profile set to `http://localhost:3000`:
 
 ```yaml
     steps:

@@ -281,7 +281,8 @@ local function jump_failure(dir)
     for i = 1, n do
         local l = ((at - 1 + dir * i) % n) + 1
         local text = vim.api.nvim_buf_get_lines(0, l - 1, l, false)[1] or ""
-        if text:match("^%s+[✗●]") then
+        -- Not a [✗●] class: Lua matches bytes, and ✓ shares some with them.
+        if text:match("^%s+✗") or text:match("^%s+●") then
             vim.api.nvim_win_set_cursor(0, { l, 0 })
             return
         end

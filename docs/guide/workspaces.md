@@ -109,6 +109,11 @@ hurl-tools run --profile staging
 hurl-tools profiles          # list them
 ```
 
+::: tip In Neovim
+`<LocalLeader>p` or `:Hurl profile staging` picks one, for each project, and your statusline can
+show it: see [Projects, profiles and secrets](../neovim/projects.md#profiles).
+:::
+
 You can also add, rename and delete profiles from the **Variables & Profiles** view's
 context menu. The file is edited in place and stays the source of truth.
 

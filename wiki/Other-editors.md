@@ -7,7 +7,8 @@ get the same completions, diagnostics, runs and reports.
 `hurl-tools` runs your projects exactly as the editor does: same settings, profiles, `.env`
 files, secrets, scripts and reports. Hurl 8.1 is built in, so nothing else is needed.
 
-**Once there's a release** ([Releases](https://github.com/schroeder247/hurl-tools/releases)):
+Install it (Windows has a `.zip` on the
+[release page](https://github.com/schroeder247/hurl-tools/releases)):
 
 ```bash
 # macOS and Linux: installs to ~/.local/bin (set HURL_TOOLS_INSTALL_DIR to change it)
@@ -17,12 +18,8 @@ curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/script
 brew install schroeder247/tap/hurl-tools
 ```
 
-**Before the first release**, either:
-
-- use the binary the VS Code extension bundles. VS Code's own terminal has it on its `PATH`
-  already (`hurl.terminal.addToPath`). For other terminals, it's in the extension's folder,
-  for example `~/.vscode/extensions/schroeder247.hurl-0.1.0-linux-x64/bin/hurl-tools`, or
-- build it: see [Building from source](Building-from-source).
+VS Code's own terminal has the extension's `hurl-tools` on its `PATH` already
+(`hurl.terminal.addToPath`). Or [build it from source](Building-from-source).
 
 Then:
 
@@ -43,8 +40,13 @@ in the guide.
 selections and whole files and shows results inline, has a response window (filter the body,
 add asserts and captures from a value), request navigation and a project-wide request finder,
 watch mode, profiles, session secrets and variables, history and diffs, the language server,
-debugging with nvim-dap and the project commands (sync, check, auth, cURL). Its README covers
-installing it;
+debugging with nvim-dap and the project commands (sync, check, auth, cURL). Learn it with:
+
+- `:Tutor hurl`, ten hands-on minutes inside Neovim.
+- [Your first request in Neovim](https://schroeder247.github.io/hurl-tools/neovim/first-request)
+  and the pages after it, up to debugging and customizing.
+- `:help hurl-tutorial`, the manual from basic to advanced, and `:help hurl` for the reference.
+
 [Neovim](https://schroeder247.github.io/hurl-tools/guide/neovim) in the guide compares it with
 VS Code.
 

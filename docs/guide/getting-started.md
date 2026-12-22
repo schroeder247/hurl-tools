@@ -2,7 +2,8 @@
 
 Hurl for VS Code turns plain-text [Hurl](https://hurl.dev) files into a full API client:
 send requests from the editor, see rich responses, run everything as tests, and run the
-same files in CI. This page gets you from install to a passing test in a few minutes.
+same files in CI. This page gets you from install to a passing test in a few minutes. Using
+Neovim? Start with [Your first request in Neovim](../neovim/first-request.md).
 
 ![The Hurl sidebar, a .hurl file with pass marks on each request, and the response viewer](../images/tour-02-sidebar-and-response.jpg)
 
@@ -106,7 +107,7 @@ jsonpath "$.name" == "Ada"
 **Send** on the second request reuses `token` from the last run of the first. **Run to
 here** runs every request above it first, so the token is fresh. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Enter</kbd> runs the whole file.
 
-`{{host}}` comes from `.hurl/settings.json` or `.hurl/.env`, and `{{password}}` should be a
+`{{host}}` comes from `.hurl/.env` or `.hurl/settings.json`, and `{{password}}` should be a
 secret: see [Variables and secrets](./variables.md).
 
 ## Take the tour
@@ -132,6 +133,8 @@ open, or asks which project when the workspace has several.
 
 | I want to... | Read |
 |---|---|
+| Read everything in order, from basic to advanced | [Learning path](./learning-path.md) |
+| Learn what a `.hurl` file can say | [Hurl from basic to advanced](./hurl-language.md) |
 | Learn the editor features: completion, snippets, problems | [Writing and sending requests](./requests.md) |
 | Inspect JSON, XML, images and compare runs | [Responses, history and diffs](./responses.md) |
 | Switch between dev, staging and prod | [Workspaces, projects and profiles](./workspaces.md) |

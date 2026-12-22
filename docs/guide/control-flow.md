@@ -130,6 +130,7 @@ variable and cookie change, with a timestamp, its `.hurl` line and its script li
 requests carry their run-time path, such as `users.hurl#1 > _user.hurl[2] > _user.hurl#1`.
 
 - In VS Code: right-click a run in **Run history** and choose **Open Run Trace**.
+- In Neovim: `:Hurl trace` opens the last run's.
 - From the CLI: `hurl-tools run --trace trace.json users.hurl` writes it as JSON.
 - For more detail while it runs: set `hurl.logLevel` to `debug` (every step, hook,
   variable and cookie write) or `trace` (everything), or pass `--log-level debug`.

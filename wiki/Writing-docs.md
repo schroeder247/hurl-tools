@@ -1,4 +1,4 @@
-The project's documentation lives in four places. Each has one job, and they link to each
+The project's documentation lives in five places. Each has one job, and they link to each
 other instead of repeating each other.
 
 | Where | Job | Reader | Keep it |
@@ -6,6 +6,7 @@ other instead of repeating each other.
 | [README](https://github.com/schroeder247/hurl-tools#readme) | The pitch: what it is, why, how to install, a 60-second start | Someone deciding whether to try it | Short. One screen of value, then links |
 | [Extension README](https://github.com/schroeder247/hurl-tools/blob/main/editors/vscode/README.md) | The Marketplace page | Someone browsing extensions | Features with pictures, then links |
 | [User guide](https://schroeder247.github.io/hurl-tools/) (`docs/`) | The complete, searchable guide and reference: every feature, command and setting | A user looking something up | Complete and exact. Organized by feature |
+| Neovim help (`editors/nvim/doc/`, `editors/nvim/tutor/`) | The manual, reference and `:Tutor` inside Neovim | Someone in Neovim, maybe offline | Complete. The guide's Neovim pages say the same with pictures |
 | This wiki (`wiki/`) | Learning: paths, tutorials, recipes, FAQ, and contributor docs | A user learning, or a contributor | Task-shaped. Link to the guide for details |
 
 **Where does a new page go?**
@@ -41,11 +42,33 @@ npm run dev          # live preview at http://localhost:5173/hurl-tools/
 npm run build        # what CI runs: fails on dead links
 ```
 
-- Pages: `docs/guide/*.md` and `docs/reference/*.md`. Add new pages to the sidebar in
+- Pages: `docs/guide/*.md`, `docs/neovim/*.md` and `docs/reference/*.md`. Add new pages to the sidebar in
   `docs/.vitepress/config.mts`.
 - ` ```hurl ` code blocks are highlighted with the extension's own grammar.
 - `{{variables}}` are safe in prose and code: the config escapes them for Vue.
 - A raw `<name>` outside backticks breaks the build; write `` `HURL_SECRET_<name>` ``.
+
+### Generated pages, and the check that nothing is missing
+
+The Hurl language reference, the snippets page and the settings help come from the same sources
+the editors use. Never edit them by hand:
+
+```bash
+python3 scripts/gen-docs.py           # write docs/reference/hurl-language.md, snippets.md,
+                                      # and Neovim's hurl-language.txt, hurl-settings.txt
+python3 scripts/gen-docs.py --check   # what CI runs
+```
+
+The check also fails when a VS Code command or setting, a settings.json key, or a Neovim command,
+key, option or highlight group isn't in its reference page. So when you add one, document it in
+`docs/reference/extension.md`, `docs/reference/settings-json.md`, or both `docs/neovim/reference.md`
+and `editors/nvim/doc/hurl.txt`.
+
+## Neovim help (`editors/nvim/doc/`)
+
+Lines are at most 78 columns, and every topic has a `*tag*`. The plugin's tests fail on a duplicate
+tag or a `|link|` to a tag that doesn't exist. Read a page with
+`nvim -c "helptags editors/nvim/doc" -c "set rtp^=editors/nvim" -c "help hurl"`.
 
 ## This wiki (`wiki/`)
 
