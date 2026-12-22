@@ -154,3 +154,48 @@ export function movedResult(r: HurlEntryResult, line1: number): HurlEntryResult 
     const by = line1 - r.line;
     return by === 0 ? r : { ...r, line: line1, asserts: r.asserts.map((a) => ({ ...a, line: a.line + by })) };
 }
+
+/** A request's method and URL without its query, to recognize it in another run. */
+function requestKey(e: HurlEntryResult | undefined): string | undefined {
+    const req = e?.calls[0]?.request;
+    return req && `${req.method} ${req.url.replace(/[?#].*$/, '')}`;
+}
+
+/**
+ * The entry of another run that is the same request as `wanted`. Lines move as a file is
+ * edited, so the one on the same line counts unless it sent something else and one with
+ * the same method and URL is nearby (the nearest wins).
+ */
+export function sameRequest(entries: HurlEntryResult[], wanted: HurlEntryResult): HurlEntryResult | undefined {
+    const key = requestKey(wanted);
+    const there = entries.find((e) => e.line === wanted.line);
+    if (!key || requestKey(there) === key) {
+        return there;
+    }
+    const [nearest] = entries
+        .filter((e) => requestKey(e) === key)
+        .sort((a, b) => Math.abs(a.line - wanted.line) - Math.abs(b.line - wanted.line));
+    const method = requestKey(there)?.split(' ')[0];
+    return nearest ?? (method === undefined || method === key.split(' ')[0] ? there : undefined);
+}
+
+/**
+ * The 1-based line where a recorded request is in the file's text now. Undefined when it is
+ * gone: what stands on its old line may be another request, even one that deletes something.
+ */
+export function requestLineNow(text: string, recorded: HurlEntryResult): number | undefined {
+    const req = recorded.calls[0]?.request;
+    const entries = parseEntries(text);
+    const there = entries.find((e) => e.line + 1 === recorded.line);
+    if (!req) {
+        return there && recorded.line;
+    }
+    const sent = req.url.replace(/[?#].*$/, '');
+    const matches = entries.filter((e) => {
+        const url = e.url.replace(/[?#].*$/, '').split(/\{\{.*?\}\}/).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+        return e.method === req.method && new RegExp(`^${url}/?$`).test(sent);
+    });
+    const [nearest] = matches.sort((a, b) => Math.abs(a.line + 1 - recorded.line) - Math.abs(b.line + 1 - recorded.line));
+    // A hook can change the URL, so the same method on the same line is still the request.
+    return nearest ? nearest.line + 1 : there?.method === req.method ? recorded.line : undefined;
+}

@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { githubWorkflow, gitlabJob, npmScript, workflowFile } from './ciTemplates';
+import { githubWorkflow, gitlabJob, hasGitlabJob, npmScript, workflowFile } from './ciTemplates';
 import { readSettings } from './project';
 import { edit, readSettingsJson } from './projectEdit';
 import { editText, findProjects, readText, writeText } from './sidebar';
@@ -53,6 +53,12 @@ export async function addCi(): Promise<void> {
         await writeText(target, githubWorkflow(name, dir, secrets, extensionVersion()));
     } else if (choice.id === 'gitlab') {
         target = path.join(repo, '.gitlab-ci.yml');
+        if (hasGitlabJob(readText(target), name)) {
+            // A second job of the same name would silently replace the first.
+            void vscode.window.showInformationMessage(`.gitlab-ci.yml already runs ${name}'s requests.`);
+            await vscode.window.showTextDocument(vscode.Uri.file(target));
+            return;
+        }
         await editText(target, (existing) => `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${existing ? '\n' : ''}${gitlabJob(name, dir, secrets, extensionVersion())}`);
     } else {
         target = pkg!;

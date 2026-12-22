@@ -11,6 +11,17 @@ export function installCommand(version?: string): string {
         : 'curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash';
 }
 
+/** A YAML value: quoted when a plain one would read as something else (`a: b`, `x #1`, `@x`, `1.0`). */
+function yaml(value: string): string {
+    return /^[A-Za-z_./][\w./() -]*$/.test(value) && !/\s$/.test(value) && !/^(true|false|yes|no|on|off|null|~)$/i.test(value) ? value : JSON.stringify(value);
+}
+
+/** A path for a POSIX shell, quoted when it needs it. */
+function shell(dir: string): string {
+    const safe = dir.startsWith('-') ? `./${dir}` : dir;
+    return /^[\w./-]+$/.test(safe) ? safe : `'${safe.replace(/'/g, `'\\''`)}'`;
+}
+
 function secretEnvName(name: string): string {
     return name.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
 }
@@ -35,7 +46,7 @@ export function githubWorkflow(project: string, dir: string, secrets: string[], 
         ? ['        env:', ...secrets.map((s) => `          HURL_SECRET_${s}: \${{ secrets.${secretEnvName(s)} }}`)]
         : [];
     return [
-        `name: API tests (${project})`,
+        `name: ${yaml(`API tests (${project})`)}`,
         '',
         'on:',
         '  push:',
@@ -49,7 +60,7 @@ export function githubWorkflow(project: string, dir: string, secrets: string[], 
         `      - name: Install hurl-tools${version ? ` ${version}` : ''}`,
         `        run: ${installCommand(version)} && echo "$HOME/.local/bin" >> "$GITHUB_PATH"`,
         '      - name: Run the requests as tests',
-        `        working-directory: ${dir}`,
+        `        working-directory: ${yaml(dir)}`,
         ...env,
         '        run: hurl-tools run',
         ''
@@ -67,13 +78,23 @@ export function gitlabJob(project: string, dir: string, secrets: string[], versi
         '    - export PATH="$HOME/.local/bin:$PATH"',
         ...(secrets.length ? ['  # Define these as masked CI/CD variables:', ...secrets.map((s) => `  #   HURL_SECRET_${s}`)] : []),
         '  script:',
-        `    - cd ${dir}`,
+        `    - ${yaml(`cd ${shell(dir)}`)}`,
         '    - hurl-tools run',
         ''
     ].join('\n');
 }
 
+/** A path in an npm script: double quotes work in sh and in cmd.exe. */
+function npmPath(dir: string): string {
+    return /^[\w./-]+$/.test(dir) ? dir : `"${dir.replace(/(["$`\\])/g, '\\$1')}"`;
+}
+
+/** Whether a `.gitlab-ci.yml` already has this project's job. */
+export function hasGitlabJob(yml: string, project: string): boolean {
+    return yml.split(/\r?\n/).some((l) => l.replace(/\s*(#.*)?$/, '') === `${ciName(project)}:`);
+}
+
 /** The npm script that runs the project's requests from the repo root. */
 export function npmScript(dir: string): string {
-    return dir === '.' ? 'hurl-tools run' : `cd ${dir} && hurl-tools run`;
+    return dir === '.' ? 'hurl-tools run' : `cd ${npmPath(dir)} && hurl-tools run`;
 }

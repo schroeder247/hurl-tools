@@ -17,7 +17,7 @@ import { hurlColumn, ResponsePanel } from './response';
 import { openResponseInEditor, ResponseDocs, responseDocs } from './responseDocs';
 import { runForDiff } from './responseText';
 import { CacheEntry, entryFailed, fromCache, HurlEntryResult, projectRoot, ResultStore, RunResult } from './run';
-import { runOutcome } from './runResults';
+import { requestLineNow, runOutcome, sameRequest } from './runResults';
 
 export { CacheEntry, fromCache };
 import { ProjectSecrets } from './secrets';
@@ -928,7 +928,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
     private readonly subs: vscode.Disposable[];
     readonly docs = responseDocs;
 
-    constructor(store: ResultStore) {
+    constructor(private readonly store: ResultStore) {
         const refresh = () => this.changed.fire();
         const cache = vscode.workspace.createFileSystemWatcher('**/.hurl/cache/**/*.hurl.json');
         const history = vscode.workspace.createFileSystemWatcher('**/.hurl/history/**');
@@ -1136,7 +1136,12 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             return;
         }
         if (node.type === 'entry') {
-            await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(file), node.entry.line);
+            const line = requestLineNow(currentText(file), node.entry);
+            if (line === undefined) {
+                void vscode.window.showWarningMessage(`${path.basename(file)} no longer has this request, so it was not sent.`);
+                return;
+            }
+            await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(file), line);
         } else {
             await vscode.commands.executeCommand('hurl.runFile', vscode.Uri.file(file));
         }
@@ -1152,7 +1157,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         if (!file) {
             return;
         }
-        const line = node.type === 'entry' ? Math.max(node.entry.line - 1, 0) : 0;
+        const line = node.type === 'entry' ? Math.max((requestLineNow(currentText(file), node.entry) ?? node.entry.line) - 1, 0) : 0;
         const pos = new vscode.Position(line, 0);
         await vscode.window.showTextDocument(vscode.Uri.file(file), { selection: new vscode.Range(pos, pos), viewColumn: vscode.ViewColumn.One });
     }
@@ -1169,12 +1174,12 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
 
     /** Every response of the request `node` shows, newest first: session, history, then cache. Copies once. */
     private async responsesOf(node: Extract<ResponseNode, { type: 'entry' }>): Promise<Recorded[]> {
-        const same = (f: string, e: HurlEntryResult) => path.resolve(f) === path.resolve(node.file) && e.line === node.entry.line;
         const all: Recorded[] = [];
         for (const run of this.runs) {
             for (const f of run.files) {
-                for (const e of f.entries) {
-                    if (same(path.resolve(path.dirname(run.file), f.filename), e)) {
+                if (path.resolve(path.dirname(run.file), f.filename) === path.resolve(node.file)) {
+                    const e = sameRequest(f.entries, node.entry);
+                    if (e) {
                         all.push({ entry: e, when: `this session, ${run.finishedAt.toLocaleTimeString()}`, id: `s:${+run.finishedAt}`, origin: 'session', at: +run.finishedAt });
                     }
                 }
@@ -1186,7 +1191,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             }
             for (const r of await this.getChildren(h)) {
                 if (r.type === 'historyRun') {
-                    const e = this.readHistoryRun(r.root, r.file).find((x) => x.line === node.entry.line);
+                    const e = sameRequest(this.readHistoryRun(r.root, r.file), node.entry);
                     const at = historyStamp(r.file);
                     if (e) {
                         all.push({ entry: e, when: `${at?.toLocaleString() ?? path.basename(r.file)}${r.pinned ? ' (pinned)' : ''}`, id: `h:${r.file}`, origin: 'history', at: at && +at });
@@ -1195,9 +1200,9 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             }
         }
         const cache = (await this.getChildren({ type: 'group', label: 'cache' })).find((c) => c.type === 'cacheFile' && path.resolve(c.source) === path.resolve(node.file));
-        const cached = cache ? (await this.getChildren(cache)).find((c) => c.type === 'entry' && c.entry.line === node.entry.line) : undefined;
-        if (cached?.type === 'entry') {
-            all.push({ entry: cached.entry, when: 'last result (cache)', id: 'c', origin: 'cache' });
+        const cached = cache && sameRequest((await this.getChildren(cache)).flatMap((c) => (c.type === 'entry' ? [c.entry] : [])), node.entry);
+        if (cached) {
+            all.push({ entry: cached, when: 'last result (cache)', id: 'c', origin: 'cache' });
         }
         // Keep the one the person clicked, whichever origin it is from.
         const mine = all.find((x) => x.id === this.idOf(node));
@@ -1222,7 +1227,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             return undefined;
         }
         const file = ed.document.uri.fsPath;
-        const stub = { type: 'entry' as const, file, entry: { line: e.line + 1 } as HurlEntryResult, id: '' };
+        const stub = { type: 'entry' as const, file, entry: this.store.get(file, e.line + 1) ?? { line: e.line + 1, calls: [] as HurlEntryResult['calls'] } as HurlEntryResult, id: '' };
         const newest = (await this.responsesOf(stub))[0];
         if (!newest) {
             void vscode.window.showInformationMessage(`No response of ${e.method} ${e.url} yet: send it first.`);

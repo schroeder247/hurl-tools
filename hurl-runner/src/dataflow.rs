@@ -19,8 +19,7 @@ static METHOD_LINE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^\s*([A-Z][A-Z0-9_-]*)\s+(\S.*?)\s*$").unwrap());
 static STATUS_LINE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^\s*HTTP(/[\d.]+)?\s+(\d{3}|\*)\s*(#.*)?$").unwrap());
-static SECTION: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^\s*\[([A-Za-z]+)\]\s*(#.*)?$").unwrap());
+static SECTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*\[([A-Za-z]+)\]\s*(#.*)?$").unwrap());
 static URL_COMMENT: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+#.*$").unwrap());
 /// A variable that a request's `[Options]` set, for it and the requests after it.
 static VARIABLE_OPTION: Lazy<Regex> =
