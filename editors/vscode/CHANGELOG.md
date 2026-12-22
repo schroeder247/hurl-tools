@@ -6,6 +6,11 @@ All notable changes to the Hurl extension for VS Code. The format follows
 version only fixes bugs, and settings, commands and the `.hurl/` layout keep working
 across minor versions. Release tags are `v<version>`; every 0.x version is a pre-release.
 
+## [Unreleased]
+
+### Fixed
+- **Completion and checks find schemas pulled right after VS Code starts.** They could be missed until a schema file changed again.
+
 ## [0.2.1] - 2026-12-21
 
 Fixes from testing 0.2.0 hard in both editors. Worth updating for: 0.2.0 could lose unsaved
