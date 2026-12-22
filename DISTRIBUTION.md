@@ -22,7 +22,7 @@ Every VSIX and archive has a signed [build provenance attestation](https://docs.
 and each CLI archive an SBOM attestation:
 
 ```bash
-gh attestation verify hurl-linux-x64-0.1.0.vsix -R schroeder247/hurl-tools
+gh attestation verify hurl-linux-x64-0.2.0.vsix -R schroeder247/hurl-tools
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
@@ -34,8 +34,8 @@ downloaded archive (not about the copy inside a VSIX, which VS Code installs).
 ```bash
 curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/main/scripts/install.sh | bash
 # a given version, elsewhere:
-curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/v0.1.0/scripts/install.sh \
-  | HURL_TOOLS_VERSION=0.1.0 HURL_TOOLS_INSTALL_DIR=/usr/local/bin bash
+curl -fsSL https://raw.githubusercontent.com/schroeder247/hurl-tools/v0.2.0/scripts/install.sh \
+  | HURL_TOOLS_VERSION=0.2.0 HURL_TOOLS_INSTALL_DIR=/usr/local/bin bash
 ```
 
 With no version it takes the newest release, pre-releases included (set `GITHUB_TOKEN` on
@@ -46,14 +46,16 @@ writes the pinned form, with the extension's own version.
 ## Versions
 
 `Cargo.toml` (workspace) and `editors/vscode/package.json` carry the same version,
-`major.minor.patch` only (the Marketplace allows nothing else). Following VS Code's
-convention, an **odd minor** (0.1.x, 0.3.x) is a **pre-release** and an even minor a release:
+`major.minor.patch` only (the Marketplace allows nothing else). Every **0.x** version is a
+**pre-release**. From 1.0 on, following VS Code's convention, an odd minor (1.1.x, 1.3.x) is a
+pre-release and an even minor a release (`scripts/is-prerelease.sh` decides). For a pre-release,
 the VSIX is packaged with `--pre-release`, the GitHub release is marked pre-release, and the
 stores list it under "Switch to Pre-Release Version".
 
 ## Cutting a release
 
-1. Set the version in `Cargo.toml` and `editors/vscode/package.json`, run `cargo check`
+1. Set the version in `Cargo.toml`, `editors/vscode/package.json` and
+   `editors/agent-plugin/.claude-plugin/plugin.json`, run `cargo check`
    (updates `Cargo.lock`) and `npm install --package-lock-only` in `editors/vscode`.
 2. In `editors/vscode/CHANGELOG.md`, rename `[Unreleased]` to `[<version>] - <date>`. Its
    text becomes the release notes.
