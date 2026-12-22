@@ -44,6 +44,7 @@ thread_local! {
 
 /// Runs the Hurl CLI in-process like [`run_cli`], reading the input file's text from
 /// `text_from` (see [`INPUT_TEXT_FROM_ENV`], which does the same for a child process).
+/// Not with `--parallel`: Hurl's workers read their files themselves.
 pub fn run_cli_with_text_from<I, T>(args: I, text_from: &std::path::Path) -> std::process::ExitCode
 where
     I: IntoIterator<Item = T>,

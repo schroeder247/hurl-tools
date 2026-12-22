@@ -481,7 +481,9 @@ export function newRequestTemplate(root: string): string {
  */
 export function curlImportContext(root: string): { urls: Record<string, string>; followsRedirects: boolean } {
     const urls: Record<string, string> = {};
-    let followsRedirects = true;
+    // Off unless set, as in Hurl. `locationTrusted` follows them too.
+    let location = false;
+    let locationTrusted = false;
     for (const dir of [...inheritedLevels(root), root]) {
         try {
             Object.assign(urls, parseDotenv(fs.readFileSync(path.join(dir, '.hurl', '.env'), 'utf8')));
@@ -489,14 +491,18 @@ export function curlImportContext(root: string): { urls: Record<string, string>;
             // No .env.
         }
         try {
-            const json = readSettingsJson(fs.readFileSync(path.join(dir, '.hurl', 'settings.json'), 'utf8')) as { variables?: { inline?: Record<string, unknown> }; http?: { location?: unknown } };
+            const json = readSettingsJson(fs.readFileSync(path.join(dir, '.hurl', 'settings.json'), 'utf8')) as { variables?: { inline?: Record<string, unknown> }; http?: { location?: unknown; locationTrusted?: unknown; location_trusted?: unknown } };
             for (const [name, value] of Object.entries(json.variables?.inline ?? {})) {
                 if (typeof value === 'string') {
                     urls[name] = value;
                 }
             }
             if (typeof json.http?.location === 'boolean') {
-                followsRedirects = json.http.location;
+                location = json.http.location;
+            }
+            const trusted = json.http?.locationTrusted ?? json.http?.location_trusted;
+            if (typeof trusted === 'boolean') {
+                locationTrusted = trusted;
             }
         } catch {
             // No settings.
@@ -507,7 +513,7 @@ export function curlImportContext(root: string): { urls: Record<string, string>;
             delete urls[name];
         }
     }
-    return { urls, followsRedirects };
+    return { urls, followsRedirects: location || locationTrusted };
 }
 
 /** The profiles of the project at `root` and the levels it inherits, as settings define them (nearest wins). */

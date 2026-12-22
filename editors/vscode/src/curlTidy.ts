@@ -3,7 +3,7 @@
 export interface ImportContext {
     /** Variables whose value is a base URL (`host=https://api.example.com`), by name. */
     urls: Record<string, string>;
-    /** Whether the project's settings follow redirects (`http.location`, on unless set to false). */
+    /** Whether the project's settings follow redirects (`http.location`, off unless set). */
     followsRedirects: boolean;
 }
 

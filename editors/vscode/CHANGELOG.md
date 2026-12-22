@@ -12,7 +12,13 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **The Log tab shows every step of a run, and what was put into each request.** It sits beside the response's Body: requests that scripts ran with `hurl.run()`, tries sent again and skipped requests are all there, each with its own response. Whatever a script, `auth` or a cookie added, changed or removed is marked as a diff and links to the script line or request that did it. **Hurl: Show Run Log** opens it, also for runs in Run history. In Neovim it is the response window's seventh view, `:Hurl steps`.
 - **A Cookies view** in the sidebar lists the cookies kept between runs with what set each one, to edit, add and delete them. In Neovim, `:Hurl cookies`; in the debugger, the **Cookie Jar** scope; in a terminal, `hurl-tools cookies`.
 
+### Changed
+- **Redirects are followed only when you turn them on**, as in plain Hurl. Adding anything to the `http` section of `.hurl/settings.json`, even a timeout, used to turn them on. If your requests rely on that, set `"location": true` there, or `location: true` in a request's `[Options]`. New projects no longer start with it on; a project whose settings say `"location": true` keeps it.
+
 ### Fixed
+- **What a hook changes is sent when `run.parallel` is on.** Hurl read the original file, so a header set by a `@before` script was left out.
+- **Retries wait one second by default**, as Hurl does. Without a `run` section in settings they were sent with no wait.
+- **Paste cURL as Hurl keeps `location: true`** unless your settings follow redirects.
 - **Results of a file with hooks are no longer lost** when a file without hooks runs after it in the same run. They were missing from `--json`, reports and the editors.
 - **Secrets are masked when they are encoded**, as in a URL, a form or a JSON string. A password with characters such as `&` or `"` could show in the copied cURL command and in recorded runs.
 - **A cookie that isn't valid UTF-8** no longer hides every other kept cookie, and runs that end at the same moment no longer read a half-written cookie file.
