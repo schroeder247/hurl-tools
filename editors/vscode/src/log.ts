@@ -22,7 +22,7 @@ export class RequestLog implements vscode.Disposable {
             this.channel.appendLine(`${result.finishedAt.toLocaleTimeString()} ${name}: ${requests} request(s), ${failed} failed, ${time} ms`);
             return;
         }
-        this.channel.append(formatRun(result, name, { headers: true, bodies: level === 'full' }));
+        this.channel.append(formatRun(result, name, { headers: true, bodies: level === 'full', bodyLines: cfg.get<number>('bodyLines', 20) }));
     }
 
     show(): void {
