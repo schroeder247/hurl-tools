@@ -745,6 +745,10 @@ impl<P: AsRef<Path>> Canonical for P {
 /// prebuilt V8 leave it out; hooks then fail with a clear error.
 pub const ENGINE_AVAILABLE: bool = cfg!(feature = "v8");
 
+/// Starts the names, in [`HookInput::secrets`], of values that no name stands for any more
+/// but that stay redacted. Hooks don't see them in `secrets.names()`.
+pub const FORMER_SECRET: &str = "__redacted_";
+
 /// Replaces secret values in console output and test messages with `***`.
 #[cfg_attr(not(feature = "v8"), allow(dead_code))]
 fn redact(output: &mut HookOutput, secrets: &BTreeMap<String, String>) {

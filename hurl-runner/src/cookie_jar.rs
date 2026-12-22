@@ -56,6 +56,13 @@ pub fn serialize(cookies: &[JarCookie]) -> String {
     out
 }
 
+/// Leaves out cookies whose value Hurl redacted when it wrote the jar: sent like that they
+/// would only fail.
+pub fn without_redacted(mut cookies: Vec<JarCookie>) -> Vec<JarCookie> {
+    cookies.retain(|c| !c.value.contains("***"));
+    cookies
+}
+
 pub fn read(path: &Path) -> Vec<JarCookie> {
     std::fs::read_to_string(path)
         .map(|t| parse(&t))

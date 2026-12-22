@@ -69,6 +69,8 @@ XML with a default namespace gets Hurl's `_:` prefix for you.
 **Output → Hurl** logs each request and response of every run: headers, bodies, asserts
 and captures, with secrets masked. Choose how much with `hurl.log.level`, and when the
 panel comes to the front with `hurl.log.showOnRun` (by default, only when something fails).
+Bodies are cut after 20 lines (`hurl.log.bodyLines`, `0` for whole bodies); the response
+viewer always shows all of it.
 
 ![The Hurl output channel with a run's requests and responses](../images/16-request-log.jpg)
 

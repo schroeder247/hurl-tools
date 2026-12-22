@@ -9,6 +9,7 @@ across minor versions. Release tags are `v<version>`; an odd minor version (0.1.
 ## [Unreleased]
 
 ### Added
+- **`hurl.log.bodyLines`** (default 20): the Hurl output channel logs the first lines of each response body, with a note of how many more; `0` logs whole bodies.
 - **Step Into goes inside a request** (<kbd>F11</kbd>) and follows its data: each hook, the final request before it is sent, the response, then every capture and assert, filter by filter, with the value after each. The Variables pane shows the request (double-click to change what is sent), the time spent on DNS, connecting, TLS and waiting for each call and redirect, and where each variable's value came from.
 - **The Debug Console takes Hurl.** Send a request, try a query, filter or assert on the last response, set a variable or run JavaScript, with the variables and cookies of the paused run. `save` adds what worked to the file.
 - **Conditional breakpoints on requests**: an assert (`status >= 400`, `$.items count == 0`) or a variable (`user_id == 7`). Conditions were ignored.
@@ -25,7 +26,6 @@ across minor versions. Release tags are `v<version>`; an odd minor version (0.1.
 - **Agents' default host allowlist leaves out placeholder hosts** such as `staging.example.com` from a new project's `staging` profile. Reserved names (`example.com`, `.test`, `.invalid`, `.example`) name no real API. Name one in `mcp.hosts` to allow it.
 
 ### Fixed
-- **The variable editor keeps showing what you just saved.** A slower read from before an edit could put the old value back for a moment.
 - **Hover docs of `htmlEscape`, `htmlUnescape`, `toInt` and `toFloat`** say what they really take: the first two lost their `<` and `>`, the others also accept a number.
 - **Debugging stops at a failed assert**, on the request, with the actual and expected values, and doesn't send the requests after it, like a run. It used to note the failure in the Debug Console and go on.
 - **Restart, Stop and Pause work while a request runs or a script is paused.** Restart did nothing while VS Code's JavaScript debugger was stopped in a hook.

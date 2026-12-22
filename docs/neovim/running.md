@@ -21,7 +21,7 @@ and the quickfix list all know about them.
 
 Unsaved changes are saved first, so what you see is what is sent. A request sent on its own uses
 the captures of earlier runs; use `<LocalLeader>t` when those are too old, such as an expired
-token. A file stops at its first failure, because later requests usually depend on earlier ones.
+token, or when it needs a capture marked `redact`, which is never saved. A file stops at its first failure, because later requests usually depend on earlier ones.
 Set [`run.continueOnError`](../reference/settings-json) to go on.
 
 ## Results
