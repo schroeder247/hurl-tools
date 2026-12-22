@@ -36,7 +36,7 @@ export function summarize(run: LogRun): { requests: number; failed: number; time
     return { requests: entries.length, failed, time: entries.reduce((t, e) => t + e.time, 0) };
 }
 
-export function formatRun(run: LogRun, label: string, opts: { headers?: boolean; bodies?: boolean } = {}): string {
+export function formatRun(run: LogRun, label: string, opts: { headers?: boolean; bodies?: boolean; bodyLines?: number } = {}): string {
     const showHeaders = opts.headers ?? true;
     const showBodies = opts.bodies ?? true;
     const out: string[] = [];
@@ -60,7 +60,7 @@ export function formatRun(run: LogRun, label: string, opts: { headers?: boolean;
                     c.response.headers.forEach((h) => out.push(`< ${h.name}: ${h.value}`));
                 }
                 if (showBodies) {
-                    const body = bodyOf(c.response);
+                    const body = bodyOf(c.response, opts.bodyLines);
                     if (body) {
                         out.push('');
                         out.push(body);
@@ -116,7 +116,8 @@ function skippedCount(run: LogRun): number {
     return run.files.flatMap((f) => f.entries).filter((e) => e.skipped).length;
 }
 
-function bodyOf(r: LogCall['response']): string | undefined {
+/** The body as logged: JSON pretty-printed, cut after `maxLines` lines (0 or unset: whole) and MAX_BODY characters. */
+function bodyOf(r: LogCall['response'], maxLines?: number): string | undefined {
     if (r.bodyText !== undefined && r.bodyText !== '') {
         let text = r.bodyText;
         const type = r.headers.find((h) => h.name.toLowerCase() === 'content-type')?.value ?? '';
@@ -125,6 +126,13 @@ function bodyOf(r: LogCall['response']): string | undefined {
                 text = JSON.stringify(JSON.parse(text), null, 2);
             } catch {
                 // Not valid JSON: log it as it came.
+            }
+        }
+        if (maxLines && maxLines > 0) {
+            const lines = text.split('\n');
+            if (lines.length > maxLines) {
+                const more = lines.length - maxLines;
+                return `${lines.slice(0, maxLines).join('\n')}\n… ${more} more line${more === 1 ? '' : 's'} (the response viewer shows all of it; "hurl.log.bodyLines" sets how many are logged)`;
             }
         }
         return text.length > MAX_BODY ? `${text.slice(0, MAX_BODY)}\n… (${text.length - MAX_BODY} more characters; open the response viewer for all of it)` : text;
