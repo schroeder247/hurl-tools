@@ -6117,6 +6117,9 @@ impl LanguageServer for HurlLanguageServer {
         if let Err(e) = self.client.register_capability(vec![registration]).await {
             log(&format!("Failed to register schema file watcher: {}", e));
         }
+        // Schemas read before the client was watching may be out of date (an API sync right
+        // after startup writes them), and no event will say so: read them again.
+        self.schemas.clear();
 
         self.client
             .log_message(MessageType::INFO, "Hurl LSP initialized")
@@ -10073,6 +10076,32 @@ mod tests {
         assert!(server
             .find_schema(&cache.request_schemas, "{{host}}/pets", None, Some("GET"))
             .is_none());
+    }
+
+    /// A schema written after the first read but before the client watches files sends no
+    /// event, so the server reads schemas again once the client has answered.
+    #[tokio::test]
+    async fn schemas_written_before_the_watcher_starts_are_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".hurl/schemas/request");
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = tmp.path().to_string_lossy().to_string();
+        let (service, socket) = LspService::new(HurlLanguageServer::new);
+        // No client answers here, so registering the watcher fails at once.
+        drop(socket);
+        let server = service.inner();
+        let schemas = |s: &HurlLanguageServer| {
+            s.schemas
+                .entry(key.clone())
+                .or_insert_with(|| s.load_schemas(tmp.path()))
+                .request_schemas
+                .len()
+        };
+        assert_eq!(schemas(server), 0);
+        std::fs::write(dir.join("pets.schema.json"), r#"{"type": "object"}"#).unwrap();
+        assert_eq!(schemas(server), 0, "read once");
+        server.initialized(InitializedParams {}).await;
+        assert_eq!(schemas(server), 1);
     }
 
     #[test]
