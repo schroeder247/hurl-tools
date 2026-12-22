@@ -215,8 +215,8 @@ Scripts run in a sandbox, on purpose:
   HMAC are built in ([Sign a request](#sign-a-request)), so `crypto-js` isn't needed.
 - Apart from those imports, they have no file system, network or process access. To call
   another endpoint, put it in a `.hurl` file and use [`hurl.run`](./control-flow.md).
-- Each call has a time limit (`scripts.timeoutMs`, default 5 seconds), not counting the files
-  it runs with `hurl.run`.
+- Each call has a time limit (`scripts.timeoutMs`, default 5 seconds), which includes the
+  files it runs with `hurl.run`.
 - In a folder VS Code doesn't trust (Restricted Mode), scripts don't run at all.
 
 ## Module scripts

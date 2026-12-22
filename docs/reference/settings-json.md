@@ -190,7 +190,7 @@ JavaScript hooks in .hurl/scripts that run for every request. Bind a hook to one
 |---|---|---|---|
 | `before` | array |  | Scripts whose exported before() runs before every request, in order. |
 | `after` | array |  | Scripts whose exported after() runs after every request, in order. |
-| `timeoutMs` | integer | `5000` | Time limit for one hook call, in milliseconds, not counting files it runs with `hurl.run()`. |
+| `timeoutMs` | integer | `5000` | Time limit for one hook call, in milliseconds, including files it runs with `hurl.run()`. |
 | `onError` | array |  | Scripts whose exported onError() runs when any request fails. It returns "retry", "skip", "continue" or "abort". Bind one to a request with `# @onError name.js`. |
 | `maxRetries` | integer | `2` | How many times onError handlers may run one request again. |
 | `maxDepth` | integer | `16` | How deep hurl.run() calls may nest, so a file that runs itself stops. |

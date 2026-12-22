@@ -219,44 +219,8 @@ fn runaway_hooks_are_stopped() {
         .run(Path::new("loop.js"), &input(Phase::Before))
         .unwrap_err()
         .to_string();
-    assert!(err.contains("timed out"), "{err}");
-}
-
-/// A loop over test cases took longer than the limit and was stopped halfway.
-#[test]
-fn the_time_limit_leaves_out_nested_runs() {
-    let tmp = project(&[
-        (
-            "rows.js",
-            r#"export function before({ hurl, vars }) {
-                for (let i = 0; i < 4; i++) hurl.run("row.hurl");
-                vars.set("done", true);
-            }"#,
-        ),
-        (
-            "hang.js",
-            r#"export function before({ hurl }) { hurl.run("row.hurl"); for (;;) {} }"#,
-        ),
-    ]);
-    let host = host(&tmp).with_timeout(Duration::from_millis(1000));
-    let runner: hurl_script::RunFn = std::sync::Arc::new(|_: &str| {
-        std::thread::sleep(Duration::from_millis(400));
-        Ok(r#"{"success":true,"captures":{},"entries":[]}"#.to_string())
-    });
-    let out = host
-        .run_with(
-            Path::new("rows.js"),
-            &input(Phase::Before),
-            Some(runner.clone()),
-        )
-        .unwrap();
-    assert_eq!(out.vars["done"], json!(true));
-
-    let err = host
-        .run_with(Path::new("hang.js"), &input(Phase::Before), Some(runner))
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("timed out"), "{err}");
+    assert!(err.contains("timed out after 300 ms"), "{err}");
+    assert!(err.contains("scripts.timeoutMs"), "{err}");
 }
 
 /// Without a heap limit V8 aborted the whole process (no results, no cache).
