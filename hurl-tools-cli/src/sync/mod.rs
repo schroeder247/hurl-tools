@@ -507,13 +507,21 @@ pub fn plan_accepting(
         };
         let out_dir = source.output();
         let mut seen = BTreeSet::new();
+        let mut used = BTreeSet::new();
         for op in operations_of_source {
             let folder = op
                 .tags
                 .first()
                 .map(|t| generate::file_stem(t))
                 .unwrap_or_else(|| "default".into());
-            let path = format!("{out_dir}/{folder}/{}.hurl", generate::file_stem(&op.id));
+            // Ids that differ only in what a file name can't hold (`a/b`, `a:b`).
+            let stem = generate::file_stem(&op.id);
+            let mut path = format!("{out_dir}/{folder}/{stem}.hurl");
+            let mut n = 2;
+            while !used.insert(path.to_lowercase()) {
+                path = format!("{out_dir}/{folder}/{stem}_{n}.hurl");
+                n += 1;
+            }
             seen.insert(path.clone());
             let content = generate::hurl_request(&op, &style);
             let new_hash = hash(&content);
@@ -563,9 +571,13 @@ pub fn plan_accepting(
             });
 
             let stem = format!(
-                "{}.{}",
+                "{}.{stem}{}",
                 generate::file_stem(&source.name),
-                generate::file_stem(&op.id)
+                if n > 2 {
+                    format!("_{}", n - 1)
+                } else {
+                    String::new()
+                }
             );
             let mut record = json!({
                 "id": op.id, "source": source.name, "method": op.method, "path": op.path,
@@ -846,28 +858,17 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
 /// Adds a source to `.hurl/settings.json` (creating it if needed), keeping the rest.
 pub fn add_source(root: &Path, source: &Source) -> Result<()> {
     let file = root.join(".hurl/settings.json");
-    let text = fs::read_to_string(&file).unwrap_or_else(|_| "{}".into());
-    let mut settings: Value = hurl_runner::jsonc::parse_at(&text)
-        .with_context(|| format!("{} is not valid JSON", file.display()))?;
-    if !settings.is_object() {
-        settings = json!({});
-    }
-    let sources = settings
-        .as_object_mut()
-        .unwrap()
-        .entry("sync")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .context("\"sync\" in settings.json is not an object")?
-        .entry("sources")
-        .or_insert_with(|| json!([]));
-    let list = sources
-        .as_array_mut()
-        .context("\"sync.sources\" is not a list")?;
-    list.retain(|s| s.get("name").and_then(Value::as_str) != Some(source.name.as_str()));
-    list.push(serde_json::to_value(source)?);
+    let text = match fs::read_to_string(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        read => read.with_context(|| format!("could not read {}", file.display()))?,
+    };
+    let name = source.name.as_str();
+    let item = serde_json::to_value(source)?;
+    let same = |s: &Value| s.get("name").and_then(Value::as_str) == Some(name);
+    let text = hurl_runner::jsonc::put_in_array(&text, &["sync", "sources"], &item, same)
+        .with_context(|| format!("{} can't be changed", file.display()))?;
     fs::create_dir_all(file.parent().unwrap())?;
-    fs::write(&file, pretty(&settings))?;
+    fs::write(&file, text)?;
     Ok(())
 }
 

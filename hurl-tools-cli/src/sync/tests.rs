@@ -287,6 +287,7 @@ fn settings_sources_and_names() {
     assert_eq!(configured_sources(dir.path()).unwrap(), vec![source]);
     let text = fs::read_to_string(dir.path().join(".hurl/settings.json")).unwrap();
     assert!(text.contains("\"host\": \"http://x\""), "{text}");
+    assert!(text.contains("// comment"), "{text}");
     assert_eq!(
         name_from("https://petstore3.swagger.io/api/v3/openapi.json"),
         "petstore3"
@@ -668,4 +669,49 @@ fn a_host_variable_named_only_by_a_source_still_gets_its_value() {
         r#"{"profiles": {"dev": {"variables": {"crates_host": "http://localhost"}}}}"#,
         "crates_host"
     ));
+}
+
+/// Names that Hurl or a file system doesn't take as they are.
+#[test]
+fn odd_names_still_give_one_request_each_that_hurl_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+    let ok = json!({ "200": { "description": "ok" } });
+    let form = json!({ "multipart/form-data": { "schema": { "type": "object", "properties": {
+        "my file": { "type": "string", "format": "binary" }, "a,b": { "type": "string" }
+    } } } });
+    let header = json!({ "name": "X-\"H", "in": "header", "required": true, "schema": { "type": "string" } });
+    let doc = json!({
+        "openapi": "3.0.3", "info": { "title": "t", "version": "1" },
+        "paths": {
+            "/a": { "get": { "operationId": "same", "responses": ok } },
+            "/b": { "get": { "operationId": "Same", "responses": ok } },
+            "/c": { "get": { "operationId": "same", "responses": ok } },
+            "/d": { "get": { "operationId": "x/y", "responses": ok } },
+            "/e": { "get": { "operationId": "x:y", "responses": ok } },
+            "/f": { "post": { "tags": ["con"], "requestBody": { "content": form }, "parameters": [header], "responses": ok } }
+        }
+    });
+    fs::write(dir.path().join("api.json"), doc.to_string()).unwrap();
+    let (_, mut sources) = project(SPECS[0]);
+    sources[0].from = Some("api.json".into());
+    let first = plan(dir.path(), &sources);
+    apply(dir.path(), &first).unwrap();
+    let requests: Vec<&str> = first
+        .changes
+        .iter()
+        .filter(|c| c.operation.is_some())
+        .map(|c| c.path.as_str())
+        .collect();
+    let unique: BTreeSet<String> = requests.iter().map(|p| p.to_lowercase()).collect();
+    assert_eq!((requests.len(), unique.len()), (6, 6), "{requests:?}");
+    assert!(
+        requests.iter().any(|p| p.contains("/_con/")),
+        "{requests:?}"
+    );
+    for path in requests {
+        let text = fs::read_to_string(dir.path().join(path)).unwrap();
+        hurl_core::parser::parse_hurl_file(&text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+    }
+    assert!(!plan(dir.path(), &sources).drifted());
 }

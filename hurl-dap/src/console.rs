@@ -12,6 +12,7 @@ Type any of these here:
   jsonpath \"$.items\" count == 3    an assert
   $.items[0].name                  JSONPath
   {{host}}/users                   text with variables filled in
+  name == value                    compare a variable
   name = value                     set a variable for the requests that follow
   save                             add the assert or request that just worked to the file
   save name                        add the query that just worked as a capture
@@ -48,6 +49,12 @@ fn assignment(text: &str) -> Option<(&str, &str)> {
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     (named && !value.is_empty() && !value.starts_with(['=', '~'])).then_some((name, value))
+}
+
+/// `a == b` or `a != b`, which breakpoint conditions take too. Queries have predicates.
+fn compares(text: &str) -> bool {
+    let variable = !text.starts_with('$') && !inspect::is_query(text);
+    variable && (text.contains("==") || text.contains("!="))
 }
 
 /// `$.id == 7` and `$.items count` as the queries they are short for:
@@ -242,6 +249,9 @@ impl HurlDebugAdapter {
             }
             let shown = self.set_variable(name, &value)?;
             return Ok((format!("{name} = {shown}"), 0));
+        }
+        if compares(text) {
+            return self.truth(text).map(|t| (t.to_string(), 0));
         }
         let answer = self.value_of(text);
         if answer.is_ok() {

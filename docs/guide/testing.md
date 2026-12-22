@@ -139,6 +139,7 @@ of the run:
 | `$.items[0].name` | read the last response |
 | `jsonpath "$.items" count` or `$.items count` | try a query with filters |
 | `$.items count == 3` | try an assert |
+| `status == 200`, `token != abc` | compare a value or a variable |
 | `token = abc` | set a variable for the requests that follow |
 | `js response.json().items.length` | run JavaScript, with what a [hook](./scripts.md) has in scope |
 | `save` | add the assert or request that just worked to the file |

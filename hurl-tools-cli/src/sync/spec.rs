@@ -109,9 +109,15 @@ pub fn operations(doc: &Value) -> Vec<Operation> {
                 .map(str::to_string)
                 .unwrap_or_else(|| derived_id(method, path));
             // Operation ids are meant to be unique, but specs in the wild repeat them.
-            if !ids.insert(id.clone()) {
-                id = format!("{id}_{method}");
-                ids.insert(id.clone());
+            // Letter case alone doesn't tell files apart on macOS and Windows.
+            if !ids.insert(id.to_lowercase()) {
+                let base = format!("{id}_{method}");
+                id = base.clone();
+                let mut n = 2;
+                while !ids.insert(id.to_lowercase()) {
+                    id = format!("{base}_{n}");
+                    n += 1;
+                }
             }
             out.push(operation(
                 doc,

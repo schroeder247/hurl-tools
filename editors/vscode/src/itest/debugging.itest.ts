@@ -1,20 +1,11 @@
 import * as assert from 'assert';
-import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { shot } from './helpers';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** Saves a screenshot when HURL_ITEST_SHOTS names a folder. */
-function shot(name: string): void {
-    const dir = process.env.HURL_ITEST_SHOTS;
-    if (dir) {
-        fs.mkdirSync(dir, { recursive: true });
-        execFileSync('import', ['-window', 'root', path.join(dir, `${name}.png`)]);
-    }
-}
 
 /** The order API of orders.hurl: a new order is "pending", so the file's last check fails. */
 function api(seen: string[]): http.Server {

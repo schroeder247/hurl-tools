@@ -3,7 +3,7 @@
  * place (comments and order kept), and settings.json is edited with jsonc-parser, so
  * formatting and comments survive. Pure, so it is unit tested without VS Code.
  */
-import { applyEdits, FormattingOptions, modify, parse } from 'jsonc-parser';
+import { applyEdits, findNodeAtLocation, FormattingOptions, modify, parse, ParseError, parseTree } from 'jsonc-parser';
 
 /**
  * How to format an edit to JSON `text` so it matches the file: its own indentation and line
@@ -35,9 +35,15 @@ export function dotenvValue(value: string): string {
     return /^[A-Za-z0-9_./:@+-]*$/.test(value) && !numberLosesText(value) ? value : `"${value}"`;
 }
 
-/** A number whose text changes when it is read as one: `007`, `1.10`, too many digits. */
+/**
+ * Text that Hurl reads as a number of another text: `007`, `1.10`, too many digits, a short
+ * commit hash such as `1234e56`, `nan`.
+ */
 function numberLosesText(value: string): boolean {
-    return /^-?\d+(\.\d+)?$/.test(value) && String(Number(value)) !== value;
+    if (/^[+-]?(inf|infinity|nan)$/i.test(value) || /^[+-]?(\d+\.?\d*|\.\d+)[eE][+-]?\d+$/.test(value)) {
+        return true;
+    }
+    return /^[+-]?(\d+\.?\d*|\.\d+)$/.test(value) && String(Number(value)) !== value;
 }
 
 const DOTENV_LINE = /^(\s*(?:export\s+)?)([^=#\s][^=]*?)(\s*=\s*)(.*?)\s*$/;
@@ -96,9 +102,32 @@ function varPath(scope: SettingsScope, name: string): (string | number)[] {
     return scope.profile ? ['profiles', scope.profile, 'variables', name] : ['variables', 'inline', name];
 }
 
-function edit(text: string, path: (string | number)[], value: unknown): string {
-    const base = text.trim() ? text : '{}\n';
-    return applyEdits(base, modify(base, path, value, jsonEditOptions(base)));
+/** True when settings.json text can't be read, so an edit could make it worse. */
+export function jsonBroken(text: string): boolean {
+    const errors: ParseError[] = [];
+    parse(text.replace(/^\uFEFF/, ''), errors, { allowTrailingComma: true });
+    return text.trim() !== '' && errors.length > 0;
+}
+
+/** JSON text with the value at `path` set, or removed when undefined. Throws for the user when `file` is broken. */
+export function edit(text: string, path: (string | number)[], value: unknown, file = 'settings.json'): string {
+    if (jsonBroken(text)) {
+        throw new Error(`${file} has a syntax error. Fix it first, so this edit can't make it worse.`);
+    }
+    const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
+    const base = text.slice(bom.length).trim() ? text.slice(bom.length) : '{}\n';
+    return bom + applyEdits(base, modify(base, path, value, jsonEditOptions(base)));
+}
+
+/** Renames the key at `path`: its value keeps its place, formatting and comments. */
+export function renameKey(text: string, path: (string | number)[], to: string): string {
+    const bom = text.startsWith('\uFEFF') ? 1 : 0;
+    const tree = parseTree(text.slice(bom), [], { allowTrailingComma: true });
+    const key = tree && findNodeAtLocation(tree, path)?.parent?.children?.[0];
+    if (!key || jsonBroken(text)) {
+        throw new Error('settings.json changed or has a syntax error. Refresh and try again.');
+    }
+    return text.slice(0, bom + key.offset) + JSON.stringify(to) + text.slice(bom + key.offset + key.length);
 }
 
 /** Reads settings.json text, tolerating comments and trailing commas. */
@@ -136,8 +165,7 @@ export function removeSettingsVariable(text: string, scope: SettingsScope, name:
 }
 
 export function renameSettingsVariable(text: string, scope: SettingsScope, from: string, to: string): string {
-    const value = settingsVariables(text, scope)[from];
-    return setSettingsVariable(removeSettingsVariable(text, scope, from), scope, to, value);
+    return renameKey(text, varPath(scope, from), to);
 }
 
 export function addProfile(text: string, name: string): string {
@@ -149,8 +177,7 @@ export function removeProfile(text: string, name: string): string {
 }
 
 export function renameProfile(text: string, from: string, to: string): string {
-    const value = readSettingsJson(text).profiles?.[from];
-    return edit(edit(text, ['profiles', from], undefined), ['profiles', to], value ?? { variables: {} });
+    return renameKey(text, ['profiles', from], to);
 }
 
 /** Adds `name` to variables.requiredSecrets, once. */

@@ -7,7 +7,7 @@ import { entryLabel, parseEntries } from './model';
 
 /** Where a variable from outside the file is defined. */
 export interface VariableSource {
-    /** Short label: `secret`, `.env`, `.env.local`, `settings`, `profile dev`, `.env.cache`, `HURL_ env`. */
+    /** Short label: `secret`, `.env`, `.env.local`, `settings`, `profile dev`, `.env.cache`, `environment`. */
     source: string;
     file?: string;
     /** 0-based line in `file`. */
@@ -108,7 +108,9 @@ export interface FlowResult {
 }
 
 const HOOK = /^\s*#\s*@(before|after|onError)\s+(\S+)/;
-const SECTION = /^\s*\[([A-Za-z]+)\]\s*$/;
+const SECTION = /^\s*\[([A-Za-z]+)\]\s*(#.*)?$/;
+/** A variable that a request's [Options] set, for it and the requests after it. */
+const VARIABLE_OPTION = /^\s*variable\s*:\s*([A-Za-z_][\w-]*)\s*=/;
 const KEY = /^\s*([A-Za-z_][\w.-]*)\s*:/;
 
 /** Variables a hook script sets and reads, and the files it runs with `hurl.run`. */
@@ -190,6 +192,11 @@ export function buildDataFlow(
                 staticCookies.push(k[1]);
             } else if (k && section === 'Captures') {
                 captureLine.set(k[1], i);
+            } else if (section === 'Options') {
+                const v = VARIABLE_OPTION.exec(lines[i])?.[1];
+                if (v) {
+                    producer.set(v, { entry: e.index, kind: 'capture', line: i });
+                }
             }
         }
         const r = result(e.line + 1);
@@ -262,7 +269,7 @@ export function buildDataFlow(
 /** The data flow as a Mermaid flowchart: captures solid, hook values thick, cookies dotted; levels and files as nested subgraphs. */
 export function dataFlowToMermaid(p: DataFlow, fileLabel = 'file'): string {
     const out = ['flowchart TD'];
-    const q = (s: string) => s.replace(/"/g, '#quot;');
+    const q = (s: string) => s.replace(/"/g, '#quot;').replace(/</g, '#lt;').replace(/>/g, '#gt;');
     const id = (s: string) => s.replace(/[^A-Za-z0-9_]/g, '_');
     const levels = p.levels ?? [];
     const input = (i: FlowInput) => `in_${id(i.name)}(["${q(i.name)}${i.where ? ` · ${q(i.where.source)}` : ' · not defined'}"])`;

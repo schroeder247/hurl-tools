@@ -34,11 +34,14 @@ viewer and Test Explorer too.
 
 The other way round, **Hurl: Paste cURL as Hurl** turns the cURL command on the clipboard
 (a browser's "Copy as cURL", a snippet from API docs) into a Hurl request at the cursor. It
-uses Hurl's own converter (`hurlfmt --in curl`), also on the command line as
-`hurl-tools import curl`, then fits the request to your project: a URL that starts with a
-base URL variable's value uses the variable (`GET {{host}}/users`), `location: true` is left
-out when your settings already follow redirects, and each request gets a response line
-(`HTTP 200` for reads, `HTTP *` for writes, to tighten once you know the status).
+reads commands copied for bash, PowerShell or cmd.exe, with forms, uploads and cookies, turns
+`$TOKEN` into `{{TOKEN}}`, and names an option that Hurl has no equivalent for in a comment.
+On the command line it is `hurl-tools import curl`.
+
+It also fits the request to your project: a URL that starts with a base URL variable's value
+uses the variable (`GET {{host}}/users`), `location: true` is left out when your settings
+already follow redirects, and each request gets a response line (`HTTP 200` for reads,
+`HTTP *` for writes, to tighten once you know the status).
 
 **Hurl: Export File as JSON** opens Hurl's JSON model of the file (`hurlfmt --out json`),
 for scripts and other tools to read; **Export File as HTML** opens it as a highlighted HTML
@@ -167,7 +170,7 @@ three backticks.
 ## Notebooks
 
 **Hurl: Open File as Notebook** opens a `.hurl` file with each request as a runnable cell
-and its response under it. Saving writes plain Hurl back, so the file stays diffable and
-runs the same in CI.
+and its response under it. Running a cell runs every request in it. Saving writes plain Hurl
+back, with Markdown cells as comments, so the file stays diffable and runs the same in CI.
 
 ![A .hurl file opened as a notebook, with status and capture chips on each cell](../images/17-notebook.jpg)

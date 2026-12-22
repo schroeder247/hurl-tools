@@ -10,6 +10,9 @@ Run **Hurl: Configure Auth...** and pick a method. The wizard asks for what that
 needs, stores credentials in the keychain, and writes the `auth` block for the project or
 for one profile.
 
+Nothing is stored until the last question. A credential gets a new name when another profile or
+request already uses the usual one, so theirs stays as it is.
+
 ![Configure Auth: pick a method](../images/auth-8-configure.jpg)
 
 Or write it yourself. An OAuth 2 client-credentials setup looks like this:

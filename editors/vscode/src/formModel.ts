@@ -53,7 +53,7 @@ export interface RequestForm {
 const SECTION = /^\s*\[([A-Za-z]+)\]\s*(#.*)?$/;
 const STATUS_LINE = /^\s*HTTP(\/[\d.]+)?\s+(\d{3}|\*)\s*(#.*)?$/;
 /** A request header: a token, then `:`. Templates may stand in for the name. */
-const HEADER = /^\s*([A-Za-z0-9!#$%&'*+.^_`|~{}-]|\\.)+\s*:/;
+const HEADER = /^\s*(\{\{[^}]*\}\}|\\u\{[0-9A-Fa-f]+\}|\\.|[\p{L}\p{N}!#$%&'*+.^_`|~{}@[\]-])+\s*:/u;
 
 /** Splits `key: value # comment` into its parts, honouring Hurl's `\` escapes. */
 export function splitKeyValue(raw: string): { key: string; value: string; comment: string } | undefined {
@@ -96,9 +96,10 @@ const ESCAPES: Record<string, string> = { n: '\n', t: '\t', r: '\r', b: '\b', f:
 
 /** Hurl's `\` escapes to text: `\#` → `#`, `\n` → newline, `\u{41}` → `A`. */
 export function unescapeHurl(s: string): string {
-    return s.replace(/\\(u\{([0-9A-Fa-f]+)\}|.)/g, (_m, c: string, hex?: string) => {
+    return s.replace(/\\(u\{([0-9A-Fa-f]+)\}|.)/g, (m, c: string, hex?: string) => {
         if (hex) {
-            return String.fromCodePoint(parseInt(hex, 16));
+            const code = parseInt(hex, 16);
+            return code <= 0x10ffff ? String.fromCodePoint(code) : m;
         }
         return ESCAPES[c] ?? c;
     });
@@ -106,12 +107,26 @@ export function unescapeHurl(s: string): string {
 
 /** Text to a Hurl value: escapes what would end or change it. Templates stay as written. */
 export function escapeValue(s: string): string {
-    return s.replace(/\\/g, '\\\\').replace(/#/g, '\\#').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t').trim();
+    return s.replace(/\\/g, '\\\\').replace(/#/g, '\\#').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t').trim()
+        // eslint-disable-next-line no-control-regex
+        .replace(/[\x00-\x1f\x7f]/g, unicodeEscape);
 }
 
-/** Text to a Hurl key: escapes `:`, `#`, `\` and spaces. */
+function unicodeEscape(c: string): string {
+    return `\\u{${c.codePointAt(0)!.toString(16)}}`;
+}
+
+/**
+ * Text to a Hurl key: what Hurl doesn't take in one is escaped (a space as `\u{20}`), and so
+ * is a `[` at its start, which would open a section or a body. Templates stay as written.
+ */
 export function escapeKey(s: string): string {
-    return s.trim().replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/#/g, '\\#').replace(/ /g, '\\ ');
+    return s.trim().replace(/\{\{[^{}]*\}\}|[^\p{L}\p{N}_.\-[\]@$]|^\[/gu, (c) => {
+        if (c.length > 2) {
+            return c;
+        }
+        return c === ':' || c === '#' || c === '\\' ? `\\${c}` : unicodeEscape(c);
+    });
 }
 
 /** A key Hurl reads as written, with no escapes: letters, digits, `_-.[]@$` and templates. */
@@ -122,7 +137,7 @@ export function isPlainKey(s: string): boolean {
 function fieldLine(kind: FormKind, f: { name: string; value: string; file?: boolean; contentType?: string }): string {
     const key = escapeKey(f.name);
     if (kind === 'multipart' && f.file) {
-        const path = f.value.trim().replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/ /g, '\\ ');
+        const path = f.value.trim().replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/#/g, '\\#').replace(/ /g, '\\ ');
         return `${key}: file,${path};${f.contentType?.trim() ? ` ${f.contentType.trim()}` : ''}`;
     }
     const v = escapeValue(f.value);
@@ -206,7 +221,7 @@ export function parseRequestForm(text: string, entryLine: number): RequestForm |
             }
             continue;
         }
-        if (current && current !== headers && /:/.test(t) && !/^[{["<`]/.test(t)) {
+        if (current && current !== headers && /:/.test(t) && !/^([["<`]|\{(?!\{))/.test(t)) {
             const f = parseField(current.kind, raw, i);
             if (f) {
                 current.fields.push(f);
@@ -285,7 +300,7 @@ function newSectionLine(lines: string[], form: RequestForm): number {
         if (!inSection || t === '' || t.startsWith('#')) {
             continue;
         }
-        if (/^[{["<`]/.test(t) || !t.includes(':')) {
+        if (/^([["<`]|\{(?!\{))/.test(t) || !t.includes(':')) {
             break;
         }
         after = i;
@@ -312,6 +327,10 @@ export function formEdit(text: string, entryLine: number, op: FormOp): LineEdit 
         return { start: sec.headerLine, end: sec.headerLine + 1, lines: [lines[sec.headerLine].replace(/\[[A-Za-z]+\]/, `[${to}]`)] };
     }
     const sec = form.sections[op.kind];
+    // A row without a name is no Hurl.
+    if (op.op !== 'remove' && op.name.trim() === '') {
+        return undefined;
+    }
     if (op.op === 'set') {
         const f = sec?.fields[op.index];
         if (!f) {
