@@ -116,6 +116,9 @@ by side:
 - **Compare Runs...** on a run in Run history to compare whole files. Each run in the list
   says whether it passed (`3 requests, all passed`, `1 of 3 failed`).
 
+These follow a request by its method and URL when lines moved since the run. **Run Again** does
+too, and sends nothing when the file no longer has that request.
+
 ![Two runs of a request in VS Code's diff editor](../images/10-compare-runs.jpg)
 
 ::: tip

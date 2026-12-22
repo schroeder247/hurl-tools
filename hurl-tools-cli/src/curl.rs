@@ -1,6 +1,6 @@
 //! cURL command lines to Hurl requests: reads them as a shell does (quotes, `$'…'`, `\` at a
-//! line's end, `$TOKEN` as a variable) and as Windows' prompt does (`^"`), with the options
-//! that browsers, API docs and other tools write.
+//! line's end, `$TOKEN` as a variable), as Windows' prompt does (`^"`) and as PowerShell does
+//! (a backtick at a line's end, `$env:TOKEN`), with the options that browsers, API docs and other tools write.
 
 /// One word of a command.
 struct Word {
@@ -22,6 +22,8 @@ pub fn to_hurl(text: &str) -> Result<String, String> {
     let text = text.replace("\r\n", "\n");
     let text = if is_windows_prompt(&text) {
         from_windows_prompt(&text)
+    } else if is_powershell(&text) {
+        from_powershell(&text)
     } else {
         text
     };
@@ -84,6 +86,16 @@ fn from_windows_prompt(text: &str) -> String {
         }
     }
     out
+}
+
+/// PowerShell ends a continued line with a backtick, and names the environment `$env:`.
+fn is_powershell(text: &str) -> bool {
+    text.contains("$env:") || text.lines().any(|l| l.ends_with(" `"))
+}
+
+/// PowerShell text as a shell would have it: a backtick escapes the next character.
+fn from_powershell(text: &str) -> String {
+    text.replace('`', "\\").replace("$env:", "$")
 }
 
 /// Splits shell text into commands.
@@ -557,8 +569,7 @@ impl Curl {
                 continue;
             }
             // `-sSXPOST`: letters, then the value of the last one.
-            let mut letters = word[1..].char_indices();
-            while let Some((at, letter)) = letters.next() {
+            for (at, letter) in word[1..].char_indices() {
                 let found = OPTIONS
                     .iter()
                     .find(|(_, s, _)| *s == letter && letter != ' ');
@@ -1140,6 +1151,14 @@ mod tests {
         assert_eq!(
             one(curl),
             "POST https://a.dev/x?a=1&b=2\naccept: */*\ncontent-type: application/json\n{\"a\":\"$x\"}\n"
+        );
+    }
+
+    #[test]
+    fn reads_what_docs_show_for_powershell() {
+        assert_eq!(
+            one("curl.exe https://a.dev/x `\r\n  -H \"Authorization: Bearer $env:TOKEN\" `\n  -d '{\"a\": 1}' -H 'content-type: application/json'"),
+            "POST https://a.dev/x\nAuthorization: Bearer {{TOKEN}}\ncontent-type: application/json\n{\"a\": 1}\n"
         );
     }
 
