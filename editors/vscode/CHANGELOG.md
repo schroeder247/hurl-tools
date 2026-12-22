@@ -18,6 +18,7 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **A cookie that isn't valid UTF-8** no longer hides every other kept cookie, and runs that end at the same moment no longer read a half-written cookie file.
 - **The run trace lists the failed asserts** of a request that `@onError` sent again. The list was empty.
 - **`js cookies.delete()` in the Debug Console** changes the cookies the next request sends. It did nothing.
+- **Completion and checks find schemas pulled right after VS Code starts.** They could be missed until a schema file changed again.
 
 ## [0.2.1] - 2026-12-21
 
