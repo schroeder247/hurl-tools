@@ -34,7 +34,7 @@ def version():
 def clean(md):
     """Markdown from the Hurl docs to plain hover markdown: no HTML, no reference links."""
     md = re.sub(r"<br\s*/?>", "\n", md)
-    md = re.sub(r"<[^>]+>", "", md)
+    md = re.sub(r"</?[A-Za-z][^>]*>", "", md)  # tags, not a bare `<`
     md = md.replace("&lt;", "<").replace("&gt;", ">").replace("&#124;", "|").replace("&amp;", "&")
     md = re.sub(r"\[([^\]]+)\]\((?:[^)]*)\)", r"\1", md)  # [x](url) -> x
     md = re.sub(r"\[([^\]]+)\]\[[^\]]*\]", r"\1", md)  # [x][ref] -> x
@@ -73,6 +73,13 @@ def prose_and_example(body, max_paras=3):
     m = re.search(r"```hurl\n(.*?)```", body, re.S)
     example = m.group(1).rstrip() if m else ""
     return clean("\n\n".join(paras)), example
+
+
+# Comments of the sample in request.md that only make sense beside its values.
+OPTION_WORDING = {
+    "header": "Add a header to this request",
+    "variable": "Define a variable for this request and the next ones",
+}
 
 
 def rs(s):
@@ -241,12 +248,12 @@ def main():
     fl_sec = sections(fl)
     filters = []
     for row in fl.split("## Description", 1)[1].splitlines():
-        m = re.match(r"\|\s*\[(\w+)\]\(#\w+\)\s*\|(.*?)\|(.*?)\|(.*?)\|", row)
+        m = re.match(r"\|\s*\[(\w+)\]\(#\w+\)\s*\|(.*?)(?<!\\)\|(.*?)(?<!\\)\|(.*?)(?<!\\)\|", row)
         if not m:
             continue
         name = m.group(1)
         desc = clean(m.group(2))
-        inp, out = clean(m.group(3)).replace("\\|", "|"), clean(m.group(4))
+        inp, out = clean(m.group(3)).replace("\\|", "or").replace("|", "or"), clean(m.group(4))
         title = next(t for t in fl_sec if t.strip() == name)
         _, example = prose_and_example(fl_sec[title])
         filters.append((name, FILTER_SNIPPETS.get(name, name), desc, inp, out, example,
@@ -275,6 +282,7 @@ def main():
         comments.setdefault(name, comment)
         examples.setdefault(name, example)
     comments.pop("variables-file", None)
+    comments.update(OPTION_WORDING)
     missing = sorted(set(comments) ^ set(OPTIONS))
     if missing:
         sys.exit(f"[Options] list differs from request.md: {missing}")

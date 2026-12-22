@@ -33,7 +33,7 @@ jsonpath "$.name" == "Ada"
 
 **Write**
 - IntelliSense for methods, headers, sections, asserts, filters and `{{variables}}`, plus JSONPath from your last response and fields from JSON schemas
-- Hover docs, go to definition for variables, diagnostics, formatting (hurlfmt built in)
+- Hover docs, go to definition for variables, diagnostics, formatting (hurlfmt built in, with JSON and XML bodies laid out)
 - **Edit as Form** for headers, query, form and multipart bodies, synced with the text ([guide](https://schroeder247.github.io/hurl-tools/guide/request-form))
 - **Pull from OpenAPI/Swagger** generates one request per operation, with schemas, and keeps them in sync
 
@@ -74,6 +74,8 @@ way, `hurl-tools` is on `PATH` in the integrated terminal (`hurl.terminal.addToP
 
 | | |
 |---|---|
+| **[Learning path](https://schroeder247.github.io/hurl-tools/guide/learning-path)** | The guide from basic to advanced, in order |
+| **[Hurl from basic to advanced](https://schroeder247.github.io/hurl-tools/guide/hurl-language)** | Everything you can write in a `.hurl` file |
 | **[User guide](https://schroeder247.github.io/hurl-tools/)** | Every feature, command and setting, with search |
 | **[Tutorials and recipes](https://github.com/schroeder247/hurl-tools/wiki)** | Step-by-step learning against real public APIs, and short "how do I" answers |
 | **[FAQ](https://github.com/schroeder247/hurl-tools/wiki/FAQ)** | Quick answers |
