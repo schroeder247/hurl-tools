@@ -1,5 +1,6 @@
 /** Run results without VS Code: what cached and recorded results mean. Unit tested. */
 import * as path from 'path';
+import { parseEntries } from './model';
 import type { HurlEntryResult, RunResult } from './run';
 
 /** A request that failed: not sent (and not skipped by a hook), or with a failed assert. */
@@ -96,4 +97,105 @@ export function runOutcome(entries: { calls: unknown[]; asserts: { success: bool
     const n = entries.length;
     const ko = entries.filter(entryFailed).length;
     return ko ? `$(error) ${ko} of ${n} failed` : `$(pass) ${n} request${n === 1 ? '' : 's'}, all passed`;
+}
+
+/** The lines of a request that make what is sent: from its request line to its `HTTP` line. */
+export function requestText(text: string, line1: number): string | undefined {
+    const e = parseEntries(text).find((x) => x.line === line1 - 1);
+    return e && text.split(/\r?\n/).slice(e.line, e.statusLine ?? e.endLine + 1).join('\n').trimEnd();
+}
+
+/**
+ * Where each request line of `before` is in `after` (1-based), for results that follow
+ * their requests through edits. Outside the edited lines, requests move by the lines added
+ * or removed. Among them, requests pair up by their text, or in order when as many are
+ * left; one that was deleted has no line.
+ */
+export function followRequests(before: string, after: string): Map<number, number> {
+    const a = before.split(/\r?\n/);
+    const b = after.split(/\r?\n/);
+    let top = 0;
+    while (top < a.length && top < b.length && a[top] === b[top]) {
+        top++;
+    }
+    let bottom = 0;
+    while (bottom < a.length - top && bottom < b.length - top && a[a.length - 1 - bottom] === b[b.length - 1 - bottom]) {
+        bottom++;
+    }
+    const to = new Map<number, number>();
+    const was = parseEntries(before).map((e) => e.line);
+    const is = new Set(parseEntries(after).map((e) => e.line));
+    for (const l of was) {
+        const at = l < top ? l : l >= a.length - bottom ? l + b.length - a.length : -1;
+        // An edit elsewhere can turn a request into text: a ``` opened above it.
+        if (is.has(at)) {
+            to.set(l + 1, at + 1);
+            is.delete(at);
+        }
+    }
+    let from = was.filter((l) => l >= top && l < a.length - bottom);
+    let into = [...is].filter((l) => l >= top && l < b.length - bottom);
+    for (const l of from) {
+        const same = into.find((i) => b[i].trim() === a[l].trim());
+        if (same !== undefined) {
+            to.set(l + 1, same + 1);
+            into = into.filter((i) => i !== same);
+        }
+    }
+    from = from.filter((l) => !to.has(l + 1));
+    if (from.length === into.length) {
+        from.forEach((l, i) => to.set(l + 1, into[i] + 1));
+    }
+    return to;
+}
+
+/** A result whose request is now at `line1`, with its asserts' lines moved along. */
+export function movedResult(r: HurlEntryResult, line1: number): HurlEntryResult {
+    const by = line1 - r.line;
+    return by === 0 ? r : { ...r, line: line1, asserts: r.asserts.map((a) => ({ ...a, line: a.line + by })) };
+}
+
+/** A request's method and URL without its query, to recognize it in another run. */
+function requestKey(e: HurlEntryResult | undefined): string | undefined {
+    const req = e?.calls[0]?.request;
+    return req && `${req.method} ${req.url.replace(/[?#].*$/, '')}`;
+}
+
+/**
+ * The entry of another run that is the same request as `wanted`. Lines move as a file is
+ * edited, so the one on the same line counts unless it sent something else and one with
+ * the same method and URL is nearby (the nearest wins).
+ */
+export function sameRequest(entries: HurlEntryResult[], wanted: HurlEntryResult): HurlEntryResult | undefined {
+    const key = requestKey(wanted);
+    const there = entries.find((e) => e.line === wanted.line);
+    if (!key || requestKey(there) === key) {
+        return there;
+    }
+    const [nearest] = entries
+        .filter((e) => requestKey(e) === key)
+        .sort((a, b) => Math.abs(a.line - wanted.line) - Math.abs(b.line - wanted.line));
+    const method = requestKey(there)?.split(' ')[0];
+    return nearest ?? (method === undefined || method === key.split(' ')[0] ? there : undefined);
+}
+
+/**
+ * The 1-based line where a recorded request is in the file's text now. Undefined when it is
+ * gone: what stands on its old line may be another request, even one that deletes something.
+ */
+export function requestLineNow(text: string, recorded: HurlEntryResult): number | undefined {
+    const req = recorded.calls[0]?.request;
+    const entries = parseEntries(text);
+    const there = entries.find((e) => e.line + 1 === recorded.line);
+    if (!req) {
+        return there && recorded.line;
+    }
+    const sent = req.url.replace(/[?#].*$/, '');
+    const matches = entries.filter((e) => {
+        const url = e.url.replace(/[?#].*$/, '').split(/\{\{.*?\}\}/).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+        return e.method === req.method && new RegExp(`^${url}/?$`).test(sent);
+    });
+    const [nearest] = matches.sort((a, b) => Math.abs(a.line + 1 - recorded.line) - Math.abs(b.line + 1 - recorded.line));
+    // A hook can change the URL, so the same method on the same line is still the request.
+    return nearest ? nearest.line + 1 : there?.method === req.method ? recorded.line : undefined;
 }

@@ -1,7 +1,9 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import * as fs from 'fs';
+import { parseJson } from './json';
 import { HurlEntryResult } from './run';
+import { movedResult } from './runResults';
 import { bodyFileName, formatBytes, responseBytes } from './responseBody';
 import { openResponseInEditor, responseDocs } from './responseDocs';
 import { valueAtPath } from './responseQuery';
@@ -44,6 +46,8 @@ export class ResponsePanel {
     static readonly viewType = 'hurl.response';
     private static preview: ResponsePanel | undefined;
     private static readonly all = new Set<ResponsePanel>();
+    /** The request line the page was rendered with; edits may have moved the request since. */
+    private renderedLine = 0;
 
     private constructor(
         private readonly panel: vscode.WebviewPanel,
@@ -63,7 +67,7 @@ export class ResponsePanel {
             } else if (m.type === 'unpin') {
                 this.unpin();
             } else if (m.type === 'reveal' && m.line) {
-                void revealLine(this.source.file, m.line);
+                void revealLine(this.source.file, m.line + this.source.line - this.renderedLine);
             } else if (m.type === 'showLog') {
                 void vscode.commands.executeCommand('hurl.showLog');
             } else if (m.type === 'copyCurl') {
@@ -121,9 +125,23 @@ export class ResponsePanel {
             if (!p.pinned && path.resolve(p.source.file) === path.resolve(file)) {
                 const r = lookup(p.source.line);
                 if (r) {
+                    // The same result, only moved by an edit, needs no new page.
+                    const same = r.calls === p.source.result.calls;
                     p.source = { ...p.source, result: r };
-                    p.render();
+                    if (!same) {
+                        p.render();
+                    }
                 }
+            }
+        }
+    }
+
+    /** Keeps panels, pinned ones too, on their requests after an edit moved them. */
+    static moved(file: string, lines: Map<number, number>): void {
+        for (const p of ResponsePanel.all) {
+            const to = path.resolve(p.source.file) === path.resolve(file) ? lines.get(p.source.line) : undefined;
+            if (to !== undefined) {
+                p.source = { ...p.source, line: to, result: movedResult(p.source.result, to) };
             }
         }
     }
@@ -132,7 +150,7 @@ export class ResponsePanel {
     jsonValueAt(jsonPath: string): unknown {
         const text = this.source.result.calls.at(-1)?.response.bodyText;
         try {
-            return text === undefined ? undefined : valueAtPath(JSON.parse(text), jsonPath);
+            return text === undefined ? undefined : valueAtPath(parseJson(text), jsonPath);
         } catch {
             return undefined;
         }
@@ -204,6 +222,7 @@ export class ResponsePanel {
 
     private render(): void {
         this.panel.title = ResponsePanel.title(this.source, this.pinned);
+        this.renderedLine = this.source.line;
         this.panel.webview.html = renderHtml(this.panel.webview, this.source, this.pinned);
     }
 }

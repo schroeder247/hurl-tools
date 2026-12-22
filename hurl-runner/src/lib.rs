@@ -2224,12 +2224,16 @@ fn run_hurl_with_report(
             file_results.profile = args.profile.clone();
             // Save assertion and response cache for this file
             let cache_path = cache_path_for(&workspace_root, hurl_file);
-            if let Some(parent) = cache_path.parent() {
+            let kept = !is_scratch(hurl_file);
+            if let Some(parent) = cache_path.parent().filter(|_| kept) {
                 let _ = fs::create_dir_all(parent);
             }
 
             // History keeps this run as it ran (before merging older results in).
-            if let Ok(run) = serde_json::to_value(&file_results) {
+            if let Some(run) = kept
+                .then(|| serde_json::to_value(&file_results).ok())
+                .flatten()
+            {
                 let stamp = Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
                 match history::record(
                     &workspace_root,
@@ -2265,7 +2269,9 @@ fn run_hurl_with_report(
             }
 
             let cache_content = serde_json::to_string_pretty(&file_results)?;
-            fs::write(&cache_path, cache_content)?;
+            if kept {
+                fs::write(&cache_path, cache_content)?;
+            }
 
             if args.verbose || std::env::var("HURL_RUNNER_DEBUG").is_ok() {
                 let passed = file_results
@@ -3230,6 +3236,15 @@ fn cached_response(call: &Value, report_dir: &Path) -> Option<CachedResponse> {
     })
 }
 
+/// Whether `file` is the copy VS Code runs of a notebook with unsaved changes
+/// (`.name.notebook.hurl`), which is gone after the run: its results are printed, not kept.
+fn is_scratch(file: &Path) -> bool {
+    file.file_name().is_some_and(|n| {
+        let name = n.to_string_lossy();
+        name.starts_with('.') && name.ends_with(".notebook.hurl")
+    })
+}
+
 /// Where the cache for `hurl_file` lives: its path relative to the project root,
 /// mirrored under `.hurl/cache/`, so files with the same name in different folders differ.
 fn cache_path_for(root: &Path, hurl_file: &Path) -> PathBuf {
@@ -3757,6 +3772,14 @@ mod tests {
     // ========================================================================
     // toml_to_json tests
     // ========================================================================
+
+    #[test]
+    fn only_the_copy_of_an_unsaved_notebook_leaves_no_results() {
+        assert!(is_scratch(Path::new("api/.users.notebook.hurl")));
+        for kept in ["users.hurl", ".users.hurl", "users.notebook.hurl"] {
+            assert!(!is_scratch(Path::new(kept)), "{kept}");
+        }
+    }
 
     #[test]
     fn toml_simple_table() {

@@ -3,6 +3,13 @@ import * as vscode from 'vscode';
 import { formatRun, summarize } from './logFormat';
 import { RunResult } from './run';
 
+/** What the `hurl.log` settings leave of each request and response. */
+export function logOptions(): { headers: boolean; bodies: boolean; bodyLines: number } {
+    const cfg = vscode.workspace.getConfiguration('hurl.log');
+    const level = cfg.get<string>('level', 'full');
+    return { headers: level === 'full' || level === 'headers', bodies: level === 'full', bodyLines: cfg.get<number>('bodyLines', 20) };
+}
+
 /**
  * The "Hurl" output channel: every request and response from Send, Run, Test Explorer
  * and notebooks, so a run always leaves a trace even when nothing else opens.
@@ -22,7 +29,7 @@ export class RequestLog implements vscode.Disposable {
             this.channel.appendLine(`${result.finishedAt.toLocaleTimeString()} ${name}: ${requests} request(s), ${failed} failed, ${time} ms`);
             return;
         }
-        this.channel.append(formatRun(result, name, { headers: true, bodies: level === 'full', bodyLines: cfg.get<number>('bodyLines', 20) }));
+        this.channel.append(formatRun(result, name, logOptions()));
     }
 
     show(): void {

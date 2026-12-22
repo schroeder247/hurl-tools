@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 /// Names Hurl keeps for its functions: a variable can't use them.
-const RESERVED: [&str; 3] = ["getEnv", "newDate", "newUuid"];
+pub const RESERVED: [&str; 3] = ["getEnv", "newDate", "newUuid"];
 
 /// The dotenv text `text` (read from `path`) as Hurl `--variables-file` text:
 /// `export ` dropped, spaces around `=` dropped, `'single quoted'` values as `"…"`.
@@ -49,6 +49,8 @@ pub fn to_hurl(path: &Path, text: &str) -> Result<String> {
                 "{}: the value of {name} opens a \" quote but doesn't close it (values can't span lines)",
                 at()
             );
+        } else if number_changes_text(value) {
+            format!("\"{value}\"")
         } else {
             value.to_string()
         };
@@ -96,14 +98,31 @@ pub fn cache_line(name: &str, value: &str, literal: bool) -> Option<String> {
 }
 
 /// The `name=value` argument of Hurl's `--variable` for a value from settings.json. Hurl
-/// reads a bare number as one, which rewrites `007` as 7 and `1.10` as 1.1: such text is
-/// quoted, so requests get it as it is written.
+/// reads a bare number as one, which rewrites `007` as 7 and `1.10` as 1.1, and strips a
+/// pair of quotes: such text is quoted, so requests get it as it is written.
 pub fn variable_arg(name: &str, value: &str) -> String {
-    if number_loses_text(value) {
+    let quoted = value.len() >= 2 && value.starts_with('"') && value.ends_with('"');
+    if quoted || number_loses_text(value) || number_changes_text(value) {
         format!("{name}=\"{value}\"")
     } else {
         format!("{name}={value}")
     }
+}
+
+/// Whether Hurl would read `value` as a number that is another text altogether: `1234e56`
+/// (a short commit hash) as 1234 with 56 zeros, `007` as 7, `+1` as 1, `nan` as NaN. A
+/// decimal such as `9.90` is not one of them: it stays a number, to compare prices with.
+fn number_changes_text(value: &str) -> bool {
+    let plain = value.strip_prefix('-').unwrap_or(value);
+    let (int, frac) = plain.split_once('.').unwrap_or((plain, "0"));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let as_written = digits(int)
+        && digits(frac)
+        && (int.len() == 1 || !int.starts_with('0'))
+        // More digits than a number holds.
+        && (!plain.contains('.') || int.len() + frac.len() <= 15)
+        && value != "-0";
+    !as_written && value.parse::<f64>().is_ok()
 }
 
 /// Whether `value` is a number with leading or trailing zeros that reading it would drop.
@@ -167,6 +186,32 @@ mod tests {
         ] {
             assert_eq!(variable_arg("a", v), format!("a={v}"));
         }
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_number_stays_text() {
+        let changed = [
+            "1234e56",
+            "12e4567",
+            "1e5",
+            "+1",
+            "007",
+            "-0",
+            ".5",
+            "5.",
+            "inf",
+            "nan",
+            "Infinity",
+            "0.1234567890123456789",
+        ];
+        for v in changed {
+            assert_eq!(hurl(&format!("a={v}")).unwrap(), format!("a=\"{v}\"\n"));
+            assert_eq!(variable_arg("a", v), format!("a=\"{v}\""));
+        }
+        for v in ["42", "-7", "0", "9.90", "0.5", "12345678901234567890123"] {
+            assert_eq!(hurl(&format!("a={v}")).unwrap(), format!("a={v}\n"));
+        }
+        assert_eq!(variable_arg("a", "\"q\""), "a=\"\"q\"\"");
     }
 
     #[test]

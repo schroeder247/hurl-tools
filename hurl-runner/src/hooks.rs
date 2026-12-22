@@ -404,17 +404,20 @@ impl Scratch {
         self.run.host = self.run.host.clone().without_debugging();
     }
 
-    /// Evaluates a JavaScript expression with what a hook has in scope (`vars`, `response`,
+    /// Evaluates a JavaScript expression, or runs statements, with what a hook has in scope (`vars`, `response`,
     /// `steps`, ...).
     pub fn eval_js(&self, expression: &str, response: Option<ResponseInfo>) -> Result<JsOutcome> {
         const RESULT: &str = "hurl-console-result:";
         let dir = self.run.report_dir.join("console-js");
         fs::create_dir_all(&dir)?;
-        let expression = expression.trim().trim_end_matches(';');
+        let source = expression.trim().trim_end_matches(';');
+        let as_expression = Value::String(format!("(async () => ({source}\n))"));
+        let as_statements = Value::String(format!("(async () => {{ {source}\n}})"));
+        // `eval` only parses here, so what doesn't parse as an expression hasn't run yet.
         fs::write(
             dir.join("console.js"),
             format!(
-                "const __value = await ({expression}\n);\nconsole.log('{RESULT}' + (__value === undefined ? '' : JSON.stringify(__value)));\n"
+                "let __run; try {{ __run = eval({as_expression}); }} catch {{ __run = eval({as_statements}); }}\nconst __value = await __run();\nconsole.log('{RESULT}' + (__value === undefined ? '' : JSON.stringify(__value)));\n"
             ),
         )?;
         let mut run = self.run.clone();

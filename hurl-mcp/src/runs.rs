@@ -334,10 +334,12 @@ pub async fn run(spec: RunSpec<'_>, root: &Path) -> anyhow::Result<Value> {
         // Put the refusal next to "ok", where an agent reads first.
         let rest = std::mem::take(obj);
         for (k, v) in rest {
-            let first = k == "ok";
-            obj.insert(k, v);
-            if first {
+            if k == "ok" {
+                // The gate answers in the server's place, so a request with no asserts passes.
+                obj.insert(k, json!(false));
                 obj.insert("blockedByGate".into(), Value::Array(blocked.clone()));
+            } else {
+                obj.insert(k, v);
             }
         }
     }

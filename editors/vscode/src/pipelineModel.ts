@@ -46,7 +46,7 @@ function keyAt(text: string, key: string): { line?: number; character?: number }
  * Where each variable of a project is defined, across its workspace levels, in the order
  * the runner applies them (first wins): secrets; settings (the active profile, then inline
  * values; nearest level first); `.env` files (`.env.<profile>`, `.env.local`, `.env`;
- * nearest level first); the project's capture cache; other profiles; `HURL_` variables.
+ * nearest level first); the project's capture cache; other profiles; `HURL_VARIABLE_` variables.
  */
 export function variableSources(root: string, profile?: string, env: NodeJS.ProcessEnv = process.env): (name: string) => VariableSource | undefined {
     const levels = flowLevels(root);
@@ -116,8 +116,8 @@ export function variableSources(root: string, profile?: string, env: NodeJS.Proc
     for (const k of Object.keys(env)) {
         if (k.startsWith('HURL_SECRET_')) {
             add(k.slice('HURL_SECRET_'.length), { source: 'secret' });
-        } else if (k.startsWith('HURL_')) {
-            add(k.slice(5), { source: 'HURL_ env' });
+        } else if (k.startsWith('HURL_VARIABLE_')) {
+            add(k.slice('HURL_VARIABLE_'.length), { source: 'environment' });
         }
     }
     return (name) => {

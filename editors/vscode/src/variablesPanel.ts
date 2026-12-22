@@ -2,14 +2,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { inheritedLevels, readSettings } from './project';
-import { requireSecret } from './projectEdit';
+import { jsonBroken, requireSecret } from './projectEdit';
 import type { ProfilePicker } from './profiles';
 import { webviewAssets, webviewOptions } from './response';
 import { projectRoot } from './run';
 import type { ProjectSecrets } from './secrets';
-import { findProjects, findVariableUses, readText, writeText } from './sidebar';
+import { editText, findProjects, findVariableUses, readText, writeText } from './sidebar';
 import {
-    buildVariables, hasValue, jsonBroken, nameProblem, Place, placeAt, removeValue, renameValue, SecretInfo, setValue,
+    buildVariables, hasValue, nameProblem, Place, placeAt, removeValue, renameValue, SecretInfo, setValue,
     VariablesInfo, VariablesState
 } from './variablesModel';
 import { renderVariablesHtml, VariablesMessage } from './variablesView';
@@ -267,7 +267,7 @@ export class VariablesPanel implements vscode.Disposable {
             // Teammates get asked for it too: record the name (never the value) in settings.json.
             const settings = path.join(place.root, '.hurl', 'settings.json');
             if (!readSettings(place.root).requiredSecrets.includes(name) && !jsonBroken(readText(settings))) {
-                await writeText(settings, requireSecret(readText(settings), name));
+                await editText(settings, (text) => requireSecret(text, name));
             }
             // An earlier file change is no longer the last one, so Undo would surprise.
             this.changes = [];

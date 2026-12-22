@@ -95,7 +95,7 @@ the project you pick:
 
 - **GitHub Actions**: `.github/workflows/api-tests-<project>.yml` (or `<project>.yml` when
   the project's own name already starts with `api-tests`)
-- **GitLab CI**: a job appended to `.gitlab-ci.yml`
+- **GitLab CI**: a job appended to `.gitlab-ci.yml`, unless it is already there
 - **npm**: a `test:api` script in the nearest `package.json`
 
 It also sets `files.patterns` if the project has none, and passes each required secret as

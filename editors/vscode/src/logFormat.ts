@@ -4,6 +4,7 @@
  * captures. Pure, so it is unit tested without VS Code.
  */
 import { perLine } from './assertText';
+import { parseJson } from './json';
 
 export interface LogHeader { name: string; value: string }
 export interface LogCall {
@@ -123,16 +124,18 @@ function bodyOf(r: LogCall['response'], maxLines?: number): string | undefined {
         const type = r.headers.find((h) => h.name.toLowerCase() === 'content-type')?.value ?? '';
         if (type.includes('json')) {
             try {
-                text = JSON.stringify(JSON.parse(text), null, 2);
+                text = JSON.stringify(parseJson(text), null, 2);
             } catch {
                 // Not valid JSON: log it as it came.
             }
         }
-        if (maxLines && maxLines > 0) {
-            const lines = text.split('\n');
-            if (lines.length > maxLines) {
-                const more = lines.length - maxLines;
-                return `${lines.slice(0, maxLines).join('\n')}\n… ${more} more line${more === 1 ? '' : 's'} (the response viewer shows all of it; "hurl.log.bodyLines" sets how many are logged)`;
+        const lines = maxLines && maxLines > 0 ? text.split('\n') : [];
+        if (maxLines && lines.length > maxLines) {
+            const more = lines.length - maxLines;
+            const kept = lines.slice(0, maxLines).join('\n');
+            // Lines can be long too.
+            if (kept.length <= MAX_BODY) {
+                return `${kept}\n… ${more} more line${more === 1 ? '' : 's'} (the response viewer shows all of it; "hurl.log.bodyLines" sets how many are logged)`;
             }
         }
         return text.length > MAX_BODY ? `${text.slice(0, MAX_BODY)}\n… (${text.length - MAX_BODY} more characters; open the response viewer for all of it)` : text;

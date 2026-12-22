@@ -1,5 +1,4 @@
-import { applyEdits, modify } from 'jsonc-parser';
-import { jsonEditOptions } from './projectEdit';
+import { edit, readSettingsJson } from './projectEdit';
 
 /**
  * Auth from `.hurl/settings.json` ("auth"), as `hurl-tools auth` reports it. The binary
@@ -88,11 +87,37 @@ export function freeSecretName(name: string, taken: string[]): string {
 
 /** settings.json `text` with `auth` set at the project (or a profile) level. */
 export function setAuth(text: string, auth: unknown, profile?: string): string {
-    const base = text.trim() ? text : '{}\n';
-    const at = profile ? ['profiles', profile, 'auth'] : ['auth'];
-    return applyEdits(base, modify(base, at, auth, jsonEditOptions(base)));
+    return edit(text, profile ? ['profiles', profile, 'auth'] : ['auth'], auth);
 }
 
+/** The names in every `{ "secret": name }` under `value`. */
+function secretNames(value: unknown): string[] {
+    if (!value || typeof value !== 'object') {
+        return [];
+    }
+    return Object.entries(value).flatMap(([k, v]) => (k === 'secret' && typeof v === 'string' ? [v] : secretNames(v)));
+}
+
+/**
+ * The secrets that only the "auth" block being replaced uses, so the wizard may store new
+ * values under their names. Any other stored secret keeps its value: another profile, the
+ * project's own block or a request may read it.
+ */
+export function replaceableSecrets(text: string, profile?: string): string[] {
+    const settings = readSettingsJson(text);
+    const holder = profile ? settings.profiles?.[profile] : settings;
+    const mine = secretNames(holder?.auth);
+    if (holder) {
+        delete holder.auth;
+    }
+    const others = secretNames(settings);
+    return mine.filter((n) => !others.includes(n));
+}
+
+/** A complete http(s) URL, or one that starts with a `{{variable}}`. */
+export function isEndpoint(url: string): boolean {
+    return /^(https?:\/\/[^\s/]|\{\{)/.test(url.trim());
+}
 
 /**
  * The origin (`http://127.0.0.1:<port>`) of a loopback redirect URI, the address to

@@ -1,6 +1,7 @@
 //! Turns an operation into a `.hurl` request, an example body and JSON Schema files.
 
 use super::spec::{Operation, Security};
+use crate::curl::key;
 use serde_json::{json, Map, Value};
 
 /// How generated requests are written.
@@ -42,8 +43,20 @@ pub fn file_stem(id: &str) -> String {
         })
         .collect();
     let s = s.trim_matches(|c| c == '-' || c == '.').to_string();
+    // Windows has devices by these names, with any extension.
+    let device = s.split('.').next().unwrap_or(&s).to_ascii_lowercase();
+    let numbered = |d: &str| {
+        device
+            .strip_prefix(d)
+            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+    };
     if s.is_empty() {
         "operation".into()
+    } else if matches!(device.as_str(), "con" | "prn" | "aux" | "nul")
+        || numbered("com")
+        || numbered("lpt")
+    {
+        format!("_{s}")
     } else {
         s
     }
@@ -89,7 +102,11 @@ pub fn hurl_request(op: &Operation, style: &Style) -> String {
         .iter()
         .filter(|p| p.location == "header" && p.required)
     {
-        out.push_str(&format!("{}: {{{{{}}}}}\n", p.name, var_name(&p.name)));
+        out.push_str(&format!(
+            "{}: {{{{{}}}}}\n",
+            key(&p.name),
+            var_name(&p.name)
+        ));
     }
     let mut query: Vec<String> = Vec::new();
     let mut cookies: Vec<String> = Vec::new();
@@ -98,13 +115,13 @@ pub fn hurl_request(op: &Operation, style: &Style) -> String {
         match s {
             Security::Bearer => out.push_str("Authorization: Bearer {{token}}\n"),
             Security::ApiKeyHeader(name) => {
-                out.push_str(&format!("{name}: {{{{{}}}}}\n", var_name(name)))
+                out.push_str(&format!("{}: {{{{{}}}}}\n", key(name), var_name(name)))
             }
             Security::ApiKeyQuery(name) => {
-                query.push(format!("{name}: {{{{{}}}}}", var_name(name)))
+                query.push(format!("{}: {{{{{}}}}}", key(name), var_name(name)))
             }
             Security::ApiKeyCookie(name) => {
-                cookies.push(format!("{name}: {{{{{}}}}}", var_name(name)))
+                cookies.push(format!("{}: {{{{{}}}}}", key(name), var_name(name)))
             }
             Security::Basic => basic = true,
         }
@@ -117,11 +134,11 @@ pub fn hurl_request(op: &Operation, style: &Style) -> String {
 
     for p in op.parameters.iter().filter(|p| p.location == "query") {
         if p.required {
-            query.push(format!("{}: {{{{{}}}}}", p.name, var_name(&p.name)));
+            query.push(format!("{}: {{{{{}}}}}", key(&p.name), var_name(&p.name)));
         } else {
             query.push(format!(
                 "# {}: {}",
-                p.name,
+                key(&p.name),
                 scalar_literal(&example(&p.schema, 0))
             ));
         }
@@ -138,7 +155,7 @@ pub fn hurl_request(op: &Operation, style: &Style) -> String {
         .iter()
         .filter(|p| p.location == "cookie" && p.required)
     {
-        cookies.push(format!("{}: {{{{{}}}}}", p.name, var_name(&p.name)));
+        cookies.push(format!("{}: {{{{{}}}}}", key(&p.name), var_name(&p.name)));
     }
     if !cookies.is_empty() {
         out.push_str("[Cookies]\n");
@@ -200,9 +217,9 @@ pub fn hurl_request(op: &Operation, style: &Style) -> String {
                         .and_then(Value::as_str)
                         == Some("binary");
                     if multipart && binary {
-                        out.push_str(&format!("{k}: file,{k}.bin;\n"));
+                        out.push_str(&format!("{}: file,{}.bin;\n", key(k), file_stem(k)));
                     } else {
-                        out.push_str(&format!("{k}: {}\n", scalar_literal(v)));
+                        out.push_str(&format!("{}: {}\n", key(k), scalar_literal(v)));
                     }
                 }
             }

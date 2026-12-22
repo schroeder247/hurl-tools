@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { describeAuth, freeSecretName, loopbackOrigin, setAuth, timeLeft } from '../authModel';
+import { describeAuth, freeSecretName, isEndpoint, loopbackOrigin, replaceableSecrets, setAuth, timeLeft } from '../authModel';
 
 describe('auth model', () => {
     it('finds the loopback redirect to forward over Remote SSH', () => {
@@ -34,6 +34,26 @@ describe('auth model', () => {
     it('picks a free secret name', () => {
         assert.strictEqual(freeSecretName('client_secret', []), 'client_secret');
         assert.strictEqual(freeSecretName('client_secret', ['client_secret', 'client_secret_2']), 'client_secret_3');
+    });
+
+    it('reuses a secret name only when nothing else reads it', () => {
+        const text = JSON.stringify({
+            auth: { method: 'oauth2', clientSecret: { secret: 'client_secret' } },
+            profiles: { prod: { auth: { method: 'oauth2', clientSecret: { secret: 'client_secret_2' } } }, dev: { auth: { clientSecret: { secret: 'client_secret' } } } }
+        });
+        assert.deepStrictEqual(replaceableSecrets(text, 'prod'), ['client_secret_2']);
+        assert.deepStrictEqual(replaceableSecrets(text), []);
+        assert.deepStrictEqual(replaceableSecrets(text, 'new'), []);
+        assert.deepStrictEqual(replaceableSecrets('{"auth":{"token":{"secret":"t"}}}'), ['t']);
+    });
+
+    it('takes whole URLs and variables as endpoints', () => {
+        assert.ok(isEndpoint('https://login.example.com/token') && isEndpoint('{{auth_host}}/token'));
+        assert.ok(!isEndpoint('https://') && !isEndpoint('login.example.com') && !isEndpoint(''));
+    });
+
+    it('leaves a file with a syntax error alone', () => {
+        assert.throws(() => setAuth('{ "a": ', 'none'), /syntax error/);
     });
 
     it('writes auth at the project or a profile, keeping the rest', () => {

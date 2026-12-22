@@ -1,4 +1,5 @@
 /** Pure helpers for the quick fixes in quickFixes.ts. */
+import { escapeKey, escapeValue } from './formModel';
 
 /** Edit distance between two strings: insertions, deletions, substitutions and swaps of neighbours. */
 export function distance(a: string, b: string): number {
@@ -50,8 +51,8 @@ export function capturedNames(text: string): string[] {
     let inCaptures = false;
     for (const line of text.split(/\r?\n/)) {
         const t = line.trim();
-        if (/^\[[A-Za-z]+\]$/.test(t)) {
-            inCaptures = t === '[Captures]';
+        if (SECTION.test(t)) {
+            inCaptures = t.startsWith('[Captures]');
         } else if (/^[A-Z]+ \S/.test(t) || /^HTTP/.test(t)) {
             inCaptures = false;
         } else if (inCaptures) {
@@ -65,24 +66,37 @@ export function capturedNames(text: string): string[] {
 }
 
 const METHOD_LINE = /^(\s*[A-Z]+\s+)(\S+)(.*)$/;
-const SECTION = /^\s*\[[A-Za-z]+\]\s*$/;
+const SECTION = /^\s*\[[A-Za-z]+\]\s*(#.*)?$/;
 const HEADER = /^\s*[^\s:#[{"]+\s*:/;
 
 /** One line edit of a request: replace `line` with `text`, or insert `text` before `line` (`insert`). */
 export interface LineEdit { line: number; text: string; insert?: boolean }
 
-function decode(s: string): string {
-    try {
-        return decodeURIComponent(s);
-    } catch {
-        return s;
-    }
+/** A query value as [Query] takes it: decoded (`+` is a space), then escaped for Hurl. */
+function queryValue(s: string): string {
+    const parts = s.split(/(\{\{[^}]*\}\})/).map((part, i) => {
+        if (i % 2) {
+            return part;
+        }
+        let text = part.replace(/\+/g, ' ');
+        try {
+            text = decodeURIComponent(text);
+        } catch {
+            // Not percent-encoded text: as it is.
+        }
+        // Spaces at the ends stay: escapeValue trims them, as a form does.
+        const [, start, middle, end] = /^( *)([^]*?)( *)$/.exec(text)!;
+        const spaces = (n: string) => '\\u{20}'.repeat(n.length);
+        return spaces(start) + escapeValue(middle).replace(/\{(?=\{)/g, '\\u{7b}') + spaces(end);
+    });
+    return parts.join('');
 }
 
 /**
  * Moves a request line's inline query string (`GET {{host}}/pets?b={{user}}&limit=10`) to its
  * [Query] section, which encodes the values: into the section the request already has, or a new
- * one after the request's headers. Percent-encoded text is decoded, since [Query] encodes it again.
+ * one after the request's headers. Percent-encoded values are decoded, since [Query] encodes them
+ * again; it sends names as they are.
  * `lines` is the whole file and `at` the request line; undefined when the URL has no query.
  */
 export function moveQueryToSection(lines: string[], at: number): LineEdit[] | undefined {
@@ -102,7 +116,7 @@ export function moveQueryToSection(lines: string[], at: number): LineEdit[] | un
         .filter((p) => p !== '')
         .map((p) => {
             const eq = p.indexOf('=');
-            return eq < 0 ? `${decode(p)}: ` : `${decode(p.slice(0, eq))}: ${decode(p.slice(eq + 1))}`;
+            return eq < 0 ? `${escapeKey(p)}: ` : `${escapeKey(p.slice(0, eq))}: ${queryValue(p.slice(eq + 1))}`;
         });
     const edits: LineEdit[] = [{ line: at, text: m[1] + url.slice(0, q) + (hash < 0 ? '' : url.slice(hash)) + m[3] }];
     if (params.length === 0) {
@@ -117,7 +131,7 @@ export function moveQueryToSection(lines: string[], at: number): LineEdit[] | un
     while (headersEnd < end && HEADER.test(lines[headersEnd]) && !SECTION.test(lines[headersEnd])) {
         headersEnd++;
     }
-    const existing = lines.slice(at + 1, end).findIndex((l) => /^\s*\[(Query|QueryStringParams)\]\s*$/.test(l));
+    const existing = lines.slice(at + 1, end).findIndex((l) => /^\s*\[(Query|QueryStringParams)\]\s*(#.*)?$/.test(l));
     if (existing >= 0) {
         let after = at + 1 + existing + 1;
         while (after < end && HEADER.test(lines[after]) && !SECTION.test(lines[after])) {

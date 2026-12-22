@@ -2,6 +2,7 @@
  * Pure helpers over Hurl source text: where entries start, what they capture and which
  * variables they use. No `vscode` import, so these are unit-tested with plain mocha.
  */
+import { numberText } from './json';
 
 export const HTTP_METHODS = [
     'GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH', 'QUERY'
@@ -30,8 +31,8 @@ export interface HurlEntry {
 }
 
 const METHOD_LINE = /^\s*([A-Z][A-Z0-9_-]*)\s+(\S.*?)\s*$/;
-const STATUS_LINE = /^\s*HTTP(\/[\d.]+)?\s+(\d{3}|\*)\s*$/;
-const SECTION = /^\s*\[([A-Za-z]+)\]\s*$/;
+const STATUS_LINE = /^\s*HTTP(\/[\d.]+)?\s+(\d{3}|\*)\s*(#.*)?$/;
+const SECTION = /^\s*\[([A-Za-z]+)\]\s*(#.*)?$/;
 const CAPTURE = /^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:/;
 const VARIABLE = /\{\{\s*([\p{L}\p{N}_-]+)\s*\}\}/gu;
 
@@ -49,7 +50,6 @@ function isMethodLine(text: string): RegExpMatchArray | null {
     return null;
 }
 
-/** Splits Hurl source into entries. Multiline bodies (```) and comments are skipped. */
 const NAME_COMMENT = /^\s*#\s*@name\s+(\S+)/;
 
 /** The `# @name` in the run of comment lines right above `line`, if any. */
@@ -63,6 +63,12 @@ function nameAbove(lines: string[], line: number): string | undefined {
     return undefined;
 }
 
+/** Whether a line opens a multiline string, or closes the one it is in: ```json { } ``` does neither. */
+function togglesFence(line: string): boolean {
+    return line.split('```').length % 2 === 0;
+}
+
+/** Splits Hurl source into entries. Multiline strings (```) and comments are skipped. */
 export function parseEntries(text: string): HurlEntry[] {
     const lines = text.split(/\r?\n/);
     const entries: HurlEntry[] = [];
@@ -85,21 +91,14 @@ export function parseEntries(text: string): HurlEntry[] {
         const raw = lines[i];
         const trimmed = raw.trim();
 
-        if (trimmed.startsWith('```')) {
-            // A fence on its own toggles; ```json { ... }``` on one line does not.
-            const rest = trimmed.slice(3);
-            if (!inMultiline && rest.includes('```')) {
-                collectUses(raw, current);
-                continue;
-            }
-            inMultiline = !inMultiline;
+        if (!inMultiline && (trimmed.startsWith('#') || trimmed === '')) {
             continue;
         }
-        if (inMultiline) {
+        // A body starts with its fence; an assert has one after its predicate (body == ```).
+        const inside = inMultiline;
+        inMultiline = togglesFence(raw) ? !inMultiline : inMultiline;
+        if (inside || trimmed.startsWith('```')) {
             collectUses(raw, current);
-            continue;
-        }
-        if (trimmed.startsWith('#') || trimmed === '') {
             continue;
         }
 
@@ -111,7 +110,7 @@ export function parseEntries(text: string): HurlEntry[] {
                 line: i,
                 endLine: i,
                 method: m[1],
-                url: m[2],
+                url: m[2].replace(/\s+#.*$/, ''),
                 captures: [],
                 uses: []
             };
@@ -240,7 +239,7 @@ export function buildPipeline(entries: HurlEntry[]): Pipeline {
 /** Renders a pipeline as a Mermaid flowchart, for READMEs and pull requests. */
 export function pipelineToMermaid(p: Pipeline): string {
     const out = ['flowchart TD'];
-    const q = (s: string) => s.replace(/"/g, '#quot;');
+    const q = (s: string) => s.replace(/"/g, '#quot;').replace(/</g, '#lt;').replace(/>/g, '#gt;');
     for (const i of p.inputs) {
         out.push(`    in_${i.name}(["${q(i.name)}"])`);
     }
@@ -276,19 +275,50 @@ export function jsonPathOf(path: (string | number)[]): string {
     return out;
 }
 
-/** Formats a JSON value as a Hurl predicate value. */
-export function hurlLiteral(value: unknown): string {
-    if (value === null) {
-        return 'null';
+/** Text as a quoted Hurl string, which reads back as that text: `{{` in it is no template. */
+export function hurlString(text: string): string {
+    return JSON.stringify(text)
+        .replace(/\\(u([0-9a-f]{4})|.)/g, (m, _c, hex?: string) => {
+            // JSON.stringify writes half of a surrogate pair as \ud83d, which is no character.
+            return hex ? `\\u{${/^d[89a-f]/.test(hex) ? 'fffd' : hex.replace(/^0+(?=.)/, '')}}` : m;
+        })
+        .replace(/\{(?=\{)/g, '\\u{7b}');
+}
+
+/** A number's text without an exponent, which Hurl doesn't read: `1e-7` as `0.0000001`. */
+function plainNumber(text: string): string | undefined {
+    const m = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(text);
+    if (!m) {
+        return /^-?\d+(\.\d+)?$/.test(text) ? text : undefined;
     }
-    if (typeof value === 'string') {
-        return JSON.stringify(value);
+    const [, sign, int, frac = '', exp] = m;
+    const point = int.length + Number(exp);
+    if (Math.abs(point) > 60) {
+        return undefined;
     }
-    if (typeof value === 'number' || typeof value === 'boolean') {
+    const digits = (int + frac).padStart(int.length + frac.length + Math.max(1 - point, 0), '0');
+    const at = Math.max(point, 1);
+    const whole = digits.slice(0, at).padEnd(at, '0').replace(/^0+(?=\d)/, '');
+    const rest = digits.slice(at).replace(/0+$/, '');
+    return sign + whole + (rest ? `.${rest}` : '');
+}
+
+/** A JSON value as a Hurl predicate value; undefined for a number that Hurl has no way to write. */
+export function hurlLiteral(value: unknown): string | undefined {
+    const number = numberText(value);
+    if (number !== undefined) {
+        const plain = plainNumber(number);
+        // Hurl loses the sign of an integer below the smallest it holds.
+        return plain && /^-\d{19,}$/.test(plain) && BigInt(plain) < -(2n ** 63n) ? undefined : plain;
+    }
+    if (value === null || typeof value === 'boolean') {
         return String(value);
     }
-    return JSON.stringify(JSON.stringify(value));
+    return hurlString(typeof value === 'string' ? value : JSON.stringify(value) ?? '');
 }
+
+/** A line that starts a response's body, where a header, a section or an assert could be. */
+const BODY_START = /^\s*(\{(?!\{[^}]*\}\}.*:)|[<`"]|\[(?![A-Za-z]+\]\s*(#.*)?$)|(file|hex|base64),|(true|false|null|-?\d[\d.eE+-]*)\s*$)/;
 
 /**
  * Computes the edit that adds `line` to an entry's `[Asserts]` (or `[Captures]`)
@@ -310,6 +340,15 @@ export function sectionInsertion(
     }
     if (entry.statusLine === undefined) {
         return { atLine: end + 1, text: `HTTP ${status ?? '*'}\n[${section}]\n${line}\n` };
+    }
+    // The body, when the response is compared with one, comes last: sections go before it.
+    let fence = false;
+    for (let i = entry.statusLine + 1; i <= end; i++) {
+        if (!fence && BODY_START.test(lines[i])) {
+            end = i - 1;
+            break;
+        }
+        fence = togglesFence(lines[i]) ? !fence : fence;
     }
     // Find the section within the entry's response part.
     let header = -1;
@@ -362,6 +401,11 @@ export function splitCells(text: string): { cells: string[]; trailingNewline: bo
         }
     }
     return { cells: cells.length ? cells : [''], trailingNewline, eol };
+}
+
+/** Markdown as the comment lines it is in a .hurl file, one per line, so line numbers match. */
+export function commentLines(markdown: string): string {
+    return markdown.split(/\r?\n/).map((l) => `# ${l}`.trimEnd()).join('\n');
 }
 
 export function joinCells(cells: string[], trailingNewline: boolean, eol: '\n' | '\r\n' = '\n'): string {

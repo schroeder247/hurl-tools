@@ -26,6 +26,9 @@ host=https://api.example.com
 region=eu
 ```
 
+A value that is a plain number (`42`) is one in Hurl too. Text that would change as a number,
+such as `007` or `1.10`, stays text.
+
 ## Precedence
 
 From lowest to highest; a later source overrides an earlier one:

@@ -1,4 +1,7 @@
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
 import * as http from 'http';
+import * as path from 'path';
 
 /** A local HTTP server that records each request path and echoes `/echo/<text>`. */
 export interface EchoServer {
@@ -51,5 +54,14 @@ export async function eventuallyAsync<T>(what: string, check: () => Promise<T | 
             throw new Error(`timed out waiting for ${what}`);
         }
         await new Promise((r) => setTimeout(r, 500));
+    }
+}
+
+/** Saves a screenshot when HURL_ITEST_SHOTS names a folder. */
+export function shot(name: string): void {
+    const dir = process.env.HURL_ITEST_SHOTS;
+    if (dir) {
+        fs.mkdirSync(dir, { recursive: true });
+        execFileSync('import', ['-window', 'root', path.join(dir, `${name}.png`)]);
     }
 }

@@ -16,7 +16,7 @@ export class ResponseDocs implements vscode.TextDocumentContentProvider {
     static readonly scheme = 'hurl-response';
     private readonly docs = new Map<string, string>();
     /** Live documents: id → the request they follow. */
-    private readonly live = new Map<string, { file: string; line: number; ext: string }>();
+    private readonly live = new Map<string, { file: string; line: number; ext: string; uri: vscode.Uri }>();
     private readonly changed = new vscode.EventEmitter<vscode.Uri>();
     readonly onDidChange = this.changed.event;
     private next = 0;
@@ -38,8 +38,16 @@ export class ResponseDocs implements vscode.TextDocumentContentProvider {
         const body = responseBody(entry);
         const id = `live:${path.resolve(file)}:${line}:${body.ext}`;
         this.docs.set(id, body.text);
-        this.live.set(id, { file: path.resolve(file), line, ext: body.ext });
-        return this.uri(`${path.basename(file)}:${line} response`, id, body.ext);
+        const uri = this.uri(`${path.basename(file)}:${line} response`, id, body.ext);
+        this.live.set(id, { file: path.resolve(file), line, ext: body.ext, uri });
+        return uri;
+    }
+
+    /** Keeps live documents on their requests after an edit moved them. */
+    moved(file: string, lines: Map<number, number>): void {
+        for (const at of this.live.values()) {
+            at.line = (at.file === path.resolve(file) && lines.get(at.line)) || at.line;
+        }
     }
 
     /** Updates live documents of `file` from the latest results. */
@@ -53,7 +61,7 @@ export class ResponseDocs implements vscode.TextDocumentContentProvider {
             // A body of another kind would need another language: that is a new document.
             if (body && body.ext === at.ext && body.text !== this.docs.get(id)) {
                 this.docs.set(id, body.text);
-                this.changed.fire(this.uri(`${path.basename(file)}:${at.line} response`, id, at.ext));
+                this.changed.fire(at.uri);
             }
         }
     }

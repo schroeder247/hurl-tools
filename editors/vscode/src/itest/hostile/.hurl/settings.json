@@ -1,0 +1,12 @@
+{
+  "variables": {
+    "inline": {
+      "region": "eu-west-1",
+      "zone": "b"
+    }
+  },
+  "profiles": {
+    "dev": { "variables": { "region": "local" } },
+    "staging": { "variables": { "region": "staging", "tier": "gold" } }
+  }
+}

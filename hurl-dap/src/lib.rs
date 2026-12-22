@@ -41,7 +41,7 @@ mod inside;
 mod save;
 
 use anyhow::{Context, Result};
-use hurl_embedded::inspect::{ResponseData, SECRET_MASK};
+use hurl_embedded::inspect::{self, ResponseData, SECRET_MASK};
 use hurl_runner::hooks::{self, EntryHooks, EntryRunner, ScriptedRun, ScriptsConfig};
 use jsonpath_rust::JsonPath;
 use once_cell::sync::Lazy;
@@ -1808,10 +1808,15 @@ impl HurlDebugAdapter {
                 break;
             };
             let name = rest[start + 2..start + len].trim();
-            let value = self
-                .session
-                .variable(name)
-                .ok_or_else(|| format!("No variable '{name}' here."))?;
+            let value = match self.session.variable(name) {
+                Some(value) => value,
+                // `{{newUuid}}` and filters, as the engine fills them in.
+                None => {
+                    let (vars, secrets) = self.session.known_variables();
+                    let placeholder = &rest[start..start + len + 2];
+                    inspect::render(placeholder, &vars, &secrets, false)?
+                }
+            };
             filled.push_str(&rest[..start]);
             filled.push_str(&value);
             rest = &rest[start + len + 2..];

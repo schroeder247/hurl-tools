@@ -1,8 +1,9 @@
 import * as assert from 'assert';
 import {
     buildPipeline, entryAtLine, entryLabel, hurlLiteral, jsonPathOf, parseEntries,
-    joinCells, pipelineToMermaid, sectionInsertion, splitCells
+    commentLines, joinCells, pipelineToMermaid, sectionInsertion, splitCells
 } from '../model';
+import { parseJson } from '../json';
 
 const FILE = [
     '# Log in',                                   // 0
@@ -163,5 +164,46 @@ describe('splitCells and joinCells', () => {
         assert.strictEqual(cells.length, 3);
         assert.ok(cells[0].startsWith('# Log in\nPOST'));
         assert.ok(cells[1].startsWith('GET {{host}}/users/me'));
+    });
+});
+
+describe('odd but valid Hurl', () => {
+    it('reads comments after the request, response and section lines', () => {
+        const [e] = parseEntries('GET {{host}}/a # first\nHTTP 200 # fine\n[Captures] # keep\nid: jsonpath "$.id"\n[Asserts] # check\nstatus == 200\n');
+        assert.deepStrictEqual([e.url, e.statusLine, e.assertsLine, e.captures], ['{{host}}/a', 1, 4, ['id']]);
+    });
+
+    it('reads a multiline string that starts inside an assert', () => {
+        const entries = parseEntries('GET http://a/1\nHTTP 200\n[Asserts]\nbody == ```\nGET http://no/request\n# no comment\n```\n\nGET http://a/2\n');
+        assert.deepStrictEqual(entries.map((e) => e.url), ['http://a/1', 'http://a/2']);
+    });
+
+    it('adds sections before the body the response is compared with', () => {
+        const add = (text: string) => {
+            const at = sectionInsertion(text, parseEntries(text)[0], 'Asserts', 'status == 200', 200);
+            const lines = text.split('\n');
+            lines.splice(at.atLine, 0, ...at.text.trimEnd().split('\n'));
+            return lines.join('\n');
+        };
+        for (const body of ['{\n  "a": 1\n}', '[1, 2]', '<a/>', '```json\n[Asserts]\n```', '`one line`', 'file,a.json;', 'true']) {
+            assert.strictEqual(add(`GET http://a\nHTTP 200\n${body}\n`), `GET http://a\nHTTP 200\n[Asserts]\nstatus == 200\n${body}\n`);
+            assert.strictEqual(add(`GET http://a\nHTTP 200\nx: y\n[Asserts] # c\nbytes count > 1\n${body}\n`),
+                `GET http://a\nHTTP 200\nx: y\n[Asserts] # c\nbytes count > 1\nstatus == 200\n${body}\n`);
+        }
+        assert.strictEqual(add('GET http://a\nHTTP 200\n{{name}}: x\n'), 'GET http://a\nHTTP 200\n{{name}}: x\n[Asserts]\nstatus == 200\n');
+    });
+
+    it('writes values that Hurl reads back as they are', () => {
+        assert.strictEqual(hurlLiteral('a {{b}} {{{'), '"a \\u{7b}{b}} \\u{7b}\\u{7b}{"');
+        assert.strictEqual(hurlLiteral('\u0001\\u0001 \ud83d \n'), '"\\u{1}\\\\u0001 \\u{fffd} \\n"');
+        assert.deepStrictEqual([1e21, 1e-7, -1.5e-3, 1.25e2, 0].map(hurlLiteral), ['1000000000000000000000', '0.0000001', '-0.0015', '125', '0']);
+        assert.strictEqual(hurlLiteral(parseJson('12345678901234567890')), '12345678901234567890');
+        // No way to write these in Hurl.
+        assert.strictEqual(hurlLiteral(parseJson('1e400')), undefined);
+        assert.strictEqual(hurlLiteral(parseJson('-98765432109876543210')), undefined);
+    });
+
+    it('writes Markdown as comments, line for line', () => {
+        assert.strictEqual(commentLines('# Title\n\nGET ready'), '# # Title\n#\n# GET ready');
     });
 });

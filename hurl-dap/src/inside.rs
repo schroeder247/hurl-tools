@@ -1177,6 +1177,11 @@ impl HurlDebugAdapter {
         if name.starts_with('(') {
             return Err("There is no variable to change.".to_string());
         }
+        if hurl_runner::dotenv::RESERVED.contains(&name) {
+            return Err(format!(
+                "{name} is a Hurl function, so no variable can have that name."
+            ));
+        }
         // `"7"` in quotes stays text, as in a .env file.
         let value = match serde_json::from_str::<Value>(text) {
             Ok(v @ (Value::String(_) | Value::Number(_) | Value::Bool(_))) => v,

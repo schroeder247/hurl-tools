@@ -3,9 +3,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { parseJson } from './json';
 import { explainError } from './logFormat';
 import { ToolCommand } from './server';
-import { applyRun, CacheEntry, cachedRun, cacheSource, entryFailed, fromCache } from './runResults';
+import { applyRun, CacheEntry, cachedRun, cacheSource, entryFailed, followRequests, fromCache, movedResult, requestText } from './runResults';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 
 export { CacheEntry, cachedRun, cacheSource, entryFailed, fromCache };
@@ -80,6 +81,8 @@ export interface RunResult {
      * (it stopped at a failure) lose their older results.
      */
     ran?: { atLine?: number; toLine?: number };
+    /** The run was stopped by the person before it ended: it has no results, and no failure. */
+    cancelled?: boolean;
     /** Set for results a run outside the editor (a terminal, a script) left in `.hurl/cache/`. */
     outside?: boolean;
 }
@@ -172,6 +175,9 @@ export async function runHurl(
     if (!(await ensureTrusted())) {
         return { file, exitCode: 1, files: [], stderr: RESTRICTED_MESSAGE, finishedAt: new Date() };
     }
+    if (token?.isCancellationRequested) {
+        return { file, exitCode: 1, files: [], stderr: '', finishedAt: new Date(), cancelled: true };
+    }
     const ran = { atLine: options.atLine, toLine: options.atLine === undefined ? options.toLine : undefined };
     const args = [...tool.args, '--json', '--cache-captures', '--no-color'];
     if (options.profile) {
@@ -219,7 +225,7 @@ export async function runHurl(
                     // The document is the last line; anything before it is not ours.
                     const start = stdout.lastIndexOf(0x0a, stdout.length - 2) + 1;
                     const lastLine = stdout.subarray(start).toString('utf8').trim();
-                    doc = lastLine ? JSON.parse(lastLine) : {};
+                    doc = (lastLine ? parseJson(lastLine) : {}) as typeof doc;
                 } catch (e) {
                     // Not JSON (an old binary, or a crash), or too large to read.
                     if (e instanceof RangeError) {
@@ -232,7 +238,9 @@ export async function runHurl(
                     files: doc.files ?? [],
                     stderr: stderr + note,
                     finishedAt: new Date(),
-                    ran
+                    ran,
+                    // It may have ended just before the stop reached it.
+                    ...(token?.isCancellationRequested && !doc.files ? { cancelled: true } : {})
                 });
             } catch (e) {
                 reject(e);
@@ -272,9 +280,19 @@ export function editorRunWrote(root: string, mtimeMs: number): boolean {
     return !!s && (s.active > 0 || s.spans.some(([a, b]) => mtimeMs >= a - 100 && mtimeMs <= b));
 }
 
+/** Where the requests of `file` with results went after an edit, by their 1-based lines. */
+export interface ResultsMoved { file: string; lines: Map<number, number> }
+
 /** Latest result per entry, keyed by file path and 1-based request line. */
 export class ResultStore {
     private readonly byFile = new Map<string, Map<number, HurlEntryResult>>();
+    /** The text that the lines in `byFile` are of. */
+    private readonly texts = new Map<string, string>();
+    /** What was sent for each result, as it was written then. */
+    private readonly sent = new WeakMap<HurlEntryResult['calls'], string>();
+    private readonly movedEmitter = new vscode.EventEmitter<ResultsMoved>();
+    /** Fires when edits moved requests that have results, before onDidChange. */
+    readonly onDidMove = this.movedEmitter.event;
     private readonly emitter = new vscode.EventEmitter<string>();
     /** Fires with the file path whose results changed. */
     readonly onDidChange = this.emitter.event;
@@ -283,20 +301,79 @@ export class ResultStore {
     /** Fires with every recorded run, newest last. */
     readonly onDidRecord = this.recorded.event;
     record(result: RunResult): void {
+        if (result.cancelled) {
+            return;
+        }
         if (!result.outside) {
             this.lastRun = result;
         }
         this.recorded.fire(result);
         for (const f of result.files) {
             const key = path.resolve(path.dirname(result.file), f.filename);
+            // The run read the file on disk; an editor may have newer text already.
+            let text: string | undefined;
+            try {
+                text = fs.readFileSync(key, 'utf8');
+            } catch {
+                // Gone since: its lines stay as they were.
+            }
+            if (text !== undefined) {
+                this.follow(key, text);
+                for (const e of f.entries) {
+                    this.sent.set(e.calls, requestText(text, e.line) ?? '');
+                }
+            }
             const entries = this.byFile.get(key) ?? new Map<number, HurlEntryResult>();
             applyRun(entries, result, f.entries);
             this.byFile.set(key, entries);
             this.emitter.fire(key);
+            const open = vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && path.resolve(d.uri.fsPath) === key);
+            if (open?.isDirty) {
+                this.follow(key, open.getText());
+            }
         }
         if (result.files.length === 0) {
             this.emitter.fire(result.file);
         }
+    }
+
+    /** Keeps results on their requests when the text of `file` becomes `text`. */
+    follow(file: string, text: string): void {
+        const key = path.resolve(file);
+        const entries = this.byFile.get(key);
+        const before = this.texts.get(key);
+        this.texts.set(key, text);
+        if (!entries?.size || before === undefined || before === text) {
+            return;
+        }
+        const to = followRequests(before, text);
+        if ([...entries.keys()].every((l) => to.get(l) === l)) {
+            return;
+        }
+        const moved = [...entries.values()].flatMap((r) => {
+            const line = to.get(r.line);
+            return line === undefined ? [] : [movedResult(r, line)];
+        });
+        entries.clear();
+        moved.forEach((r) => entries.set(r.line, r));
+        this.movedEmitter.fire({ file: key, lines: to });
+        this.emitter.fire(key);
+    }
+
+    /** Follows edits in every editor. */
+    watchEdits(): vscode.Disposable {
+        return vscode.workspace.onDidChangeTextDocument((e) => {
+            if (e.contentChanges.length && e.document.uri.scheme === 'file' && this.byFile.has(path.resolve(e.document.uri.fsPath))) {
+                this.follow(e.document.uri.fsPath, e.document.getText());
+            }
+        });
+    }
+
+    /** Whether the request at `line1` was edited since it was sent. */
+    edited(file: string, line1: number): boolean {
+        const r = this.get(file, line1);
+        const text = this.texts.get(path.resolve(file));
+        return !!r && text !== undefined && this.sent.get(r.calls) !== requestText(text, line1);
     }
 
     /**
@@ -349,6 +426,7 @@ export class ResultStore {
 
     dispose(): void {
         this.emitter.dispose();
+        this.movedEmitter.dispose();
         this.recorded.dispose();
     }
 }

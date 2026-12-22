@@ -2,12 +2,18 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { perLine } from './assertText';
-import { joinCells, parseEntries, splitCells } from './model';
+import { parseJson } from './json';
+import { commentLines, joinCells, parseEntries, splitCells } from './model';
 import { bodyKind, formatBytes } from './responseBody';
-import { HurlCall, ResultStore, runHurl } from './run';
+import { HurlCall, entryFailed, HurlEntryResult, ResultStore, runHurl } from './run';
 import { ToolCommand } from './server';
 
 export const NOTEBOOK_TYPE = 'hurl-notebook';
+
+/** A cell as it is in the .hurl file, where Markdown is a comment. */
+function fileText(kind: vscode.NotebookCellKind, text: string): string {
+    return kind === vscode.NotebookCellKind.Markup ? commentLines(text) : text;
+}
 
 class HurlNotebookSerializer implements vscode.NotebookSerializer {
     deserializeNotebook(content: Uint8Array): vscode.NotebookData {
@@ -18,7 +24,7 @@ class HurlNotebookSerializer implements vscode.NotebookSerializer {
     }
 
     serializeNotebook(data: vscode.NotebookData): Uint8Array {
-        const text = joinCells(data.cells.map((c) => c.value), data.metadata?.trailingNewline !== false, data.metadata?.eol === '\r\n' ? '\r\n' : '\n');
+        const text = joinCells(data.cells.map((c) => fileText(c.kind, c.value)), data.metadata?.trailingNewline !== false, data.metadata?.eol === '\r\n' ? '\r\n' : '\n');
         return Buffer.from(text, 'utf8');
     }
 }
@@ -55,13 +61,12 @@ class HurlNotebookController implements vscode.Disposable {
             }
             offset += c.document.lineCount;
         }
-        const entry = parseEntries(cell.document.getText())[0];
-        if (!entry) {
+        const lines = parseEntries(cell.document.getText()).map((e) => offset + e.line + 1);
+        if (!lines.length) {
             await exec.replaceOutput([]);
             exec.end(true, Date.now());
             return;
         }
-        const line1 = offset + entry.line + 1;
 
         // Run the saved file when it matches the notebook, else a sibling temp file so
         // relative paths (file bodies, certificates) still resolve.
@@ -69,36 +74,26 @@ class HurlNotebookController implements vscode.Disposable {
         let target = file;
         if (nb.isDirty) {
             target = path.join(path.dirname(file), `.${path.basename(file, '.hurl')}.notebook.hurl`);
-            fs.writeFileSync(target, joinCells(all.map((c) => c.document.getText()), true));
+            fs.writeFileSync(target, joinCells(all.map((c) => fileText(c.kind, c.document.getText())), true));
         }
         try {
-            const result = await runHurl(this.tool(), target, { toLine: line1, profile: this.profile(file) }, exec.token);
+            const result = await runHurl(this.tool(), target, { toLine: lines[lines.length - 1], profile: this.profile(file) }, exec.token);
+            if (result.cancelled) {
+                exec.end(undefined, Date.now());
+                return;
+            }
             if (target === file) {
                 this.store.record(result);
             }
-            const r = result.files[0]?.entries.find((e) => e.line === line1);
-            const outputs: vscode.NotebookCellOutput[] = [];
-            if (!r) {
-                outputs.push(new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.stderr(result.stderr || 'Entry did not run')]));
-                await exec.replaceOutput(outputs);
-                exec.end(false, Date.now());
-                return;
-            }
-            const res = r.calls.at(-1)?.response;
-            const failed = r.asserts.filter((a) => !a.success);
-            const checked = perLine(r.asserts);
-            const summary = `**${res?.status ?? 'no response'}** · ${r.time} ms · ${checked.filter((a) => a.success).length}/${checked.length} asserts passed`
-                + (r.captures.length ? ` · captured ${r.captures.map((c) => `\`${c.name}\``).join(', ')}` : '');
-            outputs.push(new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.text(summary, 'text/markdown')]));
-            if (failed.length) {
-                outputs.push(new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.stderr(failed.map((a) => `line ${a.line}: ${a.message ?? 'assert failed'}`).join('\n'))]));
-            }
-            const body = res && bodyOutput(res);
-            if (body) {
-                outputs.push(new vscode.NotebookCellOutput([body]));
+            const ran = (result.files[0]?.entries ?? []).filter((e) => lines.includes(e.line));
+            const outputs = ran.flatMap((r) => entryOutputs(r));
+            if (ran.length < lines.length) {
+                // An earlier request failed, or the file has an error.
+                const why = result.stderr || (ran.length ? 'The requests after this one did not run' : 'The request did not run');
+                outputs.push(new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.stderr(why)]));
             }
             await exec.replaceOutput(outputs);
-            exec.end(failed.length === 0 && !!res, Date.now());
+            exec.end(ran.length === lines.length && !ran.some(entryFailed), Date.now());
         } catch (e) {
             await exec.replaceOutput([new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.error(e instanceof Error ? e : new Error(String(e)))])]);
             exec.end(false, Date.now());
@@ -121,6 +116,24 @@ export function registerNotebook(tool: () => ToolCommand, store: ResultStore, pr
     ];
 }
 
+/** What one request shows under its cell: a summary, failed asserts and the body. */
+function entryOutputs(r: HurlEntryResult): vscode.NotebookCellOutput[] {
+    const res = r.calls.at(-1)?.response;
+    const failed = r.asserts.filter((a) => !a.success);
+    const checked = perLine(r.asserts);
+    const summary = `**${r.skipped ? 'skipped' : res?.status ?? 'no response'}** · ${r.time} ms · ${checked.filter((a) => a.success).length}/${checked.length} asserts passed`
+        + (r.captures.length ? ` · captured ${r.captures.map((c) => `\`${c.name}\``).join(', ')}` : '');
+    const outputs = [new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.text(summary, 'text/markdown')])];
+    if (failed.length) {
+        outputs.push(new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.stderr(failed.map((a) => `line ${a.line}: ${a.message ?? 'assert failed'}`).join('\n'))]));
+    }
+    const body = res && bodyOutput(res);
+    if (body) {
+        outputs.push(new vscode.NotebookCellOutput([body]));
+    }
+    return outputs;
+}
+
 /** A notebook output for a response body: JSON, HTML, images and SVG render; XML and text show as text. */
 function bodyOutput(res: HurlCall['response']): vscode.NotebookCellOutputItem | undefined {
     const type = (res.headers.find((h) => h.name.toLowerCase() === 'content-type')?.value ?? '').split(';')[0].trim().toLowerCase();
@@ -139,7 +152,7 @@ function bodyOutput(res: HurlCall['response']): vscode.NotebookCellOutputItem | 
     const kind = bodyKind(type, text);
     try {
         if (kind === 'json') {
-            return vscode.NotebookCellOutputItem.json(JSON.parse(text));
+            return vscode.NotebookCellOutputItem.text(JSON.stringify(parseJson(text), null, 2), 'application/json');
         }
     } catch {
         // Not valid JSON: show it as text.
