@@ -4,9 +4,17 @@ All notable changes to the Hurl extension for VS Code. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/): a minor version adds features, a patch
 version only fixes bugs, and settings, commands and the `.hurl/` layout keep working
-across minor versions. Release tags are `v<version>`; an odd minor version (0.1.x) is a pre-release.
+across minor versions. Release tags are `v<version>`; every 0.x version is a pre-release.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-21
+
+The second pre-release, still not on the Marketplace or Open VSX: install the `.vsix` from this
+release. The highlights:
+
+- **A debugger that steps inside a request**, takes Hurl in the Debug Console and works over Remote SSH, WSL and containers.
+- **A visual editor for variables**, profiles and secrets.
+- **Neovim**: [hurl-tools.nvim](https://github.com/schroeder247/hurl-tools.nvim), a full plugin on the same `hurl-tools` binary and the same `.hurl/` projects (Neovim 0.10 or later).
+- **[Guides](https://schroeder247.github.io/hurl-tools/) from basic to advanced** for both editors.
 
 ### Changed
 - **Paste cURL as Hurl has its own converter** and reads commands from bash, PowerShell and cmd.exe: forms, uploads, `-G`, `--json`, `--data-urlencode`, cookies, client certificates and retries. `$TOKEN` becomes `{{TOKEN}}`, and an option Hurl has no equivalent for is named in a comment instead of being dropped or failing the paste.
@@ -31,6 +39,7 @@ across minor versions. Release tags are `v<version>`; an odd minor version (0.1.
 ## [0.2.0] - 2026-12-21
 
 ### Added
+- **Variable editor.** **Hurl: Edit Variables** (the pencil on the Variables & Profiles view) lists every variable the project sees, grouped by where its value comes from, with the values it overrides and those of other profiles. Edit a value in place and it saves where it is stored: a `.env` line, `settings.json` at any level, a profile, or the keychain. Environment variables and captured values are read-only. Undo takes back changes to files, newest first.
 - **`hurl.log.bodyLines`** (default 20): the Hurl output channel logs the first lines of each response body, with a note of how many more; `0` logs whole bodies.
 - **Step Into goes inside a request** (<kbd>F11</kbd>) and follows its data: each hook, the final request before it is sent, the response, then every capture and assert, filter by filter, with the value after each. The Variables pane shows the request (double-click to change what is sent), the time spent on DNS, connecting, TLS and waiting for each call and redirect, and where each variable's value came from.
 - **The Debug Console takes Hurl.** Send a request, try a query, filter or assert on the last response, set a variable or run JavaScript, with the variables and cookies of the paused run. `save` adds what worked to the file.
@@ -83,7 +92,6 @@ install the `.vsix` from this release. The notes below are the changes since the
 builds.
 
 ### Added
-- **Variable editor.** **Hurl: Edit Variables** (the pencil on the Variables & Profiles view) lists every variable the project sees, grouped by where its value comes from, with the values it overrides and those of other profiles. Edit a value in place and it saves where it is stored: a `.env` line, `settings.json` at any level, a profile, or the keychain. Environment variables and captured values are read-only. Undo takes back changes to files, newest first.
 - **Hashing and HMAC in scripts.** `hurl.hmac("sha256", secret, payload, "base64")` and `hurl.hash("sha256", body)` sign and hash in one line, and the standard Web Crypto calls work too (`crypto.subtle.digest`, `importKey`/`sign`/`verify` with HMAC, `crypto.getRandomValues`, `crypto.randomUUID`), with `TextEncoder`, `TextDecoder`, `btoa` and `atob`. SHA-1, SHA-256, SHA-384 and SHA-512, computed natively. HMAC request signing needed a hand-written SHA-256 before.
 - **`hurl-tools` in the integrated terminal.** The extension puts the `hurl-tools` it uses (the bundled one, or `hurl.server.path` from your user settings) on `PATH` in new terminals, so `hurl-tools run` and `check` work with nothing to install. `hurl.terminal.addToPath` turns it off.
 

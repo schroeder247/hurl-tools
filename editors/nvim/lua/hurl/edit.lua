@@ -299,6 +299,12 @@ function M.json_remove(text, path)
 end
 
 local function read(path)
+    -- An open file as it is on screen, so unsaved edits are kept.
+    local buf = require("hurl.project").buffer(path)
+    if buf then
+        local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+        return #lines == 1 and lines[1] == "" and "" or table.concat(lines, "\n") .. "\n"
+    end
     local f = io.open(path, "r")
     if not f then
         return ""
@@ -309,15 +315,21 @@ local function read(path)
 end
 
 local function write(path, text)
-    vim.fn.mkdir(vim.fs.dirname(path), "p")
+    local made, mkdir_err = pcall(vim.fn.mkdir, vim.fs.dirname(path), "p")
+    if not made then
+        return nil, mkdir_err
+    end
     -- Through a loaded buffer when the file is open, so it isn't changed under it.
-    local buf = vim.fn.bufnr(path)
-    if buf > 0 and vim.api.nvim_buf_is_loaded(buf) then
+    local buf = require("hurl.project").buffer(path)
+    if buf then
         local lines = vim.split(text:gsub("\n$", ""), "\n")
         vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-        vim.api.nvim_buf_call(buf, function()
+        local saved, save_err = pcall(vim.api.nvim_buf_call, buf, function()
             vim.cmd("silent noautocmd write")
         end)
+        if not saved then
+            return nil, tostring(save_err):match("E%d+:[^\n]*") or save_err
+        end
         -- The language server and panels watch saves.
         vim.api.nvim_exec_autocmds("BufWritePost", { buffer = buf })
         return true

@@ -1,5 +1,6 @@
 --- Running requests: `hurl-tools run --json` in the project folder, with the project's
 --- profile and this session's secrets, and the results shown where they belong.
+local anchor = require("hurl.anchor")
 local config = require("hurl.config")
 local project = require("hurl.project")
 local results = require("hurl.results")
@@ -123,6 +124,7 @@ end
 ---@field from_line integer|nil run every request from this line (to the end, or to to_line)
 ---@field profile string|nil defaults to the project's profile
 ---@field label string|nil what the notification calls it
+---@field anchors table<integer, hurl.Anchor>|nil the file's requests when it ran, by line
 ---@field show integer|false|nil request line to open in the response window
 
 --- Runs requests and records the results.
@@ -141,6 +143,7 @@ function M.execute(req, on_done)
     for _, f in ipairs(req.files or {}) do
         save(f)
     end
+    req.anchors = file and anchor.of_file(file) or nil
     M.ensure_secrets(root, function(ok)
         if not ok then
             return
@@ -511,9 +514,15 @@ end
 function M.send(line)
     local file, e
     if line then
-        file = vim.api.nvim_buf_get_name(0)
-        local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+        local buf, lines
+        buf, file, lines = current()
+        if not buf then
+            return
+        end
         e = project.entry_at(project.entries(lines), lines, line)
+        if not e then
+            return notify("There's no request on line " .. line .. ".", vim.log.levels.WARN)
+        end
     else
         file, e = M.request_at_cursor()
     end
@@ -675,7 +684,19 @@ function M.rerun()
         notify("Nothing has run yet.", vim.log.levels.WARN)
         return
     end
-    M.execute(vim.deepcopy(M.last))
+    local req = vim.deepcopy(M.last)
+    -- The same requests as last time, on the lines they are on now.
+    for _, k in ipairs({ "at_line", "from_line", "to_line" }) do
+        local a = req[k] and (req.anchors or {})[req[k]]
+        if a then
+            req[k] = anchor.line(a)
+            if not req[k] then
+                notify("The last request changed since it ran: put the cursor on it and send it.", vim.log.levels.WARN)
+                return
+            end
+        end
+    end
+    M.execute(req)
 end
 
 --- Copies the request under the cursor as a cURL command line (running it if there is

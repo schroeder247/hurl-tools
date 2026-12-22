@@ -42,8 +42,8 @@ chmod +x "$ext/bin/hurl-tools$exe"
 cd "$ext"
 npm ci
 version="$(node -p "require('./package.json').version")"
-# An odd minor version (0.1.x, 0.3.x) is a pre-release: the stores need it marked in the VSIX.
+# The stores need a pre-release marked in the VSIX.
 pre=()
-[ $(( $(echo "$version" | cut -d. -f2) % 2 )) = 1 ] && pre=(--pre-release)
+[ "$("$root/scripts/is-prerelease.sh" "$version")" = true ] && pre=(--pre-release)
 npx @vscode/vsce package --target "$vsce_target" ${pre[@]+"${pre[@]}"} -o "hurl-$vsce_target-$version.vsix"
 echo "Built $ext/hurl-$vsce_target-$version.vsix"
