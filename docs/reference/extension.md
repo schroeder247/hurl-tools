@@ -84,6 +84,7 @@ Without a cookie selected in the [Cookies view](../guide/responses.md#cookies), 
 | Copy {{name}} | From the Variables & Profiles view: copies a reference to paste into a request |
 | Set Secret... / Remove Secret... | Keychain secrets for this project |
 | Clear Captured Values | Forgets cached captures |
+| Open Project Settings | Opens the [settings page](./settings-json.md#change-them-without-the-file): every setting of `.hurl/settings.json`, for the project, a workspace level or a profile |
 | Show Workspace Levels | Lists the `.hurl/` levels a file sees |
 | Check Project Configuration | Re-checks `.hurl/` files |
 | Add CI Workflow... | GitHub Actions, GitLab CI or an npm script |
@@ -117,29 +118,56 @@ Without a cookie selected in the [Cookies view](../guide/responses.md#cookies), 
 
 These are VS Code settings (**Preferences: Open Settings**, search `hurl`). Project settings
 that should be shared with your team live in [`.hurl/settings.json`](./settings-json.md)
-instead.
+instead, and have a page of their own: **Hurl: Open Project Settings**.
+
+### Editor
+
+| Setting | Default | Description |
+|---|---|---|
+| `hurl.codeLens.enabled` | `true` | Show Send, Run to Here, Debug and Copy as cURL above each request. |
+| `hurl.form.codeLens` | `true` | Show **Edit as Form** above `[Query]`, `[Form]` and `[Multipart]` sections. |
+| `hurl.editor.anatomy` | `true` | Draw a faint line between requests in `.hurl` files. |
+
+### Runs and Responses
+
+| Setting | Default | Description |
+|---|---|---|
+| `hurl.response.showAfterRun` | `true` | Open the response viewer after **Run All Requests in File**, on the first failure or else the last response. |
+| `hurl.log.level` | `"full"` | How much of each run the **Hurl** output channel logs. Secrets are redacted. One of `off`, `summary`, `headers`, `full`. |
+| `hurl.log.bodyLines` | `20` | With `full`, how many lines of each response body the output channel logs (JSON pretty-printed); `0` logs whole bodies. The response viewer always shows all of it. |
+| `hurl.log.showOnRun` | `"onFailure"` | When to bring the **Hurl** output channel to the front after a run. One of `never`, `onFailure`, `always`. |
+
+### Testing
+
+| Setting | Default | Description |
+|---|---|---|
+| `hurl.testing.include` | `["**/*.hurl"]` | Globs of the `.hurl` files that are requests and tests. |
+| `hurl.testing.exclude` | `[]` | Globs of `.hurl` files to leave out, for example `**/fixtures/**`. `files.exclude` and `search.exclude` also apply. |
+| `hurl.testing.onlyInProjects` | `"auto"` | Whether `.hurl` files outside Hurl projects (such as fixtures of the app's own tests) count as requests and tests. One of `auto`, `always`, `never`. |
+
+### Project Checks and API Sync
+
+| Setting | Default | Description |
+|---|---|---|
+| `hurl.configCheck.enabled` | `true` | Check each project's own configuration (.hurl/settings.json, .env files, schemas, sync lock, cache) and show problems, such as unknown settings, missing files or malformed .env lines, in Problems. The same check runs in CI as `hurl-tools check`. |
+| `hurl.sync.enabled` | `true` | Generate and refresh requests from OpenAPI and Swagger descriptions (`sync.sources` in .hurl/settings.json), and report requests that changed upstream in Problems. Turn off to hide the commands and stop the background checks. |
+| `hurl.sync.previewChanges` | `false` | Review the files an API sync writes in the Refactor Preview before applying them. Every change starts ticked; untick the ones to skip. Off: the sync applies them as one edit that Undo reverts. |
+
+### AI Agents
+
+| Setting | Default | Description |
+|---|---|---|
+| `hurl.mcp.enabled` | `true` | Offer this workspace's Hurl projects to AI agents in VS Code (such as Copilot agent mode) as an MCP server, `hurl-tools mcp`. Agents can read the project, check requests and run them, limited to the project's hosts, with your approval for requests that change data. Set the rules in `.hurl/settings.json` under `"mcp"`. Not offered in Restricted Mode. See [AI agents](../guide/agents.md). |
+
+### Tools and Diagnostics
 
 | Setting | Default | Description |
 |---|---|---|
 | `hurl.server.path` | `""` | Path to a `hurl-tools` binary to use instead of the one bundled with the extension. Leave empty to use the bundled binary. |
 | `hurl.terminal.addToPath` | `true` | Put the `hurl-tools` the extension uses on `PATH` in the integrated terminal (new terminals). A `hurl.server.path` from a folder's own settings is not put there. |
-| `hurl.lsp.path`, `hurl.dap.path`, `hurl.runner.path` | `""` | Deprecated: standalone `hurl-lsp`, `hurl-dap` and `hurl-runner` binaries. Use `hurl.server.path`. |
-| `hurl.trace.server` | `"off"` | Trace communication between VS Code and the Hurl language server. One of `off`, `messages`, `verbose`. |
-| `hurl.codeLens.enabled` | `true` | Show Send, Run to Here, Debug and Copy as cURL above each request. |
-| `hurl.editor.anatomy` | `true` | Draw a faint line between requests in `.hurl` files. |
-| `hurl.form.codeLens` | `true` | Show **Edit as Form** above `[Query]`, `[Form]` and `[Multipart]` sections. |
-| `hurl.log.level` | `"full"` | How much of each run the **Hurl** output channel logs. Secrets are redacted. One of `off`, `summary`, `headers`, `full`. |
-| `hurl.log.bodyLines` | `20` | With `full`, how many lines of each response body the output channel logs (JSON pretty-printed); `0` logs whole bodies. The response viewer always shows all of it. |
-| `hurl.log.showOnRun` | `"onFailure"` | When to bring the **Hurl** output channel to the front after a run. One of `never`, `onFailure`, `always`. |
-| `hurl.response.showAfterRun` | `true` | Open the response viewer after **Run All Requests in File**, on the first failure or else the last response. |
-| `hurl.testing.include` | `["**/*.hurl"]` | Globs of the `.hurl` files that are requests and tests. |
-| `hurl.testing.exclude` | `[]` | Globs of `.hurl` files to leave out, for example `**/fixtures/**`. `files.exclude` and `search.exclude` also apply. |
-| `hurl.testing.onlyInProjects` | `"auto"` | Whether `.hurl` files outside Hurl projects (such as fixtures of the app's own tests) count as requests and tests. One of `auto`, `always`, `never`. |
-| `hurl.configCheck.enabled` | `true` | Check each project's own configuration (.hurl/settings.json, .env files, schemas, sync lock, cache) and show problems, such as unknown settings, missing files or malformed .env lines, in Problems. The same check runs in CI as `hurl-tools check`. |
-| `hurl.sync.enabled` | `true` | Generate and refresh requests from OpenAPI and Swagger descriptions (`sync.sources` in .hurl/settings.json), and report requests that changed upstream in Problems. Turn off to hide the commands and stop the background checks. |
-| `hurl.sync.previewChanges` | `false` | Review the files an API sync writes in the Refactor Preview before applying them. Every change starts ticked; untick the ones to skip. Off: the sync applies them as one edit that Undo reverts. |
 | `hurl.logLevel` | `"warn"` | How much `hurl-tools` logs to the Hurl output and the language server log: `warn` shows problems only, `debug` every step, hook, variable and cookie change, `trace` everything. Applies to runs right away and to the language server and debugger after a restart. One of `off`, `error`, `warn`, `info`, `debug`, `trace`. |
-| `hurl.mcp.enabled` | `true` | Offer this workspace's Hurl projects to AI agents in VS Code (such as Copilot agent mode) as an MCP server, `hurl-tools mcp`. Agents can read the project, check requests and run them, limited to the project's hosts, with your approval for requests that change data. Set the rules in `.hurl/settings.json` under `"mcp"`. Not offered in Restricted Mode. See [AI agents](../guide/agents.md). |
+| `hurl.trace.server` | `"off"` | Trace communication between VS Code and the Hurl language server. One of `off`, `messages`, `verbose`. |
+| `hurl.lsp.path`, `hurl.dap.path`, `hurl.runner.path` | `""` | Deprecated: standalone `hurl-lsp`, `hurl-dap` and `hurl-runner` binaries. Use `hurl.server.path`. |
 
 ## Snippets
 

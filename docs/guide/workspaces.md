@@ -91,8 +91,10 @@ Profiles switch environments without editing files. Define them in `.hurl/settin
 }
 ```
 
-A profile can set `variables`, [`auth`](./auth.md), `insecure` (skip TLS verification, for
-local self-signed certificates) and `retry`.
+A profile can set `variables`, [`auth`](./auth.md), `insecure` (`true` skips TLS
+verification, for local self-signed certificates; `false` turns it back on when the project
+skips it), `retry` and [`mcp`](./agents.md). [The settings page](../reference/settings-json.md#change-them-without-the-file)
+has a tab for each profile.
 
 **Pick the active profile** from the status bar (**Hurl: default**), or with **Hurl:
 Select Profile...**. The list says what each profile changes (`host → http://localhost:3000,

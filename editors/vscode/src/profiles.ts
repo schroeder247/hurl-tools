@@ -107,6 +107,7 @@ export class ProfilePicker implements vscode.Disposable {
             if (names.length) {
                 items.push({ label: '$(go-to-file) Edit Profiles in settings.json', value: '__open__' });
             }
+            items.push({ label: '$(settings-gear) Project Settings', value: '__settings__', detail: 'Redirects, timeouts, retries and every other setting, also per profile' });
         }
         const choice = await vscode.window.showQuickPick(items, { title: 'Hurl profile', placeHolder: (root ? this.forRoot(root) : undefined) ?? 'default' });
         if (!choice) {
@@ -114,6 +115,10 @@ export class ProfilePicker implements vscode.Disposable {
         }
         if (choice.value === '__add__') {
             await vscode.commands.executeCommand('hurl.profile.add', { root });
+            return;
+        }
+        if (choice.value === '__settings__') {
+            await vscode.commands.executeCommand('hurl.openSettings', { root });
             return;
         }
         if (choice.value === '__open__') {

@@ -152,6 +152,39 @@ function M.attach(buf)
     })
 end
 
+--- Language servers that read a JSON file's "$schema" themselves.
+local JSON_SERVERS = { "jsonls", "json-lsp", "vscode-json-language-server", "vscode-json-languageserver" }
+
+--- Starts the server for a settings.json, and leaves it to a JSON language server when one
+--- attaches, before or after.
+function M.attach_settings(buf)
+    local function json_server()
+        for _, name in ipairs(JSON_SERVERS) do
+            if #clients({ name = name, bufnr = buf }) > 0 then
+                return true
+            end
+        end
+        return false
+    end
+    vim.api.nvim_create_autocmd("LspAttach", {
+        buffer = buf,
+        group = vim.api.nvim_create_augroup("hurl.settings_json." .. buf, { clear = true }),
+        callback = function()
+            vim.schedule(function()
+                if vim.api.nvim_buf_is_valid(buf) and json_server() then
+                    for _, c in ipairs(clients({ bufnr = buf })) do
+                        vim.lsp.buf_detach_client(buf, c.id)
+                        vim.diagnostic.reset(vim.lsp.diagnostic.get_namespace(c.id), buf)
+                    end
+                end
+            end)
+        end,
+    })
+    if not json_server() then
+        M.attach(buf)
+    end
+end
+
 --- Shows the server's code lenses (Run, Debug) above requests, kept up to date.
 function M.codelens(bufnr)
     local cl = vim.lsp.codelens

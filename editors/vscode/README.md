@@ -44,6 +44,7 @@ jsonpath "$.name" == "Ada"
 
 **Test and automate**
 - Every file and request is a test in the Testing view; failures land on the assert line and in Problems
+- **Project settings**: every setting of `.hurl/settings.json` on one page, for the project, a workspace level or a profile, with where each value comes from ([guide](https://schroeder247.github.io/hurl-tools/reference/settings-json#change-them-without-the-file))
 - **Edit Variables**: every variable in one tab, with where its value comes from and what it overrides; each edit saves to the `.env`, `settings.json`, profile or keychain it's stored in ([guide](https://schroeder247.github.io/hurl-tools/guide/variables#the-variable-editor))
 - Profiles (dev, staging, ...), secrets in the OS keychain, built-in auth (OAuth 2, API keys, JWT, AWS SigV4, Basic, Digest, NTLM, mTLS)
 - JavaScript script hooks (`# @before sign.js`) with IntelliSense and breakpoints, control flow with retries and skips

@@ -516,8 +516,8 @@ struct NetrcConfig {
 struct ProfileConfig {
     #[serde(default)]
     variables: HashMap<String, serde_json::Value>,
-    #[serde(default)]
-    insecure: bool,
+    /// Overrides `http.insecure`, either way.
+    insecure: Option<bool>,
     retry: Option<i32>,
     /// Laid over the settings' `auth`: key by key, or replacing it for another method.
     auth: Option<Value>,
@@ -698,8 +698,8 @@ impl HurlConfig {
             for (k, v) in &profile.variables {
                 self.variables.inline.insert(k.clone(), v.clone());
             }
-            if profile.insecure {
-                self.http.insecure = true;
+            if let Some(insecure) = profile.insecure {
+                self.http.insecure = insecure;
             }
             if let Some(retry) = profile.retry {
                 self.run.retry = retry;
@@ -4346,6 +4346,22 @@ mod tests {
         let args = build_hurl_args(&config, &files);
 
         assert!(args.contains(&"--insecure".to_string()));
+    }
+
+    #[test]
+    fn a_profile_turns_insecure_on_and_off() {
+        let config = |project: bool, profile: Value| -> HurlConfig {
+            let mut c: HurlConfig = serde_json::from_value(
+                json!({"http": {"insecure": project}, "profiles": {"p": profile}}),
+            )
+            .unwrap();
+            c.apply_profile("p").unwrap();
+            c
+        };
+        assert!(config(false, json!({"insecure": true})).http.insecure);
+        assert!(!config(true, json!({"insecure": false})).http.insecure);
+        assert!(config(true, json!({})).http.insecure);
+        assert!(!config(false, json!({})).http.insecure);
     }
 
     #[test]
