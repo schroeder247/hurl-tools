@@ -4,8 +4,9 @@ A `.hurl` file is a list of requests, each optionally followed by the response i
 The extension adds what you'd want from an API client on top of that text: run buttons,
 completion from your schemas and from real responses, and problems flagged as you type.
 
-The [Hurl file format](https://hurl.dev/docs/hurl-file.html) is documented on hurl.dev.
-This page covers what the editor does with it.
+What to write in the file is in [Hurl from basic to advanced](./hurl-language.md). This page
+covers what VS Code does with it. For Neovim, see
+[Running, moving and editing](../neovim/running.md).
 
 ## Run requests
 
@@ -81,6 +82,9 @@ Completion works throughout the file:
   duration units.
 - `{{` completes every variable the file can see: from settings, `.env` files, profiles,
   secret names and earlier captures, across [workspace levels](./workspaces.md).
+- **Endpoints.** After a method, the API's own endpoints for that method, once you have
+  [synced its description](./api-sync.md). `GET ` lists paths such as `/users/{id}` with their
+  summaries. Picking one adds the host variable and leaves the path parameter ready to fill in.
 - **From the last response.** In `[Asserts]` and `[Captures]`, `jsonpath "$.`, `xpath "/` and
   `header "` complete from the request's last cached response, so you pick real keys instead
   of guessing them.
@@ -101,14 +105,18 @@ defined: the `.env` line, the settings key or the capture.
 
 ## Snippets
 
-Type a prefix and press <kbd>Tab</kbd>:
+Type a prefix and press <kbd>Tab</kbd>. The ones you'll use most:
 
 | Prefix | Inserts |
 |---|---|
-| `get`, `post`, `put`, `delete` | A request, with a JSON body for `post` and `put` |
-| `bearer`, `basic` | A request with Bearer or Basic auth |
-| `captures`, `asserts` | The section with a first line |
-| `jsonpath` | A JSONPath assert |
+| `get`, `post`, `put`, `patch`, `delete` | A request, with a body where it needs one |
+| `bearer`, `basic`, `apikey` | A request with that kind of auth |
+| `capture`, `captureid` | A capture, or a create-then-read pair |
+| `assertjson`, `asserterror` | Asserts for a JSON answer, or for an error |
+| `crud` | Create, read, update and delete, chained |
+| `form`, `upload`, `graphql` | A form, a file upload, a GraphQL query |
+
+[All snippets](../reference/snippets.md).
 
 ![A snippet with placeholders to tab through](../images/12-snippet.jpg)
 
@@ -122,6 +130,8 @@ with quick fixes where it can:
   capture.
 - **Bodies**: JSON and XML must be well formed. When a schema matches the URL, the JSON body
   is checked against it (missing required fields, wrong types, unknown enum values).
+- **Variables in XML**: Hurl sends an XML body exactly as written, so a `{{name}}` in it isn't filled
+  in. Put the XML between a line of ` ```xml ` and one of ` ``` `, and it is.
 - **Files**: a `file,data.json;` body or multipart file that doesn't exist. Paths resolve
   from the `.hurl` file's folder, or `files.root` when set, the same rule Hurl uses.
 - **URLs**: a variable whose value can't go in a URL as-is, such as one with a space.
@@ -138,7 +148,7 @@ Hurl supports every body type, and the editor helps with each:
 | Body | In the request | Editor help |
 |---|---|---|
 | JSON | a `{...}` or `[...]` block | Schema completion and checks, `{` snippet |
-| XML | a `<...>` block | Well-formedness checks |
+| XML | a `<...>` block, or ` ```xml ` when it has variables | Well-formedness checks, a warning on variables Hurl won't fill in |
 | Form | `[Form]` section | Field completion from the schema |
 | Multipart | `[Multipart]` with `field: file,photo.png;` | Field completion, missing-file checks |
 | GraphQL | a ` ```graphql ` block | Sent as Hurl's GraphQL request |
@@ -150,7 +160,9 @@ Hurl supports every body type, and the editor helps with each:
 ## Formatting
 
 **Format Document** (<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd>) formats `.hurl` files with
-Hurl's own formatter, built in.
+Hurl's own formatter, built in, and then lays out JSON and XML bodies: JSON with two spaces, XML with
+one tag per line. Key order and `{{variables}}` stay as they are, and so do bodies between lines of
+three backticks.
 
 ## Notebooks
 

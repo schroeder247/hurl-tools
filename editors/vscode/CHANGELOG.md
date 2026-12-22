@@ -26,6 +26,7 @@ across minor versions. Release tags are `v<version>`; an odd minor version (0.1.
 - **Agents' default host allowlist leaves out placeholder hosts** such as `staging.example.com` from a new project's `staging` profile. Reserved names (`example.com`, `.test`, `.invalid`, `.example`) name no real API. Name one in `mcp.hosts` to allow it.
 
 ### Fixed
+- **Hover docs of `htmlEscape`, `htmlUnescape`, `toInt` and `toFloat`** say what they really take: the first two lost their `<` and `>`, the others also accept a number.
 - **Debugging stops at a failed assert**, on the request, with the actual and expected values, and doesn't send the requests after it, like a run. It used to note the failure in the Debug Console and go on.
 - **Restart, Stop and Pause work while a request runs or a script is paused.** Restart did nothing while VS Code's JavaScript debugger was stopped in a hook.
 - **Debugging uses the project's settings as a run does**: HTTP options (`insecure`, `location`, headers, proxy, certificates), `retry`, secrets, saved cookies and a profile's `insecure`. Only variables, scripts and sign-in were read. The launch options `envFile` and `insecure`, which did nothing, work too.

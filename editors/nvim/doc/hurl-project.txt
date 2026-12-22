@@ -1,0 +1,450 @@
+*hurl-project.txt*  Projects, variables, auth and scripts, for hurl-tools.nvim
+
+How a Hurl project works: the `.hurl/` folder, where values come from, and
+everything `hurl-tools` adds to plain Hurl. All of it behaves the same in
+Neovim, in VS Code, in a terminal and in CI.
+
+                                      Type |gO| to see the table of contents.
+
+  1. The .hurl/ folder ................................... |hurl-project|
+  2. Workspaces: several APIs in one repository ........ |hurl-workspaces|
+  3. Variables ......................................... |hurl-variables|
+  4. Profiles ........................................... |hurl-profiles|
+  5. Secrets ............................................. |hurl-secrets|
+  6. Auth ................................................... |hurl-auth|
+  7. Cookies .............................................. |hurl-cookies|
+  8. Script hooks ......................................... |hurl-scripts|
+  9. Loops, retries and skips ........................ |hurl-control-flow|
+ 10. OpenAPI sync ............................................ |hurl-sync|
+ 11. Body schemas ......................................... |hurl-schemas|
+ 12. Terminal and CI ........................................... |hurl-ci|
+ 13. AI agents ............................................. |hurl-agents|
+
+==============================================================================
+1. The .hurl/ folder                                            *hurl-project*
+
+A project is any folder that holds a `.hurl/` folder. |:Hurl-init| makes one.
+A .hurl file belongs to the nearest one above it, up to the repository root.
+Without one, runs still work, with Hurl's defaults, from the repository root.
+
+Committed, so everyone who clones the repository has them:
+
+    settings.json       options, profiles, auth, scripts: |hurl-settings|
+    .env                shared variables, `name=value`
+    scripts/            JavaScript hooks: |hurl-scripts|
+    schemas/            JSON Schemas for request bodies: |hurl-schemas|
+    generated/          requests made by |:Hurl-sync|
+    sync.lock           what sync wrote, to notice your edits later
+
+Yours alone (`.hurl/.gitignore` keeps them out of Git):
+
+    .env.local          your own values
+    .env.cache          captures of the last runs
+    cache/              the latest result of each request, cookies, tokens,
+                        and |:Hurl-scratch|'s file
+    history/            the last runs of each file: |hurl-history|
+    types/              types for script completion
+
+|:Hurl-check| reads all of it and puts problems, such as a misspelled setting,
+in the quickfix list.
+
+==============================================================================
+2. Workspaces: several APIs in one repository                *hurl-workspaces*
+
+`.hurl/` folders can be nested. The one at the top is the workspace, with what
+every API shares; each one below is a project of its own: >
+    platform/
+      .hurl/              shared settings, auth and scripts
+      apis/pets/.hurl/    host=https://pets.example.com
+      apis/orders/.hurl/  host=https://orders.example.com
+<
+A project inherits the levels above it. The nearest level wins for each
+variable and each setting; the lists of scripts that run for every request
+add up instead, the workspace's first. A script a project doesn't have is
+looked up in the levels above. `"inherit": false` in a project's
+settings.json cuts it off from them.
+
+==============================================================================
+3. Variables                                                  *hurl-variables*
+
+`{{name}}` works in URLs, headers, bodies and asserts. |K| on one shows its
+value and where it comes from. From lowest to highest, a later source wins:
+
+    1. `HURL_VARIABLE_<name>` in the environment
+    2. each level, workspace first: `.env`, `.env.local`, `.env.$HURL_ENV`,
+       then `variables.inline` in settings.json
+    3. the profile
+    4. `:Hurl var session`, for this session
+    5. secrets
+    6. captures, and `vars.set()` in scripts, as the run goes on
+
+Captures are kept between runs in `.hurl/.env.cache`, so a request sent on its
+own can use what an earlier one captured. Kept ones win over `.env` files, but
+not over settings.json. Delete the file to forget them.
+
+`.env` files: >sh
+    # .hurl/.env
+    host=https://api.example.com
+    region=eu
+<
+Only `.env` files inside `.hurl/` are read: your application's own `.env` is
+never touched.
+
+                                                        *hurl-variables-panel*
+|:Hurl-variables| or <LocalLeader>v lists every variable, grouped by where its
+value comes from: this session, the profile, `[Options]` and captures in
+files, this project, each level it inherits from, and the environment. Under a
+value, `↳ overrides` lines show the lower levels' values it hides, and `in
+profile` lines the ones of profiles you haven't picked. Variables that only
+other profiles define come last, then the secrets the files use, with `✗` on
+the missing ones; those from your shell are marked. Values set in .hurl files
+are folded. The panel refreshes when you save a file, after each run, and when
+the profile changes.
+
+A value too long for the panel shows in full while the cursor is on it. The
+panel's keys:
+
+    <CR>        go to where the value is set; on a heading, open the level or
+                unfold the group
+    <C-x>       the same in a split,
+    <C-v>       a vertical split
+    <C-t>       or a tab
+    c           change the value where it is stored: its .env line, or its
+                entry in settings.json; the rest of the file stays as it is
+    a           add a variable: pick the level's file, the profile, or this
+                session
+    D           delete the value from its file, after asking
+    s           set a value for this session only, |:Hurl-var|
+    x           remove the session value
+    S           set a secret, |:Hurl-secret|
+    p           pick the profile
+    e           open the file the value is in, or the level's settings
+    y           copy the value (not of a secret)
+    o           show or hide the overridden values
+    R           refresh
+    q  g?       close the panel, list these keys
+
+==============================================================================
+4. Profiles                                                    *hurl-profiles*
+
+A profile is a named set of overrides in settings.json: >json
+    {
+      "profiles": {
+        "dev":     { "variables": { "host": "http://localhost:3000" },
+                     "insecure": true },
+        "staging": { "variables": { "host": "https://staging.example.com" },
+                     "retry": 2 }
+      }
+    }
+<
+It can change `variables`, `auth`, `insecure`, `retry` and `mcp`. Profiles of
+the workspace are there in its projects too.
+
+|:Hurl-profile| or <LocalLeader>p picks the one a project runs with. Neovim
+remembers it per project (in `stdpath("state")/hurl/profiles.json`), and
+hovers show its values.
+
+==============================================================================
+5. Secrets                                                      *hurl-secrets*
+
+Secrets never go in a file. Name the ones the project needs: >json
+    { "variables": { "requiredSecrets": ["API_KEY"] } }
+<
+A run asks for the ones it uses that aren't set yet (`prompt_secrets`), or set
+one yourself with |:Hurl-secret|. Names from every level count. They last until you quit Neovim, and output
+shows `***` in their place.
+
+To have them always, put `HURL_SECRET_<name>` in the environment Neovim starts
+in, for example from a password manager: >sh
+    HURL_SECRET_API_KEY="$(pass show work/api)" nvim
+<
+CI uses the same names. (VS Code keeps secrets in the system keychain; Neovim
+doesn't read that.)
+
+==============================================================================
+6. Auth                                                            *hurl-auth*
+
+An `auth` block in settings.json signs every request of the project: >json
+    {
+      "auth": {
+        "method": "oauth2",
+        "flow": "clientCredentials",
+        "tokenUrl": "https://auth.example.com/token",
+        "clientId": "my-app",
+        "clientSecret": { "secret": "client_secret" }
+      }
+    }
+<
+`{ "secret": "name" }` reads a secret, `{ "env": "NAME" }` an environment
+variable, and plain text may hold `{{variables}}`.
+
+    Method              Needs ~
+    `basic`               `username`, `password`
+    `bearer`              `token`
+    `apiKey`              `value`, `in` ("header" or "query"), `name`
+    `oauth2`              `flow` (below), `tokenUrl`, `clientId`
+    `jwt`                 `secret`, `algorithm`, `claims`, `expiresIn`
+    `awsSigv4`            `region`, `service`, keys (default: `AWS_*`)
+    `digest`, `ntlm`        `username`, `password`
+    `negotiate`           nothing, or `username`
+    `mtls`                `certificate` (works beside any other method)
+
+    OAuth 2 flow        Sign-in ~
+    `clientCredentials`   none
+    `password`            none
+    `refreshToken`        none; good for CI
+    `authorizationCode`   in the browser
+    `deviceCode`          a code you enter on another device
+
+Every key: |hurl-settings-auth|. A nearer level or a profile with the same
+method changes only the keys it names; another method replaces the block, and
+`"auth": "none"` turns it off.
+
+:Hurl auth {action}                                               *:Hurl-auth*
+    `status`      the method, where it is set, and the token's state
+    `login`       sign in now, in a terminal split
+    `refresh`     get a new token
+    `logout`      forget the token
+    `claims`      show what is in the token (never the token)
+
+Tokens are kept in `.hurl/cache/auth/` and refreshed before they expire. When
+a run needs a sign-in, it says so instead of opening a browser.
+
+A request that has its own `Authorization` header keeps it. To send one
+without auth: >hurl
+    # @auth none
+    GET {{host}}/health
+    HTTP 200
+<
+`{{hurl_auth_token}}` is the token itself, for the rare API that wants it in a
+body.
+
+==============================================================================
+7. Cookies                                                      *hurl-cookies*
+
+Cookies a server sets are kept in `.hurl/cache/cookies.txt` and sent with
+later requests of the project, also from other files and in later runs, so a
+login in one file serves the others. The Headers view lists the cookies a
+response set. To add one yourself, use a [Cookies] section.
+
+`"cookies": { "persist": false }` keeps them within a run, and delete the file
+to start over. See |hurl-settings-cookies|.
+
+==============================================================================
+8. Script hooks                                                 *hurl-scripts*
+
+A comment above a request runs a JavaScript file from `.hurl/scripts/`: >hurl
+    # @before sign.js
+    # @after check-order.js
+    # @onError retry-503.js
+    GET {{host}}/orders/1
+    HTTP 200
+<
+    `@before`     before sending. `request` can be changed.
+    `@after`      when the response is there: `response`.
+    `@onError`    when the request failed: `event`. |hurl-control-flow|
+
+|:Hurl-hook| adds the comment and makes the script. Scripts that run for every
+request are listed in settings.json: >json
+    { "scripts": { "before": ["sign.js"], "after": ["log.js"] } }
+<
+A script is plain lines, run from top to bottom, with these names in scope:
+
+request                                                 *hurl-scripts-request*
+    `method`, `url`, `headers`, `query`, `cookies`, `body`. In @before they
+    can be changed: >javascript
+        request.headers.set("X-Request-Id", hurl.newUuid());
+        request.query.set("region", "eu");
+        request.body.set({ ...request.body.json(), draft: true });
+<
+response                                               *hurl-scripts-response*
+    `status`, `headers.get(name)`, `cookies`, `text()`, `json()`, `bytes()`,
+    timings, redirects and the certificate. Read-only.
+
+vars                                                       *hurl-scripts-vars*
+    `get(name)`, `has(name)`, `all()`, and `set(name, value)` for later
+    requests. `persist(name, value)` also writes `.hurl/.env`
+    (`{ local: true }`: `.hurl/.env.local`).
+
+secrets, cookies
+    `secrets.get(name)`, `secrets.set(name, value)` (this session, in Neovim);
+    the project's cookie jar: `cookies.get`, `set`, `delete`, `clear`.
+
+test, expect                                               *hurl-scripts-test*
+    A check, shown with the request's asserts: >javascript
+        test("total is right", () => {
+          expect(response.json().total).toBeCloseTo(12.5);
+        });
+<
+    `toBe`, `toEqual`, `toContain`, `toMatch`, `toHaveLength`,
+    `toHaveProperty`, `toMatchObject`, `toBeTruthy`, `toBeFalsy`,
+    `toBeDefined`, `toBeUndefined`, `toBeNull`, `toBeNaN`, `toBeCloseTo`,
+    `toBeGreaterThan`, `toBeLessThan` and their `OrEqual` forms. `.not` turns
+    any of them around.
+
+steps                                                     *hurl-scripts-steps*
+    The file's other requests, by position (`steps[1]`) or by the name in a
+    `# @name login` comment: `steps.login.response.json().token`. From this
+    run, or else the last one.
+
+hurl                                                       *hurl-scripts-hurl*
+    `newUuid()`, `newDate()`, `getEnv(name)`,
+    `hash(algorithm, data)`, `hmac(algorithm, key, data, encoding)`,
+    `run(file, options)`, `stop(reason)`.
+
+project, workspace, profile, run
+    `project.variables.host`, `workspace.variables.region`, the name of the
+    active profile, and facts about the run (`run.ci`, `run.os`, ...).
+
+console
+    `log`, `info`, `warn` and `error` go to |:Hurl-log|.
+
+Scripts are sandboxed: they can `import` other files in `.hurl/scripts/`, but
+have no npm packages, files, network or processes. One call may take 5 seconds
+(`scripts.timeoutMs`).
+
+                                                  *hurl-scripts-intellisense*
+Completion in scripts: opening one writes `.hurl/jsconfig.json` and
+`.hurl/types/hurl.d.ts`, which describe all of the above. Any JavaScript
+language server reads them. With ts_ls on Neovim 0.11 or newer: >lua
+    vim.lsp.config("ts_ls", {
+      cmd = { "typescript-language-server", "--stdio" },
+      filetypes = { "javascript", "typescript" },
+      root_markers = { "jsconfig.json", "tsconfig.json", "package.json" },
+    })
+    vim.lsp.enable("ts_ls")
+<
+For breakpoints in scripts, see |hurl-dap-scripts|.
+
+==============================================================================
+9. Loops, retries and skips                                *hurl-control-flow*
+
+There is no extra syntax in .hurl files: a script decides what runs next.
+
+hurl.run({file}, {options})                                 *hurl-scripts-run*
+    Runs another .hurl file now, with this run's variables plus `vars`, and
+    returns `passed`, `failed`, `captures`, `steps` and `tests`: >javascript
+        for (const user of response.json().users) {
+          const r = hurl.run("_user.hurl", {
+            vars: { id: user.id }, key: user.id,
+          });
+          test(`user ${user.id}`, () => expect(r.passed).toBe(true));
+        }
+<
+    `key` names the round in reports. A file whose name starts with `_`, or
+    with `# @library` at its top, is a helper and isn't run on its own.
+
+skip({reason})                                             *hurl-scripts-skip*
+    In @before: don't send this request. It shows as `⊘ skipped`.
+
+hurl.stop({reason})
+    Send no more requests of this file.
+
+@onError                                                *hurl-scripts-onError*
+    `event` has `status`, `message`, `failures`, `attempt` and `canRetry`.
+    Call one of: >javascript
+        retry();                         // send it again
+        retry({ vars: { token } });      // with other values
+        skip("known issue");             // mark it skipped, go on
+        abort("server is down");         // stop the file
+<
+    Without a call the failure stands, and the file stops there. With
+    `"run": { "continueOnError": true }` the other requests still run.
+
+A request is retried at most `scripts.maxRetries` times (2), and `hurl.run`
+nests at most `scripts.maxDepth` deep (16). For a plain "try again until it
+passes", the `retry` option needs no script: |hurl-option-retry|.
+
+|:Hurl-trace| shows a run in order, with every script, retry and variable.
+
+==============================================================================
+10. OpenAPI sync                                                   *hurl-sync*
+
+                                                                  *:Hurl-sync*
+:Hurl sync {file or URL}
+    Makes one request per operation of an OpenAPI 3 or Swagger 2 description,
+    with example bodies and schemas, and remembers the source in
+    settings.json. Shows the plan and asks before it writes.
+
+:Hurl sync
+    Refreshes every source. Requests you edited are kept; ones you didn't
+    touch follow the API.
+
+A source can send headers, or be the output of a command: >json
+    {
+      "sync": {
+        "sources": [
+          { "name": "billing", "from": "https://api.example.com/openapi.json",
+            "headers": { "Authorization": "Bearer {{spec_token}}" } },
+          { "name": "app", "command": "npm run --silent openapi" }
+        ]
+      }
+    }
+<
+`hurl-tools sync --check` in CI fails when the API has moved on. See
+|hurl-settings-sync|.
+
+==============================================================================
+11. Body schemas                                                *hurl-schemas*
+
+A JSON Schema in `.hurl/schemas/request/` drives completion and diagnostics of
+matching bodies. |:Hurl-sync| writes them, or write your own, such as
+`users.schema.json`: >json
+    {
+      "x-url": "**/users",
+      "x-method": "POST",
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "role": { "enum": ["admin", "user"] }
+      }
+    }
+<
+Type `{` below a matching request to get the whole body as a snippet. `x-url`
+is a glob (default: the file's name), and `x-content-type` can be
+`application/x-www-form-urlencoded` for [Form] or `multipart/form-data` for
+[Multipart].
+
+==============================================================================
+12. Terminal and CI                                                  *hurl-ci*
+
+Everything the plugin runs is `hurl-tools`, so the same command works outside
+Neovim: >sh
+    hurl-tools run users.hurl                  # a file
+    hurl-tools run --profile staging           # the project's files.patterns
+    hurl-tools run --at-line 20 users.hurl     # one request
+    hurl-tools check                           # configuration and syntax
+    hurl-tools run --format junit --output results.xml
+<
+Runs in a terminal show up in Neovim: marks refresh when you come back to the
+file. In GitHub Actions: >yaml
+    jobs:
+      api-tests:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v4
+          - name: Install hurl-tools
+            run: |
+              base=https://raw.githubusercontent.com/schroeder247/hurl-tools
+              curl -fsSL $base/main/scripts/install.sh | bash
+              echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          - run: hurl-tools run
+            env:
+              HURL_SECRET_API_KEY: ${{ secrets.API_KEY }}
+<
+All commands: `hurl-tools --help`, or
+https://schroeder247.github.io/hurl-tools/guide/cli-ci
+
+==============================================================================
+13. AI agents                                                    *hurl-agents*
+
+`hurl-tools mcp` lets an agent read, check and run the project's requests,
+within the project's hosts, asking before requests that change data. For
+Claude Code: >sh
+    claude mcp add hurl -- hurl-tools mcp
+<
+The rules are in settings.json (|hurl-settings-mcp|); the guide is at
+https://schroeder247.github.io/hurl-tools/guide/agents
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

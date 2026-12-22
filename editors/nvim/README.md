@@ -19,13 +19,13 @@ scripts, auth) and gives the same result.
   and connection errors become diagnostics, and folder runs fill the quickfix list.
 - **A response window** with Body (formatted JSON that keeps the server's key order), Headers,
   Request (every redirect, and the cURL command), Asserts, Captures and Timings. Put the
-  cursor on a value and press `A` to add an assert for it, `C` to capture it, `yp` to copy its
+  cursor on a value and press `A` to pick an assert for it, `C` to capture it, `yp` to copy its
   JSONPath. Press `f` to filter the body with a JSONPath (`$.items[?(@.price > 10)].id`) or,
   when jq is installed, a jq program.
 - **Move around requests**: `]r`/`[r`, the text objects `ir`/`ar` (`dar` deletes a request,
   `yir` copies one), and `:Hurl find` to jump to any request of the project (through
   Telescope, fzf-lua, snacks or mini.pick when they replace `vim.ui.select`).
-- **Session variables** (`:Hurl var set host http://localhost:3000`) that win over `.env` and
+- **Session variables** (`:Hurl var session host http://localhost:3000`) that win over `.env` and
   settings until you remove them, and a **scratch file** per project for quick tries.
 - **Profiles** (dev, staging, …) per project, shown in your statusline, and **secrets** kept for
   the session only, passed to Hurl so it redacts them.
@@ -43,7 +43,19 @@ scripts, auth) and gives the same result.
   configuration, sign in (OAuth 2 and more), paste cURL as Hurl, export as JSON or HTML.
 - **Script hooks**: `:Hurl hook` adds a JavaScript hook to a request and writes the script
   API's types, so ts_ls or vtsls complete `request`, `response`, `vars`, `expect`, ….
-- `:checkhealth hurl`, `:help hurl`, and the VS Code extension's snippets for LuaSnip.
+- `:checkhealth hurl`, and the VS Code extension's snippets for LuaSnip.
+
+## Learn it
+
+| | |
+| --- | --- |
+| `:Tutor hurl` | Ten hands-on minutes, inside Neovim |
+| `:help hurl-tutorial` | The manual, from a first request to script hooks and CI |
+| `:help hurl` | The reference: commands, keys, options, Lua, recipes, troubleshooting |
+| `:help hurl-project` | Projects, variables, secrets, auth, scripts, OpenAPI |
+| `:help hurl-language` | Every section, query, filter, predicate and option of Hurl, such as `:help hurl-filter-regex` |
+| `:help hurl-settings` | Every key of `.hurl/settings.json` |
+| [The guide](https://schroeder247.github.io/hurl-tools/neovim/first-request) | The same with pictures, on the web |
 
 ## Install
 
@@ -82,8 +94,8 @@ what was found.
 
 Optional: [nvim-dap](https://github.com/mfussenegger/nvim-dap) for debugging,
 [LuaSnip](https://github.com/L3MON4D3/LuaSnip) for snippets, and a tree-sitter parser
-(`:TSInstall hurl` with nvim-treesitter). Without a parser, the language server's semantic
-highlighting colors `.hurl` files.
+(`:TSInstall hurl` with nvim-treesitter). Without a parser, the plugin's own syntax file colors
+`.hurl` files.
 
 ## Sixty seconds
 
@@ -114,6 +126,10 @@ with `.`.
 | `<LocalLeader>o` | Show the response of the request under the cursor (again: hide it) |
 | `<LocalLeader>p` | Pick the project's profile |
 | `<LocalLeader>g` | Find a request in the project |
+| `<LocalLeader>T` | The tests panel: every request of the project with its last result |
+| `<LocalLeader>L` | The run log: Hurl's output and what scripts logged, for every run |
+| `<LocalLeader>v` | The variables panel: every value, where it comes from and what it overrides |
+| `gd` | Go to where a `{{variable}}` is set, or to a hook's script |
 | `<LocalLeader>c` | Copy the request as cURL |
 | `<LocalLeader>d` | Debug up to the request under the cursor |
 | `<LocalLeader>h` | Open an earlier run |
@@ -132,7 +148,7 @@ In the response window:
 | `<CR>`, `gd` | Go to the request in its file |
 | `f` / `F` | Filter the body (JSONPath, or jq) / clear the filter |
 | `yp` / `yv` | Copy the JSONPath / the value under the cursor |
-| `A` / `C` | Add an assert for the value / capture it |
+| `A` / `C` | Pick an assert for the value, header or cookie and add it / capture it |
 | `R`, `D`, `S`, `E` | Send again, compare with an earlier run, save the body, open it in a buffer |
 | `q`, `g?` | Close, help |
 
@@ -146,10 +162,14 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 | --- | --- |
 | `:[range]Hurl send`, `run [file]`, `run-to`, `run-from`, `run-folder [dir]`, `run-all`, `rerun`, `cancel` | Run requests |
 | `:Hurl watch` | Run the file on every save (again: stop) |
+| `:Hurl tests` | Every file and request of the project with its last result, to run from |
+| `:Hurl problems` | Every failure and error of the last results, in the quickfix list |
 | `:Hurl find`, `scratch` | Jump to any request of the project; the project's scratch file |
 | `:Hurl hook [after\|before\|onError] [script]` | Add a script hook to the request under the cursor (and the script's types for ts_ls/vtsls) |
-| `:Hurl var set\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |
-| `:Hurl response [view]`, `log` | The response window; Hurl's output of the last run |
+| `:Hurl var set [name] [value]` | Change a variable where it is stored (`.env`, settings or profile), or add one |
+| `:Hurl var session\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |
+| `:Hurl variables` | See and edit every variable of the project, where its value comes from and what it overrides |
+| `:Hurl response [view]`, `log [clear]` | The response window; the log of every run, as it happens |
 | `:Hurl profile [name\|none]` | The project's profile |
 | `:Hurl secret set\|remove\|list [name]` | Secrets for this session |
 | `:Hurl history`, `compare`, `trace`, `clear-history [all]` | Earlier runs |
@@ -162,7 +182,7 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 | `:Hurl export json\|html` | Hurl's JSON model of the file, or highlighted HTML |
 | `:Hurl install [version]`, `health`, `format`, `restart-lsp` | Setup |
 
-Everything else is in `:help hurl`.
+Each one is described in `:help hurl-commands`.
 
 ## Configuration
 
@@ -184,6 +204,7 @@ vim.g.hurl = {
   results = { virtual_text = true, diagnostics = true, from_cache = true },
   response = { position = "auto", open_on_run = true, stay = true },
   prompt_secrets = true,
+  ui = "float", -- choices and prompts in popups at the cursor; "vim" uses vim.ui instead
 }
 ```
 
@@ -203,7 +224,7 @@ sections = { lualine_x = { { function() return require("hurl").statusline() end,
 
 Both run the same language server, debugger and runner, read the same project files and
 write the same cache and history, so a team can mix editors. VS Code adds things that need a
-GUI: the Test Explorer, the sidebar, the request form, notebooks and the pipeline graph.
+GUI: the sidebar, the request form, notebooks and the pipeline graph.
 Secrets in VS Code live in the OS keychain; in Neovim they last for the session (or come from
 `HURL_SECRET_<name>` in your environment).
 

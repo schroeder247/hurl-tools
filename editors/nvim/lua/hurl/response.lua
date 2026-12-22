@@ -238,6 +238,10 @@ function M.filter()
             return
         end
         f = vim.trim(f)
+        -- Typed or pasted after the prompt's own "$.": a whole JSONPath, or a jq program.
+        if f:match("^%$%.%$") or (f:match("^%$%.%.") and f:find(" | ", 1, true)) then
+            f = f:sub(3)
+        end
         M.s.filter = (f ~= "" and f ~= "$" and f ~= "$.") and f or nil
         M.s.view = "body"
         M.draw()

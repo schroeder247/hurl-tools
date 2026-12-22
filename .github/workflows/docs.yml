@@ -6,9 +6,20 @@ name: Docs
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'editors/vscode/syntaxes/**', '.github/workflows/docs.yml']
+    paths: &paths
+      - 'docs/**'
+      - 'editors/vscode/syntaxes/**'
+      - '.github/workflows/docs.yml'
+      # What scripts/gen-docs.py reads.
+      - 'scripts/gen-docs.py'
+      - 'hurl-lsp/src/hurl_spec.rs'
+      - 'editors/vscode/package.json'
+      - 'editors/vscode/schemas/**'
+      - 'editors/vscode/snippets/**'
+      - 'editors/nvim/doc/**'
+      - 'editors/nvim/lua/**'
   pull_request:
-    paths: ['docs/**', 'editors/vscode/syntaxes/**', '.github/workflows/docs.yml']
+    paths: *paths
   workflow_dispatch:
 
 concurrency:
@@ -24,6 +35,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Check that every command, key, option and setting is documented
+        run: python3 scripts/gen-docs.py --check
       - uses: actions/setup-node@v7
         with:
           node-version: 22

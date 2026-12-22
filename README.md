@@ -6,8 +6,8 @@
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 **API testing that lives in your repo.** Write HTTP requests as plain-text
-[Hurl](https://hurl.dev) files, send them from VS Code with <kbd>Ctrl</kbd>+<kbd>Enter</kbd>,
-run them as tests, and run the same files in CI. Open source, no account, no telemetry,
+[Hurl](https://hurl.dev) files, send them from VS Code or
+Neovim, run them as tests, and run the same files in CI. Open source, no account, no telemetry,
 nothing else to install.
 
 ![VS Code with the Hurl sidebar, a .hurl file with pass marks on each request, and the response viewer](docs/public/hero.jpg)
@@ -31,6 +31,12 @@ nothing else to install.
 **VS Code.** The extension isn't on the Marketplace yet. Download the `.vsix` for your
 platform from the newest [release](https://github.com/schroeder247/hurl-tools/releases)
 and run **Extensions: Install from VSIX...**. It bundles everything, Hurl 8.1 included.
+
+**Neovim** (0.10 or newer). With lazy.nvim, then `:Hurl install` and `:Tutor hurl`:
+
+```lua
+{ "schroeder247/hurl-tools.nvim", ft = "hurl", opts = {} }
+```
 
 **Terminal and CI** (Linux, macOS; Windows has a `.zip` on the release page):
 
@@ -67,8 +73,10 @@ Next: the 10-minute tutorial [Your first API tests](https://github.com/schroeder
 | I want to... | Go to |
 |---|---|
 | Learn step by step, or find a recipe | The [wiki](https://github.com/schroeder247/hurl-tools/wiki): learning paths, tutorials, recipes, FAQ |
+| Read everything in order, from basic to advanced | The [learning path](https://schroeder247.github.io/hurl-tools/guide/learning-path) |
 | Look up a feature, command or setting | The [user guide](https://schroeder247.github.io/hurl-tools/) |
-| Use Neovim, the CLI or an AI agent | [Other editors](https://github.com/schroeder247/hurl-tools/wiki/Other-editors) |
+| Use Neovim | [Your first request in Neovim](https://schroeder247.github.io/hurl-tools/neovim/first-request), or `:help hurl` |
+| Use the CLI, another editor or an AI agent | [Other editors](https://github.com/schroeder247/hurl-tools/wiki/Other-editors) |
 | See working examples against real APIs | [`examples/public-apis`](examples/public-apis) |
 | Contribute | [CONTRIBUTING.md](CONTRIBUTING.md), and [Architecture](https://github.com/schroeder247/hurl-tools/wiki/Architecture) and [Building from source](https://github.com/schroeder247/hurl-tools/wiki/Building-from-source) in the wiki |
 

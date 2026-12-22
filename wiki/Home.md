@@ -1,9 +1,10 @@
-Welcome to the **hurl-tools** wiki. This is the place to *learn* Hurl for VS Code: pick a
+Welcome to the **hurl-tools** wiki. This is the place to *learn* Hurl Tools, in VS Code or Neovim: pick a
 path below, follow a tutorial end to end, or grab a recipe for the job in front of you.
 
 | Looking for... | Go to |
 |---|---|
 | What it is, and how to install it | The [README](https://github.com/schroeder247/hurl-tools#readme) |
+| Every page in order, from basic to advanced | The [learning path](https://schroeder247.github.io/hurl-tools/guide/learning-path) |
 | Every feature, command and setting, with search | The [user guide](https://schroeder247.github.io/hurl-tools/) |
 | Step-by-step learning, recipes, answers, contributing | This wiki |
 
@@ -13,11 +14,19 @@ path below, follow a tutorial end to end, or grab a recipe for the job in front 
 
 1. [Your first API tests](Your-first-API-tests): a real public API, from an empty folder to
    a passing test run. About 10 minutes.
-2. Skim the [Hurl file format](https://hurl.dev/docs/hurl-file.html): requests, captures and
-   asserts are all there is.
+2. [Hurl from basic to advanced](https://schroeder247.github.io/hurl-tools/guide/hurl-language):
+   what you can write in a `.hurl` file. Requests, captures and asserts cover most of it.
 3. [Requests and responses](https://schroeder247.github.io/hurl-tools/guide/requests) in the
    guide, for every way to send and read results.
 4. Keep the [FAQ](FAQ) handy.
+
+### ⌨️ I use Neovim
+
+1. Install the plugin and run `:Tutor hurl`, or follow
+   [Your first request in Neovim](https://schroeder247.github.io/hurl-tools/neovim/first-request).
+2. [Running, moving and editing](https://schroeder247.github.io/hurl-tools/neovim/running):
+   text objects, folds, the quickfix list and completion.
+3. `:help hurl-tutorial` goes on to profiles, scripts, debugging and CI.
 
 ### 🔁 I'm coming from Postman, Insomnia or REST Client
 
