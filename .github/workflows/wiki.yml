@@ -7,9 +7,9 @@ name: Wiki
 on:
   push:
     branches: [main]
-    paths: ['wiki/**', 'docs/guide/**', 'docs/reference/**', 'scripts/check-wiki.mjs', '.github/workflows/wiki.yml']
+    paths: ['wiki/**', 'docs/guide/**', 'docs/neovim/**', 'docs/reference/**', 'scripts/check-wiki.mjs', '.github/workflows/wiki.yml']
   pull_request:
-    paths: ['wiki/**', 'docs/guide/**', 'docs/reference/**', 'scripts/check-wiki.mjs', '.github/workflows/wiki.yml']
+    paths: ['wiki/**', 'docs/guide/**', 'docs/neovim/**', 'docs/reference/**', 'scripts/check-wiki.mjs', '.github/workflows/wiki.yml']
   workflow_dispatch:
 
 concurrency:

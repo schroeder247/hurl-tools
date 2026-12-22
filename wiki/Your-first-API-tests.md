@@ -5,7 +5,8 @@ Testing view and the terminal.
 
 **You need:** VS Code with the extension installed (see the
 [README](https://github.com/schroeder247/hurl-tools#install)). Nothing else: Hurl itself is
-bundled.
+bundled. In Neovim, do the same steps with `:Tutor hurl`, or follow
+[Your first request in Neovim](https://schroeder247.github.io/hurl-tools/neovim/first-request).
 
 ## 1. Create the project
 
@@ -18,7 +19,7 @@ You now have a `.hurl/` folder (the project's settings, committed with your test
 `example.hurl` written for a different demo API. Delete `example.hurl`.
 
 > **What just happened?** The base URL became a variable called `host`, set in
-> `.hurl/settings.json`. Every request can use it as `{{host}}`, and a profile can change it
+> `.hurl/.env`. Every request can use it as `{{host}}`, and a profile can change it
 > later. More in [Variables and secrets](https://schroeder247.github.io/hurl-tools/guide/variables).
 
 ## 2. Send your first request

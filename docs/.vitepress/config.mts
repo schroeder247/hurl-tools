@@ -10,8 +10,8 @@ const hurlGrammar = JSON.parse(
 // GitHub. Build with `npm run build` in docs/; the Docs workflow publishes it to
 // GitHub Pages.
 export default defineConfig({
-  title: 'Hurl for VS Code',
-  description: 'Test and explore HTTP APIs from plain-text .hurl files, in VS Code and in CI.',
+  title: 'Hurl Tools',
+  description: 'Test and explore HTTP APIs from plain-text .hurl files, in VS Code, Neovim and CI.',
   base: '/hurl-tools/',
   cleanUrls: true,
   lastUpdated: true,
@@ -34,8 +34,10 @@ export default defineConfig({
 
   themeConfig: {
     nav: [
-      { text: 'Guide', link: '/guide/getting-started', activeMatch: '/guide/' },
-      { text: 'Reference', link: '/reference/extension', activeMatch: '/reference/' },
+      { text: 'Learning path', link: '/guide/learning-path' },
+      { text: 'VS Code', link: '/guide/getting-started' },
+      { text: 'Neovim', link: '/neovim/first-request', activeMatch: '/neovim/' },
+      { text: 'Reference', link: '/reference/hurl-language', activeMatch: '/reference/' },
       { text: 'Tutorials and recipes', link: 'https://github.com/schroeder247/hurl-tools/wiki' },
       { text: 'Roadmap', link: 'https://github.com/schroeder247/hurl-tools/blob/main/ROADMAP.md' },
     ],
@@ -44,14 +46,35 @@ export default defineConfig({
         {
           text: 'Start here',
           items: [
+            { text: 'Learning path', link: '/guide/learning-path' },
+            { text: 'Hurl from basic to advanced', link: '/guide/hurl-language' },
+          ],
+        },
+        {
+          text: 'VS Code',
+          items: [
             { text: 'Getting started', link: '/guide/getting-started' },
             { text: 'Writing and sending requests', link: '/guide/requests' },
             { text: 'Responses, history and diffs', link: '/guide/responses' },
             { text: 'The request form', link: '/guide/request-form' },
+            { text: 'Test Explorer and debugging', link: '/guide/testing' },
+            { text: 'The pipeline graph', link: '/guide/graph' },
           ],
         },
         {
-          text: 'Organize',
+          text: 'Neovim',
+          items: [
+            { text: 'Overview', link: '/guide/neovim' },
+            { text: 'Your first request', link: '/neovim/first-request' },
+            { text: 'Running, moving and editing', link: '/neovim/running' },
+            { text: 'Responses, filters and history', link: '/neovim/responses' },
+            { text: 'Projects, profiles and secrets', link: '/neovim/projects' },
+            { text: 'Debugging', link: '/neovim/debugging' },
+            { text: 'Make it yours', link: '/neovim/customize' },
+          ],
+        },
+        {
+          text: 'Projects, in any editor',
           items: [
             { text: 'Workspaces, projects and profiles', link: '/guide/workspaces' },
             { text: 'Variables and secrets', link: '/guide/variables' },
@@ -61,21 +84,21 @@ export default defineConfig({
           ],
         },
         {
-          text: 'Test and automate',
+          text: 'Automate, in any editor',
           items: [
-            { text: 'Test Explorer and debugging', link: '/guide/testing' },
             { text: 'Scripts and hooks', link: '/guide/scripts' },
             { text: 'Loops, retries and skips', link: '/guide/control-flow' },
-            { text: 'The pipeline graph', link: '/guide/graph' },
             { text: 'CLI and CI', link: '/guide/cli-ci' },
             { text: 'AI agents (MCP)', link: '/guide/agents' },
-            { text: 'Neovim', link: '/guide/neovim' },
           ],
         },
         {
           text: 'Reference',
           items: [
-            { text: 'Commands, settings and keys', link: '/reference/extension' },
+            { text: 'Hurl language', link: '/reference/hurl-language' },
+            { text: 'Snippets', link: '/reference/snippets' },
+            { text: 'VS Code commands and settings', link: '/reference/extension' },
+            { text: 'Neovim commands and options', link: '/neovim/reference' },
             { text: '.hurl/settings.json', link: '/reference/settings-json' },
             { text: 'The .hurl/ folder', link: '/reference/project-files' },
             { text: 'Hurl support', link: '/reference/hurl-support' },

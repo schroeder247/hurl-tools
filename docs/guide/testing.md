@@ -2,7 +2,9 @@
 
 Every request with an `HTTP` status line and asserts is already a test. The extension puts
 them in VS Code's own testing surfaces, so running, filtering and re-running failures works
-the way it does for any other language.
+the way it does for any other language. Neovim shows failures as diagnostics and in the quickfix
+list: see [Running, moving and editing](../neovim/running.md#results) and
+[Debugging in Neovim](../neovim/debugging.md).
 
 ## Test Explorer
 
@@ -84,7 +86,9 @@ request, and **Restart** and **Stop** work at any time, also while paused inside
 Settings and the profile apply as they do in a run: HTTP options, secrets, sign-in, and the
 cookies earlier runs saved. Cookies set while debugging are not saved for later runs.
 
-Hook output and failed hook tests show in the **Debug Console**.
+When a request or one of its asserts fails, the debugger pauses there, so you can look at what came
+back. The next step or continue ends the session. With `"run": { "continueOnError": true }` in
+`.hurl/settings.json`, a failed assert doesn't pause it. Hook output and failed hook tests show in the **Debug Console**.
 
 ![Paused on a request with captures and the response in Variables](../images/16-debug-captures.jpg)
 

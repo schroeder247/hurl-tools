@@ -1,0 +1,149 @@
+# Hurl: send and test HTTP requests in Neovim
+
+This is a hands-on tour of the basics. It takes about ten minutes. You will
+send real requests to GitLab's public API, which needs no account.
+
+You will work in a file of your own, in a window below this one. Come back
+here with [CTRL-W k](CTRL-W_k) and go down again with [CTRL-W j](CTRL-W_j).
+
+Press `K`{normal} or `<Enter>`{normal} on a [link](hurl.txt) to read more
+about it.
+
+# Lesson 1: A PROJECT
+
+** A project is a folder with a `.hurl/` folder in it. **
+
+ 1. Check that everything is in place:
+
+    `:checkhealth hurl`{vim}
+
+    You need an OK for "hurl-tools". If it is missing, run `:Hurl install`{vim}
+    and check again. Close the report with `:q`{vim}.
+
+ 2. Create a project in a folder of its own:
+
+    `:Hurl init ~/hurl-tour`{vim}
+
+ 3. It asks for the base URL of the API. Type this one:
+
+    https://gitlab.com/api/v4
+
+    The project's settings open in this window. You don't need to change
+    them: press [CTRL-^](CTRL-^) to come back here.
+
+NOTE: The URL is now the variable `host`, in `.hurl/.env`.
+
+# Lesson 2: SEND A REQUEST
+
+** Press `<Enter>`{normal} on a request to send it. **
+
+ 1. Open a new file below this window:
+
+    `:below split ~/hurl-tour/tour.hurl`{vim}
+
+ 2. Type these two lines in it:
+
+~~~ hurl
+GET {{host}}/projects/gitlab-org%2Fgitlab
+HTTP 200
+~~~
+
+ 3. Leave Insert mode, and press `<Enter>`{normal} on either line.
+
+    The file is saved, a mark with the status and the time appears at the end
+    of the first line, and the response opens. Your cursor didn't move.
+
+ 4. Press `.`{normal} to send it again.
+
+NOTE: `HTTP 200` is already a test. Change it to 404 and send it once more to
+      see it fail. Then change it back.
+
+# Lesson 3: READ THE RESPONSE
+
+** The number keys `1`{normal} to `6`{normal} switch between views. **
+
+ 1. Move to the response window.
+
+ 2. Press `2`{normal} for the headers, `6`{normal} for the timings, and
+    `1`{normal} to come back to the body.
+
+ 3. Press `f`{normal} and type this filter to see one part of the body:
+
+    $.namespace
+
+ 4. Press `F`{normal} to see all of it.
+
+NOTE: `g?`{normal} lists every key of this window, and `q`{normal} closes it.
+
+# Lesson 4: ADD AN ASSERT
+
+** Press `A`{normal} on a value to test for it. **
+
+ 1. In the body, put the cursor on the word "public", after `"visibility"`.
+
+ 2. Press `A`{normal}. It lists the tests that fit. Pick the one with `==`.
+
+    Look at your file. It has a new section:
+
+~~~ hurl
+[Asserts]
+jsonpath "$.visibility" == "public"
+~~~
+
+ 3. Send the request again. Press `4`{normal} in the response window to see
+    the assert pass.
+
+ 4. Change "public" to "private" in your file and send it. The failed assert
+    is marked on its own line, with the value that came back.
+
+ 5. Change it back.
+
+# Lesson 5: USE A VALUE IN THE NEXT REQUEST
+
+** Press `C`{normal} on a value to keep it as a variable. **
+
+ 1. In the body, put the cursor on the line with `"id"`, press `C`{normal},
+    and name it `project_id`.
+
+ 2. Go to the end of your file and add a second request:
+
+~~~ hurl
+
+GET {{host}}/projects/{{project_id}}/repository/tags
+HTTP 200
+[Asserts]
+jsonpath "$" count > 0
+~~~
+
+ 3. Press `<LocalLeader>t`{normal} on it. That runs every request from the top
+    to the cursor, so the first one captures the value the second one needs.
+
+ 4. Press `<Enter>`{normal} on it. Alone, it uses the value of the last run.
+
+ 5. Press `<LocalLeader>r`{normal} to run the whole file.
+
+NOTE: `<LocalLeader>`{normal} is `\`{normal}, unless you set another one.
+
+# Lesson 6: MOVE BY REQUEST
+
+** A request is a text object, like a word or a paragraph. **
+
+ 1. In your file, press `]r`{normal} and `[r`{normal} to go to the next and
+    the previous request.
+
+ 2. Press `dar`{normal} to delete one, and `u`{normal} to get it back.
+
+ 3. Press `zM`{normal} to fold the file to a list of requests, and
+    `zR`{normal} to open it.
+
+# Lesson 7: WHERE TO GO FROM HERE
+
+You can send requests, read responses, test them and chain them. That covers
+most days. To go on:
+
+  - [The tutorial](hurl-tutorial-variables): profiles, secrets, bodies, scripts, sign-in, CI
+  - [Every key](hurl-mappings) and [every command](hurl-commands)
+  - [The Hurl language](hurl-language): all queries, filters and predicates
+
+The files of this tour are in `~/hurl-tour`. Delete the folder when you no
+longer need it.
