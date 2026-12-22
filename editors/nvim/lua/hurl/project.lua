@@ -37,6 +37,22 @@ function M.real(path)
     return path
 end
 
+--- The loaded buffer that shows exactly this file, if any. (vim.fn.bufnr(path) takes a
+--- pattern: for `.env` it also finds an open `.env.local`.)
+---@param path string
+---@return integer|nil
+function M.buffer(path)
+    local want = M.real(path)
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.api.nvim_buf_is_loaded(b) and vim.bo[b].buftype == "" then
+            local name = vim.api.nvim_buf_get_name(b)
+            if name ~= "" and M.real(name) == want then
+                return b
+            end
+        end
+    end
+end
+
 --- The project folder of a file: the nearest folder above it with a .hurl/ folder,
 --- else the repository root, else the file's own folder. Runs start there, as they do
 --- in VS Code, so settings, .env files and relative paths resolve the same way.

@@ -527,6 +527,80 @@ test("run: up to here, rerun, and results follow edits", function()
     vim.cmd("silent undo")
 end, { tool = true })
 
+test("run: a rerun sends the same request after edits, or none", function()
+    setup_project()
+    local file = root .. "/api.hurl"
+    vim.cmd("edit! " .. file)
+    local run = require("hurl.run")
+    run_and_wait({ file = file, at_line = 15, show = false })
+    local function rerun()
+        local n, done = #server.requests, false
+        local id = vim.api.nvim_create_autocmd("User", {
+            pattern = "HurlRunPost",
+            callback = function()
+                done = true
+            end,
+        })
+        run.rerun()
+        vim.wait(5000, function()
+            return done or last_note():find("changed since", 1, true) ~= nil
+        end, 20)
+        vim.api.nvim_del_autocmd(id)
+        local r = server.requests[n + 1]
+        return r and (r.method .. " " .. r.path) or nil
+    end
+    eq("GET /xml", rerun())
+    -- Another request on the line it was on.
+    vim.api.nvim_buf_set_lines(0, 0, 0, false, vim.fn["repeat"]({ "DELETE {{host}}/danger", "HTTP 200", "" }, 5))
+    eq("GET /xml", rerun(), "after requests were added above it")
+    -- Its own line edited.
+    vim.api.nvim_buf_set_lines(0, 29, 30, false, { "GET {{host}}/xml?b" })
+    eq("GET /xml?b", rerun(), "after it was edited")
+    -- Changed on disk and read again.
+    local lines = vim.api.nvim_buf_get_lines(0, 3, -1, false)
+    vim.cmd("silent update")
+    vim.fn.writefile(lines, file)
+    vim.cmd("edit!")
+    eq("GET /xml?b", rerun(), "after the file was read again")
+    -- Gone.
+    notes = {}
+    vim.api.nvim_buf_set_lines(0, 26, 28, false, {})
+    eq(nil, rerun(), "nothing is sent once it's deleted")
+    ok(last_note():find("changed since", 1, true), last_note())
+end, { tool = true })
+
+test("run: :12Hurl send and the tests view send the request they name", function()
+    setup_project()
+    local file = root .. "/api.hurl"
+    vim.cmd("edit! " .. file)
+    local run = require("hurl.run")
+    local real, sent = run.execute, nil
+    run.execute = function(req)
+        sent = req.at_line
+    end
+    local good, err = pcall(function()
+        vim.api.nvim_win_set_cursor(0, { 2, 0 })
+        vim.cmd("9Hurl send")
+        eq(9, sent, "the line, not the cursor")
+        -- The tests view was drawn before the file changed.
+        require("hurl.tests").open(root)
+        vim.fn.writefile(vim.list_extend({ "DELETE {{host}}/danger", "HTTP 200", "" }, vim.fn.readfile(file)), file)
+        for i, r in ipairs(require("hurl.tests").s.rows) do
+            if r.line == 15 then
+                vim.api.nvim_win_set_cursor(0, { i, 0 })
+            end
+        end
+        vim.cmd("silent! checktime")
+        vim.api.nvim_buf_call(vim.fn.bufnr(file), function()
+            vim.cmd("silent edit!")
+        end)
+        require("hurl.tests").run_row()
+        eq(18, sent, "where the request is now")
+    end)
+    run.execute = real
+    ok(good, err)
+end, { tool = true })
+
 test("run: results from a run outside Neovim (.hurl/cache)", function()
     setup_project()
     local res = vim.system({ tool_path, "run", "api.hurl" }, { cwd = root }):wait()
@@ -1549,6 +1623,30 @@ test("edit: .env values read back as written; secrets never go to a file", funct
     -- A secret (requiredSecrets, secrets file) has no file target.
     local variables = require("hurl.variables")
     eq(nil, variables.target_of({ kind = "secret", secret = true, file = "/p/.hurl/settings.json" }, "t", "/p"))
+end)
+
+test("edit: a variable goes into its own file, not an open one with a longer name", function()
+    local edit = require("hurl.edit")
+    local dir = vim.fn.tempname() .. "/.hurl"
+    vim.fn.mkdir(dir, "p")
+    vim.fn.writefile({ "host=a", "k=1" }, dir .. "/.env")
+    vim.fn.writefile({ "token=mine" }, dir .. "/.env.local")
+    -- Only .env.local is open: vim.fn.bufnr(".env") would find it.
+    vim.cmd("edit " .. dir .. "/.env.local")
+    ok(edit.set_env(dir .. "/.env", "host", "b"))
+    eq({ "host=b", "k=1" }, vim.fn.readfile(dir .. "/.env"), ".env")
+    eq({ "token=mine" }, vim.fn.readfile(dir .. "/.env.local"), ".env.local")
+    eq({ "token=mine" }, vim.api.nvim_buf_get_lines(0, 0, -1, false), "the open buffer")
+    -- Edits not saved yet stay.
+    vim.cmd("edit " .. dir .. "/.env")
+    vim.api.nvim_buf_set_lines(0, -1, -1, false, { "unsaved=1" })
+    ok(edit.set_env(dir .. "/.env", "host", "c"))
+    eq({ "host=c", "k=1", "unsaved=1" }, vim.fn.readfile(dir .. "/.env"), "with the unsaved line")
+    -- A file that can't be written says why.
+    vim.bo.readonly = true
+    local done, err = edit.set_env(dir .. "/.env", "host", "d")
+    eq(nil, done)
+    ok(err:find("E45", 1, true), err)
 end)
 
 test("variables: every level, what wins and what it overrides, session values", function()
