@@ -1,6 +1,7 @@
 -- Tests for hurl.nvim, in a headless Neovim:
 --
---   HURL_TOOLS_PATH=/abs/path/to/hurl-tools nvim --headless -u NONE -l tests/run.lua
+--   HURL_TOOLS_PATH=/abs/path/to/hurl-tools nvim --headless -u NONE -S tests/run.lua
+-- (not -l: with it, Neovim 0.11 crashes redrawing a screen whose size changed)
 --
 -- Unit tests always run; tests that need hurl-tools are skipped without HURL_TOOLS_PATH.
 -- With NVIM_DAP=/path/to/nvim-dap, the debugger is tested too. HURL_TEST_GREP picks tests.
@@ -1831,9 +1832,12 @@ test("lsp: starts, completes and hovers", function()
     eq(vim.fs.normalize(root), c.config.root_dir)
     -- Suggestions pop up as you type, with no completion plugin.
     if vim.lsp.completion then
-        eq("o", vim.bo.complete)
         if vim.fn.exists("+autocomplete") == 1 then
+            eq("o", vim.bo.complete)
             eq(true, vim.bo.autocomplete)
+        else
+            -- Neovim 0.11 suggests after the server's trigger characters.
+            ok(#vim.api.nvim_get_autocmds({ event = "InsertCharPre", buffer = 0 }) > 0, "suggestions as you type")
         end
     end
     -- Hover on {{host}} shows where it comes from.
