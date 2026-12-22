@@ -1041,7 +1041,7 @@ fn line(out: &mut String, key: &str, value: &str) {
 }
 
 /// A name with what Hurl doesn't take in one escaped.
-fn key(name: &str) -> String {
+pub fn key(name: &str) -> String {
     map_text(name, |t| {
         t.chars()
             .enumerate()
