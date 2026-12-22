@@ -204,12 +204,35 @@ turn code lenses on.
 With nvim-dap installed, hurl.nvim registers the `hurl` adapter
 (`hurl-tools dap`) and two configurations. Set breakpoints on request lines
 and step request by request; the Variables pane shows captures and the
-response (JSON as a tree), and watches take JSONPath (`$.data[0].id`) or a
-captured variable's name.
+response (JSON as a tree), and watches take JSONPath (`$.data[0].id`), a
+Hurl query (`jsonpath "$.items" count`) or a variable's name.
 
     :Hurl debug         debug the file
     :Hurl debug-to      debug up to the request under the cursor and stop
                         there
+
+|dap.step_into()| goes inside a request. It pauses before each hook, on the
+final request before it is sent, on the response, and on each capture and
+assert; once more goes through its filters one by one. Before the request is
+sent, set a value under Request in the scopes to change what goes out. The
+Wire scope has the times for DNS, connecting, TLS and waiting.
+
+A breakpoint on the `HTTP` line, a capture or an assert pauses there. A
+condition (|dap.set_breakpoint()|) is an assert (`status >= 400`,
+`$.items count == 0`) or compares variables (`user_id == 7`).
+
+The REPL (|dap.repl.open()|) takes Hurl while paused:
+
+    GET {{host}}/users/1        send a request with the run's variables
+    $.items count == 3          try a query, a filter or an assert on the
+                                last response
+    token = abc                 set a variable for the requests that follow
+    js response.status          run JavaScript
+    save                        add the assert or request that just worked
+                                to the file
+    save token                  add the query that just worked as a capture
+
+`save` writes the file on disk; with 'autoread', |:checktime| shows it.
 
 Breakpoints in JavaScript hooks (`.hurl/scripts/`) need a `pwa-node` adapter
 (vscode-js-debug); without one, requests still debug.

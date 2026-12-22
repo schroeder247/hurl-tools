@@ -170,6 +170,9 @@ impl ArgBuilder {
 
 - **Breakpoints**: Set on HTTP entry lines
 - **Step Through**: Execute entries one at a time
+- **Step Into**: Hooks, the final request (editable), the response, captures and asserts filter by filter
+- **Debug Console**: Send requests, try queries and asserts, set variables, run JavaScript, `save` to the file
+- **Conditional Breakpoints**: Asserts or variable comparisons
 - **Variable Inspection**: View captured variables at each step
 - **Response Body Tree**: Expandable JSON tree of response body in Variables pane
 - **JSONPath Watch**: Evaluate JSONPath expressions in Watch pane (e.g., `$.data.users[0].name`)

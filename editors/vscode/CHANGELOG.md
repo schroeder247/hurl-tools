@@ -8,7 +8,13 @@ across minor versions. Release tags are `v<version>`; an odd minor version (0.1.
 
 ## [Unreleased]
 
+### Added
+- **Step Into goes inside a request** (<kbd>F11</kbd>) and follows its data: each hook, the final request before it is sent, the response, then every capture and assert, filter by filter, with the value after each. The Variables pane shows the request (double-click to change what is sent), the time spent on DNS, connecting, TLS and waiting for each call and redirect, and where each variable's value came from.
+- **The Debug Console takes Hurl.** Send a request, try a query, filter or assert on the last response, set a variable or run JavaScript, with the variables and cookies of the paused run. `save` adds what worked to the file.
+- **Conditional breakpoints on requests**: an assert (`status >= 400`, `$.items count == 0`) or a variable (`user_id == 7`). Conditions were ignored.
+
 ### Changed
+- **A breakpoint on the `HTTP` line, a capture or an assert pauses there**, once the response is in. It used to pause before the request.
 - **`hurl-tools run` with several files prints a line per file and the totals** (`✓ users.hurl: passed (3 requests, 120 ms)`, then `2 files, 5 requests: 1 passed, 1 failed`), like `hurl --test`, instead of only the last response body, so a CI log reads as a test report. One file still prints its last response.
 - **`hurl-tools check` also parses every `.hurl` file** of a project and fails on a syntax error (code `hurl-syntax`), so CI catches one without running anything. In VS Code the language server already shows these, so Problems doesn't list them twice.
 - **The outcome of Run File stays in the status bar until the next run**, red with the failure count (click for Problems) or the reason a file didn't run (click for the log). It used to be a notification, which VS Code can't take back, so a failure stayed on screen beside the next run's success.

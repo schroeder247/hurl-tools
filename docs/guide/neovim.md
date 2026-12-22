@@ -38,7 +38,7 @@ release.
 | Override a variable for a while | Variables view | `:Hurl var set name value` (this session) |
 | History and diffs | Responses view, diff editor | `:Hurl history`, `:Hurl compare` (diff mode) |
 | Language server (completion, hover, diagnostics, definitions, formatting) | Yes | Yes, without nvim-lspconfig |
-| Debugging | Yes | With nvim-dap; hook breakpoints with a `pwa-node` adapter |
+| Debugging | Yes | With nvim-dap, stepping inside requests and Hurl in its REPL included; hook breakpoints with a `pwa-node` adapter |
 | Add a script hook, completion in scripts | Add Script Hook, built-in JavaScript service | `:Hurl hook`; ts_ls or vtsls read the generated `.hurl/types/` |
 | Colors, events | Themes | Highlight groups `HurlPass`, `HurlFail`, …; `User HurlRunPre` / `HurlRunPost` |
 | Sync from OpenAPI, check config, auth, paste cURL, export | Commands | `:Hurl sync`, `check`, `auth`, `paste-curl`, `export` |
