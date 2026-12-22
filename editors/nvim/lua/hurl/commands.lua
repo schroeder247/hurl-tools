@@ -70,22 +70,31 @@ local function secret(args)
 end
 
 --- :Hurl var set NAME VALUE (where it is stored) | :Hurl var session NAME VALUE | :Hurl var remove NAME | :Hurl var [list]
-local function variable(args)
+local function variable(args, opts)
     local project = require("hurl.project")
     local state = require("hurl.state")
     local root = project.current_root()
     local action = args[1]
+    -- The value as typed: its spaces and backslashes are part of it.
+    local typed = opts and opts.rest and opts.rest:match("^%S+%s+%S+%s(.*)$")
+    if args[2] and #args == 2 and args[2]:find("=", 1, true) then
+        -- NAME=VALUE works too.
+        args[2], typed = args[2]:match("^([^=]*)=(.*)$")
+    end
+    if args[2] and action ~= "remove" and not args[2]:match("^[%w_%-]+$") then
+        return notify("A variable's name has letters, digits, _ and -: " .. args[2], vim.log.levels.WARN)
+    end
     if action == "set" or action == "add" then
         -- Where the value is stored now (.env, settings.json, profile); a new variable
         -- asks where it goes.
-        local name, value = args[2], args[3] and table.concat({ unpack(args, 3) }, " ") or nil
+        local name, value = args[2], typed
         local variables = require("hurl.variables")
         if name then
             return variables.set_stored(root, name, value)
         end
         return variables.add(root, nil)
     elseif action == "session" then
-        local name, value = args[2], args[3] and table.concat({ unpack(args, 3) }, " ") or nil
+        local name, value = args[2], typed
         local function set(n, v)
             if n and n ~= "" and v then
                 state.set_variable(root, n, v)
@@ -141,6 +150,14 @@ local function variable(args)
     end
 end
 
+--- One argument that may hold spaces (a file, a folder, a profile), escaped or not.
+local function path_arg(args, opts)
+    if #args > 1 and opts and opts.rest then
+        return opts.rest
+    end
+    return args[1]
+end
+
 ---@type table<string, { fn: fun(args: string[], opts: table), desc: string, complete?: fun(arg: string, args: string[]): string[] }>
 M.subcommands = {
     send = {
@@ -158,9 +175,15 @@ M.subcommands = {
             if not a[1] and opts.range and opts.range > 0 then
                 return run().run_range(opts.line1, opts.line2)
             end
-            run().run_file(a[1] and vim.fn.fnamemodify(a[1], ":p") or nil)
+            local file = path_arg(a, opts)
+            run().run_file(file and vim.fn.fnamemodify(file, ":p") or nil)
         end,
         desc = "Run every request in the file (with a range: the requests in it)",
+        complete = function(arg)
+            return vim.tbl_filter(function(p)
+                return p:match("%.hurl$") or p:match("/$")
+            end, vim.fn.getcompletion(arg, "file"))
+        end,
     },
     ["run-from"] = {
         fn = function()
@@ -199,8 +222,8 @@ M.subcommands = {
         desc = "Run the file every time it is saved (again: stop)",
     },
     var = {
-        fn = function(a)
-            variable(a)
+        fn = function(a, opts)
+            variable(a, opts)
         end,
         desc = "Set a variable where it is stored (set), or for this session only (session, remove, list)",
         complete = function(_, rest)
@@ -232,8 +255,8 @@ M.subcommands = {
         desc = "Run every request up to the one under the cursor",
     },
     ["run-folder"] = {
-        fn = function(a)
-            run().run_folder(a[1])
+        fn = function(a, opts)
+            run().run_folder(path_arg(a, opts))
         end,
         desc = "Run every .hurl file in a folder (default: the current directory)",
         complete = function(arg)
@@ -333,8 +356,8 @@ M.subcommands = {
         desc = "Show or hide the run log: Hurl's and the hooks' output of every run",
     },
     profile = {
-        fn = function(a)
-            require("hurl").select_profile(a[1])
+        fn = function(a, opts)
+            require("hurl").select_profile(path_arg(a, opts))
         end,
         desc = "Select the profile this project runs with",
         complete = function()
@@ -390,14 +413,14 @@ M.subcommands = {
         desc = "Debug up to the request under the cursor",
     },
     new = {
-        fn = function(a)
-            require("hurl.cli").new_request(a[1])
+        fn = function(a, opts)
+            require("hurl.cli").new_request(path_arg(a, opts))
         end,
         desc = "Create a .hurl file",
     },
     init = {
-        fn = function(a)
-            require("hurl.cli").init(a[1])
+        fn = function(a, opts)
+            require("hurl.cli").init(path_arg(a, opts))
         end,
         desc = "Create a Hurl project (.hurl/ with settings and .env)",
         complete = function(arg)
@@ -405,8 +428,8 @@ M.subcommands = {
         end,
     },
     sync = {
-        fn = function(a)
-            require("hurl.cli").sync(a[1])
+        fn = function(a, opts)
+            require("hurl.cli").sync(path_arg(a, opts))
         end,
         desc = "Generate requests from OpenAPI (a file or URL, or the project's sources)",
         complete = function(arg)
@@ -455,7 +478,7 @@ M.subcommands = {
 }
 
 function M.complete(arglead, cmdline)
-    local args = vim.split(cmdline:gsub("^%s*%S+%s*", ""), "%s+", { trimempty = false })
+    local args = vim.split(cmdline:gsub("^.-%f[%w]Hurl!?%s*", "", 1), "%s+", { trimempty = false })
     if #args <= 1 then
         local names = vim.tbl_keys(M.subcommands)
         table.sort(names)
@@ -497,6 +520,7 @@ function M.run(opts)
         notify("Unknown subcommand " .. name .. ". :Hurl <Tab> lists them.", vim.log.levels.ERROR)
         return
     end
+    opts.rest = (opts.args or ""):match("^%S+%s+(.-)%s*$")
     sub.fn(args, opts)
 end
 

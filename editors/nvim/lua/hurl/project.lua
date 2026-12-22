@@ -53,6 +53,54 @@ function M.buffer(path)
     end
 end
 
+--- Saves a file's buffer if it has changes, so what runs is what is on screen. Returns
+--- false (and says why) when it can't be written.
+function M.save(file)
+    local buf = M.buffer(file)
+    if not (buf and vim.bo[buf].modified) then
+        return true
+    end
+    local saved, err = pcall(vim.api.nvim_buf_call, buf, function()
+        vim.cmd("silent noautocmd update")
+    end)
+    if not saved then
+        vim.notify(
+            "Couldn't save " .. vim.fs.basename(file) .. ": " .. (tostring(err):match("E%d+:[^\n]*") or tostring(err)),
+            vim.log.levels.ERROR,
+            { title = "Hurl" }
+        )
+    end
+    return saved
+end
+
+--- A panel's buffer while it is loaded. After `:bdelete` a buffer is still valid, but its
+--- text, keys and options are gone: it is wiped, so the panel makes a new one.
+function M.live(buf)
+    if not (buf and vim.api.nvim_buf_is_valid(buf)) then
+        return nil
+    end
+    if vim.api.nvim_buf_is_loaded(buf) then
+        return buf
+    end
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+end
+
+--- Closes a panel's window; when it is the last one, shows another buffer in it instead.
+function M.close_window(win)
+    win = win or vim.api.nvim_get_current_win()
+    if not vim.api.nvim_win_is_valid(win) or pcall(vim.api.nvim_win_close, win, true) then
+        return
+    end
+    local alt = vim.fn.bufnr("#")
+    vim.api.nvim_win_call(win, function()
+        if alt > 0 and vim.api.nvim_buf_is_loaded(alt) and vim.bo[alt].buftype == "" then
+            vim.cmd("buffer " .. alt)
+        else
+            vim.cmd("enew")
+        end
+    end)
+end
+
 --- The project folder of a file: the nearest folder above it with a .hurl/ folder,
 --- else the repository root, else the file's own folder. Runs start there, as they do
 --- in VS Code, so settings, .env files and relative paths resolve the same way.
@@ -260,8 +308,8 @@ function M.secret_used(root, name, files)
         return text:find(needle, 1, true) ~= nil
     end
     for _, f in ipairs(files or {}) do
-        local buf = vim.fn.bufnr(f)
-        if buf > 0 and vim.api.nvim_buf_is_loaded(buf) then
+        local buf = M.buffer(f)
+        if buf then
             if table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"):find(name, 1, true) then
                 return true
             end
@@ -296,6 +344,16 @@ end
 ---@field asserts_line integer|nil
 ---@field captures string[]
 ---@field name string|nil from `# @name x` right above
+
+--- Whether a line is a response's `HTTP 200` (a comment may follow).
+function M.is_status_line(text)
+    return text:gsub("%s*#.*$", ""):match("^%s*HTTP/?[%d%.]*%s+[%d%*]+%s*$") ~= nil
+end
+
+--- The section a line opens (`[Asserts]` is "Asserts"), or nil.
+function M.section_of(text)
+    return (text:gsub("%s*#.*$", ""):match("^%s*%[([A-Za-z]+)%]%s*$"))
+end
 
 local function method_line(text)
     local method, target = text:match("^%s*([A-Z][A-Z0-9_%-]*)%s+(%S.-)%s*$")
@@ -355,11 +413,11 @@ function M.entries(lines)
                 table.insert(entries, current)
                 section = ""
             elseif current then
-                if raw:match("^%s*HTTP/?[%d%.]*%s+[%d%*]+%s*$") then
+                if M.is_status_line(raw) then
                     current.status_line = i
                     section = ""
                 else
-                    local s = raw:match("^%s*%[([A-Za-z]+)%]%s*$")
+                    local s = M.section_of(raw)
                     if s then
                         section = s
                         if s == "Asserts" then
@@ -418,6 +476,27 @@ function M.label(e)
     return (e.name and (e.name .. ": ") or "") .. e.method .. " " .. url
 end
 
+--- A string as Hurl writes it, in double quotes. Its escapes aren't JSON's: `/` stays,
+--- other characters are `\u{hex}`, and `{{` would start a template.
+function M.quote(s)
+    local named = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
+    s = s:gsub('[%c"\\]', function(c)
+        return named[c] or string.format("\\u{%x}", c:byte())
+    end)
+    return '"' .. s:gsub("{{", "\\u{7b}\\u{7b}") .. '"'
+end
+
+--- A Hurl regex that matches exactly this text.
+function M.regex(s)
+    s = s:gsub("[%c%p]", function(c)
+        if c:match("%c") then
+            return string.format("\\x%02x", c:byte())
+        end
+        return c:match("[_\"'%%,:;<>=!@`]") and c or "\\" .. c
+    end)
+    return "/^" .. s .. "$/"
+end
+
 --- A value written as a Hurl literal for an assert: strings quoted, numbers and booleans
 --- as they are, null, and anything else as a JSON string.
 function M.literal(v)
@@ -426,11 +505,35 @@ function M.literal(v)
     end
     local t = type(v)
     if t == "string" then
-        return vim.json.encode(v)
+        return M.quote(v)
     elseif t == "number" or t == "boolean" then
         return tostring(v)
     end
-    return vim.json.encode(vim.json.encode(v))
+    return M.quote(vim.json.encode(v))
+end
+
+--- The line where a response body starts below an `HTTP` line (`{`, `<`, ``` and so on),
+--- or nil. Values that span lines (```) inside a section aren't bodies.
+local function body_line(lines, from, to)
+    local in_fence = false
+    for i = from, to do
+        local t = vim.trim(lines[i] or "")
+        local fences = select(2, t:gsub("```", ""))
+        if not in_fence and t ~= "" and t:sub(1, 1) ~= "#" and not M.section_of(t) then
+            if
+                t:match("^[`<%[]")
+                or (t:match("^{") and not t:match("^{{"))
+                or t:match("^base64,")
+                or t:match("^hex,")
+                or t:match("^file,")
+            then
+                return i
+            end
+        end
+        if fences % 2 == 1 then
+            in_fence = not in_fence
+        end
+    end
 end
 
 --- Where to add a line to a request's [Asserts] or [Captures]: the 0-based line to
@@ -443,6 +546,11 @@ end
 ---@return integer at, string[] insert
 function M.section_insertion(lines, e, section, text, status)
     local last = e.end_line
+    -- Sections go before the response's body.
+    local body = e.status_line and body_line(lines, e.status_line + 1, last)
+    if body then
+        last = body - 1
+    end
     local floor = e.status_line or e.line
     while last > floor and (vim.trim(lines[last] or "") == "" or vim.trim(lines[last]):sub(1, 1) == "#") do
         last = last - 1
@@ -452,8 +560,7 @@ function M.section_insertion(lines, e, section, text, status)
     end
     local header
     for i = e.status_line + 1, last do
-        local s = (lines[i] or ""):match("^%s*%[([A-Za-z]+)%]%s*$")
-        if s == section then
+        if M.section_of(lines[i] or "") == section then
             header = i
         end
     end
@@ -462,7 +569,7 @@ function M.section_insertion(lines, e, section, text, status)
     end
     local after = header
     for i = header + 1, last do
-        if (lines[i] or ""):match("^%s*%[([A-Za-z]+)%]%s*$") then
+        if M.section_of(lines[i] or "") then
             break
         end
         if vim.trim(lines[i]) ~= "" then
