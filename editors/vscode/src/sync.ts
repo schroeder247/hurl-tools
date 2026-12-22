@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { setDotenv } from './projectEdit';
 import { collectVariables } from './scripts';
 import { ToolCommand } from './server';
-import { findProjects, readText, writeText } from './sidebar';
+import { editText, findProjects, readText } from './sidebar';
 import {
     changeLabel, errorSource, Finding, findings, hasWrites, isLocal, isValidSourceName, looksLikeSpec, nameFrom,
     parsePlan, pendingBySource, readSources, serverFor, sourceSpan, summary, SyncPlan, SyncSource, withSource, writes
@@ -356,7 +356,7 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
         const add = 'Add to .hurl/.env';
         if (await vscode.window.showInformationMessage(`Set {{${server.variable}}} to ${server.server}?`, add) === add) {
             const env = path.join(root, '.hurl', '.env');
-            await writeText(env, setDotenv(readText(env), server.variable, server.server));
+            await editText(env, (text) => setDotenv(text, server.variable, server.server));
         }
     }
 

@@ -1,5 +1,7 @@
 import * as assert from 'assert';
-import { certDate, certValidity, renderResponseHtml } from '../responseView';
+import { parseJson } from '../json';
+import { responseAssert, valueAtPath } from '../responseQuery';
+import { certDate, certValidity, jsonTree, renderResponseHtml } from '../responseView';
 import type { HurlCall, HurlEntryResult } from '../run';
 
 const assets = { cspSource: 'csp', codiconsUri: 'codicons.css' };
@@ -70,5 +72,15 @@ describe('response viewer: redirects and TLS', () => {
         assert.match(html, /BEGIN CERTIFICATE/);
         assert.ok(html.includes('04:aa:&lt;b&gt;'));
         assert.ok(!html.includes('04:aa:<b>'));
+    });
+});
+
+describe('numbers and keys in the tree', () => {
+    it('shows long numbers as they came and escapes backslashes in paths', () => {
+        const html = jsonTree(parseJson('{"id":12345678901234567890,"a\\\\b":1}'), '$');
+        assert.match(html, /class="num">12345678901234567890</);
+        assert.ok(html.includes(`title="$[&#39;a\\\\b&#39;]"`) || html.includes(`title="$['a\\\\b']"`), html);
+        assert.strictEqual(valueAtPath({ 'a\\b': { "c'd": 7 } }, "$['a\\\\b']['c\\'d']"), 7);
+        assert.strictEqual(responseAssert({ jsonPath: '$.id', value: '12345678901234567890' }), 'jsonpath "$.id" == 12345678901234567890');
     });
 });

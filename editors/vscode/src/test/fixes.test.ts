@@ -45,3 +45,17 @@ describe('quick fix helpers', () => {
         assert.strictEqual(moveQueryToSection(['# GET x?y=1'], 0), undefined);
     });
 });
+
+describe('moving a query with escapes', () => {
+    it('keeps what is sent', () => {
+        const lines = ['GET http://a/x?a=%23h&b=1+2&c%20d=x%5Cy&g=%20lead&h={{v}}%3A&i=%7B%7Bn', '[Query] # more', 'z: 1', 'HTTP 200'];
+        const edits = moveQueryToSection(lines, 0)!;
+        assert.strictEqual(edits[0].text, 'GET http://a/x');
+        assert.strictEqual(edits[1].line, 3);
+        assert.strictEqual(edits[1].text, ['a: \\#h', 'b: 1 2', 'c\\u{25}20d: x\\\\y', 'g: \\u{20}lead', 'h: {{v}}:', 'i: \\u{7b}{n'].join('\n'));
+    });
+
+    it('reads captures of a section with a comment', () => {
+        assert.deepStrictEqual(capturedNames('GET http://a\nHTTP 200\n[Captures] # ids\nid: status\n'), ['id']);
+    });
+});

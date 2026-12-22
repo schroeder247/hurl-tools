@@ -1,4 +1,5 @@
-import { hurlLiteral } from './model';
+import { numberText, parseJson } from './json';
+import { hurlLiteral, hurlString } from './model';
 
 /**
  * What the response viewer attaches to a value for its context menu: a JSON value
@@ -26,10 +27,10 @@ export function valueAtPath(root: unknown, p: string): unknown {
     let cur = root;
     while (step.lastIndex < p.length) {
         const m = step.exec(p);
-        if (!m || cur === null || typeof cur !== 'object') {
+        if (!m || cur === null || typeof cur !== 'object' || numberText(cur) !== undefined) {
             return undefined;
         }
-        const key = m[1] ?? (m[2] !== undefined ? Number(m[2]) : m[3].replace(/\\'/g, "'"));
+        const key = m[1] ?? (m[2] !== undefined ? Number(m[2]) : m[3].replace(/\\([\\'])/g, '$1'));
         cur = (cur as Record<string | number, unknown>)[key];
     }
     return cur;
@@ -38,7 +39,7 @@ export function valueAtPath(root: unknown, p: string): unknown {
 /** The value a context carries, decoded. */
 export function contextValue(c?: ResponseValueContext): unknown {
     try {
-        return c?.value !== undefined ? JSON.parse(c.value) : undefined;
+        return c?.value !== undefined ? parseJson(c.value) : undefined;
     } catch {
         return c?.value;
     }
@@ -50,11 +51,10 @@ export function contextValue(c?: ResponseValueContext): unknown {
  * sets otherwise) and `xpath "/a"` for an element with children.
  */
 export function responseQuery(c?: ResponseValueContext): string {
-    const quote = (s: string) => JSON.stringify(s);
     if (c?.xpath) {
-        return c.value !== undefined ? `xpath ${quote(c.expr ?? `string(${c.xpath})`)}` : `xpath ${quote(c.xpath)}`;
+        return c.value !== undefined ? `xpath ${hurlString(c.expr ?? `string(${c.xpath})`)}` : `xpath ${hurlString(c.xpath)}`;
     }
-    return `jsonpath ${quote(c?.jsonPath ?? '$')}`;
+    return `jsonpath ${hurlString(c?.jsonPath ?? '$')}`;
 }
 
 /** The assert line for a context: `<query> == <value>`, or `<query> exists` for an element. */
@@ -69,7 +69,8 @@ export function responseAssert(c?: ResponseValueContext): string {
     if (c?.kind === 'object') {
         return `${responseQuery(c)} exists`;
     }
-    return `${responseQuery(c)} == ${hurlLiteral(value)}`;
+    const literal = hurlLiteral(value);
+    return `${responseQuery(c)} ${literal === undefined ? 'isNumber' : `== ${literal}`}`;
 }
 
 /** A variable name to suggest for capturing a context's value. */
