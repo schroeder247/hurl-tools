@@ -35,7 +35,7 @@ and run **Extensions: Install from VSIX...**. It bundles everything, Hurl 8.1 in
 **Neovim** (0.10 or newer). With lazy.nvim, then `:Hurl install` and `:Tutor hurl`:
 
 ```lua
-{ "schroeder247/hurl-tools.nvim", ft = "hurl", opts = {} }
+{ "schroeder247/hurl-tools.nvim", ft = "hurl", cmd = "Hurl", opts = {} }
 ```
 
 **Terminal and CI** (Linux, macOS; Windows has a `.zip` on the release page):

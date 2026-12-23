@@ -237,7 +237,7 @@ test("results: Hurl's error blocks become one-line messages", function()
         { "a.hurl", 3, 5, "HTTP connection: (7) Failed to connect" },
         { errs[1].file, errs[1].line, errs[1].col, errs[1].message }
     )
-    eq("Assert status code: actual value is <500>", errs[2].message)
+    eq("Status is 500, expected 200", errs[2].message)
 end)
 
 test("response: assert and capture text for a value", function()
@@ -363,7 +363,7 @@ test("run: a whole file marks every request and reports failures", function()
     local d = vim.diagnostic.get(0, { namespace = results.ns_diag })
     eq(1, #d, "diagnostics")
     eq(12, d[1].lnum)
-    eq("Assert status code: actual value is <500>", d[1].message)
+    eq("Status is 500, expected 200", d[1].message)
     ok(last_note():match("2 requests: 1 failed"), last_note())
     -- The capture reached the next request.
     eq("/status/500?id=7", server.requests[2].path)
@@ -743,7 +743,7 @@ test("results: failed asserts say what they got and expected", function()
     }, "\n")
     eq("Assert failure: actual int <8>, expected int <7>", results.short_message(msg))
     eq(
-        "Assert status code: actual value is <500>",
+        "Status is 500, expected 200",
         results.short_message(
             "Assert status code\n  --> a.hurl:2:6\n   |\n 2 | HTTP 200\n   |      ^^^ actual value is <500>\n   |"
         )
@@ -2850,6 +2850,217 @@ test("help: tags are unique and every |link| goes somewhere", function()
     end
     eq({}, broken, "links to missing tags")
 end)
+
+test("project: a hook's subfolders and the files it runs are searched for secrets", function()
+    local project = require("hurl.project")
+    local dir = vim.uv.fs_realpath(vim.fn.tempname():match("^(.*)/")) .. "/secret-hooks"
+    vim.fn.mkdir(dir .. "/.hurl/scripts/lib", "p")
+    vim.fn.writefile({ '{ "variables": { "requiredSecrets": ["CLIENT_SECRET"] } }' }, dir .. "/.hurl/settings.json")
+    vim.fn.writefile({ "GET http://h/orders" }, dir .. "/orders.hurl")
+    vim.fn.writefile({ "POST http://h/token", "[Form]", "s: {{CLIENT_SECRET}}" }, dir .. "/_token.hurl")
+    -- A folder in scripts/ is no script: reading it must not stop the run.
+    eq(false, project.secret_used(dir, "CLIENT_SECRET", { dir .. "/orders.hurl" }))
+    vim.fn.writefile({ 'hurl.run("_token.hurl");' }, dir .. "/.hurl/scripts/lib/auth.js")
+    eq(true, project.secret_used(dir, "CLIENT_SECRET", { dir .. "/orders.hurl" }))
+end)
+
+test("results: tries of a retried request are one result, repeats are not", function()
+    local results = require("hurl.results")
+    local function result(index, line, success)
+        return { index = index, line = line, calls = { {} }, asserts = { { line = line + 1, success = success } } }
+    end
+    local lines = { "GET http://h/a", "[Options]", "retry: 5", "HTTP 200", "", "GET http://h/b", "[Options]" }
+    vim.list_extend(lines, { "repeat: 2", "HTTP 200" })
+    local rs = results.settle({
+        result(1, 1, false),
+        result(1, 1, false),
+        result(1, 1, true),
+        result(2, 6, false),
+        result(2, 6, true),
+    }, lines)
+    eq(3, #rs)
+    eq(2, rs[1].retries)
+    eq(false, results.failed(rs[1]))
+    eq(true, results.failed(rs[2]))
+    -- The last try failed too: a failure, once.
+    rs = results.settle({ result(1, 1, false), result(1, 1, false) }, lines)
+    eq({ 1, 1, true }, { #rs, rs[1].retries, results.failed(rs[1]) })
+end)
+
+test("results: a wrong status says both sides", function()
+    local message = "Assert status code\n  --> a.hurl:4:6\n   |\n   | GET http://h\n   | ...\n 4 | HTTP 201\n"
+        .. "   |      ^^^ actual value is <422>\n   |"
+    eq("Status is 422, expected 201", require("hurl.results").short_message(message))
+end)
+
+--- A project with a request whose hook fails on line 2 of its script.
+local function hooked_project()
+    setup_project()
+    vim.fn.mkdir(root .. "/.hurl/scripts", "p")
+    local script = root .. "/.hurl/scripts/check.js"
+    vim.fn.writefile({ 'console.log("seen", 1);', 'test("teapot", () => expect(response.status).toBe(418));' }, script)
+    local file = root .. "/hooked.hurl"
+    vim.fn.writefile({ "# @name hooked", "# @after check.js", "GET {{host}}/user", "HTTP 200" }, file)
+    vim.cmd("edit " .. file)
+    return file, script
+end
+
+test("scripts: a failed check shows on the script's line, and is one key away", function()
+    local file, script = hooked_project()
+    local results, response = require("hurl.results"), require("hurl.response")
+    run_and_wait({ file = file, at_line = 3 })
+    local r = results.get(file, 3)
+    local item = results.quickfix_item(r, r.asserts[#r.asserts])
+    eq({ script, 2 }, { results.norm(item.filename), item.lnum })
+    ok(item.text:match("^test teapot: expected 200"), item.text)
+    -- <CR> on the message in the Asserts view opens the script there.
+    vim.api.nvim_set_current_win(response.s.win)
+    vim.fn.search("check.js:2")
+    response.log_enter()
+    eq(script, results.norm(vim.api.nvim_buf_get_name(0)))
+    eq(2, vim.api.nvim_win_get_cursor(0)[1])
+    local ns = require("hurl.scripts").ns
+    wait(function()
+        return #vim.diagnostic.get(0, { namespace = ns }) == 1
+    end, "the script's diagnostic")
+    eq(1, vim.diagnostic.get(0, { namespace = ns })[1].lnum)
+    -- What it logged is in the log view.
+    response.set_view("log")
+    local text = table.concat(vim.api.nvim_buf_get_lines(response.s.buf, 0, -1, false), "\n")
+    ok(text:find("seen 1  ← check.js", 1, true), text)
+    -- Sending from the script runs the request again, with the unsaved fix.
+    vim.api.nvim_buf_set_lines(0, 1, 2, false, { 'test("teapot", () => expect(response.status).toBe(200));' })
+    require("hurl.run").send()
+    wait(function()
+        return not results.failed(results.get(file, 3))
+    end, "the rerun")
+    eq(false, vim.bo.modified)
+    eq({}, vim.diagnostic.get(0, { namespace = ns }))
+end, { tool = true })
+
+test("run: watch also runs the file when one of its scripts is saved", function()
+    local file, script = hooked_project()
+    local run = require("hurl.run")
+    local ran = 0
+    local id = vim.api.nvim_create_autocmd("User", {
+        pattern = "HurlRunPost",
+        callback = function()
+            ran = ran + 1
+        end,
+    })
+    local watched = vim.api.nvim_get_current_buf()
+    run.watch()
+    vim.cmd("edit " .. script)
+    vim.cmd("silent write")
+    vim.cmd("silent write")
+    wait(function()
+        return ran > 0
+    end, "the run")
+    vim.wait(300)
+    eq(1, ran, "saves close together are one run")
+    -- A file that no run reads starts none.
+    vim.cmd("edit " .. root .. "/notes.txt")
+    vim.cmd("silent write")
+    vim.wait(300)
+    eq(1, ran)
+    vim.cmd("buffer " .. watched)
+    run.watch()
+    vim.api.nvim_del_autocmd(id)
+    eq(file, vim.api.nvim_buf_get_name(0))
+end, { tool = true })
+
+test("run: a request that lacks a captured variable says where it comes from", function()
+    setup_project()
+    local file = root .. "/chain.hurl"
+    vim.fn.writefile({
+        "# @name first",
+        "GET {{host}}/user",
+        "HTTP 200",
+        "[Captures]",
+        'made_here: jsonpath "$.user.id"',
+        "",
+        "GET {{host}}/user/{{made_here}}",
+        "HTTP 200",
+    }, file)
+    vim.cmd("edit " .. file)
+    run_and_wait({ file = file, at_line = 7 })
+    local response = require("hurl.response")
+    for _, view in ipairs({ "body", "headers", "request", "asserts" }) do
+        response.set_view(view)
+        local text = table.concat(vim.api.nvim_buf_get_lines(response.s.buf, 0, -1, false), "\n")
+        ok(text:find("on line 2 captures it. \\t on this request", 1, true), view .. ": " .. text)
+    end
+end, { tool = true })
+
+test("run: copy as cURL doesn't pass off an edited request's old command", function()
+    local file = hooked_project()
+    local pick = require("hurl.pick")
+    run_and_wait({ file = file, at_line = 3 })
+    vim.cmd("buffer " .. require("hurl.project").buffer(file))
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    vim.fn.setreg('"', "")
+    require("hurl.run").copy_curl()
+    ok(vim.fn.getreg('"'):match("/user"), "unchanged: copied at once")
+    vim.api.nvim_buf_set_lines(0, 2, 3, false, { "GET {{host}}/user?new=1" })
+    local orig, offered = pick.select, nil
+    pick.select = function(items, _, cb)
+        offered = items
+        cb("Send it and copy")
+    end
+    require("hurl.run").copy_curl()
+    pick.select = orig
+    eq({ "Send it and copy", "Copy it as it was sent", "Cancel" }, offered)
+    wait(function()
+        return vim.fn.getreg('"'):find("new=1", 1, true)
+    end, "the new command")
+end, { tool = true })
+
+test("run: rerun failed runs only the files with failures", function()
+    setup_project()
+    vim.fn.writefile({ "GET {{host}}/status/500", "HTTP 200" }, root .. "/bad.hurl")
+    vim.fn.writefile({ "GET {{host}}/user", "HTTP 200" }, root .. "/good.hurl")
+    local run = require("hurl.run")
+    run_and_wait({ files = { root .. "/bad.hurl", root .. "/good.hurl" }, root = root })
+    local execute, asked = run.execute, nil
+    run.execute = function(req)
+        asked = req
+    end
+    run.rerun(true)
+    run.execute = execute
+    eq({ root .. "/bad.hurl" }, asked.files)
+end, { tool = true })
+
+test("nav: gd anywhere on a hook comment, and find by name", function()
+    local file, script = hooked_project()
+    local nav, results = require("hurl.nav"), require("hurl.results")
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    nav.definition()
+    eq(script, results.norm(vim.api.nvim_buf_get_name(0)))
+    nav.find("hooked")
+    eq(file, results.norm(vim.api.nvim_buf_get_name(0)))
+    eq(3, vim.api.nvim_win_get_cursor(0)[1])
+end)
+
+test("cli: a new file starts at its name's path, and init goes on to it", function()
+    setup_project()
+    vim.cmd("edit " .. root .. "/api.hurl")
+    require("hurl.cli").new_request("invoices")
+    eq({ "GET {{host}}/invoices", "HTTP 200" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+    local pick = require("hurl.pick")
+    local orig, prompts = pick.input, {}
+    local dir = root .. "/fresh"
+    pick.input = function(o, cb)
+        table.insert(prompts, o.prompt)
+        cb(#prompts == 1 and "http://h" or "users")
+    end
+    require("hurl.cli").init(dir)
+    wait(function()
+        return #prompts == 2
+    end, "the first request's name")
+    pick.input = orig
+    eq({ "GET {{host}}/users", "HTTP 200" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+    ok(last_note():find("fresh", 1, true), last_note())
+end, { tool = true })
 
 test("help: :Tutor hurl opens", function()
     vim.cmd("runtime plugin/tutor.vim")

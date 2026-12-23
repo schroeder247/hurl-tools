@@ -154,7 +154,9 @@ end
 
 --- The file and line that `by` names, or nil when there is nothing to open.
 function M.target(log, step, by)
-    if by.script then
+    if by.path then
+        return by.path, by.line
+    elseif by.script then
         local first
         for _, level in ipairs(project.levels(log.root)) do
             local f = vim.fs.joinpath(level, ".hurl", "scripts", by.script)
@@ -265,11 +267,35 @@ function M.rows(node)
         table.insert(out, { title = "What it set", rows = set })
     end
 
+    -- What scripts wrote with console.log().
+    local logs = {}
+    for _, hook in ipairs(r and r.hooks or {}) do
+        for _, l in ipairs(hook.logs or {}) do
+            local level = l.level ~= "info" and l.level ~= "log" and (l.level .. ": ") or ""
+            table.insert(logs, {
+                op = " ",
+                text = level .. tostring(l.message),
+                value = tostring(l.message),
+                by = { kind = "script", script = hook.script },
+            })
+        end
+    end
+    if #logs > 0 then
+        table.insert(out, { title = "Script output", rows = logs })
+    end
+
     local failed = {}
     for _, a in ipairs(r and r.asserts or {}) do
         if not a.success then
             local message = require("hurl.results").short_message(a.message)
-            table.insert(failed, { op = "!", text = message, value = a.message, by = { kind = "file", line = a.line } })
+            local at = require("hurl.scripts").where(r, a)
+            table.insert(failed, {
+                op = "!",
+                text = at and at.text or message,
+                value = a.message,
+                by = at and { kind = "script", script = vim.fs.basename(at.file), line = at.line, path = at.file }
+                    or { kind = "file", line = a.line },
+            })
         end
     end
     if #failed > 0 then

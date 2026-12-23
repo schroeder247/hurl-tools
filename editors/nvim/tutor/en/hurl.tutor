@@ -28,8 +28,8 @@ about it.
 
     https://gitlab.com/api/v4
 
-    The project's settings open in this window. You don't need to change
-    them: press [CTRL-^](CTRL-^) to come back here.
+    It then asks for the name of a first request file. Press `<Esc>`{normal}:
+    you make one yourself in the next lesson.
 
 NOTE: The URL is now the variable `host`, in `.hurl/.env`.
 
