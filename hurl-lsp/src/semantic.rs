@@ -22,7 +22,7 @@ use tower_lsp::lsp_types::{
 };
 
 use crate::spec::{self, Role};
-use crate::utf16_col;
+use crate::text::utf16_col;
 
 pub const QUERY: u32 = 0;
 pub const FILTER: u32 = 1;
