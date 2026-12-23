@@ -1134,6 +1134,16 @@ describe('Every Hurl command', function () {
                 await exec('hurl.initProject', uri('newproj'));
                 assert.ok(fs.existsSync(f('newproj/.hurl/settings.json')));
                 assert.match(read('newproj/.hurl/.env'), /127\.0\.0\.1:1/);
+
+                // Files that are already there: no URL to give, and their variables are found.
+                fs.mkdirSync(f('existing'));
+                fs.writeFileSync(f('existing/a.hurl'), 'GET {{url}}/{{tenant}}\nHTTP 200\n');
+                fs.writeFileSync(f('existing/vars.env'), 'url=http://127.0.0.1:2\n');
+                prompts.answer('This folder');
+                await exec('hurl.initProject', uri('existing'));
+                assert.deepEqual(JSON.parse(read('existing/.hurl/settings.json')).variables.files, ['vars.env']);
+                assert.match(read('existing/.hurl/.env'), /^# tenant=$/m);
+                assert.ok(!fs.existsSync(f('existing/example.hurl')));
             }
         }]
     ];

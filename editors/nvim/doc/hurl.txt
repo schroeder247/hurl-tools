@@ -586,7 +586,10 @@ Project ~
                                                                   *:Hurl-init*
 :Hurl init [dir]        Create a project: `.hurl/` with settings, `.env` and
                         `.gitignore`. Asks for the base URL, then for the name
-                        of a first request file.
+                        of a first request file. In a folder that already has
+                        Hurl files it asks nothing: it finds the variable
+                        files and values your scripts pass to them, and opens
+                        `.hurl/.env`, which lists the names without a value.
 
                                                                *:Hurl-profile*
 :Hurl profile [name]    Pick the profile the project runs with. `none` for no

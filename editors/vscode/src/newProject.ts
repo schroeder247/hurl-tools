@@ -40,7 +40,8 @@ export async function newProject(tool: () => ToolCommand, output: vscode.OutputC
         { label: `$(folder) ${path.basename(folder)}`, description: 'This folder', detail: 'A standalone API project, or Hurl at the root of this repo', sub: false },
         { label: '$(new-folder) In a subfolder…', description: 'e.g. api-tests', detail: 'Keeps Hurl files together inside an existing repo', sub: true }
     ];
-    if (hasCode) {
+    // Next to code, a subfolder keeps things apart; Hurl files that are already here stay put.
+    if (hasCode && !(await hasHurlFiles(folder))) {
         picks.reverse();
     }
     const where = await vscode.window.showQuickPick(picks, { title: 'New Hurl Project: where?', placeHolder: folder });
@@ -67,7 +68,9 @@ export async function newProject(tool: () => ToolCommand, output: vscode.OutputC
         return;
     }
 
-    const url = await vscode.window.showInputBox({
+    // Files that are already here have their own variables: init finds them, so nothing to ask.
+    const adopting = await hasHurlFiles(dir);
+    const url = adopting ? '' : await vscode.window.showInputBox({
         title: 'New Hurl Project: API base URL',
         prompt: 'Saved as {{host}} in .hurl/.env. With JSONPlaceholder you get a sample suite; with your own API, a first request to start from.',
         value: 'https://jsonplaceholder.typicode.com'
@@ -79,7 +82,7 @@ export async function newProject(tool: () => ToolCommand, output: vscode.OutputC
     const t = tool();
     const command = t.source === 'legacy-setting' ? 'hurl-tools' : t.command;
     const ok = await new Promise<boolean>((resolve) => {
-        execFile(command, ['init', dir, '-u', url, '--examples'], (err, stdout, stderr) => {
+        execFile(command, adopting ? ['init', dir] : ['init', dir, '-u', url, '--examples'], (err, stdout, stderr) => {
             output.appendLine(`--- New Hurl project in ${dir}`);
             output.append(stdout);
             output.append(stderr);
@@ -98,8 +101,12 @@ export async function newProject(tool: () => ToolCommand, output: vscode.OutputC
     }
 
     const example = vscode.Uri.file(path.join(dir, 'example.hurl'));
-    if (fs.existsSync(example.fsPath)) {
+    if (!adopting && fs.existsSync(example.fsPath)) {
         await vscode.window.showTextDocument(example);
+    }
+    if (adopting) {
+        // What still needs a value is listed here.
+        await vscode.window.showTextDocument(vscode.Uri.file(path.join(dir, '.hurl', '.env')));
     }
     if (!vscode.workspace.getWorkspaceFolder(vscode.Uri.file(dir))) {
         const choice = await vscode.window.showInformationMessage('Hurl project created. Open its folder?', 'Open Folder', 'Add to Workspace');
@@ -111,4 +118,9 @@ export async function newProject(tool: () => ToolCommand, output: vscode.OutputC
     } else {
         vscode.window.setStatusBarMessage('Hurl project created', 3000);
     }
+}
+
+async function hasHurlFiles(dir: string): Promise<boolean> {
+    const found = await vscode.workspace.findFiles(new vscode.RelativePattern(vscode.Uri.file(dir), '**/*.hurl'), '**/node_modules/**', 1);
+    return found.length > 0;
 }
