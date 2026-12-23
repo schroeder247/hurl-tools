@@ -302,7 +302,14 @@ export class SettingsPanel implements vscode.Disposable {
             throw new Error(`${this.shown(file)} doesn't exist yet. Changing a setting creates it.`);
         }
         const pos = new vscode.Position(line, 0);
-        await vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: vscode.ViewColumn.Beside, selection: new vscode.Range(pos, pos) });
+        const editor = await vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: vscode.ViewColumn.Beside });
+        // Right after a change on disk, VS Code can still show the text from before it, where
+        // the line is another one or doesn't exist.
+        if (!editor.document.isDirty && editor.document.getText() !== readText(file)) {
+            await vscode.commands.executeCommand('workbench.action.files.revert');
+        }
+        editor.selection = new vscode.Selection(pos, pos);
+        editor.revealRange(editor.selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
     }
 
     dispose(): void {
