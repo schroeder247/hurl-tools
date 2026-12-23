@@ -93,6 +93,7 @@ fn a_header_only_edit_is_sent_with_parallel_on() {
         call_path: String::new(),
         depth: 0,
         auth: None,
+        passed: Default::default(),
     };
     let entries = hooks::entry_hooks(content, &Default::default()).unwrap();
     let mut runner = hooks::EntryRunner::new(run, &file, entries);
@@ -167,6 +168,7 @@ fn hooks_change_requests_share_cookies_and_record_every_test() {
         call_path: String::new(),
         depth: 0,
         auth: None,
+        passed: Default::default(),
     };
     let mut runner = hooks::EntryRunner::new(run, &file, entries);
     let first = runner.run_entry(1, false).unwrap();
@@ -273,6 +275,7 @@ impl Project {
             call_path: String::new(),
             depth: 0,
             auth: None,
+            passed: Default::default(),
         };
         hooks::EntryRunner::new(run, &file, entries)
     }
@@ -553,6 +556,7 @@ fn hooks_see_the_workspace_level_and_projects_inherit_its_variables() {
         call_path: String::new(),
         depth: 0,
         auth: None,
+        passed: Default::default(),
     };
     let mut runner = hooks::EntryRunner::new(run, &file, entries);
     let out = runner.run_entry(1, true).unwrap();
@@ -607,6 +611,7 @@ fn each_request_gets_auth_unless_it_opts_out() {
         call_path: String::new(),
         depth: 0,
         auth: Some(applied),
+        passed: Default::default(),
     };
     let mut runner = hooks::EntryRunner::new(run, &file, entries);
     for i in 1..=3 {
@@ -873,6 +878,7 @@ fn the_run_log_says_what_put_each_part_in() {
         call_path: String::new(),
         depth: 0,
         auth: None,
+        passed: Default::default(),
     };
     assert_eq!(hooks::run_file(run, &file, &entries).unwrap(), 0);
 

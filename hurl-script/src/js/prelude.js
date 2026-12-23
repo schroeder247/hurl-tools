@@ -887,24 +887,37 @@
 
     const request =
       input.phase === "before" ? pendingRequestApi(input.request, requestEdits) : sentRequestApi(input.request);
-    // Other requests of the file, by 1-based index and by `# @name`.
-    const steps = {};
-    for (const s of input.steps ?? []) {
-      const step = Object.freeze({
-        index: s.index,
-        line: s.line,
-        name: s.name,
-        method: s.method,
-        url: s.url,
-        request: s.request ? sentRequestApi(s.request) : undefined,
-        captures: Object.freeze({ ...(s.captures ?? {}) }),
-        response: s.response ? responseApi(s.response) : undefined,
-        fromCache: !!s.fromCache,
-      });
-      steps[s.index] = step;
-      if (s.name) steps[s.name] = step;
-    }
-    Object.freeze(steps);
+    // Requests by 1-based index and by `# @name`: the file's own, or another one's with
+    // `steps.from(file)`.
+    const stepsApi = (list, from) => {
+      const steps = {};
+      for (const s of list ?? []) {
+        const step = Object.freeze({
+          index: s.index,
+          line: s.line,
+          name: s.name,
+          method: s.method,
+          url: s.url,
+          request: s.request ? sentRequestApi(s.request) : undefined,
+          captures: Object.freeze({ ...(s.captures ?? {}) }),
+          response: s.response ? responseApi(s.response) : undefined,
+          fromCache: !!s.fromCache,
+        });
+        steps[s.index] = step;
+        if (s.name) steps[s.name] = step;
+      }
+      // Not listed among the requests.
+      if (from) Object.defineProperty(steps, "from", { value: from });
+      return Object.freeze(steps);
+    };
+    const steps = stepsApi(input.steps, (file) => {
+      if (typeof file !== "string" || !file) throw new Error("steps.from(file): give the path of a .hurl file");
+      const ops = globalThis.Deno?.core?.ops;
+      if (!ops?.op_hurl_run) throw new Error("steps.from() is not available here");
+      const result = JSON.parse(ops.op_hurl_run(JSON.stringify({ stepsFrom: file })));
+      if (result.__error) throw new Error(`steps.from(${show(file)}): ${result.__error}`);
+      return stepsApi(result.steps);
+    });
     const response = input.response ? responseApi(input.response) : undefined;
     // Tests a script does not await still finish before the hook's result is read.
     const pending = [];

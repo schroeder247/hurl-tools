@@ -103,8 +103,9 @@ value and where it comes from. From lowest to highest, a later source wins:
     5. secrets
     6. captures, and `vars.set()` in scripts, as the run goes on
 
-Captures are kept between runs in `.hurl/.env.cache`, so a request sent on its
-own can use what an earlier one captured. Each profile keeps its own, in
+What a file captures, or its scripts set, the files after it in a run can use
+as `{{name}}`. `.hurl/.env.cache` keeps it between sends, so a request sent on
+its own can use what an earlier one captured. Each profile keeps its own, in
 `.hurl/.env.cache.<profile>`: a token of one environment never reaches another,
 so log in once after switching. Kept ones win over `.env` files, but not over
 settings.json. Delete the file to forget them.
@@ -331,7 +332,8 @@ test, expect                                               *hurl-scripts-test*
 steps                                                     *hurl-scripts-steps*
     The file's other requests, by position (`steps[1]`) or by the name in a
     `# @name login` comment: `steps.login.response.json().token`. From this
-    run, or else the last one.
+    run, or else the last one. `steps.from("auth/login.hurl").login` is a
+    request of another file.
 
 hurl                                                       *hurl-scripts-hurl*
     `newUuid()`, `newDate()`, `getEnv(name)`,

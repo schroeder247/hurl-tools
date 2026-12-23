@@ -5016,6 +5016,10 @@ impl HurlLanguageServer {
                     &workspace_vars,
                     &hook_variables,
                     in_project,
+                    || match (uri.to_file_path(), self.get_workspace_root(uri)) {
+                        (Ok(path), Some(root)) => script_hooks::set_in_other_files(&path, &root),
+                        _ => Default::default(),
+                    },
                 ));
 
                 // Older keywords Hurl still accepts: shown struck through, with the new name.
@@ -5473,7 +5477,10 @@ impl HurlLanguageServer {
         workspace_vars: &HashMap<String, VariableInfo>,
         hook_variables: &std::collections::HashSet<String>,
         in_project: bool,
+        set_in_other_files: impl FnOnce() -> std::collections::HashSet<String>,
     ) -> Vec<Diagnostic> {
+        // Read only when a variable has no value here.
+        let elsewhere = once_cell::unsync::Lazy::new(set_in_other_files);
         let mut diagnostics = Vec::new();
         let mut defined_variables: std::collections::HashSet<String> =
             std::collections::HashSet::new();
@@ -5593,7 +5600,10 @@ impl HurlLanguageServer {
                     continue;
                 }
 
-                if !defined_variables.contains(var_name) && noted.insert(var_name.to_string()) {
+                if !defined_variables.contains(var_name)
+                    && !elsewhere.contains(var_name)
+                    && noted.insert(var_name.to_string())
+                {
                     let col = cap.get(0).map(|m| m.start()).unwrap_or(0);
                     diagnostics.push(Diagnostic {
                         range: Range {
@@ -10047,6 +10057,36 @@ mod tests {
                 .collect();
             assert_eq!(undefined, [(0, Some(severity)), (3, Some(severity))]);
         }
+    }
+
+    /// A value that another file captures or sets in a script is defined: runs pass it on.
+    #[tokio::test]
+    async fn values_of_other_files_are_not_undefined() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join(".hurl/scripts")).unwrap();
+        fs::write(
+            root.join(".hurl/scripts/keep.js"),
+            "vars.set(\"tenant\", 1);\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("login.hurl"),
+            "# @after keep.js\nGET http://a\nHTTP 200\n[Captures]\ntoken: jsonpath \"$.t\"\n",
+        )
+        .unwrap();
+        let src = "GET http://a/{{token}}/{{tenant}}/{{nowhere}}\nHTTP 200\n";
+        let path = root.join("users.hurl");
+        fs::write(&path, src).unwrap();
+        let (service, _socket) = LspService::new(HurlLanguageServer::new);
+        let uri = Url::from_file_path(&path).unwrap();
+        let diags = service.inner().get_diagnostics(&uri, src).await;
+        let found: Vec<_> = diags
+            .iter()
+            .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "L004"))
+            .map(|d| d.message.lines().next().unwrap())
+            .collect();
+        assert_eq!(found, ["Variable `nowhere` is used but not defined."]);
     }
 
     /// Variables as Hurl reads them: `{{ name }}` with spaces, `-` in names, and names that

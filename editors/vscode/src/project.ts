@@ -176,6 +176,8 @@ export function jsonType(value: unknown, depth = 0): string {
 export interface NamedStepBody {
     name: string;
     body: unknown;
+    /** The request's file, relative to the project. */
+    file?: string;
 }
 
 /** `.hurl/types/project.d.ts`: the project's variable and secret names for hook completion. */
@@ -201,6 +203,11 @@ export function projectTypes(vars: Record<string, unknown>, secrets: string[], s
         'interface HurlProjectSteps {',
         ...stepLines(steps),
         '}',
+        '',
+        '/** The same by file, for `steps.from(file)`. */',
+        'interface HurlProjectFiles {',
+        ...fileLines(steps),
+        '}',
         ''
     ];
     return lines.join('\n');
@@ -209,6 +216,7 @@ export function projectTypes(vars: Record<string, unknown>, secrets: string[], s
 /** Named requests' cached JSON bodies, from every file's `.hurl/cache/` results. */
 export function collectSteps(root: string): NamedStepBody[] {
     const out: NamedStepBody[] = [];
+    const cacheDir = path.join(root, '.hurl', 'cache');
     const walk = (dir: string): void => {
         let names: fs.Dirent[];
         try {
@@ -225,10 +233,11 @@ export function collectSteps(root: string): NamedStepBody[] {
                     const cache = JSON.parse(fs.readFileSync(full, 'utf8')) as {
                         entries?: { name?: string; response?: { body?: unknown } }[];
                     };
+                    const file = path.relative(cacheDir, full).replace(/\\/g, '/').replace(/\.json$/, '');
                     for (const e of cache.entries ?? []) {
                         if (e.name) {
                             const body = e.response?.body;
-                            out.push({ name: e.name, body: body !== null && typeof body === 'object' ? body : undefined });
+                            out.push({ name: e.name, body: body !== null && typeof body === 'object' ? body : undefined, file });
                         }
                     }
                 } catch {
@@ -237,7 +246,7 @@ export function collectSteps(root: string): NamedStepBody[] {
             }
         }
     };
-    walk(path.join(root, '.hurl', 'cache'));
+    walk(cacheDir);
     return out;
 }
 
@@ -252,6 +261,14 @@ function stepLines(steps: NamedStepBody[]): string[] {
         const types = [...byName.get(name)!];
         const body = types.includes('any') ? 'any' : types.join(' | ');
         return `    ${JSON.stringify(name)}: HurlStep<${body}>;`;
+    });
+}
+
+function fileLines(steps: NamedStepBody[]): string[] {
+    const files = [...new Set(steps.flatMap((s) => (s.file ? [s.file] : [])))].sort();
+    return files.map((file) => {
+        const own = stepLines(steps.filter((s) => s.file === file)).map((l) => l.trim());
+        return `    ${JSON.stringify(file)}: { ${own.join(' ')} };`;
     });
 }
 

@@ -138,6 +138,9 @@ fn number_loses_text(value: &str) -> bool {
         && ((int.len() > 1 && int.starts_with('0')) || frac.is_some_and(|f| f.ends_with('0')))
 }
 
+/// The first line of a capture cache.
+pub const CACHE_HEADER: &str = "# Hurl Capture Cache";
+
 /// The value a `name=…` line of a file written with [`cache_line`] holds, as text.
 pub fn cache_value(raw: &str) -> &str {
     raw.strip_prefix('"')
