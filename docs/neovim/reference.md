@@ -200,7 +200,7 @@ A misspelled option or a value of the wrong type is reported when the plugin loa
 
 | Option | Default | Does |
 |---|---|---|
-| `cmd` | `nil` | Path to `hurl-tools`. `nil` looks on `PATH`, in `:Hurl install`'s folder, then in a VS Code extension that bundles it |
+| `cmd` | `nil` | Path to `hurl-tools`. `nil` uses the newer of the one on `PATH` and the one from `:Hurl install`, else one a VS Code extension bundles |
 | `lsp` | `true` | Starts the language server |
 | `lsp_opts` | `{}` | Merged into the client's configuration |
 | `dap` | `true` | Registers with nvim-dap when it is installed |

@@ -27,7 +27,7 @@ Set [`run.continueOnError`](../reference/settings-json) to go on.
 
 ## Results
 
-Each request line gets a mark: `✓ 200 · 12 ms`, `✗ 500 · 3 ms · 1 assert failed`, `✗ not sent`,
+Each request line gets a mark: `✓ 200 · 12 ms`, `✗ 500 · 3 ms · 1 assert failed`, `✗ no response`,
 or `⊘ skipped`. A `●` is an error status that nothing checks: add an `HTTP` line to make it pass or
 fail. Failed asserts are diagnostics on their own lines, so `]d`, Trouble and your
 statusline's counters work with them. Folder and project runs also fill the quickfix list, and

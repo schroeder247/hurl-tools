@@ -159,7 +159,7 @@ function M.build(data, root, session)
             local title = titles[key]
             local folded = key == "files" and not M.s.show_files
             if folded then
-                title = title .. " · " .. #items .. "  (<CR> shows them)"
+                title = title .. " · " .. #items .. "  (<CR>)"
             end
             add(
                 " " .. title,
@@ -803,9 +803,7 @@ function M.open(root)
             vim.api.nvim_win_set_width(win, math.min(64, math.floor(vim.o.columns / 2)))
         end
     else
-        vim.cmd("botright vertical 64split")
-        vim.api.nvim_win_set_buf(0, buf)
-        win = vim.api.nvim_get_current_win()
+        win = require("hurl.response").open_panel(buf, 64)
         for o, v in pairs({
             number = false,
             relativenumber = false,
