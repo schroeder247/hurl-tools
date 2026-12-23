@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { shot } from './helpers';
+import { eventually, shot } from './helpers';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -95,6 +95,10 @@ describe('Debugging a file with hooks', function () {
         return stop;
     }
 
+    /** VS Code moves the cursor once it has read the stack, some time after the stop. */
+    const cursorAt = (at: number) =>
+        eventually(`the cursor on line ${at + 1}`, () => vscode.window.activeTextEditor?.selection.active.line === at || undefined);
+
     async function sessionEnd(): Promise<void> {
         for (let i = 0; i < 100 && vscode.debug.activeDebugSession; i++) {
             await sleep(100);
@@ -131,7 +135,7 @@ describe('Debugging a file with hooks', function () {
         const failed = await nextStop('the failed check');
         assert.strictEqual(failed.reason, 'exception');
         assert.match(failed.text ?? '', /actual string <pending>, expected string <shipped>/);
-        assert.strictEqual(vscode.window.activeTextEditor?.selection.active.line, line('GET', 0));
+        await cursorAt(line('GET', 0));
         await sleep(700);
         shot('debug-failed-assert');
         void vscode.commands.executeCommand('workbench.action.debug.continue');
@@ -209,7 +213,7 @@ describe('Debugging a file with hooks', function () {
         assert.strictEqual(query.name, 'jsonpath "$.status"');
         const predicate = await stepIn('its predicate');
         assert.strictEqual(predicate.name, '== "shipped"');
-        assert.strictEqual(vscode.window.activeTextEditor?.selection.active.line, line('jsonpath'));
+        await cursorAt(line('jsonpath'));
         await sleep(700);
         shot('debug-filter-by-filter');
     });
