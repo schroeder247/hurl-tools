@@ -3069,6 +3069,29 @@ test("cli: a new file starts at its name's path, and init goes on to it", functi
     ok(last_note():find("fresh", 1, true), last_note())
 end, { tool = true })
 
+test("cli: init in a folder with Hurl files finds their variables and asks nothing", function()
+    setup_project()
+    local dir = root .. "/existing"
+    vim.fn.mkdir(dir, "p")
+    vim.fn.writefile({ "GET {{url}}/{{tenant}}" }, dir .. "/a.hurl")
+    vim.fn.writefile({ "url=http://localhost:1" }, dir .. "/vars.env")
+    local pick = require("hurl.pick")
+    local orig, asked = pick.input, 0
+    pick.input = function()
+        asked = asked + 1
+    end
+    require("hurl.cli").init(dir)
+    pick.input = orig
+    local path = dir .. "/.hurl/settings.json"
+    wait(function()
+        return vim.api.nvim_buf_get_name(0):match("%.hurl/%.env$") ~= nil
+    end, "the new .env", 10000)
+    eq(0, asked)
+    eq({ "vars.env" }, vim.json.decode(table.concat(vim.fn.readfile(path), "\n")).variables.files)
+    ok(vim.tbl_contains(vim.fn.readfile(dir .. "/.hurl/.env"), "# tenant="), "lists the missing name")
+    vim.cmd("bwipeout!")
+end, { tool = true })
+
 test("help: :Tutor hurl opens", function()
     vim.cmd("runtime plugin/tutor.vim")
     vim.cmd("Tutor hurl")
