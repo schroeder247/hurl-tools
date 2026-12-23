@@ -341,10 +341,12 @@ fn a_run_of_a_folder_or_project_starts_without_saved_values() {
         text.contains("have a value from an earlier run") && text.contains("--saved-values"),
         "{text}"
     );
+    let users = Path::new("tests").join("users.hurl");
     assert!(
-        text.contains(
-            "captured in login.hurl: run login.hurl before tests/users.hurl, in the same run."
-        ),
+        text.contains(&format!(
+            "captured in login.hurl: run login.hurl before {}, in the same run.",
+            users.display()
+        )),
         "{text}"
     );
     // The project passes, and leaves its values for what is sent next.
