@@ -22,7 +22,7 @@ flowchart LR
   end
   subgraph outputs["Outputs (gitignored)"]
     cache[".hurl/cache/&lt;file&gt;.hurl.json<br/>latest result per request"]
-    envcache[".hurl/.env.cache<br/>captured values (--cache-captures)"]
+    envcache[".hurl/.env.cache, .env.cache.‹profile›<br/>captured values (--cache-captures)"]
     history[".hurl/history/<br/>last N runs, pins, bodies by hash"]
   end
   specs -- hurl-tools sync --> schemas
@@ -49,7 +49,7 @@ flowchart LR
 | Variables | You: `settings.json` `variables.inline`, profiles, `.env*` files; `HURL_<name>` in the environment | `{{name}}` in requests, hooks (`vars.get`) | `.hurl/settings.json`, `.hurl/.env`, `.env.<profile>`, `.env.local` | yes, except `.env.local` |
 | Precedence | CLI arguments, then `settings.json`, then `.env.local`, then `.env` | | | |
 | Secrets | **Hurl: Set Secret** (OS keychain); `HURL_SECRET_<name>` in CI | `{{name}}`, redacted in output, cache and history | keychain, never on disk in the project | no |
-| Captures | `[Captures]` of a request | `{{name}}` in later requests of the same file; hooks (`vars`, `steps`) | the cache (`captures`), `.env.cache` with `--cache-captures`; one marked `redact` is saved nowhere | no |
+| Captures | `[Captures]` of a request | `{{name}}` in later requests of the same file; hooks (`vars`, `steps`) | the cache (`captures`), `.env.cache` (`.env.cache.<profile>` with a profile) with `--cache-captures`; one marked `redact` is saved nowhere | no |
 | Hook values | `vars.set("x", …)` in a `# @before` / `# @after` script | later requests and hooks | the cache (`hooks` records) | no |
 | `steps` | each request's response in this run, else the cache | hooks (`steps.login.response.json()`), generated `.hurl/types/*.d.ts` | the cache | no |
 | Cookies | `Set-Cookie` in responses; `[Cookies]` in a request | later requests of the project, in this run and later ones; `cookie "name"` queries | the project's jar, `.hurl/cache/cookies.txt` (`cookies.persist: false` keeps them within a run) | no |

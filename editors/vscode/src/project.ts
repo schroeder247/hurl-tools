@@ -565,3 +565,28 @@ export function profileSummary(profile: unknown): string {
     walk(settings, '');
     return parts.join(', ');
 }
+
+/**
+ * The file in `.hurl/` with the values that runs with `profile` captured. One per profile,
+ * so a token of one environment is never sent to another. The rule is hurl-script's
+ * `capture_file_name`.
+ */
+export function captureFile(profile?: string): string {
+    const name = [...Buffer.from(profile ?? '')]
+        .map((b) => (/[\w.-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, '0')}`))
+        .join('');
+    return name ? `.env.cache.${name}` : '.env.cache';
+}
+
+/** The profile whose captures `file` holds: '' for runs without one, undefined for another kind of file. */
+export function capturesOf(file: string): string | undefined {
+    const m = /^\.env\.cache(?:\.(.+))?$/.exec(file);
+    if (!m) {
+        return undefined;
+    }
+    try {
+        return decodeURIComponent(m[1] ?? '');
+    } catch {
+        return m[1];
+    }
+}

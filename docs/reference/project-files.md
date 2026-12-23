@@ -21,7 +21,8 @@ files can sit anywhere below the folder that holds it.
 ├── sync.lock              what sync wrote, to detect your edits                  commit
 ├── cache/                 latest result of every request, cookie jar             ignored
 ├── history/               the last runs of each file, with logs and traces       ignored
-├── .env.cache             captures saved with --cache-captures                   ignored
+├── .env.cache             captures of runs without a profile                     ignored
+├── .env.cache.<profile>   captures of runs with that profile                     ignored
 ├── types/                 generated script types                                 ignored
 └── jsconfig.json          lets VS Code type-check scripts                        generated
 ```

@@ -45,7 +45,7 @@ From lowest to highest; a later source overrides an earlier one:
 So the nearest level wins: a project's `.env` overrides a value the workspace's
 `settings.json` sets.
 
-Captures kept from an earlier run in `.hurl/.env.cache`
+Captures kept from an earlier run with the same profile
 ([below](#captured-values-between-runs)) win over the project's `.env` files, and lose to its
 `settings.json`.
 
@@ -85,13 +85,26 @@ value back, and **Undo** at the top takes back your changes to files, newest fir
 
 ## Captured values between runs
 
-**Send** on a single request reuses the captures from the last run of the requests above
-it, read from `.hurl/cache/`. So you can log in once and then send any later request on its
-own. **Hurl: Clear Captured Values** forgets them.
+**Send** keeps what a request captures, so you can log in once and then send any other
+request on its own, also from another file. On the command line,
+`hurl-tools run --cache-captures` does the same.
 
-On the command line, `hurl-tools run --cache-captures` writes captures to `.hurl/.env.cache`
-so the next run, or another file, can use them. Git ignores that file: a run adds it to
-`.hurl/.gitignore` when no rule covers it yet.
+**Each profile keeps its own.** A token captured with `dev` is never sent to `staging`: after
+you switch, send the login once with the new profile. A run that lacks a value says which
+profile has it. `steps` in scripts follows the same rule: it holds earlier results of the
+current profile only.
+
+| Runs with | Captures are in |
+|---|---|
+| No profile | `.hurl/.env.cache` |
+| Profile `dev` | `.hurl/.env.cache.dev` |
+
+The **Variables & Profiles** view lists them as **Captured values**, with a button to clear
+each. Renaming a profile there keeps its values, and deleting one deletes them. Git ignores
+these files: a run adds them to `.hurl/.gitignore` when no rule covers them yet.
+
+Cookies are kept apart by host name, not by profile. Two profiles on one host, such as
+`localhost:3000` and `localhost:4000`, share them, as in a browser.
 
 ## Secrets
 

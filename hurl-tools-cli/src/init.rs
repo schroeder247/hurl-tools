@@ -103,7 +103,7 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
 # Hurl cache and run history (auto-generated)\n\
 .hurl/cache/\n\
 .hurl/history/\n\
-.hurl/.env.cache\n\
+.hurl/.env.cache*\n\
 .hurl/.env.local\n";
         fs::write(&gitignore_path, gitignore_content)?;
         println!("Created: {}", gitignore_path.display());

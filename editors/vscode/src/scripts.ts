@@ -68,7 +68,7 @@ function writeIfChanged(file: string, content: string): void {
 }
 
 /** What a new project's `.hurl/.gitignore` starts with, besides types/ (as `hurl-tools init` writes it). */
-const PER_USER_FILES = '# Per-user Hurl files (auto-generated or local overrides)\ncache/\nhistory/\n.env.cache\n.env.local\n.env.*.local\n';
+const PER_USER_FILES = '# Per-user Hurl files (auto-generated or local overrides)\ncache/\nhistory/\n.env.cache*\n.env.local\n.env.*.local\n';
 
 /** Makes sure `.hurl/.gitignore` ignores generated types; a new one also covers what runs write. */
 function ignoreTypes(root: string): void {

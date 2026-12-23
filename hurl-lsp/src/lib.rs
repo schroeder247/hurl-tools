@@ -28,6 +28,7 @@ use dashmap::DashMap;
 use globwalk::GlobWalkerBuilder;
 use hurl_core::parser;
 use hurl_core::types::ToSource;
+use hurl_script::captures::{capture_file, capture_file_name};
 use once_cell::sync::Lazy;
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -647,7 +648,7 @@ struct ProfileConfig {
 enum VariableSource {
     System,                    // From system environment (lowest priority)
     EnvFile,                   // From .env, .env.local, etc.
-    EnvCache,                  // From .env.cache (captured variables)
+    EnvCache,                  // From .env.cache or .env.cache.<profile> (captured variables)
     HurlConfigFile,            // From file listed in hurl.config [variables] files
     HurlConfigProfile(String), // From a profile in hurl.config that isn't selected
     SelectedProfile(String),   // From the profile the project runs with
@@ -1754,7 +1755,14 @@ fn is_inactive_env_file(file_name: &str, hurl_env: Option<&str>) -> bool {
     let Some(suffix) = file_name.strip_prefix(".env.") else {
         return false;
     };
-    !matches!(suffix, "local" | "cache") && Some(suffix) != hurl_env
+    suffix != "local" && !is_capture_file(file_name) && Some(suffix) != hurl_env
+}
+
+/// A file with captured values, of any profile: `.env.cache`, `.env.cache.dev`.
+fn is_capture_file(file_name: &str) -> bool {
+    file_name
+        .strip_prefix(".env.cache")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 fn inherited_levels(root: &Path) -> Vec<PathBuf> {
@@ -3879,6 +3887,10 @@ impl HurlLanguageServer {
         for (i, level) in levels.iter().enumerate() {
             let mut level_vars = HashMap::new();
             self.load_level_into(level, &mut level_vars);
+            // Runs read only the project's own captures, of the profile they run with.
+            if level == root {
+                self.load_captures_into(root, selected.as_deref(), &mut level_vars);
+            }
             for (name, info) in level_vars {
                 // Lowest first: among equals, the one added last wins.
                 for mut loc in info.sources.into_iter().rev() {
@@ -3923,7 +3935,22 @@ impl HurlLanguageServer {
         vars
     }
 
-    /// Variables of one level's `.hurl/`: env files, the capture cache and settings.
+    /// The values that runs with `profile` captured (see [`capture_file`]).
+    fn load_captures_into(
+        &self,
+        root: &Path,
+        profile: Option<&str>,
+        vars: &mut HashMap<String, VariableInfo>,
+    ) {
+        let path = capture_file(root, profile);
+        let (Ok(content), Ok(uri)) = (fs::read_to_string(&path), Url::from_file_path(&path)) else {
+            return;
+        };
+        let name = capture_file_name(profile);
+        self.parse_env_content_into(&content, &uri, &name, VariableSource::EnvCache, vars);
+    }
+
+    /// Variables of one level's `.hurl/`: env files and settings.
     fn load_level_into(&self, root: &Path, vars: &mut HashMap<String, VariableInfo>) {
         for pattern in ENV_FILE_PATTERNS {
             if let Ok(walker) = GlobWalkerBuilder::from_patterns(root, &[*pattern])
@@ -3938,31 +3965,18 @@ impl HurlLanguageServer {
                                 .file_name()
                                 .map(|n| n.to_string_lossy().to_string())
                                 .unwrap_or_else(|| ".env".to_string());
-                            // Detect .env.cache for special source type
-                            let source = if file_name == ".env.cache" {
-                                VariableSource::EnvCache
-                            } else {
-                                VariableSource::EnvFile
-                            };
-                            self.parse_env_content_into(&content, &uri, &file_name, source, vars);
+                            if is_capture_file(&file_name) {
+                                continue;
+                            }
+                            self.parse_env_content_into(
+                                &content,
+                                &uri,
+                                &file_name,
+                                VariableSource::EnvFile,
+                                vars,
+                            );
                         }
                     }
-                }
-            }
-        }
-
-        // Also check for .hurl/.env.cache
-        let cache_path = root.join(".hurl/.env.cache");
-        if cache_path.exists() {
-            if let Ok(content) = fs::read_to_string(&cache_path) {
-                if let Ok(uri) = Url::from_file_path(&cache_path) {
-                    self.parse_env_content_into(
-                        &content,
-                        &uri,
-                        ".env.cache",
-                        VariableSource::EnvCache,
-                        vars,
-                    );
                 }
             }
         }
@@ -6711,8 +6725,12 @@ impl LanguageServer for HurlLanguageServer {
             }
         }
 
-        // Also search in .hurl/.env.cache for cached captures
-        let cache_path = workspace_root.join(".hurl/.env.cache");
+        // Also search the captures that runs with the selected profile kept
+        let profile = self
+            .active_profiles
+            .get(&root_key(&workspace_root))
+            .map(|p| p.value().clone());
+        let cache_path = capture_file(&workspace_root, profile.as_deref());
         if cache_path.exists() {
             if let Ok(content) = fs::read_to_string(&cache_path) {
                 if let Ok(file_uri) = Url::from_file_path(&cache_path) {
@@ -10003,6 +10021,47 @@ mod tests {
             .expect("decode flagged");
         assert_eq!(old.tags, Some(vec![DiagnosticTag::DEPRECATED]));
         assert_eq!((old.range.start.line, old.range.start.character), (8, 6));
+    }
+
+    #[tokio::test]
+    async fn captured_values_are_those_of_the_selected_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        let root = ws.join("api");
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
+        for (file, text) in [
+            (".hurl/.env.cache", "upper=1\n"),
+            ("api/.hurl/.env.cache", "token=plain\n"),
+            ("api/.hurl/.env.cache.dev", "token=dev\n"),
+            ("api/.hurl/.env.cache.x%20y", "token=xy\n"),
+        ] {
+            let path = ws.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let (service, _) = LspService::new(HurlLanguageServer::new);
+        let server = service.inner();
+        let key = root_key(&root);
+        for (profile, value) in [
+            (None, Some("plain")),
+            (Some("dev"), Some("dev")),
+            (Some("x y"), Some("xy")),
+            (Some("prod"), None),
+        ] {
+            match profile {
+                Some(p) => server.active_profiles.insert(key.clone(), p.to_string()),
+                None => server.active_profiles.remove(&key).map(|(_, p)| p),
+            };
+            let vars = server.load_all_variables(&root);
+            let token = vars.get("token");
+            assert_eq!(
+                token.and_then(|v| v.effective()).map(|l| l.value.as_str()),
+                value,
+                "{profile:?}"
+            );
+            assert!(token.is_none_or(|v| v.all_sources().len() == 1));
+            assert!(!vars.contains_key("upper"), "runs don't read it");
+        }
     }
 
     #[test]

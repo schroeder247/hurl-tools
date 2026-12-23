@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { findHurlFiles } from './discovery';
 import { parseJson } from './json';
 import { parseEntries } from './model';
-import { hookTemplate, scriptPhase, isValidSecretName, parseDotenv, inheritedLevels, readSettings } from './project';
+import { captureFile, capturesOf, hookTemplate, scriptPhase, isValidSecretName, parseDotenv, inheritedLevels, readSettings } from './project';
 import {
     addProfile, attachHook, removeDotenv, removeProfile, removeSettingsVariable, renameDotenv, renameProfile,
     renameSettingsVariable, requireSecret, setDotenv, unrequireSecret, setSettingsVariable, settingsVariables, typedValue, readSettingsJson
@@ -171,7 +171,7 @@ type Layer =
     | { kind: 'settings'; root: string; profile?: string }
     | { kind: 'env'; root: string; file: string }
     | { kind: 'secrets'; root: string }
-    | { kind: 'cache'; root: string };
+    | { kind: 'cache'; root: string; file: string };
 
 type VarNode =
     | { type: 'project'; root: string }
@@ -187,12 +187,16 @@ function settingsFile(root: string): string {
     return path.join(root, '.hurl', 'settings.json');
 }
 
-function envFiles(root: string): string[] {
+function dotenvFiles(root: string): string[] {
     try {
-        return fs.readdirSync(path.join(root, '.hurl')).filter((f) => /^\.env(\..+)?$/.test(f) && f !== '.env.cache').sort();
+        return fs.readdirSync(path.join(root, '.hurl')).filter((f) => /^\.env(\..+)?$/.test(f)).sort();
     } catch {
         return [];
     }
+}
+
+function envFiles(root: string): string[] {
+    return dotenvFiles(root).filter((f) => capturesOf(f) === undefined);
 }
 
 export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.Disposable {
@@ -286,8 +290,8 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
             ...(envFiles(root).length ? envFiles(root) : ['.env']).map((f): VarNode => ({ type: 'layer', layer: { kind: 'env', root, file: f } })),
             { type: 'layer', layer: { kind: 'secrets', root } }
         ];
-        if (fs.existsSync(path.join(root, '.hurl', '.env.cache'))) {
-            layers.push({ type: 'layer', layer: { kind: 'cache', root } });
+        for (const file of dotenvFiles(root).filter((f) => capturesOf(f) !== undefined)) {
+            layers.push({ type: 'layer', layer: { kind: 'cache', root, file } });
         }
         // Levels above, nearest first: what this project inherits.
         for (const from of inheritedLevels(root).reverse()) {
@@ -333,10 +337,8 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
                 return Object.entries(settingsVariables(readText(settingsFile(layer.root)), { profile: layer.profile }))
                     .map(([name, v]) => ({ type: 'var', layer, name, value: show(v) }));
             case 'env':
-                return Object.entries(parseDotenv(readText(path.join(layer.root, '.hurl', layer.file))))
-                    .map(([name, value]) => ({ type: 'var', layer, name, value }));
             case 'cache':
-                return Object.entries(parseDotenv(readText(path.join(layer.root, '.hurl', '.env.cache'))))
+                return Object.entries(parseDotenv(readText(path.join(layer.root, '.hurl', layer.file))))
                     .map(([name, value]) => ({ type: 'var', layer, name, value }));
             case 'secrets': {
                 const stored = await this.secrets.all(layer.root);
@@ -396,11 +398,12 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
             }
             case 'layer': {
                 const l = node.layer;
+                const profile = l.kind === 'cache' ? capturesOf(l.file) : undefined;
                 const labels: Record<Layer['kind'], [string, string, string]> = {
                     settings: [l.kind === 'settings' && l.profile ? `Profile "${l.profile}"` : 'Shared variables', 'settings.json', 'symbol-variable'],
                     env: [l.kind === 'env' ? l.file : '.env', l.kind === 'env' && /local/.test(l.file) ? 'only on this machine' : 'environment file', 'file'],
                     secrets: ['Secrets', 'OS keychain', 'key'],
-                    cache: ['Captured values', '.env.cache, from the last runs', 'history']
+                    cache: [profile ? `Captured values, "${profile}"` : 'Captured values', `${l.kind === 'cache' ? l.file : ''}, from the last runs`, 'history']
                 };
                 const [label, description, icon] = labels[l.kind];
                 const item = new vscode.TreeItem(label, l.kind === 'cache' ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded);
@@ -536,7 +539,7 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         if (l.kind === 'settings') {
             await editText(settingsFile(l.root), (text) => removeSettingsVariable(text, { profile: l.profile }, node.name));
         } else if (l.kind === 'env' || l.kind === 'cache') {
-            const file = path.join(l.root, '.hurl', l.kind === 'env' ? l.file : '.env.cache');
+            const file = path.join(l.root, '.hurl', l.file);
             await editText(file, (text) => removeDotenv(text, node.name));
         }
         this.refresh();
@@ -554,7 +557,7 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         if (!l || l.kind === 'secrets') {
             return;
         }
-        const file = l.kind === 'settings' ? settingsFile(l.root) : path.join(l.root, '.hurl', l.kind === 'env' ? l.file : '.env.cache');
+        const file = l.kind === 'settings' ? settingsFile(l.root) : path.join(l.root, '.hurl', l.file);
         if (!fs.existsSync(file)) {
             await writeText(file, l.kind === 'settings' ? '{\n}\n' : '');
         }
@@ -565,9 +568,8 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
     }
 
     async clearCache(node: VarNode): Promise<void> {
-        const root = node.type === 'layer' ? node.layer.root : undefined;
-        if (root) {
-            await fs.promises.rm(path.join(root, '.hurl', '.env.cache'), { force: true });
+        if (node.type === 'layer' && node.layer.kind === 'cache') {
+            await fs.promises.rm(path.join(node.layer.root, '.hurl', node.layer.file), { force: true });
             this.refresh();
         }
     }
@@ -591,6 +593,12 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         const to = await askName(`Rename profile ${node.name}`, node.name, ownProfiles(node.root), 'already a profile', '');
         if (to && to !== node.name) {
             await editText(settingsFile(node.root), (text) => renameProfile(text, node.name, to));
+            // What its runs captured goes with it.
+            const captures = (name: string) => path.join(node.root, '.hurl', captureFile(name));
+            await fs.promises.rm(captures(to), { force: true });
+            if (fs.existsSync(captures(node.name))) {
+                await fs.promises.rename(captures(node.name), captures(to));
+            }
             if (this.profiles.forRoot(node.root) === node.name) {
                 await this.profiles.setForRoot(node.root, to);
             }
@@ -604,6 +612,7 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         const ok = await vscode.window.showWarningMessage(`Delete profile ${node.name} and its variables?`, { modal: true }, 'Delete');
         if (ok === 'Delete') {
             await editText(settingsFile(node.root), (text) => removeProfile(text, node.name));
+            await fs.promises.rm(path.join(node.root, '.hurl', captureFile(node.name)), { force: true });
             if (this.profiles.forRoot(node.root) === node.name) {
                 await this.profiles.setForRoot(node.root, undefined);
             }
