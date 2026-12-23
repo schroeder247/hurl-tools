@@ -1938,6 +1938,8 @@ fn request_script_debugging(target: &hurl_script::DebugTarget, as_event: bool) {
                     "name": name,
                     "websocketAddress": target.ws_url,
                     "continueOnAttach": true,
+                    // Stepping past the end of a script goes on, not into the code that runs it.
+                    "skipFiles": ["<node_internals>/**", "hurl:*", "**/__hurl_hook__.js"],
                 }
             }
         })
