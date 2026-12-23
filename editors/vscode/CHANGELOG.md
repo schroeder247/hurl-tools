@@ -42,6 +42,7 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **A folder you don't trust can't sync API descriptions.** In Restricted Mode, **Sync API Schemas** and **Pull from OpenAPI/Swagger** still ran, and such a project could have its download send your secrets to a server it chose. The editor also no longer asks for a project's secrets before you trust it, and the settings page offers to manage trust.
 - **Stepping through a script from its first line** goes line by line. It ran the whole script and stopped in internal code.
 - **`cookies.set()` refuses what a cookie can't hold**, such as a `;` in a value or an invalid expiry, instead of saving a broken cookie. Its `expires` also takes a `Date` without a type error.
+- **A script that waits on a timer stops at its time limit.** It ran until the timer fired, or for good with `setInterval`.
 - **The integrated terminal finds the extension's `hurl-tools`** when your shell's startup files put an older one first.
 - **Show Request Pipeline in a notebook** shows the whole file, not one cell.
 - **Setting names on the settings page** can be read in the light high contrast theme, and very long values in the Log tab scroll.

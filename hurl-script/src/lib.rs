@@ -724,6 +724,7 @@ impl ScriptHost {
         // in a debugger has none.
         let handle = runtime.v8_isolate().thread_safe_handle();
         let (done_tx, done_rx) = mpsc::channel::<()>();
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
         let timeout = if attached {
             Duration::from_secs(60 * 60 * 24)
         } else {
@@ -732,12 +733,28 @@ impl ScriptHost {
         let watchdog = std::thread::spawn(move || {
             if done_rx.recv_timeout(timeout).is_err() {
                 handle.terminate_execution();
+                let _ = stop_tx.send(());
                 return true;
             }
             false
         });
 
-        let result = self.evaluate(&mut runtime, root, script, input).await;
+        // Terminating stops code that runs. A hook that waits for a timer runs none, so the
+        // wait ends here too.
+        let result = {
+            use std::{future::Future, pin::Pin, task::Poll};
+            let mut hook = std::pin::pin!(self.evaluate(&mut runtime, root, script, input));
+            std::future::poll_fn(|cx| {
+                if let Poll::Ready(result) = hook.as_mut().poll(cx) {
+                    return Poll::Ready(result);
+                }
+                match Pin::new(&mut stop_rx).poll(cx) {
+                    Poll::Ready(Ok(())) => Poll::Ready(Err(anyhow!("stopped"))),
+                    _ => Poll::Pending,
+                }
+            })
+            .await
+        };
         let _ = done_tx.send(());
         let timed_out = watchdog.join().unwrap_or(false);
         if result.is_err() || timed_out {
