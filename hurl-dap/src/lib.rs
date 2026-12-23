@@ -550,7 +550,7 @@ impl HurlDebugSession {
     /// Looks for `.hurl/` directory relative to the hurl file's parent or
     /// a provided workspace root. Discovers:
     /// - `.hurl/.env`, `.hurl/.env.local`, `.hurl/.env.<HURL_ENV>`
-    /// - `.hurl/.env.cache`
+    /// - `.hurl/.env.cache`, or `.hurl/.env.cache.<profile>` with a profile
     /// - Variable files from `settings.json` `variables.files`
     /// - Inline variables from `settings.json` `variables.inline`
     /// - Profile variables if a profile name is provided
@@ -709,8 +709,9 @@ impl HurlDebugSession {
             }
         }
 
-        // 3. Add .env.cache if it exists (after settings files, before inline vars)
-        let cache_path = root.join(".hurl/.env.cache");
+        // 3. What earlier runs with this profile captured (after settings files, before
+        // inline vars)
+        let cache_path = hurl_script::captures::capture_file(&root, profile);
         if cache_path.exists() && !self.env_files.contains(&cache_path) {
             tracing::debug!("Found env cache: {}", cache_path.display());
             self.env_files.push(cache_path);
@@ -1215,7 +1216,7 @@ impl HurlDebugAdapter {
     /// Parses the hurl file and loads workspace variables from:
     /// - `.hurl/.env`, `.hurl/.env.local`, `.hurl/.env.<HURL_ENV>`
     /// - `.hurl/settings.json` (inline variables, variable files, profiles)
-    /// - `.hurl/.env.cache`
+    /// - `.hurl/.env.cache`, or `.hurl/.env.cache.<profile>` with a profile
     /// - Launch config `variables` and `profile` fields
     fn handle_launch(&mut self, request: &Request, events: &mut SmallVec<[Event; 4]>) -> Response {
         let args = request.arguments.as_ref();

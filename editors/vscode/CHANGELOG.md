@@ -25,6 +25,7 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **Ctrl+Enter above the first request sends that request**, as in a new project's `example.hurl`.
 - **A request without a response section** is a hint, not a warning.
 - **Comparing two responses or runs puts the older one on the left.**
+- **Each profile keeps its own captured values**, so a token captured with `dev` is never sent to `staging` or `prod`. Log in once after switching; a run that lacks a value says which profile has it. Scripts see earlier `steps` of the current profile only. They are in `.hurl/.env.cache.<profile>`, and in `.hurl/.env.cache` without a profile.
 - **Redirects are followed only when you turn them on**, as in plain Hurl: with `"location": true` in the `http` section of `.hurl/settings.json`, or `location: true` in a request's `[Options]`. Adding anything to that section, even a timeout, used to turn them on.
 - **A profile can turn certificate checks back on** with `"insecure": false`, when the project skips them. It could only turn them off.
 

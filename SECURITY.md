@@ -22,7 +22,7 @@ prefer to stay anonymous.
 
 hurl-tools runs `.hurl` files, which send real HTTP requests, and reads
 `.hurl/` configuration and `.env` files from the workspace. Issues such as
-secrets leaking into logs, caches (`.hurl/.env.cache`) or reports, or a
+secrets leaking into logs, caches (`.hurl/.env.cache*`) or reports, or a
 workspace running code without the user's consent, are in scope.
 
 Vulnerabilities in Hurl itself (request execution, parsing, libcurl) should be

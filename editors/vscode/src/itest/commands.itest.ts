@@ -824,7 +824,7 @@ describe('Every Hurl command', function () {
             how: 'Variables view, captured values context menu',
             run: async () => {
                 fs.writeFileSync(f('.hurl/.env.cache'), 'id=42\n');
-                await exec('hurl.var.clearCache', { type: 'layer', layer: { kind: 'cache', root: ws() } });
+                await exec('hurl.var.clearCache', { type: 'layer', layer: { kind: 'cache', root: ws(), file: '.env.cache' } });
                 assert.ok(!fs.existsSync(f('.hurl/.env.cache')));
             }
         }],
@@ -965,10 +965,13 @@ describe('Every Hurl command', function () {
         ['hurl.profile.rename', {
             how: 'Variables view context menu, "qa" to "staging"',
             run: async () => {
+                fs.writeFileSync(f('.hurl/.env.cache.qa'), 'token=1\n');
                 prompts.answer('staging');
                 await exec('hurl.profile.rename', { type: 'profile', root: ws(), name: 'qa' });
                 const profiles = JSON.parse(read('.hurl/settings.json')).profiles;
                 assert.deepStrictEqual(Object.keys(profiles).sort(), ['dev', 'staging']);
+                assert.ok(!fs.existsSync(f('.hurl/.env.cache.qa')));
+                assert.strictEqual(read('.hurl/.env.cache.staging'), 'token=1\n', 'its captures keep their values');
             }
         }],
         ['hurl.profile.use', {
@@ -985,6 +988,7 @@ describe('Every Hurl command', function () {
                 await exec('hurl.profile.delete', { type: 'profile', root: ws(), name: 'staging' });
                 assert.deepStrictEqual(Object.keys(JSON.parse(read('.hurl/settings.json')).profiles), ['dev']);
                 assert.strictEqual(api.profileFor(f('api.hurl')), undefined);
+                assert.ok(!fs.existsSync(f('.hurl/.env.cache.staging')), 'its captured tokens go too');
             }
         }],
         ['hurl.script.new', {

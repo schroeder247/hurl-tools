@@ -520,3 +520,93 @@ fn a_request_runs_with_its_hooks_while_another_has_a_syntax_error() {
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
+
+#[test]
+fn captures_of_one_profile_never_reach_another() {
+    let host = echo_server();
+    let p = tempfile::tempdir().unwrap();
+    let root = p.path();
+    write(
+        &root.join(".hurl/settings.json"),
+        &format!(
+            r#"{{"variables": {{"inline": {{"host": "{host}"}}}},
+                "profiles": {{"dev": {{}}, "staging eu": {{}}}}}}"#
+        ),
+    );
+    write(
+        &root.join("login.hurl"),
+        "GET {{host}}/token-{{who}}\nHTTP 200\n[Captures]\ntoken: jsonpath \"$.target\"\n",
+    );
+    write(&root.join("me.hurl"), "GET {{host}}/me\nX-Token: {{token}}\nHTTP 200\n[Asserts]\njsonpath \"$.headers['x-token']\" == \"/token-{{who}}\"\n");
+    let with = |profile: Option<&str>, who: &str, rest: &[&str]| {
+        let who = format!("who={who}");
+        let mut args = vec!["--cache-captures", "--variable", &who];
+        if let Some(p) = profile {
+            args.extend(["--profile", p]);
+        }
+        args.extend(rest);
+        let (code, _, err) = run(root, &args);
+        (code, err)
+    };
+    assert_eq!(with(Some("dev"), "dev", &["login.hurl"]).0, 0);
+    assert_eq!(with(Some("dev"), "dev", &["me.hurl"]).0, 0);
+    // Another profile, or none, has no token yet: nothing is sent.
+    for other in [Some("staging eu"), None] {
+        let (code, err) = with(other, "x", &["me.hurl"]);
+        assert_eq!(code, 3, "{other:?}: {err}");
+        assert!(
+            err.contains("token was captured with profile \"dev\""),
+            "{err}"
+        );
+    }
+    // Each keeps its own.
+    assert_eq!(with(Some("staging eu"), "eu", &["login.hurl"]).0, 0);
+    assert_eq!(with(None, "none", &["login.hurl"]).0, 0);
+    for (profile, who) in [
+        (Some("dev"), "dev"),
+        (Some("staging eu"), "eu"),
+        (None, "none"),
+    ] {
+        let (code, err) = with(profile, who, &["me.hurl"]);
+        assert_eq!(code, 0, "{profile:?}: {err}");
+    }
+    let ignore = std::fs::read_to_string(root.join(".hurl/.gitignore")).unwrap();
+    assert_eq!(ignore.matches(".env.cache").count(), 1, "{ignore}");
+    for name in [".env.cache", ".env.cache.dev", ".env.cache.staging%20eu"] {
+        assert!(root.join(".hurl").join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn hooks_see_earlier_results_of_their_own_profile_only() {
+    let host = echo_server();
+    let p = tempfile::tempdir().unwrap();
+    let root = p.path();
+    write(
+        &root.join(".hurl/settings.json"),
+        &format!(
+            r#"{{"variables": {{"inline": {{"host": "{host}"}}}}, "profiles": {{"dev": {{}}, "prod": {{}}}}}}"#
+        ),
+    );
+    write(
+        &root.join(".hurl/scripts/token.js"),
+        r#"request.headers.set("X-Token", steps.login?.captures.token ?? "none");"#,
+    );
+    write(
+        &root.join("api.hurl"),
+        "# @name login\nGET {{host}}/secret\nHTTP 200\n[Captures]\ntoken: jsonpath \"$.target\"\n\n# @before token.js\nGET {{host}}/me\nHTTP 200\n[Asserts]\njsonpath \"$.headers['x-token']\" == {{want}}\n",
+    );
+    let me = |profile: &str, want: &str| {
+        let want = format!("want={want}");
+        let args = ["--profile", profile, "--variable", &want, "--at-line", "8"];
+        let (code, _, err) = run(root, &[&args[..], &["api.hurl"]].concat());
+        assert_eq!(code, 0, "{profile} {want}: {err}");
+    };
+    let (code, _, err) = run(root, &["--profile", "dev", "--to-line", "2", "api.hurl"]);
+    assert_eq!(code, 0, "{err}");
+    me("dev", "/secret");
+    // The prod run keeps the login's dev result in the cache, and still doesn't use it.
+    me("prod", "none");
+    me("prod", "none");
+    me("dev", "/secret");
+}

@@ -37,6 +37,8 @@ pub mod request_edit;
 pub mod runlog;
 pub mod trace;
 
+use hurl_script::captures::capture_file;
+
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::Parser;
@@ -139,11 +141,12 @@ struct RunArgs {
     #[arg(long, conflicts_with = "at_line", value_parser = clap::value_parser!(u32).range(1..))]
     from_line: Option<u32>,
 
-    /// Cache captured variables to .env.cache for use in subsequent runs
+    /// Keep captured values for later runs with the same profile
     #[arg(long)]
     cache_captures: bool,
 
-    /// Path to cache file (default: .env.cache in workspace root)
+    /// File to keep captured values in (default: .hurl/.env.cache, or
+    /// .hurl/.env.cache.<profile> with --profile)
     #[arg(long)]
     cache_file: Option<PathBuf>,
 
@@ -1251,7 +1254,7 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         .context("loading the project settings (.hurl/settings.json)")?;
     tracing::debug!(config = ?args.config, cwd = %std::env::current_dir().unwrap_or_default().display(), "settings loaded");
 
-    // Discover and add .env files (including .env.cache if it exists)
+    // Discover and add .env files
     let discovered_env_files = discover_env_files();
     // Env files first, in order (Hurl lets a later variables file win), then the files
     // settings name.
@@ -1262,11 +1265,10 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
     let named = std::mem::take(&mut config.variables.files);
     config.variables.files = discovered_env_files.iter().cloned().chain(named).collect();
 
-    // Also load .hurl/.env.cache if it exists (for cached captures from previous runs)
+    // What earlier runs with the same profile captured
     let cache_file = args.cache_file.clone().unwrap_or_else(|| {
-        std::env::current_dir()
-            .unwrap_or_default()
-            .join(".hurl/.env.cache")
+        let root = std::env::current_dir().unwrap_or_default();
+        capture_file(&root, args.profile.as_deref())
     });
     if cache_file.exists() && !config.variables.files.contains(&cache_file) {
         // Insert cache file right after discovered env files, before inline vars
@@ -1530,7 +1532,7 @@ pub fn auth_command(
     config.variables.files.retain(|f| !env_files.contains(f));
     let named = std::mem::take(&mut config.variables.files);
     config.variables.files = env_files.iter().cloned().chain(named).collect();
-    let cache = root.join(".hurl/.env.cache");
+    let cache = capture_file(&root, profile);
     if cache.exists() {
         config.variables.files.push(cache);
     }
@@ -2370,6 +2372,7 @@ fn run_hurl_with_report(
     // Process each hurl file's report
     let mut all_captures = Vec::new();
     let mut unsaved = BTreeSet::new();
+    let mut undefined = BTreeSet::new();
     let hidden = hooks::NOTED
         .lock()
         .map(|n| n.hidden.clone())
@@ -2377,6 +2380,9 @@ fn run_hurl_with_report(
     for hurl_file in &args.files {
         if let Some(mut file_results) = parse_file_report(&report_dir, hurl_file, &sources)? {
             file_results.profile = args.profile.clone();
+            for e in &mut file_results.entries {
+                e.profile = args.profile.clone();
+            }
             // Save assertion and response cache for this file
             let cache_path = cache_path_for(&workspace_root, hurl_file);
             let kept = !is_scratch(hurl_file);
@@ -2450,6 +2456,17 @@ fn run_hurl_with_report(
                 );
             }
 
+            if exit_code == RUNTIME_ERROR {
+                undefined.extend(
+                    file_results
+                        .entries
+                        .iter()
+                        .flat_map(|e| &e.variables)
+                        .filter(|v| v.source == "undefined")
+                        .map(|v| v.name.clone()),
+                );
+            }
+
             // Collect captures, and the variables hooks set (`vars.set`), so a request sent
             // on its own later sees them too, as it sees captures.
             for entry in &file_results.entries {
@@ -2486,6 +2503,10 @@ fn run_hurl_with_report(
                 }
             }
         }
+    }
+
+    if args.cache_file.is_none() {
+        note_captures_elsewhere(&config, args.profile.as_deref(), &undefined);
     }
 
     // Update .env.cache if --cache-captures is enabled
@@ -3167,6 +3188,10 @@ struct HurlFileCache {
 struct EntryCacheResult {
     /// Entry index (1-based)
     index: u32,
+    /// Profile of the run that sent this request: a partial run keeps the results of
+    /// earlier ones, which may have used another
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
     /// Line number where entry starts
     line: u32,
     /// Line number where entry ends (exclusive)
@@ -3775,6 +3800,7 @@ fn parse_file_result(
                 .filter(|c| !c.is_empty())
                 .map(str::to_string);
             entries.push(EntryCacheResult {
+                profile: None,
                 curl,
                 index,
                 line,
@@ -3835,6 +3861,45 @@ fn merge_previous_entries(
     current.entries.extend(kept);
     current.entries.sort_by_key(|e| e.index);
     current.success = current.entries.iter().all(|e| e.success);
+}
+
+/// Hurl's exit code when a request could not be sent, as with an undefined variable.
+const RUNTIME_ERROR: i32 = 3;
+
+/// Says so when a variable the run lacked was captured by runs with another profile: values
+/// don't cross profiles, which looks like a lost login after switching.
+fn note_captures_elsewhere(
+    config: &HurlConfig,
+    profile: Option<&str>,
+    undefined: &BTreeSet<String>,
+) {
+    let root = std::env::current_dir().unwrap_or_default();
+    let mut others: Vec<Option<&str>> = config.profiles.keys().map(|p| Some(p.as_str())).collect();
+    others.sort();
+    others.insert(0, None);
+    others.retain(|p| *p != profile);
+    let captured: Vec<(Option<&str>, String)> = others
+        .into_iter()
+        .filter_map(|p| Some((p, fs::read_to_string(capture_file(&root, p)).ok()?)))
+        .collect();
+    let shown = |p: Option<&str>| match p {
+        Some(p) => format!("profile {p:?}"),
+        None => "no profile".to_string(),
+    };
+    for name in undefined {
+        let start = format!("{name}=");
+        let Some((from, _)) = captured
+            .iter()
+            .find(|(_, text)| text.lines().any(|l| l.starts_with(&start)))
+        else {
+            continue;
+        };
+        eprintln!(
+            "note: {name} was captured with {}, and this run uses {}. Each profile keeps its own captures: send the request that captures {name} with this one too.",
+            shown(*from),
+            shown(profile),
+        );
+    }
 }
 
 /// Updates .env.cache file with new captures, merging with existing values.
@@ -4614,6 +4679,7 @@ mod cache_v2_tests {
             name: None,
             skipped: None,
             curl: None,
+            profile: None,
         };
         let file = |entries: Vec<EntryCacheResult>| HurlFileCache {
             version: CACHE_VERSION,

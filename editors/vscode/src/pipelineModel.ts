@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { buildDataFlow, CalledFile, DataFlow, FlowLevel, FlowResult, VariableSource } from './dataFlow';
 import { entryLabel, parseEntries } from './model';
-import { inheritedLevels } from './project';
+import { captureFile, inheritedLevels } from './project';
 import { readSettingsJson } from './projectEdit';
 
 /** The project and the workspace levels above it, outermost first. */
@@ -46,7 +46,7 @@ function keyAt(text: string, key: string): { line?: number; character?: number }
  * Where each variable of a project is defined, across its workspace levels, in the order
  * the runner applies them (first wins): secrets; settings (the active profile, then inline
  * values; nearest level first); `.env` files (`.env.<profile>`, `.env.local`, `.env`;
- * nearest level first); the project's capture cache; other profiles; `HURL_VARIABLE_` variables.
+ * nearest level first); what runs with the profile captured; other profiles; `HURL_VARIABLE_` variables.
  */
 export function variableSources(root: string, profile?: string, env: NodeJS.ProcessEnv = process.env): (name: string) => VariableSource | undefined {
     const levels = flowLevels(root);
@@ -103,7 +103,7 @@ export function variableSources(root: string, profile?: string, env: NodeJS.Proc
         dotenv(s.dir, s.k, '.env.local');
         dotenv(s.dir, s.k, '.env');
     }
-    dotenv(root, levels.length - 1, '.env.cache');
+    dotenv(root, levels.length - 1, captureFile(profile));
     for (const s of settings) {
         for (const [p, v] of Object.entries(s.json.profiles ?? {})) {
             if (p !== profile) {

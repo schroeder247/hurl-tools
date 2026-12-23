@@ -700,6 +700,41 @@ fn settings_and_launch_options_apply_as_in_a_run() {
     let _ = child.wait();
 }
 
+/// A debugged request gets what runs with the same profile captured, and nothing else.
+#[test]
+fn captures_come_from_runs_with_the_same_profile() {
+    let port = serve();
+    let dir = project(&[
+        (".hurl/.env", format!("host=http://127.0.0.1:{port}\n")),
+        (".hurl/.env.cache", "token=\"plain\"\n".to_string()),
+        (".hurl/.env.cache.dev", "token=\"dev\"\n".to_string()),
+        (
+            ".hurl/settings.json",
+            json!({"profiles": {"dev": {}, "prod": {}}}).to_string(),
+        ),
+        (
+            "flow.hurl",
+            "GET {{host}}/a\nx-t: {{token}}\nHTTP 200\n".to_string(),
+        ),
+    ]);
+    for (options, token) in [
+        (json!({"stopOnEntry": true}), "plain"),
+        (json!({"stopOnEntry": true, "profile": "dev"}), "dev"),
+        (json!({"stopOnEntry": true, "profile": "prod"}), ""),
+    ] {
+        let (mut child, mut c) = launch(dir.path(), options, &[]);
+        let r = c.evaluate("{{token}}");
+        let result = r["body"]["result"].as_str().unwrap_or_default();
+        if token.is_empty() {
+            assert!(!result.contains("dev") && !result.contains("plain"), "{r}");
+        } else {
+            assert!(result.contains(token), "{r}");
+        }
+        drop(c);
+        let _ = child.wait();
+    }
+}
+
 /// Project variables show in their own scope and evaluate by name or template, secrets
 /// masked; objects from Watch expand.
 #[test]
