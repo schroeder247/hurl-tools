@@ -81,13 +81,13 @@ HTTP request options
 | `digest` | boolean | `false` | Use HTTP Digest authentication, with `user` (--digest). |
 | `headers` | array |  | Custom headers to pass to server |
 | `httpVersion` | string |  | HTTP version to use. "2-prior-knowledge" sends HTTP/2 over plain HTTP without the Upgrade request (--http2-prior-knowledge). One of `1.0`, `1.1`, `2`, `2-prior-knowledge`, `3`. |
-| `insecure` | boolean | `false` | Skip the check of TLS certificates. Off, so that a wrong or expired certificate fails. For a local server with its own certificate, turn it on in that profile only, or name the certificate in `cacert`. |
+| `insecure` | boolean | `false` | Skip the check of TLS certificates. Off by default, so that a wrong or expired certificate fails. For a local server with its own certificate, turn it on in that profile only, or name the certificate in `cacert`. |
 | `ipv4` | boolean | `false` | Use IPv4 addresses only |
 | `ipv6` | boolean | `false` | Use IPv6 addresses only |
 | `key` | string |  | Private key file path for client certificate |
 | `limitRate` | integer |  | Maximum transfer rate in bytes/second (0 = unlimited) |
-| `location` | boolean | `false` | Follow HTTP redirects. Off, as in Hurl: a test then sees the redirect itself (`HTTP 302` and its `Location`). For one request, use `location: true` in its [Options]. |
-| `locationTrusted` | boolean | `false` | Follow redirects and send credentials to every host they lead to. Off, so that a redirect can't pass a password or token to another server. |
+| `location` | boolean | `false` | Follow HTTP redirects. Off by default, as in Hurl: a test then sees the redirect itself (`HTTP 302` and its `Location`). For one request, use `location: true` in its [Options]. |
+| `locationTrusted` | boolean | `false` | Follow redirects and send credentials to every host they lead to. Off by default, so that a redirect can't pass a password or token to another server. |
 | `maxFilesize` | integer |  | Maximum file size to download in bytes (0 = unlimited) |
 | `maxRedirs` | integer | `50` | Maximum number of redirects (-1 = unlimited) |
 | `maxTime` | integer | `300` | Longest time for one request and its response, in seconds, as in Hurl. |
@@ -134,17 +134,17 @@ Execution options
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `continueOnError` | boolean | `false` | Run a file's remaining requests after one fails. Off, as in Hurl: later requests usually need what the failed one should have returned. The other files run either way. |
+| `continueOnError` | boolean | `false` | Run a file's remaining requests after one fails. Off by default, as in Hurl: later requests usually need what the failed one should have returned. The other files run either way. |
 | `delay` | integer | `0` | Delay before each request in milliseconds |
 | `fromEntry` | integer |  | Start execution from entry number (1-based) |
 | `ignoreAsserts` | boolean | `false` | Skip every assert: run the requests only (--no-assert). |
 | `jobs` | integer |  | How many files run at the same time with `parallel` (or `test`). By default, as many as the computer has CPU cores. |
 | `noJsonpathCoercion` | boolean | `false` | Compare JSONPath results as they are, without coercing a one-item list to its item (--no-jsonpath-coercion). |
-| `parallel` | boolean | `false` | Run files at the same time. Off, so that files run in order and a login in one reaches the next. Turn it on when the files don't depend on each other: they then share no cookies. Files that use each other's captures, or scripts, run in order all the same. |
+| `parallel` | boolean | `false` | Run files at the same time. Off by default, so that files run in order and a login in one reaches the next. Turn it on when the files don't depend on each other: they then share no cookies. Files that use each other's captures, or scripts, run in order all the same. |
 | `repeat` | integer | `1` | Repeat execution N times (-1 = infinite) |
 | `retry` | integer | `0` | How many times to try a request again when it fails or an assert does not hold (-1 = until it passes). None by default, so an unstable API shows up instead of passing on the second try. For one request that polls, use `retry` in its [Options]. |
 | `retryInterval` | integer | `1000` | Interval between retries in milliseconds |
-| `savedValues` | boolean | `false` | Start a run of a folder or the whole project with the captured values and cookies that earlier runs saved. Off, so that it gives the same result every time and in CI. A file or request that you run by name always starts with them. For one run, use --saved-values or --fresh. |
+| `savedValues` | boolean | `false` | Start a run of a folder or the whole project with the captured values and cookies that earlier runs saved. Off by default, so that it gives the same result every time and in CI. A file or request that you run by name always starts with them. For one run, use --saved-values or --fresh. |
 | `test` | boolean | `false` | Run in Hurl's test mode: a summary per file instead of the last response body, and files run at the same time, as with `parallel`. |
 | `toEntry` | integer |  | Stop execution at entry number (1-based) |
 

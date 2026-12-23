@@ -83,9 +83,9 @@ http.httpVersion                              *hurl-settings-http.httpVersion*
     Type: "1.0" | "1.1" | "2" | "2-prior-knowledge" | "3".
 
 http.insecure                                    *hurl-settings-http.insecure*
-    Skip the check of TLS certificates. Off, so that a wrong or expired
-    certificate fails. For a local server with its own certificate, turn it on
-    in that profile only, or name the certificate in `cacert`.
+    Skip the check of TLS certificates. Off by default, so that a wrong or
+    expired certificate fails. For a local server with its own certificate,
+    turn it on in that profile only, or name the certificate in `cacert`.
     Type: boolean. Default: false.
 
 http.ipv4                                            *hurl-settings-http.ipv4*
@@ -105,14 +105,15 @@ http.limitRate                                  *hurl-settings-http.limitRate*
     Type: integer.
 
 http.location                                    *hurl-settings-http.location*
-    Follow HTTP redirects. Off, as in Hurl: a test then sees the redirect
-    itself (`HTTP 302` and its `Location`). For one request, use
+    Follow HTTP redirects. Off by default, as in Hurl: a test then sees the
+    redirect itself (`HTTP 302` and its `Location`). For one request, use
     `location: true` in its [Options].
     Type: boolean. Default: false.
 
 http.locationTrusted                      *hurl-settings-http.locationTrusted*
-    Follow redirects and send credentials to every host they lead to. Off, so
-    that a redirect can't pass a password or token to another server.
+    Follow redirects and send credentials to every host they lead to. Off by
+    default, so that a redirect can't pass a password or token to another
+    server.
     Type: boolean. Default: false.
 
 http.maxFilesize                              *hurl-settings-http.maxFilesize*
@@ -258,9 +259,9 @@ run                                                        *hurl-settings-run*
 Execution options
 
 run.continueOnError                        *hurl-settings-run.continueOnError*
-    Run a file's remaining requests after one fails. Off, as in Hurl: later
-    requests usually need what the failed one should have returned. The other
-    files run either way.
+    Run a file's remaining requests after one fails. Off by default, as in
+    Hurl: later requests usually need what the failed one should have
+    returned. The other files run either way.
     Type: boolean. Default: false.
 
 run.delay                                            *hurl-settings-run.delay*
@@ -286,10 +287,10 @@ run.noJsonpathCoercion                  *hurl-settings-run.noJsonpathCoercion*
     Type: boolean. Default: false.
 
 run.parallel                                      *hurl-settings-run.parallel*
-    Run files at the same time. Off, so that files run in order and a login in
-    one reaches the next. Turn it on when the files don't depend on each
-    other: they then share no cookies. Files that use each other's captures,
-    or scripts, run in order all the same.
+    Run files at the same time. Off by default, so that files run in order and
+    a login in one reaches the next. Turn it on when the files don't depend on
+    each other: they then share no cookies. Files that use each other's
+    captures, or scripts, run in order all the same.
     Type: boolean. Default: false.
 
 run.repeat                                          *hurl-settings-run.repeat*
@@ -309,9 +310,9 @@ run.retryInterval                            *hurl-settings-run.retryInterval*
 
 run.savedValues                                *hurl-settings-run.savedValues*
     Start a run of a folder or the whole project with the captured values and
-    cookies that earlier runs saved. Off, so that it gives the same result
-    every time and in CI. A file or request that you run by name always starts
-    with them. For one run, use --saved-values or --fresh.
+    cookies that earlier runs saved. Off by default, so that it gives the same
+    result every time and in CI. A file or request that you run by name always
+    starts with them. For one run, use --saved-values or --fresh.
     Type: boolean. Default: false.
 
 run.test                                              *hurl-settings-run.test*
