@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as path from 'path';
 import type { HurlEntryResult } from '../run';
-import { applyRun, cachedRun, cacheSource, followRequests, movedResult, requestLineNow, requestText, runOutcome, sameRequest } from '../runResults';
+import { applyRun, cachedRun, cacheSource, followRequests, movedResult, requestLineNow, requestText, runOutcome, sameRequest, settleRetries } from '../runResults';
 
 const entry = (line: number, ok = true): HurlEntryResult => ({
     index: line,
@@ -80,6 +80,30 @@ describe('run results', () => {
     it('says how each run went, for Compare Runs', () => {
         assert.strictEqual(runOutcome([entry(1), entry(4)]), '$(pass) 2 requests, all passed');
         assert.strictEqual(runOutcome([entry(1), entry(4, false)]), '$(error) 1 of 2 failed');
+    });
+});
+
+describe('settleRetries', () => {
+    const tries = (index: number, line: number, ...oks: boolean[]) => oks.map((ok) => ({ ...entry(line, ok), index }));
+
+    it('counts the failed tries of a polled request on its last result', () => {
+        const text = 'GET http://x/a\nHTTP 200\n\nGET http://x/b\n[Options]\nretry: 5\nHTTP 200\n';
+        const settled = settleRetries([...tries(1, 1, true), ...tries(2, 4, false, false, true)], text);
+        assert.deepStrictEqual(settled.map((e) => [e.line, e.retries, e.asserts[0].success]), [[1, undefined, true], [4, 2, true]]);
+        // A poll that never got there is one failed request.
+        const failed = settleRetries(tries(2, 4, false, false, false), text);
+        assert.deepStrictEqual(failed.map((e) => [e.retries, e.asserts[0].success]), [[2, false]]);
+    });
+
+    it('keeps every round of a repeated request', () => {
+        const text = 'GET http://x/a\n[Options]\nrepeat: 3\nHTTP 200\n';
+        assert.strictEqual(settleRetries(tries(1, 1, true, false, true), text).length, 3);
+        assert.strictEqual(settleRetries(tries(1, 1, true, true, true)).length, 3);
+    });
+
+    it('adds to the retries an onError handler made, and leaves other requests alone', () => {
+        const list = [...tries(1, 1, false), { ...entry(1), index: 1, retries: 2 }, ...tries(2, 4, false), ...tries(3, 7, true)];
+        assert.deepStrictEqual(settleRetries(list).map((e) => [e.index, (e as { retries?: number }).retries]), [[1, 3], [2, undefined], [3, undefined]]);
     });
 });
 

@@ -11,7 +11,8 @@ import { registerVariablesPanel, VariablesPanel } from './variablesPanel';
 import { describeSource, resolveTool, terminalPathDir, ToolCommand } from './server';
 import { entryFailed, logEnv, projectRoot } from './run';
 import { registerWorkflows, Workflows } from './workflows';
-import { registerExport, registerImportCurl } from './importCurl';
+import { registerCurlPaste, registerExport, registerImportCurl } from './importCurl';
+import { registerSnippetCompletions, showServerSnippets } from './snippetCompletions';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 import {
     LanguageClient,
@@ -65,6 +66,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<HurlEx
     workflows = registerWorkflows(context, () => tool('run'), outputChannel);
     registerImportCurl(context, () => tool('run'));
     registerExport(context, () => tool('run'));
+    context.subscriptions.push(registerCurlPaste(() => tool('run')));
+    registerSnippetCompletions(context);
     const store = workflows.store;
 
     // VS Code's built-in dotenv language claims every file named .env by exact name,
@@ -258,7 +261,9 @@ async function startLanguageServer(_context: vscode.ExtensionContext): Promise<b
         middleware: {
             // The extension draws its own CodeLens (Send, Run to here, Debug, last result);
             // the server's lenses are for editors without one, so drop them here.
-            provideCodeLenses: () => []
+            provideCodeLenses: () => [],
+            provideCompletionItem: async (document, position, context, token, next) =>
+                showServerSnippets(await next(document, position, context, token))
         }
     };
 

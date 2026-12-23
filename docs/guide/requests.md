@@ -16,6 +16,11 @@ covers what VS Code does with it. For Neovim, see
 | Run every request in the file (also ▷ in the editor title) | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>Enter</kbd> |
 | Run the file in a terminal with Hurl's verbose output | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> |
 
+To try something without naming a file, run **Hurl: New Scratch Request** (also under
+**File > New File...**). It opens `.hurl/cache/scratch.hurl`, which Git ignores and test runs
+leave out; without a Hurl project it is kept outside your folder. Sending from an unsaved Hurl
+tab keeps its text in a scratch file as well. **Save As** puts one in your project.
+
 Above every request, CodeLens offers:
 
 - **Send**: runs this request only. Captures from earlier requests are reused from their
@@ -32,10 +37,12 @@ reads as part of this run. The outcome shows in the status bar until the next ru
 in a terminal (`hurl-tools run`, **Run File in Terminal**) updates the marks, the response
 viewer and Test Explorer too.
 
-The other way round, **Hurl: Paste cURL as Hurl** turns the cURL command on the clipboard
-(a browser's "Copy as cURL", a snippet from API docs) into a Hurl request at the cursor. It
-reads commands copied for bash, PowerShell or cmd.exe, with forms, uploads and cookies, turns
-`$TOKEN` into `{{TOKEN}}`, and names an option that Hurl has no equivalent for in a comment.
+The other way round, paste a cURL command (a browser's "Copy as cURL", a snippet from API docs)
+on an empty line of a `.hurl` file and it becomes a Hurl request. Undo, or the paste menu
+beside it, gives the text itself. **Hurl: Paste cURL as Hurl** does it from anywhere, into the
+scratch file when no `.hurl` file is open. It reads commands copied for bash, PowerShell or
+cmd.exe, with forms, uploads and cookies, turns `$TOKEN` into `{{TOKEN}}`, and names an option
+that Hurl has no equivalent for in a comment.
 On the command line it is `hurl-tools import curl`.
 
 It also fits the request to your project: a URL that starts with a base URL variable's value
@@ -108,7 +115,7 @@ defined: the `.env` line, the settings key or the capture.
 
 ## Snippets
 
-Type a prefix and press <kbd>Tab</kbd>. The ones you'll use most:
+Type a prefix at the start of a line and press <kbd>Tab</kbd>. The ones you'll use most:
 
 | Prefix | Inserts |
 |---|---|

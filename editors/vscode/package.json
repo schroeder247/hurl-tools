@@ -61,7 +61,9 @@
     ],
     "configurationDefaults": {
       "[hurl]": {
-        "editor.tabCompletion": "onlySnippets"
+        "editor.tabCompletion": "onlySnippets",
+        "editor.snippetSuggestions": "none",
+        "editor.acceptSuggestionOnEnter": "smart"
       }
     },
     "languages": [
@@ -515,6 +517,12 @@
         "title": "New Request File...",
         "category": "Hurl",
         "icon": "$(new-file)"
+      },
+      {
+        "command": "hurl.newScratch",
+        "title": "New Scratch Request",
+        "category": "Hurl",
+        "icon": "$(edit)"
       },
       {
         "command": "hurl.initProject",
@@ -1034,7 +1042,7 @@
         },
         {
           "command": "hurl.pasteCurl",
-          "when": "editorLangId == hurl || !editorIsOpen"
+          "when": "editorLangId == hurl || hurl.workspaceHasHurl || !editorIsOpen"
         },
         {
           "command": "hurl.exportJson",
@@ -1942,9 +1950,13 @@
           "group": "1_request@1"
         },
         {
+          "command": "hurl.newScratch",
+          "group": "1_request@2"
+        },
+        {
           "command": "hurl.sync.pull",
           "when": "config.hurl.sync.enabled",
-          "group": "1_request@2"
+          "group": "1_request@3"
         },
         {
           "command": "hurl.var.add",
@@ -1979,6 +1991,16 @@
           "command": "hurl.addCi",
           "when": "hurl.hasProject",
           "group": "4_project@2"
+        }
+      ],
+      "file/newFile": [
+        {
+          "command": "hurl.newScratch",
+          "group": "file@1"
+        },
+        {
+          "command": "hurl.newRequest",
+          "group": "file@2"
         }
       ]
     },

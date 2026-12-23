@@ -84,9 +84,14 @@ the response: each header, parameter, cookie or body it put in links to the line
 | `profile` | the active profile's name | |
 | `test`, `expect` | | record checks, see below |
 | `console` | | `log`, `info`, `warn`, `error` go to the Hurl output |
-| standard globals | `crypto` (`subtle.digest`, HMAC `importKey`/`sign`/`verify`, `getRandomValues`, `randomUUID`), `TextEncoder`, `TextDecoder`, `btoa`, `atob` | |
+| standard globals | `crypto` (`subtle.digest`, HMAC `importKey`/`sign`/`verify`, `getRandomValues`, `randomUUID`), `TextEncoder`, `TextDecoder`, `btoa`, `atob`, `URL`, `URLSearchParams`, `structuredClone`, `setTimeout`, `setInterval` | |
 
-Secrets are masked as `***` in everything a script logs.
+A script ends when its timers have run, so `await new Promise((r) => setTimeout(r, 500))` waits
+half a second. That time counts toward `scripts.timeoutMs`. To send a request again after a
+wait, use [`retry({ wait })`](./control-flow.md#handle-failures-onerror), which doesn't.
+
+Secrets are masked as `***` in everything a script logs. What a script logged before it failed
+is kept, so `console.log` finds a bug in it.
 
 ### Change the request
 
@@ -110,7 +115,8 @@ Text is used as UTF-8; the result is hex unless you ask for `"base64"`, `"base64
 ```js
 // .hurl/scripts/sign.js  (@before)
 const timestamp = Math.floor(Date.now() / 1000);
-const payload = `${timestamp}.${request.method}.${request.url}.${request.body.text()}`;
+const { pathname, search } = new URL(request.url);
+const payload = `${timestamp}.${request.method}.${pathname}${search}.${request.body.text()}`;
 request.headers.set("X-Timestamp", String(timestamp));
 request.headers.set("X-Signature", hurl.hmac("sha256", secrets.get("API_SECRET"), payload, "base64"));
 request.headers.set("X-Content-SHA256", hurl.hash("sha256", request.body.text()));

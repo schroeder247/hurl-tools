@@ -34,7 +34,7 @@ Change them in **Preferences: Open Keyboard Shortcuts** by searching for `hurl`.
 | Rerun Last Request | Runs whatever you ran last again |
 | Run Again | From a response, a file or a run in the Responses view |
 | Copy Request as cURL | Copies the request as a `curl` command |
-| Paste cURL as Hurl | Turns the `curl` command on the clipboard into a request |
+| Paste cURL as Hurl | Turns the `curl` command on the clipboard into a request (pasting on an empty line does too) |
 | Export File as JSON / Export File as HTML | Opens the file as Hurl's JSON model, or as highlighted HTML to share, in a new editor |
 | Edit Request as Form | Opens the [request form](../guide/request-form.md) for the request under the cursor |
 
@@ -76,6 +76,7 @@ Without a cookie selected in the [Cookies view](../guide/responses.md#cookies), 
 | Add... | One menu for everything you can add: a request file, variable, profile, secret, cookie, auth, script hook, project, OpenAPI pull or CI workflow (also the **+** in the sidebar) |
 | Create Hurl Project... | Sets up `.hurl/` in a folder |
 | New Request File... | Creates a `.hurl` file |
+| New Scratch Request | Opens a request to try things in, outside Git and test runs |
 | Select Profile... | Picks the active profile (also in the status bar) |
 | Use Profile | From the Variables & Profiles view: makes a profile the active one |
 | Add Profile... / Rename Profile... / Delete Profile | Edit profiles in `settings.json` |

@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { inheritedLevels, isValidSecretName, missingSecrets, readSettings, secretEnv } from './project';
+import { environmentSecrets, inheritedLevels, isValidSecretName, missingSecrets, readSettings, secretEnv } from './project';
 import { requireSecret } from './projectEdit';
 import { projectRoot } from './run';
 import { editText } from './sidebar';
@@ -156,7 +156,7 @@ export class ProjectSecrets implements vscode.Disposable {
             return;
         }
         this.prompted.add(root);
-        const missing = missingSecrets(readSettings(root).requiredSecrets, await this.all(root));
+        const missing = missingSecrets(readSettings(root).requiredSecrets, { ...environmentSecrets(), ...(await this.all(root)) });
         if (missing.length === 0) {
             return;
         }

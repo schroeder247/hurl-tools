@@ -4,7 +4,7 @@ import * as path from 'path';
 import { parseJson } from './json';
 import type { HurlEntryResult } from './run';
 import { buildLog, linkLog, parseLog, RunLog, runLogOf } from './runLog';
-import { CacheEntry, fromCache } from './runResults';
+import { CacheEntry, fromCache, settleRetries } from './runResults';
 
 const HISTORY = path.join('.hurl', 'history');
 
@@ -42,7 +42,13 @@ export function readRecordedRun(root: string, file: string): HurlEntryResult[] {
     } catch {
         // Recorded by an older hurl-tools: it has no log.
     }
-    return entries;
+    let source: string | undefined;
+    try {
+        source = fs.readFileSync(path.join(root, path.relative(path.join(root, HISTORY), path.dirname(file))), 'utf8');
+    } catch {
+        // The .hurl file is gone.
+    }
+    return settleRetries(entries, source);
 }
 
 /**

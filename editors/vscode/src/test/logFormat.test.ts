@@ -137,6 +137,13 @@ describe('run problems', () => {
         assert.deepStrictEqual(parseProblems(block('retry').join('\n')), []);
     });
 
+    it('keeps failures in a file a script ran apart from the file that was run', () => {
+        const stderr = ['error: Undefined variable', '  --> /w/helpers/_login.hurl:3:18', '   |', ' 3 | secret: {{S}}', '   |            ^ you must set the variable S', '   |', '',
+            'error: Hook failed', '  --> flows/a.hurl:1', "   | login.js: test '_login.hurl' failed"].join('\n');
+        const problems = runProblems({ file: '/w/flows/a.hurl', exitCode: 4, stderr, files: [], finishedAt: new Date() });
+        assert.deepStrictEqual(problems.map((p) => [p.file, p.line]), [[undefined, 0], ['/w/helpers/_login.hurl', 2]]);
+    });
+
     it('explains a URL that needs encoding', () => {
         const stderr = ['error: HTTP connection', '  --> a.hurl:1:5', '   |', '   | GET {{host}}/pets?b={{user}}', '   |     ^^^^^^^^^^^^^^^^^^^^^^^^^ (3) URL rejected: Malformed input to a URL function', '   |'].join('\n');
         const [p] = parseProblems(stderr);

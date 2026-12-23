@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { tidyImportedCurl } from './curlTidy';
 import { curlImportContext } from './project';
 import { projectRoot } from './run';
+import { Scratch } from './scratch';
 import { ToolCommand } from './server';
 
 /** Looks like one or more cURL command lines (after an optional `$ ` prompt). */
@@ -72,11 +73,51 @@ export function registerImportCurl(context: vscode.ExtensionContext, tool: () =>
             const prefix = lineText.trim() === '' ? before : '\n\n';
             await editor.edit((b) => b.replace(editor.selection, `${prefix}${hurl.trimEnd()}\n`));
         } else {
-            const doc = await vscode.workspace.openTextDocument({ language: 'hurl', content: hurl });
-            await vscode.window.showTextDocument(doc);
+            // A file, not an unsaved tab: it can be sent right away.
+            await new Scratch(context.globalStorageUri).add(hurl);
         }
         vscode.window.setStatusBarMessage('Pasted cURL as Hurl', 2000);
     }));
+}
+
+/** Whether the line at `at` is inside a multiline string (between two ``` lines). */
+function insideFence(doc: vscode.TextDocument, at: number): boolean {
+    let open = false;
+    for (let i = 0; i < at; i++) {
+        if (doc.lineAt(i).text.split('```').length % 2 === 0) {
+            open = !open;
+        }
+    }
+    return open;
+}
+
+/**
+ * Pasting a cURL command on an empty line of a .hurl file pastes the request it makes.
+ * The editor's paste menu offers the text as it is too, and Undo takes it back.
+ */
+export function registerCurlPaste(tool: () => ToolCommand): vscode.Disposable {
+    // Since VS Code 1.97; the command does the same in older ones.
+    if (typeof vscode.languages.registerDocumentPasteEditProvider !== 'function') {
+        return new vscode.Disposable(() => undefined);
+    }
+    const kind = vscode.DocumentDropOrPasteEditKind.Empty.append('hurl', 'curl');
+    return vscode.languages.registerDocumentPasteEditProvider({ language: 'hurl' }, {
+        async provideDocumentPasteEdits(doc, ranges, data, _context, token) {
+            const text = await data.get('text/plain')?.asString();
+            const line = ranges[0]?.start.line;
+            if (!text || ranges.length !== 1 || token.isCancellationRequested || !looksLikeCurl(text)
+                || doc.getText(new vscode.Range(line, 0, line, ranges[0].start.character)).trim() !== '' || insideFence(doc, line)) {
+                return undefined;
+            }
+            try {
+                const root = doc.uri.scheme === 'file' ? projectRoot(doc.uri.fsPath) : undefined;
+                const hurl = tidyImportedCurl(await curlToHurl(tool(), text), root ? curlImportContext(root) : { urls: {}, followsRedirects: false });
+                return [new vscode.DocumentPasteEdit(hurl.trimEnd(), 'Paste cURL as Hurl', kind)];
+            } catch {
+                return undefined; // Not a command it can read: the text itself.
+            }
+        }
+    }, { providedPasteEditKinds: [kind], pasteMimeTypes: ['text/plain'] });
 }
 
 /**

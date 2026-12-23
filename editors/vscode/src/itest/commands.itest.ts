@@ -292,6 +292,15 @@ describe('Every Hurl command', function () {
                 }
             }
         }],
+        ['hurl.newScratch', {
+            how: 'palette, Add menu or New File...',
+            run: async () => {
+                await exec('hurl.newScratch');
+                const doc = vscode.window.activeTextEditor!.document;
+                assert.ok(doc.uri.fsPath.endsWith(path.join('.hurl', 'cache', 'scratch.hurl')), doc.uri.fsPath);
+                assert.match(doc.getText(), /^GET /m);
+            }
+        }],
         ['hurl.exportJson', {
             how: 'palette, api.hurl open',
             run: async () => {

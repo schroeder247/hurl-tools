@@ -17,7 +17,7 @@ const menus: Record<string, MenuItem[]> = pkg.contributes.menus;
 const palette = new Map((menus.commandPalette ?? []).map((m) => [m.command!, m.when]));
 
 /** Commands that work anywhere, even before a workspace has Hurl files. */
-const ANYWHERE = ['hurl.initProject', 'hurl.gettingStarted'];
+const ANYWHERE = ['hurl.initProject', 'hurl.gettingStarted', 'hurl.newScratch'];
 
 describe('package.json commands', () => {
     it('each has a "Hurl" category and a title in title case', () => {

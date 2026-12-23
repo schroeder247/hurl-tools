@@ -7,7 +7,7 @@ import { parseJson } from './json';
 import { explainError } from './logFormat';
 import { buildLog, FileLog } from './runLog';
 import { ToolCommand } from './server';
-import { applyRun, CacheEntry, cachedRun, cacheSource, entryFailed, followRequests, fromCache, movedResult, requestText } from './runResults';
+import { applyRun, CacheEntry, cachedRun, cacheSource, entryFailed, followRequests, fromCache, movedResult, requestText, settleRetries } from './runResults';
 import { ensureTrusted, proxyEnv, RESTRICTED_MESSAGE } from './trust';
 
 export { CacheEntry, cachedRun, cacheSource, entryFailed, fromCache };
@@ -239,6 +239,7 @@ export async function runHurl(
                     if (f.log?.steps) {
                         buildLog(path.resolve(cwd, f.filename), cwd, f.log, f.entries);
                     }
+                    f.entries = settleRetries(f.entries, textOnDisk(path.resolve(cwd, f.filename)));
                 }
                 resolve({
                     file,
@@ -255,6 +256,14 @@ export async function runHurl(
             }
         });
     });
+}
+
+function textOnDisk(file: string): string | undefined {
+    try {
+        return fs.readFileSync(file, 'utf8');
+    } catch {
+        return undefined;
+    }
 }
 
 /** Editor runs per project folder: how many are running, and when recent ones ran. */

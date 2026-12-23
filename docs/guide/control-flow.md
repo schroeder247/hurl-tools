@@ -145,7 +145,7 @@ there's no response, or a hook throws. The script reads `event` and decides:
 
 | Call | Result |
 |---|---|
-| `retry()` or `retry({ vars })` | Runs the request again, optionally with changed variables |
+| `retry()` or `retry({ vars, wait })` | Runs the request again, optionally with changed variables or after `wait` milliseconds |
 | `skip(reason)` | Marks it skipped and goes on |
 | `abort(reason)` | Stops the file |
 | nothing | The failure stands: the file stops there, as Hurl does (with `"run": {"continueOnError": true}` its other requests still run) |
@@ -159,6 +159,16 @@ HTTP 200
 ```js
 // .hurl/scripts/retry-503.js
 if (event.status === 503 && event.canRetry) retry();
+```
+
+A handler that waits as long as a rate-limited API asks for. The wait is outside the script, so
+it can be longer than `scripts.timeoutMs`:
+
+```js
+// .hurl/scripts/wait-429.js  (@onError)
+if (event.status === 429 && event.canRetry) {
+  retry({ wait: Number(response.headers.get("retry-after") ?? 1) * 1000 });
+}
 ```
 
 A handler that logs in again and retries with a fresh token:

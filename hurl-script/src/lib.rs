@@ -36,6 +36,8 @@ mod glibc_compat;
 #[cfg(feature = "v8")]
 mod inspector;
 pub mod plain;
+#[cfg(feature = "v8")]
+mod url_ops;
 
 #[cfg(feature = "v8")]
 const PRELUDE: &str = include_str!("js/prelude.js");
@@ -442,6 +444,10 @@ deno_core::extension!(
         crypto::ops::op_hurl_hmac,
         crypto::ops::op_hurl_hmac_verify,
         crypto::ops::op_hurl_random,
+        url_ops::op_hurl_url_parse,
+        url_ops::op_hurl_url_set,
+        url_ops::op_hurl_query_parse,
+        url_ops::op_hurl_query_encode,
     ]
 );
 
@@ -450,6 +456,22 @@ impl HookOutput {
         self.tests.iter().filter(|t| !t.passed)
     }
 }
+
+/// A hook that failed: it threw, or was stopped.
+#[derive(Debug, Clone)]
+pub struct HookFailure {
+    pub message: String,
+    /// The console output and `test()` results from before it failed.
+    pub partial: HookOutput,
+}
+
+impl std::fmt::Display for HookFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HookFailure {}
 
 /// A hook waiting for a JavaScript debugger.
 #[derive(Debug, Clone, PartialEq)]
@@ -589,7 +611,8 @@ impl ScriptHost {
                 .build()
                 .context("starting the script runtime")?;
             let started = std::time::Instant::now();
-            let result = rt.block_on(self.run_async(&root, &script, input, runner));
+            let mut partial = HookOutput::default();
+            let result = rt.block_on(self.run_async(&root, &script, input, runner, &mut partial));
             tracing::debug!(
                 script = %display_name(&root, &script),
                 phase = input.phase.as_str(),
@@ -605,10 +628,12 @@ impl ScriptHost {
                     .unwrap_or_default();
                 let source = std::fs::read_to_string(&script).unwrap_or_default();
                 let text = plain::clean_error(&text);
-                match plain::explain(&source, input.phase.as_str(), &text, &file) {
-                    Some(hint) => anyhow!("{hint}: {text}"),
-                    None => anyhow!("{text}"),
-                }
+                let message = match plain::explain(&source, input.phase.as_str(), &text, &file) {
+                    Some(hint) => format!("{hint}: {text}"),
+                    None => text,
+                };
+                redact(&mut partial, &input.secrets);
+                anyhow::Error::new(HookFailure { message, partial })
             })?;
             redact(&mut output, &input.secrets);
             Ok(output)
@@ -630,6 +655,7 @@ impl ScriptHost {
         script: &Path,
         input: &HookInput,
         runner: Option<RunFn>,
+        partial: &mut HookOutput,
     ) -> Result<HookOutput> {
         // A plain script (no exports) is served wrapped; see `plain`.
         let plain = std::fs::read_to_string(script)
@@ -713,6 +739,11 @@ impl ScriptHost {
         let result = self.evaluate(&mut runtime, root, script, input).await;
         let _ = done_tx.send(());
         let timed_out = watchdog.join().unwrap_or(false);
+        if result.is_err() || timed_out {
+            // A stopped script leaves the engine stopped; its output is still there.
+            runtime.v8_isolate().cancel_terminate_execution();
+            *partial = partial_output(&mut runtime).unwrap_or_default();
+        }
         if out_of_memory.get() {
             bail!(
                 "{} ran out of memory (hooks may use up to {} MB)",
@@ -780,6 +811,20 @@ impl ScriptHost {
         let text = local.to_rust_string_lossy(scope);
         serde_json::from_str(&text).context("reading the hook result")
     }
+}
+
+/// What a hook that failed had logged and tested.
+#[cfg(feature = "v8")]
+fn partial_output(runtime: &mut JsRuntime) -> Option<HookOutput> {
+    let value = runtime
+        .execute_script("hurl:partial", "globalThis.__hurlPartial?.() ?? null")
+        .ok()?;
+    deno_core::scope!(scope, runtime);
+    let local = deno_core::v8::Local::new(scope, value);
+    if local.is_null_or_undefined() {
+        return None;
+    }
+    serde_json::from_str(&local.to_rust_string_lossy(scope)).ok()
 }
 
 fn display_name(root: &Path, script: &Path) -> String {
