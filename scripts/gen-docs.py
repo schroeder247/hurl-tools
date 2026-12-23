@@ -461,8 +461,23 @@ GENERATED = {
 # Coverage of the hand-written pages
 
 
-def missing():
+def wrong_defaults():
+    """Rows of settings-json.md whose default is not the schema's."""
+    page = "docs/reference/settings-json.md"
+    text = read(page)
     problems = []
+    for name, spec in SCHEMA["properties"].items():
+        section = re.search(rf"(?ms)^### `{re.escape(name)}`$(.*?)(?=^### |\Z)", text)
+        for key, value in spec.get("properties", {}).items() if section else ():
+            row = re.search(rf"(?m)^\| `{re.escape(key)}` \| [^|]* \| ([^|]*) \|", section[1])
+            want = f"`{json.dumps(value['default'])}`" if "default" in value else ""
+            if row and row[1].strip() != want:
+                problems.append(f"{page}: the default of {name}.{key} is {want or 'not set'}, not {row[1].strip()}")
+    return problems
+
+
+def missing():
+    problems = wrong_defaults()
 
     def need(page, what, needles):
         text = read(page)

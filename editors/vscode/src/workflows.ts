@@ -547,7 +547,8 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         }
         const cts = new vscode.CancellationTokenSource();
         void vscode.commands.executeCommand('workbench.view.testing.focus');
-        await tests.run(new vscode.TestRunRequest(items), cts.token);
+        // The files of a folder or the workspace, so it starts fresh as those do.
+        await tests.run(new vscode.TestRunRequest(items), cts.token, true);
     };
 
     reg('hurl.runFolder', async (arg?: unknown) => {

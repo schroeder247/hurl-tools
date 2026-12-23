@@ -5,7 +5,7 @@ import { formatRun, gist } from './logFormat';
 import { logOptions } from './log';
 import { findHurlFiles, isLibraryFile } from './discovery';
 import { calledHelpers } from './helpers';
-import { entryFailed, firstError, HurlEntryResult, projectRoot, ResultStore, runHurl, RunResult } from './run';
+import { entryFailed, firstError, HurlEntryResult, projectRoot, ResultStore, runHurl, RunResult, WholeRun } from './run';
 import { inheritedLevels, levelValueCount } from './project';
 import { ToolCommand } from './server';
 import { ensureTrusted, RESTRICTED_MESSAGE } from './trust';
@@ -16,6 +16,13 @@ const UNTRUSTED = 'Restricted Mode: trust this folder to run';
 /** An assert's message with what was wrong first: the editor shows one line of it. */
 function assertText(message?: string): string {
     return message?.includes('\n') ? `${gist(message)}\n\n${message}` : message ?? 'Assert failed';
+}
+
+/** Orders paths folder by folder, as `hurl-tools run` does. */
+function byPath(a: string, b: string): number {
+    const [x, y] = [a.split(path.sep), b.split(path.sep)];
+    const i = x.findIndex((part, n) => part !== y[n]);
+    return i < 0 ? x.length - y.length : y[i] === undefined || x[i] > y[i] ? 1 : -1;
 }
 
 /** What a test item stands for. Files and entries are the runnable units. */
@@ -314,9 +321,26 @@ export class HurlTestController implements vscode.Disposable {
         return plan;
     }
 
-    async run(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
+    /**
+     * Whether `request` is for a folder, a project or everything, not for files or requests
+     * someone picked (or that failed, with Rerun Failed Tests).
+     */
+    private isWhole(request: vscode.TestRunRequest): boolean {
+        return !request.include || request.include.some((i) => !['file', 'entry'].includes(this.kinds.get(i) ?? 'entry'));
+    }
+
+    /**
+     * Runs `request`. `whole`: it is a run of a folder or project ({@link WholeRun}), also
+     * when it lists the files.
+     */
+    async run(request: vscode.TestRunRequest, token: vscode.CancellationToken, whole = this.isWhole(request)): Promise<void> {
         const run = this.controller.createTestRun(request);
-        const plan = this.plan(request);
+        let plan = this.plan(request);
+        const start = whole && vscode.workspace.isTrusted ? new WholeRun() : undefined;
+        if (whole) {
+            // The order of `hurl-tools run`, as one file can need what another captures.
+            plan = new Map([...plan].sort(([a], [b]) => byPath(a.uri!.fsPath, b.uri!.fsPath)));
+        }
         // A run started by a command (Run Folder) has no token of its own: the Testing
         // view's Stop reaches it through the test run.
         const stop = new vscode.CancellationTokenSource();
@@ -325,14 +349,15 @@ export class HurlTestController implements vscode.Disposable {
             stop.cancel();
         }
         try {
-            await this.runPlan(run, plan, stop.token);
+            await this.runPlan(run, plan, stop.token, start?.dir);
         } finally {
             run.end();
             subs.forEach((s) => s.dispose());
+            start?.dispose();
         }
     }
 
-    private async runPlan(run: vscode.TestRun, plan: Map<vscode.TestItem, vscode.TestItem[] | 'all'>, token: vscode.CancellationToken): Promise<void> {
+    private async runPlan(run: vscode.TestRun, plan: Map<vscode.TestItem, vscode.TestItem[] | 'all'>, token: vscode.CancellationToken, whole?: string): Promise<void> {
         if (!vscode.workspace.isTrusted) {
             // One notice for the whole run, not one per file.
             void ensureTrusted();
@@ -363,7 +388,8 @@ export class HurlTestController implements vscode.Disposable {
                 await doc?.save();
                 result = await runHurl(this.tool(), file.uri!.fsPath, {
                     toLine: wanted === 'all' ? undefined : lastLine,
-                    profile: this.profile(file.uri!.fsPath)
+                    profile: this.profile(file.uri!.fsPath),
+                    whole
                 }, token);
             } catch (e) {
                 const msg = new vscode.TestMessage(`Could not start hurl-tools: ${e instanceof Error ? e.message : e}`);
