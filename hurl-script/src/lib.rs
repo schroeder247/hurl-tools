@@ -36,6 +36,7 @@ mod glibc_compat;
 #[cfg(feature = "v8")]
 mod inspector;
 pub mod plain;
+pub mod profile_files;
 #[cfg(feature = "v8")]
 mod url_ops;
 

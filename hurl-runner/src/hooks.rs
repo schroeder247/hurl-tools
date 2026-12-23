@@ -724,7 +724,7 @@ impl EntryRunner {
         let _ = fs::remove_file(&report);
         let start = done.len();
         let id = RUNNERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let steps = cached_steps(file, &entries);
+        let steps = cached_steps(file, &entries, run.profile.as_deref());
         let (base_args, jar) = split_args(std::mem::take(&mut run.base_args));
         run.base_args = base_args;
         let has_file_root = run.base_args.iter().any(|a| a == "--file-root");
@@ -3027,7 +3027,14 @@ pub(crate) fn write_report(path: &Path, files: &[Value]) -> Result<()> {
 /// The latest data of each request of `file` from the project's cache, if it has run before.
 /// The cache is looked up from the working directory first, then from the nearest folder
 /// with a `.hurl` folder, matching where hurl-runner writes it.
-fn cached_steps(file: &Path, entries: &[EntryHooks]) -> BTreeMap<u32, StepInfo> {
+///
+/// Results of runs with another profile are left out: their captures and bodies can hold a
+/// token of another environment.
+fn cached_steps(
+    file: &Path,
+    entries: &[EntryHooks],
+    profile: Option<&str>,
+) -> BTreeMap<u32, StepInfo> {
     let mut roots: Vec<PathBuf> = std::env::current_dir().into_iter().collect();
     let abs = if file.is_absolute() {
         file.to_path_buf()
@@ -3046,6 +3053,9 @@ fn cached_steps(file: &Path, entries: &[EntryHooks]) -> BTreeMap<u32, StepInfo> 
     });
     let mut steps = BTreeMap::new();
     for e in cache.map(|c| c.entries).unwrap_or_default() {
+        if e.profile.as_deref() != profile {
+            continue;
+        }
         let Some(entry) = entries.iter().find(|h| h.index == e.index) else {
             continue;
         };

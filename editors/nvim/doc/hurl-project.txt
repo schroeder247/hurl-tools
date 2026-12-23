@@ -39,7 +39,8 @@ Committed, so everyone who clones the repository has them:
 Yours alone (`.hurl/.gitignore` keeps them out of Git):
 
     .env.local          your own values
-    .env.cache          captures of the last runs
+    .env.cache          captures of the last runs, .env.cache.<profile>
+                        for runs with a profile
     cache/              the latest result of each request, cookies, tokens,
                         and |:Hurl-scratch|'s file
     history/            the last runs of each file: |hurl-history|
@@ -103,8 +104,10 @@ value and where it comes from. From lowest to highest, a later source wins:
     6. captures, and `vars.set()` in scripts, as the run goes on
 
 Captures are kept between runs in `.hurl/.env.cache`, so a request sent on its
-own can use what an earlier one captured. Kept ones win over `.env` files, but
-not over settings.json. Delete the file to forget them.
+own can use what an earlier one captured. Each profile keeps its own, in
+`.hurl/.env.cache.<profile>`: a token of one environment never reaches another,
+so log in once after switching. Kept ones win over `.env` files, but not over
+settings.json. Delete the file to forget them.
 
 `.env` files: >sh
     # .hurl/.env
@@ -248,7 +251,8 @@ body.
 
 Cookies a server sets are kept in `.hurl/cache/cookies.txt` and sent with
 later requests of the project, also from other files and in later runs, so a
-login in one file serves the others. The Headers view lists the cookies a
+login in one file serves the others. Each profile keeps its own, in
+`cookies.<profile>.txt` there. The Headers view lists the cookies a
 response set. To add one yourself, use a [Cookies] section.
 
 `"cookies": { "persist": false }` keeps them within a run. See

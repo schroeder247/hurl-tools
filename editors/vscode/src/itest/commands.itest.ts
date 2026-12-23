@@ -4,6 +4,7 @@ import * as http from 'http';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { HurlExtensionApi } from '../extension';
+import { cookieJarFile } from '../project';
 import type { RunResult } from '../run';
 import { eventually, eventuallyAsync, within } from './helpers';
 import { Prompts, Shown } from './prompts';
@@ -41,6 +42,8 @@ describe('Every Hurl command', function () {
     /** File text with LF line endings (Windows checks the fixtures out with CRLF). */
     const lf = (t: string) => t.replace(/\r\n/g, '\n');
     const read = (...p: string[]) => (fs.existsSync(f(...p)) ? lf(fs.readFileSync(f(...p), 'utf8')) : '');
+    /** The cookie jar of the selected profile. */
+    const jar = () => `.hurl/cache/${cookieJarFile(api.profileFor(f('api.hurl')))}`;
     const exec = <T = unknown>(id: string, ...args: unknown[]) => vscode.commands.executeCommand<T>(id, ...args);
     const clip = () => vscode.env.clipboard.readText();
 
@@ -824,7 +827,7 @@ describe('Every Hurl command', function () {
             how: 'Variables view, captured values context menu',
             run: async () => {
                 fs.writeFileSync(f('.hurl/.env.cache'), 'id=42\n');
-                await exec('hurl.var.clearCache', { type: 'layer', layer: { kind: 'cache', root: ws() } });
+                await exec('hurl.var.clearCache', { type: 'layer', layer: { kind: 'cache', root: ws(), file: '.env.cache' } });
                 assert.ok(!fs.existsSync(f('.hurl/.env.cache')));
             }
         }],
@@ -841,10 +844,10 @@ describe('Every Hurl command', function () {
                 await open('api.hurl');
                 prompts.answer('shop.test', 'sid', 'a=b "c" é');
                 await exec('hurl.cookies.add');
-                assert.match(read('.hurl/cache/cookies.txt'), /^shop\.test\tFALSE\t\/\tFALSE\t0\tsid\ta=b "c" é$/m);
+                assert.match(read(jar()), /^shop\.test\tFALSE\t\/\tFALSE\t0\tsid\ta=b "c" é$/m);
                 prompts.answer('--theme', '');
                 await exec('hurl.cookies.add', { type: 'domain', root: ws(), domain: 'shop.test', cookies: [] });
-                assert.match(read('.hurl/cache/cookies.txt'), /\t--theme\t$/m);
+                assert.match(read(jar()), /\t--theme\t$/m);
             }
         }],
         ['hurl.cookies.edit', {
@@ -853,7 +856,7 @@ describe('Every Hurl command', function () {
                 await open('api.hurl');
                 prompts.answer('sid', '-new');
                 await exec('hurl.cookies.edit');
-                assert.match(read('.hurl/cache/cookies.txt'), /\tsid\t-new$/m);
+                assert.match(read(jar()), /\tsid\t-new$/m);
             }
         }],
         ['hurl.cookies.copyValue', {
@@ -884,7 +887,7 @@ describe('Every Hurl command', function () {
                 await open('api.hurl');
                 prompts.answer('--theme');
                 await exec('hurl.cookies.delete');
-                assert.ok(!read('.hurl/cache/cookies.txt').includes('--theme'));
+                assert.ok(!read(jar()).includes('--theme'));
             }
         }],
         ['hurl.cookies.clear', {
@@ -893,7 +896,7 @@ describe('Every Hurl command', function () {
                 await open('api.hurl');
                 prompts.answer('Delete');
                 await exec('hurl.cookies.clear');
-                assert.ok(!read('.hurl/cache/cookies.txt').includes('sid'));
+                assert.ok(!read(jar()).includes('sid'));
             }
         }],
         ['hurl.vars.openEditor', {
@@ -965,10 +968,16 @@ describe('Every Hurl command', function () {
         ['hurl.profile.rename', {
             how: 'Variables view context menu, "qa" to "staging"',
             run: async () => {
+                fs.writeFileSync(f('.hurl/.env.cache.qa'), 'token=1\n');
+                fs.mkdirSync(f('.hurl/cache'), { recursive: true });
+                fs.writeFileSync(f('.hurl/cache/cookies.qa.txt'), 'qa.test\tFALSE\t/\tFALSE\t0\tsid\t1\n');
                 prompts.answer('staging');
                 await exec('hurl.profile.rename', { type: 'profile', root: ws(), name: 'qa' });
                 const profiles = JSON.parse(read('.hurl/settings.json')).profiles;
                 assert.deepStrictEqual(Object.keys(profiles).sort(), ['dev', 'staging']);
+                assert.ok(!fs.existsSync(f('.hurl/.env.cache.qa')));
+                assert.strictEqual(read('.hurl/.env.cache.staging'), 'token=1\n', 'its captures keep their values');
+                assert.match(read('.hurl/cache/cookies.staging.txt'), /^qa\.test/, 'and its cookies');
             }
         }],
         ['hurl.profile.use', {
@@ -985,6 +994,8 @@ describe('Every Hurl command', function () {
                 await exec('hurl.profile.delete', { type: 'profile', root: ws(), name: 'staging' });
                 assert.deepStrictEqual(Object.keys(JSON.parse(read('.hurl/settings.json')).profiles), ['dev']);
                 assert.strictEqual(api.profileFor(f('api.hurl')), undefined);
+                assert.ok(!fs.existsSync(f('.hurl/.env.cache.staging')), 'its captured tokens go too');
+                assert.ok(!fs.existsSync(f('.hurl/cache/cookies.staging.txt')), 'and its cookies');
             }
         }],
         ['hurl.script.new', {

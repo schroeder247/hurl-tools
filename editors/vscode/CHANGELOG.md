@@ -26,6 +26,7 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **Ctrl+Enter above the first request sends that request**, as in a new project's `example.hurl`.
 - **A request without a response section** is a hint, not a warning.
 - **Comparing two responses or runs puts the older one on the left.**
+- **Each profile keeps its own captured values and cookies**, so a token or session from `dev` is never sent to `staging` or `prod`. Log in once after switching; a run that lacks a value says which profile has it. Scripts see earlier `steps` of the current profile only. The Cookies view, `:Hurl cookies` and `hurl-tools cookies --profile` show one profile's cookies. The files are `.hurl/.env.cache.<profile>` and `.hurl/cache/cookies.<profile>.txt`.
 - **Redirects are followed only when you turn them on**, as in plain Hurl: with `"location": true` in the `http` section of `.hurl/settings.json`, or `location: true` in a request's `[Options]`. Adding anything to that section, even a timeout, used to turn them on.
 - **Long runs with scripts are much faster.** Each request used to take longer than the one before: 800 requests with a script took 36 seconds and now take about 9. Runs of many files also spend less time on history.
 - **A variable with no value is reported once per file**, not at every use. In a folder without a Hurl project it is only a note, because its value may come from the command line.

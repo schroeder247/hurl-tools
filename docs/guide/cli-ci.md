@@ -90,6 +90,7 @@ part of its request whether it was written in the file or what put it in.
 
 ```bash
 hurl-tools cookies                                 # the kept cookies, and what set each one
+hurl-tools cookies --profile dev                   # each profile keeps its own
 hurl-tools cookies set api.example.com theme dark  # add or change one; - reads the value from stdin
 hurl-tools cookies delete theme
 hurl-tools cookies clear --domain api.example.com

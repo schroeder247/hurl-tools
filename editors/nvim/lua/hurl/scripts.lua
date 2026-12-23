@@ -82,7 +82,7 @@ function M.setup_types(root)
     local ignore = vim.fs.joinpath(dir, ".gitignore")
     -- A new file also covers what runs write, as `hurl-tools init` does.
     local text = read(ignore)
-        or "# Per-user Hurl files (auto-generated or local overrides)\ncache/\nhistory/\n.env.cache\n.env.local\n.env.*.local\n"
+        or "# Per-user Hurl files (auto-generated or local overrides)\ncache/\nhistory/\n.env.cache*\n.env.local\n.env.*.local\n"
     if not text:match("\ntypes/?\n") and not text:match("^types/?\n") then
         local sep = (text ~= "" and not text:match("\n$")) and "\n" or ""
         write(ignore, text .. sep .. "# Generated script types\ntypes/\n")

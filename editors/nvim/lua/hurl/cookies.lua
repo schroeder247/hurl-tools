@@ -1,8 +1,9 @@
---- `:Hurl cookies`: the cookies kept between runs (`.hurl/cache/cookies.txt`), by domain,
+--- `:Hurl cookies`: the cookies kept between runs with the project's profile, by domain,
 --- with what set each one: a response, a script's line, or you. `hurl-tools cookies` reads
 --- and writes them, so a change can't clash with a run that saves the jar.
 local project = require("hurl.project")
 local runlog = require("hurl.runlog")
+local state = require("hurl.state")
 
 local M = {}
 
@@ -20,7 +21,7 @@ local function domain_of(c)
 end
 
 --- The jar as lines, highlights `{ row, from, to, group }` and what each line shows.
-function M.build(cookies, root)
+function M.build(cookies, root, profile)
     local lines, hls, rows = {}, {}, {}
     local function add(chunks, r)
         local text = ""
@@ -33,7 +34,8 @@ function M.build(cookies, root)
         table.insert(lines, text)
         rows[#lines] = r or {}
     end
-    add({ { "Cookies  ", "HurlSection" }, { vim.fn.fnamemodify(root, ":t") .. "  ·  g? help", "HurlMuted" } })
+    local where = vim.fn.fnamemodify(root, ":t") .. (profile and ("  ·  profile " .. profile) or "")
+    add({ { "Cookies  ", "HurlSection" }, { where .. "  ·  g? help", "HurlMuted" } })
     if #cookies == 0 then
         add({ { "" } })
         add({ { "No cookies kept. The ones a server or script sets stay between runs,", "HurlMuted" } })
@@ -81,7 +83,7 @@ function M.render()
     if not buf then
         return
     end
-    local lines, hls, rows = M.build(M.s.cookies, M.s.root)
+    local lines, hls, rows = M.build(M.s.cookies, M.s.root, state.profile(M.s.root))
     M.s.rows = rows
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -95,7 +97,11 @@ end
 --- Runs `hurl-tools cookies <args>` and shows the jar it leaves; `done()` after that.
 local function exec(args, stdin, done)
     local root = M.s.root
+    local profile = state.profile(root)
     local all = { "cookies", "--json", "--root", root }
+    if profile then
+        vim.list_extend(all, { "--profile", profile })
+    end
     vim.list_extend(all, args)
     require("hurl.tool").run(all, { cwd = root, stdin = stdin or "" }, function(res)
         if res.code ~= 0 then
@@ -103,7 +109,7 @@ local function exec(args, stdin, done)
             return notify("Cookies: " .. why, vim.log.levels.ERROR)
         end
         local ok, doc = pcall(vim.json.decode, res.stdout, { luanil = { object = true } })
-        if root ~= M.s.root then
+        if root ~= M.s.root or profile ~= state.profile(root) then
             return
         end
         M.s.cookies = ok and doc.cookies or {}
@@ -127,6 +133,15 @@ end
 function M.refresh(done)
     exec({ "list" }, nil, done)
 end
+
+--- Refreshes the panel when a window shows it.
+local function shown()
+    if project.live(M.s.buf) and #vim.fn.win_findbuf(M.s.buf) > 0 then
+        M.refresh()
+    end
+end
+
+state.on_profile(shown)
 
 local function row()
     return M.s.rows[vim.api.nvim_win_get_cursor(0)[1]] or {}
@@ -189,8 +204,10 @@ end
 
 --- Deletes every cookie (of `domain`), after asking.
 function M.clear(domain)
+    local profile = state.profile(M.s.root)
+    local what = domain or vim.fn.fnamemodify(M.s.root, ":t")
     require("hurl.pick").select({ "Cancel", "Delete" }, {
-        prompt = "Delete every cookie of " .. (domain or vim.fn.fnamemodify(M.s.root, ":t")) .. "?",
+        prompt = "Delete every cookie of " .. what .. (profile and (" with profile " .. profile) or "") .. "?",
     }, function(choice)
         if choice == "Delete" then
             exec(domain and { "clear", "--domain", domain } or { "clear" })
@@ -255,7 +272,7 @@ M.help = {
     { "c", "change the value" },
     { "a", "add a cookie" },
     { "D", "delete the cookie (on a domain: all of its cookies)" },
-    { "X", "delete every cookie of the project" },
+    { "X", "delete every cookie of the project (of the profile it runs with)" },
     { "y", "copy the value" },
     { "R", "refresh" },
     { "q", "close" },
@@ -313,11 +330,6 @@ local function make()
         vim.api.nvim_echo({ { table.concat(out, "\n") } }, false, {})
     end, "help")
     local group = vim.api.nvim_create_augroup("hurl.cookies", { clear = true })
-    local function shown()
-        if project.live(M.s.buf) and #vim.fn.win_findbuf(M.s.buf) > 0 then
-            M.refresh()
-        end
-    end
     vim.api.nvim_create_autocmd("User", { group = group, pattern = "HurlRunPost", callback = shown })
     -- A run in a terminal changes them too.
     vim.api.nvim_create_autocmd({ "FocusGained", "BufEnter" }, {

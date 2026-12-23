@@ -565,3 +565,43 @@ export function profileSummary(profile: unknown): string {
     walk(settings, '');
     return parts.join(', ');
 }
+
+/**
+ * What a run with `profile` leaves for later ones is in files of its own, so a login of one
+ * environment never reaches another. The names are hurl-script's `profile_files.rs`.
+ */
+function profileSuffix(profile?: string): string {
+    const name = [...Buffer.from(profile ?? '')]
+        .map((b) => (/[\w.-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, '0')}`))
+        .join('');
+    return name && `.${name}`;
+}
+
+/** The file in `.hurl/` with the values that runs with `profile` captured. */
+export function captureFile(profile?: string): string {
+    return `.env.cache${profileSuffix(profile)}`;
+}
+
+/** The cookie jar of runs with `profile`, in `.hurl/cache/`. */
+export function cookieJarFile(profile?: string): string {
+    return `cookies${profileSuffix(profile)}.txt`;
+}
+
+/** The files in `.hurl/` that belong to runs with `profile`. */
+export function profileFiles(profile: string): string[] {
+    const jar = cookieJarFile(profile);
+    return [captureFile(profile), `cache/${jar}`, `cache/${jar.replace(/txt$/, 'origins')}`];
+}
+
+/** The profile whose captures `file` holds: '' for runs without one, undefined for another kind of file. */
+export function capturesOf(file: string): string | undefined {
+    const m = /^\.env\.cache(?:\.(.+))?$/.exec(file);
+    if (!m) {
+        return undefined;
+    }
+    try {
+        return decodeURIComponent(m[1] ?? '');
+    } catch {
+        return m[1];
+    }
+}
