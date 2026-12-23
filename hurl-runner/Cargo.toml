@@ -38,7 +38,7 @@ tempfile.workspace = true
 curl = { version = "0.4", default-features = false }
 url = "2"
 sha2 = "0.10"
-hmac = "0.12"
+hmac = "0.13"
 rsa = { version = "0.9", features = ["sha2"] }
 getrandom = "0.3"
 
