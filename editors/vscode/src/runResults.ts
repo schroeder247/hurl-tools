@@ -8,6 +8,38 @@ export function entryFailed(e: { calls: unknown[]; asserts: { success: boolean }
     return !e.skipped && (e.calls.length === 0 || e.asserts.some((a) => !a.success));
 }
 
+/**
+ * A file's results with each request once. Hurl reports every try of a request with
+ * `retry` in its [Options] (a poll) as a result of its own; as with an onError handler's
+ * retries, the last one is the request's result and counts the others.
+ *
+ * A failed result followed by another of the same request is a try, except where
+ * `repeat` sends it again after a failure (`text` is the file's, to tell the two apart).
+ */
+export function settleRetries<E extends { index: number; line: number; calls: unknown[]; asserts: { success: boolean }[]; skipped?: string; retries?: number }>(entries: E[], text?: string): E[] {
+    const repeats = new Map<number, boolean>();
+    const repeated = (line1: number) => {
+        let r = repeats.get(line1);
+        if (r === undefined) {
+            const options = (text !== undefined && requestText(text, line1)) || '';
+            r = /^\s*repeat\s*:/m.test(options) && !/^\s*retry\s*:/m.test(options);
+            repeats.set(line1, r);
+        }
+        return r;
+    };
+    const out: E[] = [];
+    let tries = 0;
+    entries.forEach((e, i) => {
+        if (entryFailed(e) && entries[i + 1]?.index === e.index && !repeated(e.line)) {
+            tries++;
+            return;
+        }
+        out.push(tries ? { ...e, retries: (e.retries ?? 0) + tries } : e);
+        tries = 0;
+    });
+    return out;
+}
+
 /** One request's last result in `.hurl/cache/<file>.json`, as hurl-tools writes it. */
 export interface CacheEntry {
     index: number;

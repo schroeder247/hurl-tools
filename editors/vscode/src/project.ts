@@ -94,6 +94,11 @@ export function missingSecrets(required: string[], stored: Record<string, string
     return required.filter((n) => !(n in stored));
 }
 
+/** Secrets a run gets from the environment VS Code started in (`HURL_SECRET_name`), by name. */
+export function environmentSecrets(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+    return Object.fromEntries(Object.entries(env).flatMap(([k, v]) => (k.startsWith('HURL_SECRET_') && v ? [[k.slice('HURL_SECRET_'.length), v]] : [])));
+}
+
 /** Where to create a project: the folder itself, or a subfolder inside an existing repo. */
 export function projectLocation(folder: string, subfolder: string | undefined): string {
     const sub = (subfolder ?? '').trim().replace(/^[\\/]+|[\\/]+$/g, '');

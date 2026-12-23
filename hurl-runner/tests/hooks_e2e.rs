@@ -945,3 +945,53 @@ fn the_run_log_says_what_put_each_part_in() {
         .unwrap()
         .contains("/status/500"));
 }
+
+#[test]
+fn a_retry_can_wait_longer_than_a_hook_may_run() {
+    let p = Project::new(
+        &[(
+            "wait.js",
+            "console.log('attempt', event.attempt);\nif (event.canRetry) retry({ wait: 400, vars: { code: 200 } });\n",
+        )],
+        &[(
+            "limited.hurl",
+            "# @onError wait.js\nGET {{host}}/status/{{code}}\nHTTP 200\n",
+        )],
+    );
+    let mut runner = p.runner_with(
+        "limited.hurl",
+        hooks::ScriptsConfig {
+            timeout_ms: Some(300),
+            ..Default::default()
+        },
+        &[("code", "429")],
+    );
+    let started = std::time::Instant::now();
+    let done = runner.run_entry(1, true).unwrap();
+    assert_eq!(done.exit_code, 0, "{:?}", done.failures);
+    assert_eq!(done.retries, 1);
+    assert!(started.elapsed() >= std::time::Duration::from_millis(400));
+}
+
+#[test]
+fn a_failing_hook_keeps_its_logs() {
+    let p = Project::new(
+        &[(
+            "breaks.js",
+            "console.log('body was', response.status);\nnull.y;\n",
+        )],
+        &[(
+            "main.hurl",
+            "# @after breaks.js\nGET {{host}}/status/200\nHTTP 200\n",
+        )],
+    );
+    let mut runner = p.runner_with("main.hurl", hooks::ScriptsConfig::default(), &[]);
+    let broken = runner.run_entry(1, true).unwrap();
+    assert!(
+        broken.logs.iter().any(|(_, _, m)| m == "body was 200"),
+        "{:?}",
+        broken.logs
+    );
+    assert_eq!(broken.hooks[0]["logs"][0]["message"], "body was 200");
+    assert!(broken.hooks[0]["error"].is_string());
+}

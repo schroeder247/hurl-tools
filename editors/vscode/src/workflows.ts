@@ -29,6 +29,7 @@ import { readProfiles } from './profiles';
 import { addCi } from './ci';
 import { findHurlFiles } from './discovery';
 import { RunDiagnostics } from './problems';
+import { Scratch } from './scratch';
 import { ApiSync } from './sync';
 import { RESTRICTED_MESSAGE } from './trust';
 import { readText, ResponsesView, ScriptsView, targetProject, VariablesView } from './sidebar';
@@ -187,9 +188,11 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
             return undefined;
         }
         const text = ed.document.getText();
-        const entry = entryAtLine(parseEntries(text), ed.selection.active.line, text);
+        const entries = parseEntries(text);
+        // Above the first request (a title comment, blank lines): that one.
+        const entry = entryAtLine(entries, ed.selection.active.line, text) ?? entries[0];
         if (!entry) {
-            void vscode.window.showWarningMessage('The cursor is not inside a Hurl request.');
+            void vscode.window.showWarningMessage('This file has no request to send yet.');
             return undefined;
         }
         return { file: ed.document.uri.fsPath, line1: entry.line + 1 };
@@ -354,9 +357,23 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         ed.revealRange(new vscode.Range(added, added), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
     };
 
+    const scratch = new Scratch(context.globalStorageUri);
+    /** Commands that run the active editor's requests keep an unsaved tab as a scratch file first. */
+    const fromEditor = async (uri?: unknown) => {
+        if (uri === undefined || (uri instanceof vscode.Uri && uri.scheme === 'untitled')) {
+            return scratch.adoptUntitled();
+        }
+        return false;
+    };
+
     const reg = (id: string, fn: (...args: any[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
 
+    reg('hurl.newScratch', () => scratch.open());
+
     reg('hurl.sendRequest', async (uri?: vscode.Uri, line1?: number) => {
+        if (await fromEditor(uri)) {
+            uri = undefined;
+        }
         const t = target(uri, line1);
         if (t) {
             await execute(t.file, t.line1, { atLine: t.line1 }, `Hurl: sending ${path.basename(t.file)}:${t.line1}`);
@@ -364,6 +381,9 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     });
 
     reg('hurl.runFile', async (arg?: unknown) => {
+        if (await fromEditor(arg)) {
+            arg = undefined;
+        }
         const file = fileTarget(arg);
         if (file) {
             await runFile(file);
@@ -403,6 +423,9 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     reg('hurl.refreshRequests', () => requestsView.refresh(true));
 
     reg('hurl.runToHere', async (uri?: vscode.Uri, line1?: number) => {
+        if (await fromEditor(uri)) {
+            uri = undefined;
+        }
         const t = target(uri, line1);
         if (t) {
             await execute(t.file, t.line1, { toLine: t.line1 }, `Hurl: running ${path.basename(t.file)} to line ${t.line1}`);
@@ -412,6 +435,9 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     // Runs the earlier requests and pauses before this one (a whole file from the Explorer
     // or Requests view runs to its breakpoints).
     reg('hurl.debugToHere', async (uri?: vscode.Uri, line1?: number) => {
+        if (await fromEditor(uri)) {
+            uri = undefined;
+        }
         const file = nodeFile(uri);
         const wholeFile = !!file && !requestArgs(uri);
         if (wholeFile) {
@@ -578,6 +604,7 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
         const items: Pick[] = [
             sep('Requests'),
             { label: '$(new-file) New Request File...', detail: 'A .hurl file with one request to start from', command: 'hurl.newRequest' },
+            { label: '$(edit) New Scratch Request', detail: 'Try something without naming a file, kept out of Git', command: 'hurl.newScratch' },
             ...(syncOn ? [{ label: '$(cloud-download) Pull from OpenAPI/Swagger...', detail: 'Generate requests and schemas from an API description', command: 'hurl.sync.pull' }] : []),
             sep('Values'),
             { label: '$(symbol-variable) Add Variable...', detail: 'In settings.json, a .env file or the keychain', command: 'hurl.var.add' },

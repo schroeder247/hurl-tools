@@ -328,6 +328,51 @@ describe('Regression: realistic workflows', function () {
         await shot('09-test-results-output');
     });
 
+    it('shows a polled request once, with its last result', async () => {
+        fs.writeFileSync(f('poll.hurl'), 'GET {{host}}/flaky\n[Options]\nretry: 5\nretry-interval: 50ms\nHTTP 200\n');
+        await open('poll.hurl');
+        const run = await newRun(() => exec('hurl.sendRequest'));
+        assert.strictEqual(run.exitCode, 0, run.stderr);
+        const entries = run.files.flatMap((x) => x.entries);
+        assert.strictEqual(entries.length, 1, 'one request, however many tries');
+        assert.ok((entries[0].retries ?? 0) > 0, 'its tries are counted');
+        assert.strictEqual(api.results(f('poll.hurl'))[1], true);
+        assert.deepStrictEqual(vscode.languages.getDiagnostics(uri('poll.hurl')).filter((d) => d.code === 'run'), []);
+    });
+
+    it('puts a failure in a file a script ran on that file too', async () => {
+        fs.writeFileSync(f('inner.hurl'), '# a comment, so that the line differs\n\nGET {{host}}/{{never_set}}\nHTTP 200\n');
+        fs.writeFileSync(f('.hurl/scripts/inner.js'), 'await hurl.run("inner.hurl");\n');
+        fs.writeFileSync(f('outer.hurl'), '# @before inner.js\nGET {{host}}/text\nHTTP 200\n');
+        await open('outer.hurl');
+        const at = (rel: string) => vscode.languages.getDiagnostics(uri(rel)).filter((d) => d.code === 'run').map((d) => d.range.start.line + 1);
+        await newRun(() => exec('hurl.runFile'));
+        await eventually('the problems', () => (at('inner.hurl').length ? true : undefined));
+        assert.deepStrictEqual([at('outer.hurl'), at('inner.hurl')], [[1], [3]]);
+        fs.writeFileSync(f('.hurl/scripts/inner.js'), 'await hurl.run("inner.hurl", { vars: { never_set: "text" } });\n');
+        await newRun(() => exec('hurl.runFile'));
+        await eventually('the problems to clear', () => (at('inner.hurl').length + at('outer.hurl').length ? undefined : true));
+    });
+
+    it('sends from an unsaved tab, and pastes cURL as a request', async () => {
+        await closeAll();
+        const doc = await vscode.workspace.openTextDocument({ language: 'hurl', content: '# try\nGET {{host}}/text\nHTTP 200\n' });
+        await vscode.window.showTextDocument(doc);
+        const run = await newRun(() => exec('hurl.sendRequest'));
+        assert.strictEqual(run.exitCode, 0, run.stderr);
+        const ed = vscode.window.activeTextEditor!;
+        assert.match(ed.document.uri.fsPath, /[\\/]\.hurl[\\/]cache[\\/]scratch(-\d+)?\.hurl$/);
+        assert.strictEqual(vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.isDirty).length, 0, 'the unsaved tab is gone');
+
+        const end = ed.document.lineAt(ed.document.lineCount - 1).range.end;
+        ed.selection = new vscode.Selection(end, end);
+        await vscode.env.clipboard.writeText("curl -X POST 'https://api.example.com/users' -H 'accept: application/json' -d '{\"name\":\"Ada\"}'");
+        await exec('editor.action.clipboardPasteAction');
+        await eventually('the pasted request', () => (/^POST https:\/\/api\.example\.com\/users$/m.test(ed.document.getText()) ? true : undefined));
+        assert.doesNotMatch(ed.document.getText(), /curl/);
+        await exec('workbench.action.files.revert');
+    });
+
     it('records run history and diffs two runs of a file', async () => {
         await closeAll();
         await open('asserts.hurl');

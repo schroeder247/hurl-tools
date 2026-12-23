@@ -1061,6 +1061,13 @@ impl EntryRunner {
                     Some(&binding.script),
                     serde_json::json!({"phase": phase.as_str(), "message": message, "ms": started.elapsed().as_millis() as u64}),
                 );
+                // What it logged until then says why it failed.
+                if let Some(failure) = e.downcast_ref::<hurl_script::HookFailure>() {
+                    logs.extend(failure.partial.logs.iter().map(|l| {
+                        let message = redact_secrets(&l.message, &self.run.secrets);
+                        (binding.script.clone(), l.level.clone(), message)
+                    }));
+                }
                 return Err(e);
             }
         };
@@ -1507,7 +1514,9 @@ impl EntryRunner {
                 "canRetry": attempt < max,
                 "status": outcome.response.as_ref().map(|r| r.status),
                 "failures": outcome.failures.iter().map(|(l, m)| serde_json::json!({"line": l, "message": m})).collect::<Vec<_>>(),
-                "message": outcome.failures.first().map(|(_, m)| m.clone()).unwrap_or_else(|| format!("request failed (exit code {})", outcome.exit_code)),
+                "message": outcome.failures.first().map(|(_, m)| m.clone())
+                    .or_else(|| reported_error(&attempt_stderr).map(|(_, m)| one_line(&m)))
+                    .unwrap_or_else(|| format!("request failed (exit code {})", outcome.exit_code)),
                 "path": step,
                 "line": entry.line,
             });
@@ -1622,14 +1631,19 @@ impl EntryRunner {
                         script: b.script.clone(),
                         attempt,
                     })?;
-                    tracing::info!(file = %self.file.display(), index, attempt, script = %b.script, "retrying a request");
+                    let wait = d["wait"].as_f64().unwrap_or(0.0).round() as u64;
+                    tracing::info!(file = %self.file.display(), index, attempt, wait_ms = wait, script = %b.script, "retrying a request");
                     trace::event(
                         "retry",
                         &step,
                         Some((self.file.as_path(), entry.line)),
                         Some(&b.script),
-                        serde_json::json!({"attempt": attempt}),
+                        serde_json::json!({"attempt": attempt, "waitMs": wait}),
                     );
+                    // After the script has ended, so its time limit doesn't count the wait.
+                    if wait > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(wait));
+                    }
                     continue;
                 }
                 "retry" => {
@@ -1966,7 +1980,11 @@ impl EntryRunner {
         // A copy Hurl runs under its own name (its lines didn't fit the real file's numbers)
         // gets its messages rewritten to the real file, so they are held too.
         let renamed = (input != self.file).then(|| input.clone());
-        let hold = !entry.on_error.is_empty() || self.run.isolated || renamed.is_some();
+        // For a file run by a hook, the hook's failure says what Hurl reported.
+        let hold = !entry.on_error.is_empty()
+            || self.run.isolated
+            || self.run.depth > 0
+            || renamed.is_some();
         let mut held = String::new();
         let captures;
         let entry_code = if self.run.isolated {
@@ -2383,6 +2401,9 @@ impl NestedCall {
         for e in &entries {
             let t = std::time::Instant::now();
             let o = runner.run_entry(e.index, false);
+            if let (Ok(o), false) = (&o, runner.run.isolated) {
+                eprint!("{}", o.stderr);
+            }
             if let Ok(mut found) = self.found.lock() {
                 found.extend(runner.run.secrets.values().cloned());
             }
@@ -2468,8 +2489,35 @@ fn failure_text(line: u32, o: &EntryOutcome) -> String {
         .first()
         .map(|(_, m)| (line.into(), m.clone()))
         .or_else(assert)
+        .or_else(|| reported_error(&o.stderr))
         .unwrap_or_else(|| (line.into(), "the request failed".to_string()));
     format!("line {line}: {}", one_line(&message))
+}
+
+/// The last error of Hurl's report on stderr and its line, such as an undefined variable:
+/// a request that could not be sent has no asserts that say why.
+fn reported_error(stderr: &str) -> Option<(u64, String)> {
+    let text = without_colors(stderr);
+    let block = &text[text.rfind("error: ")?..];
+    let block = block.split("\n\n").next().unwrap_or(block);
+    let at = block.lines().find_map(|l| l.trim().strip_prefix("--> "))?;
+    let mut parts = at.rsplitn(3, ':');
+    let _column = parts.next()?;
+    let line = parts.next()?.trim().parse().ok()?;
+    Some((line, block.trim_start_matches("error: ").to_string()))
+}
+
+/// `text` without terminal colors.
+fn without_colors(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("\x1b[") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 2..];
+        rest = rest.find('m').map_or("", |m| &rest[m + 1..]);
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Hurl's report of a failed assert (a title, the source around it, `^^^ actual value is
@@ -3099,26 +3147,32 @@ fn hook_record(
         "script": binding.script,
         "line": binding.line,
     });
-    match out {
-        Ok(out) => {
-            record["vars"] = Value::Object(
-                out.vars
-                    .iter()
-                    .map(|(k, v)| (k.clone(), redact_value(v, secrets)))
-                    .collect(),
-            );
-            record["tests"] = out
-                .tests
-                .iter()
-                .map(|t| serde_json::json!({"name": redact(&t.name), "passed": t.passed, "message": t.message.as_deref().map(redact)}))
-                .collect();
-            record["logs"] = out
-                .logs
-                .iter()
-                .map(|l| serde_json::json!({"level": l.level, "message": redact(&l.message)}))
-                .collect();
+    // A hook that failed still has its output until then.
+    let output = match out {
+        Ok(out) => Some(out),
+        Err(e) => {
+            record["error"] = Value::String(redact(&format!("{e:#}")));
+            e.downcast_ref::<hurl_script::HookFailure>()
+                .map(|f| &f.partial)
         }
-        Err(e) => record["error"] = Value::String(redact(&format!("{e:#}"))),
+    };
+    if let Some(out) = output {
+        record["vars"] = Value::Object(
+            out.vars
+                .iter()
+                .map(|(k, v)| (k.clone(), redact_value(v, secrets)))
+                .collect(),
+        );
+        record["tests"] = out
+            .tests
+            .iter()
+            .map(|t| serde_json::json!({"name": redact(&t.name), "passed": t.passed, "message": t.message.as_deref().map(redact)}))
+            .collect();
+        record["logs"] = out
+            .logs
+            .iter()
+            .map(|l| serde_json::json!({"level": l.level, "message": redact(&l.message)}))
+            .collect();
     }
     record
 }
@@ -3445,6 +3499,20 @@ mod tests {
         let err = anyhow::anyhow!("boom s3cr3t");
         let record = hook_record(Phase::After, &binding, Err(&err), &secrets);
         assert_eq!(record["error"], "boom ***");
+    }
+
+    #[test]
+    fn a_request_that_was_not_sent_says_why() {
+        let text = "\x1b[1;31merror\x1b[0m: \x1b[1mUndefined variable\x1b[0m\n  --> /p/_token.hurl:6:9\n   |\n 6 | X-Id: {{CLIENT_SECRET}}\n   |         \x1b[1;31m^^^^ you must set the variable CLIENT_SECRET\x1b[0m\n   |\n\n";
+        let (line, message) = reported_error(text).unwrap();
+        assert_eq!(line, 6);
+        let shown = one_line(&message);
+        assert!(shown.starts_with("Undefined variable"), "{shown}");
+        assert!(
+            shown.ends_with("you must set the variable CLIENT_SECRET"),
+            "{shown}"
+        );
+        assert!(reported_error("").is_none());
     }
 
     #[test]
