@@ -119,11 +119,11 @@ for (const row of rows) {
 }
 ```
 
-The whole loop counts as one hook call, which may take 5 seconds. For a longer list, raise
+The whole loop counts as one hook call, which may take 30 seconds. For a longer list, raise
 the limit in `.hurl/settings.json`:
 
 ```json
-{ "scripts": { "timeoutMs": 60000 } }
+{ "scripts": { "timeoutMs": 120000 } }
 ```
 
 ## Skip and stop
@@ -192,7 +192,7 @@ For every request, set handlers in `.hurl/settings.json`: `"scripts": { "onError
 |---|---|---|
 | `scripts.maxRetries` | 2 | A request being retried forever |
 | `scripts.maxDepth` | 16 | `hurl.run` calls nesting forever, such as a file that runs itself |
-| `scripts.timeoutMs` | 5000 | A hook call that hangs, or a loop that runs longer than this |
+| `scripts.timeoutMs` | 30000 | A hook call that hangs, or a loop that runs longer than this |
 
 ![Test Explorer with a skipped request and a request that passed on retry](../images/08-test-explorer-control.jpg)
 

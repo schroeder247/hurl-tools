@@ -71,6 +71,11 @@ the folder (VS Code's Restricted Mode). See
 It reuses captures from the last run of the requests above. In a terminal:
 `hurl-tools run --at-line 20 file.hurl`.
 
+**Why does a folder run not see the token I captured before?**
+A run of a folder or the whole project starts without saved values, so it gives the same result
+every time and in CI. See
+[Defaults, and why](https://schroeder247.github.io/hurl-tools/reference/defaults).
+
 **Can requests run in parallel?**
 Files can: set `"run": { "parallel": true }` in `.hurl/settings.json`. Requests within a file
 always run in order, since later ones usually depend on earlier ones.

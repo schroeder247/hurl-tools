@@ -32,6 +32,11 @@ Right-click a request in Test Explorer for **Show Response** and **Copy as cURL*
 - **Hurl: Run All Requests in Workspace** runs every project, each with its own settings
   and active profile.
 
+A run of a folder, a project or everything starts without the captured values and cookies of
+earlier runs, as `hurl-tools run` does in CI, and passes values from file to file in the order of
+the file names. A file or request on its own, and **Rerun Failed Tests**, start with them. See
+[Defaults, and why](../reference/defaults.md#values-from-earlier-runs).
+
 ![Running every file in the workspace](../images/20-workspace-run.jpg)
 
 ### Which files are tests

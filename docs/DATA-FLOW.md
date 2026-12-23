@@ -76,6 +76,8 @@ The graph is quiet at rest and shows detail when you ask for it.
 - **Click** anything to open what defines it. A box opens that level's `settings.json`, a value opens its `.env` or settings line, a secret opens the Variables view, and a call opens the `hurl.run` line. **Right-click** for **Open in Editor** and **Reveal in Explorer**.
 - Hooks that set cookies (`cookies.set`) or save values (`vars.persist`, shown as `saves x → .env`) count too.
 
+A run of a folder or the whole project reads none of what earlier runs left: captured values, cookies and `steps` (`run.savedValues`; see [Defaults](reference/defaults.md#values-from-earlier-runs)).
+
 Cookies and captured values come from the last run (the cache). Everything else comes from the text, so the graph updates as you type.
 
 ## Planned
