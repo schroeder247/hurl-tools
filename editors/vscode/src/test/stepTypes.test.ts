@@ -61,7 +61,12 @@ describe('typed steps for hooks', () => {
             '    /** @type {string} */',
             '    const wrong = steps.login.response.json().user.id;',
             '    const any = steps[2]?.response?.json().whatever;',
-            '    vars.set("token", token + id + any + wrong);',
+            '    /** @type {string} */',
+            '    const other = steps.from("api/auth.hurl").login?.response?.json().token ?? "";',
+            '    /** @type {string} */',
+            '    const bad = steps.from("api/auth.hurl").login?.response?.json().user.id ?? "";',
+            '    const loose = steps.from("new.hurl")[1]?.captures.x;',
+            '    vars.set("token", token + id + any + wrong + other + bad + loose);',
             '}',
             ''
         ].join('\n'));
@@ -70,8 +75,10 @@ describe('typed steps for hooks', () => {
         const program = ts.createProgram(config.fileNames, config.options);
         const diags = ts.getPreEmitDiagnostics(program).filter((d) => d.file?.fileName === script.replace(/\\/g, '/'));
         const messages = diags.map((d) => `${d.file!.getLineAndCharacterOfPosition(d.start!).line + 1}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`);
-        assert.strictEqual(messages.length, 1, messages.join('\n'));
+        assert.strictEqual(messages.length, 2, messages.join('\n'));
         assert.match(messages[0], /^8: Type 'number' is not assignable to type 'string'/);
+
+        assert.match(messages[1], /^13: Type 'number \| ""' is not assignable to type 'string'/);
 
         // Completion inside steps.login.response.json(). offers the cached fields.
         const files = new Map(config.fileNames.map((f) => [f, fs.readFileSync(f, 'utf8')]));
@@ -93,6 +100,9 @@ describe('typed steps for hooks', () => {
         const stepAt = text.indexOf('steps.login') + 'steps.'.length;
         const stepNames = service.getCompletionsAtPosition(script.replace(/\\/g, '/'), stepAt, {})?.entries.map((e) => e.name) ?? [];
         assert.ok(stepNames.includes('login'), stepNames.join(','));
+        const fileAt = text.indexOf('from("') + 'from("'.length;
+        const fileNames = service.getCompletionsAtPosition(script.replace(/\\/g, '/'), fileAt, {})?.entries.map((e) => e.name) ?? [];
+        assert.ok(fileNames.includes('api/auth.hurl'), fileNames.join(','));
         fs.rmSync(root, { recursive: true, force: true });
     });
 

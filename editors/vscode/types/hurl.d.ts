@@ -174,8 +174,24 @@ interface HurlStep<B = any> {
     readonly fromCache: boolean;
 }
 
+/** Filled in from cached runs (`.hurl/types/project.d.ts`). */
+interface HurlProjectSteps {}
+interface HurlProjectFiles {}
+
 /** Steps by 1-based index and by `# @name`; names seen in cached runs are typed. */
-type HurlSteps = HurlProjectSteps & { readonly [indexOrName: string | number]: HurlStep | undefined };
+type HurlSteps = HurlProjectSteps & {
+    /**
+     * The requests of another file and their latest data, whether it ran earlier in this run
+     * or in one before (then from .hurl/cache/, for the same profile):
+     * `steps.from("login.hurl").login?.captures.token`. The path is relative to the running
+     * file or to the project folder.
+     */
+    from<F extends keyof HurlProjectFiles>(file: F): HurlFileSteps<HurlProjectFiles[F]>;
+    from(file: string): HurlFileSteps;
+} & HurlFileSteps;
+
+/** A file's requests by 1-based index and by `# @name`. */
+type HurlFileSteps<Named = {}> = Partial<Named> & { readonly [indexOrName: string | number]: HurlStep | undefined };
 
 /** A value a variable can hold: anything JSON has, also lists and objects. */
 type HurlValue = string | number | boolean | null | object;

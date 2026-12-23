@@ -320,6 +320,68 @@ describe('Automating API tests with scripts', function () {
             assert.strictEqual(body.headers['x-content-sha256'], crypto.createHash('sha256').update('{"item":"book"}').digest('hex'));
         });
 
+        it('uses what another file captured, set and answered', async () => {
+            fs.mkdirSync(f('auth'), { recursive: true });
+            fs.writeFileSync(f('.hurl/scripts/tenant.js'), 'vars.set("tenant", "acme");\n');
+            fs.writeFileSync(f('auth/1-login.hurl'), [
+                '# @name signin', '# @after tenant.js', 'GET {{host}}/login', 'HTTP 200', '[Captures]', 'user_id: jsonpath "$.user.id"', ''
+            ].join('\n'));
+            fs.writeFileSync(f('auth/2-orders.hurl'), [
+                '# @before who.js', 'GET {{host}}/{{tenant}}/orders/{{user_id}}', 'HTTP 200', '[Asserts]',
+                'jsonpath "$.url" == "/acme/orders/42"', 'jsonpath "$.headers[\'x-user\']" == "Ada"', ''
+            ].join('\n'));
+            const script = ['const signin = steps.from("auth/1-login.hurl").signin;', 'request.headers.set("X-User", signin.response.json().user.name);', ''];
+            fs.writeFileSync(f('.hurl/scripts/who.js'), script.join('\n'));
+
+            // Values of other files are no mistake, before anything ran.
+            const orders = await vscode.window.showTextDocument(uri('auth/2-orders.hurl'));
+            await sleep(3000);
+            assert.deepStrictEqual(vscode.languages.getDiagnostics(orders.document.uri).map((d) => d.message), []);
+
+            await vscode.commands.executeCommand('hurl.runFile', uri('auth/1-login.hurl'));
+            assert.strictEqual(api.lastRun()!.exitCode, 0, api.lastRun()!.stderr);
+            await vscode.commands.executeCommand('hurl.runFile', uri('auth/2-orders.hurl'));
+            assert.strictEqual(api.lastRun()!.exitCode, 0, api.lastRun()!.stderr);
+
+            // The file, its request and the response's fields complete and are typed.
+            await eventually('types of the login file', () =>
+                (fs.readFileSync(f('.hurl/types/project.d.ts'), 'utf8').includes('"auth/1-login.hurl"') ? true : undefined));
+            const ed = await vscode.window.showTextDocument(uri('.hurl/scripts/who.js'), { viewColumn: vscode.ViewColumn.One });
+            const offered = (line: number, after: string) => eventuallyAsync(`completion after ${after}`, async () => {
+                const at = new vscode.Position(line, ed.document.lineAt(line).text.indexOf(after) + after.length);
+                const list = await vscode.commands.executeCommand<vscode.CompletionList>('vscode.executeCompletionItemProvider', ed.document.uri, at);
+                const got = list.items.map((i) => (typeof i.label === 'string' ? i.label : i.label.label).replace(/\?$/, ''));
+                return got.includes({ 'from("': 'auth/1-login.hurl', 'hurl").': 'signin', 'user.': 'name' }[after]!) ? got : undefined;
+            });
+            await offered(0, 'from("');
+            await offered(0, 'hurl").');
+            await offered(1, 'user.');
+            const errors = vscode.languages.getDiagnostics(ed.document.uri).filter((d) => d.severity === vscode.DiagnosticSeverity.Error);
+            assert.deepStrictEqual(errors.map((d) => d.message), []);
+            const dot = ed.document.lineAt(1).text.indexOf('user.') + 'user.'.length;
+            ed.selection = new vscode.Selection(1, dot, 1, dot);
+            await vscode.commands.executeCommand('editor.action.triggerSuggest');
+            await shot('pass-1-steps-from');
+            await vscode.commands.executeCommand('hideSuggestWidget');
+            await vscode.window.showTextDocument(uri('auth/2-orders.hurl'), { viewColumn: vscode.ViewColumn.One });
+            await shot('pass-2-next-file');
+
+            // The same in one run from the terminal, with nothing kept from before.
+            for (const kept of ['.hurl/.env.cache', '.hurl/cache']) {
+                fs.rmSync(f(kept), { recursive: true, force: true });
+            }
+            const terminal = vscode.window.createTerminal({ name: 'hurl-tools', cwd: ws() });
+            terminal.show();
+            terminal.sendText('hurl-tools run auth > passed.txt 2>&1; cat passed.txt');
+            const text = await eventually('the run in the terminal', () => {
+                const t = fs.existsSync(f('passed.txt')) ? fs.readFileSync(f('passed.txt'), 'utf8') : '';
+                return /2 files/.test(t) ? t : undefined;
+            }, 60000);
+            assert.match(text, /2 passed, 0 failed/, text);
+            await shot('pass-3-terminal');
+            terminal.dispose();
+        });
+
         it('puts the extension\'s hurl-tools on PATH in the integrated terminal', async () => {
             const out = f('terminal-version.txt');
             // A request that fails once and passes on the retry its @onError script asks for.
