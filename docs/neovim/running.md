@@ -15,11 +15,12 @@ and the quickfix list all know about them.
 | A folder, without its [helper files](../guide/control-flow#run-another-file-hurl-run) | | `:Hurl run-folder {dir}` |
 | The project | `<LocalLeader>a` | `:Hurl run-all` |
 | The last run again, from any buffer | `<LocalLeader>l` | `:Hurl rerun` |
-| The file, each time you save it | `<LocalLeader>w` | `:Hurl watch` |
+| The files that failed | | `:Hurl rerun failed` |
+| The file, each time you save it or a script or `.env` file it uses | `<LocalLeader>w` | `:Hurl watch` |
 
 `.` repeats the ones that send or run requests from the cursor. `<LocalLeader>x` stops a run.
 
-Unsaved changes are saved first, so what you see is what is sent. A request sent on its own uses
+Unsaved changes are saved first, also in scripts and `.env` files, so what you see is what is sent. A request sent on its own uses
 the captures of earlier runs; use `<LocalLeader>t` when those are too old, such as an expired
 token, or when it needs a capture marked `redact`, which is never saved. A file stops at its first failure, because later requests usually depend on earlier ones.
 Set [`run.continueOnError`](../reference/settings-json) to go on.
@@ -30,7 +31,8 @@ Each request line gets a mark: `✓ 200 · 12 ms`, `✗ 500 · 3 ms · 1 assert 
 or `⊘ skipped`. A `●` is an error status that nothing checks: add an `HTTP` line to make it pass or
 fail. Failed asserts are diagnostics on their own lines, so `]d`, Trouble and your
 statusline's counters work with them. Folder and project runs also fill the quickfix list, and
-open it when something failed: `:cnext` walks through the failures.
+open it when something failed: `:cnext` walks through the failures. A check that failed in a
+[script](./projects#script-hooks) is on the script's line, and one in a file that a script ran is on that file's line.
 
 ### The whole project at a glance
 

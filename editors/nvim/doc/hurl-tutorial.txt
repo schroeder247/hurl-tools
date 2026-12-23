@@ -38,7 +38,7 @@ run `:Tutor hurl`.
 
 You need Neovim 0.10 or newer and two things: the plugin, and `hurl-tools`,
 the program that sends the requests. With lazy.nvim: >lua
-    { "schroeder247/hurl-tools.nvim", ft = "hurl", opts = {} }
+    { "schroeder247/hurl-tools.nvim", ft = "hurl", cmd = "Hurl", opts = {} }
 <
 Open any file whose name ends in `.hurl`, so the plugin loads, then: >vim
     :Hurl install
@@ -60,18 +60,14 @@ needs no account: >
     https://gitlab.com/api/v4
 <
 The URL is saved as the variable `host` in `.hurl/.env`, so requests can say
-`{{host}}` and you can point them somewhere else later. The project's settings
-open, `.hurl/settings.json`; there is nothing to change yet. Move into the
-folder: >vim
-    :cd ~/code/gitlab-tests
-<
+`{{host}}` and you can point them somewhere else later. Then it asks for the
+name of a first request file. Call it `project`.
+
 ==============================================================================
 3. Send a first request                                   *hurl-tutorial-send*
 
-Make a file: >vim
-    :Hurl new project
-<
-It opens `project.hurl` with a request in it. Change the request to: >hurl
+`project.hurl` is open, with a request in it. (|:Hurl-new| makes more files.)
+Change the request to: >hurl
     GET {{host}}/projects/gitlab-org%2Fgitlab
     HTTP 200
 <
@@ -255,7 +251,7 @@ Runs, from small to large:
     <LocalLeader>l      the last run again, from wherever you are
 
 `.` repeats the send and run keys. <LocalLeader>w turns on watch mode: every
-|:w| runs the file.
+|:w| runs the file, also a |:w| in one of its scripts or `.env` files.
 
 In larger projects, |zM| folds each file to a list of requests, `gO` puts them
 in the location list with their results, and <LocalLeader>g finds a request in
@@ -345,6 +341,11 @@ request: >javascript
     request.headers.set("X-Signature",
       hurl.hmac("sha256", secrets.get("API_SECRET"), time));
 <
+To try a script while you write it, stay in it and use `:Hurl send`: the last
+request runs again, with the script as it is on screen. What fails is marked on
+the script's line, and what it logs with `console.log()` is in the Log view of
+the response (`7`). `gd` on the comment comes back to the script.
+
 With ts_ls or vtsls, scripts complete and check these names. The whole script
 API is in |hurl-scripts|.
 

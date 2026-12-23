@@ -72,6 +72,17 @@ vim.api.nvim_create_autocmd({ "BufReadPre", "BufNewFile" }, {
     end,
 })
 
+-- What failed in a script shows on its lines, also when it is opened after the run.
+vim.api.nvim_create_autocmd("BufReadPost", {
+    group = group,
+    pattern = { "*/.hurl/scripts/*.js", "*/.hurl/scripts/*.mjs", "*/.hurl/scripts/**/*.js" },
+    callback = function()
+        if package.loaded["hurl.results"] then
+            vim.schedule(require("hurl.scripts").render)
+        end
+    end,
+})
+
 -- Results a run outside Neovim leaves in .hurl/cache/ (a terminal, a script).
 vim.api.nvim_create_autocmd({ "BufEnter", "FocusGained" }, {
     group = group,

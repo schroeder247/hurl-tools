@@ -207,10 +207,12 @@ function M.results(list)
         table.insert(rows, row)
         for _, a in ipairs(r.asserts or {}) do
             if not a.success then
-                local msg = results.short_message and results.short_message(a.message) or (a.message or "")
+                local at = require("hurl.scripts").where(r, a)
+                local msg = at and at.text or results.short_message(a.message)
+                local place = at and (vim.fs.basename(at.file) .. ":" .. at.line) or ("line " .. (a.line or 0))
                 table.insert(rows, {
                     { "       " },
-                    { "line " .. (a.line or 0), "HurlLogLink", r.file and { r.file, a.line or 1 } or nil },
+                    { place, "HurlLogLink", at and { at.file, at.line } or r.file and { r.file, a.line or 1 } or nil },
                     { "  " },
                     { (msg:gsub("\n", " ")), "HurlFail" },
                 })

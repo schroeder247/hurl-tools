@@ -17,9 +17,9 @@ in `:help hurl`.
 | `:Hurl run-from` | Runs the request under the cursor and all after it |
 | `:Hurl run-folder [dir]` | Runs every file in a folder and below, each with its own project |
 | `:Hurl run-all` | Runs the project's files (`files.patterns`) |
-| `:Hurl rerun` | Runs the last run again |
+| `:Hurl rerun [failed]` | Runs the last run again, or only the project's files that have failures |
 | `:Hurl cancel` | Stops running requests |
-| `:Hurl watch` | Runs the file each time it is saved. Again: stops |
+| `:Hurl watch` | Runs the file each time it, or a script, `.env` file or helper it can use, is saved. Again: stops |
 
 ### Results
 
@@ -40,12 +40,12 @@ in `:help hurl`.
 
 | Command | Does |
 |---|---|
-| `:Hurl find` | Goes to any request of the project |
-| `:Hurl new [name]` | Creates a file beside the current one, with a first request, or opens the one that is there |
+| `:Hurl find [text]` | Goes to any request of the project, or straight to the one that `text` names |
+| `:Hurl new [name]` | Creates a file beside the current one, with a first request (`orders` starts at `/orders`), or opens the one that is there |
 | `:Hurl scratch` | Opens the project's scratch file, which is never committed |
 | `:Hurl hook [phase] [script]` | Adds an `after`, `before` or `onError` [script](../guide/scripts) to the request |
 | `:[range]Hurl paste-curl [register]` | Turns a cURL command into Hurl, from the clipboard, a register or the range |
-| `:Hurl copy-curl` | Copies the request as cURL |
+| `:Hurl copy-curl` | Copies the request as cURL. Asks first when it was never sent, or changed since |
 | `:Hurl export [json\|html]` | Shows Hurl's JSON model of the file, or saves it as highlighted HTML |
 | `:Hurl format` | Formats the file, with its JSON and XML bodies |
 
@@ -53,7 +53,7 @@ in `:help hurl`.
 
 | Command | Does |
 |---|---|
-| `:Hurl init [dir]` | Creates a project. Asks for the base URL |
+| `:Hurl init [dir]` | Creates a project. Asks for the base URL and a first request file |
 | `:Hurl profile [name\|none]` | Picks the profile the project runs with |
 | `:Hurl secret set\|remove\|list [name]` | Secrets for this session |
 | `:Hurl var set [name] [value]` | Changes a variable where it is stored; a new one asks where it goes. A secret is only set for this session |
