@@ -34,7 +34,6 @@
 //! - Larger I/O buffers (64KB) for reduced syscalls
 //! - Single write calls for complete messages
 //! - SmallVec for breakpoints and entries (typically <16 items)
-//! - Fast path HTTP method detection via first-byte check
 
 mod console;
 mod inside;
@@ -42,6 +41,7 @@ mod save;
 
 use anyhow::{Context, Result};
 use hurl_embedded::inspect::{self, ResponseData, SECRET_MASK};
+use hurl_project::{dotenv, requests};
 use hurl_runner::hooks::{self, EntryHooks, EntryRunner, ScriptedRun, ScriptsConfig};
 use jsonpath_rust::JsonPath;
 use once_cell::sync::Lazy;
@@ -65,17 +65,6 @@ const IO_BUFFER_SIZE: usize = 65536;
 
 /// Initial capacity for message buffer.
 const MSG_BUFFER_CAPACITY: usize = 4096;
-
-/// HTTP methods recognized for entry detection.
-const HTTP_METHODS: &[&str] = &[
-    "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE",
-];
-
-/// Environment file patterns to discover relative to workspace root.
-const ENV_PATTERNS: &[&str] = &[".hurl/.env", ".hurl/.env.local"];
-
-/// Config file name relative to workspace root.
-const CONFIG_FILE: &str = ".hurl/settings.json";
 
 /// Pre-serialized capabilities response body.
 ///
@@ -518,24 +507,17 @@ impl HurlDebugSession {
         ref_id
     }
 
-    /// Parses a Hurl file and extracts entry line numbers.
-    ///
-    /// # Performance
-    ///
-    /// Uses fast path HTTP method detection via first-byte check.
+    /// Reads a Hurl file and finds its requests, by their lines: it may not parse.
     fn parse_file(&mut self, path: &PathBuf) -> Result<()> {
         self.content = fs::read_to_string(path)
             .with_context(|| format!("Failed to read file: {}", path.display()))?;
         self.file_path = Some(path.clone());
-        self.entries.clear();
-
-        // Entries are stored with 0-indexed line numbers; converted to 1-indexed for DAP protocol in current_line()
-        for (line_num, line) in self.content.lines().enumerate() {
-            let trimmed = line.trim();
-            if is_http_method_line(trimmed) {
-                self.entries.push(line_num as u32);
-            }
-        }
+        // From 0; the protocol's lines, from 1, are made in current_line().
+        let lines: Vec<&str> = self.content.lines().collect();
+        self.entries = requests::request_lines(&lines)
+            .into_iter()
+            .map(|l| l as u32)
+            .collect();
 
         tracing::debug!(
             "Parsed {} entries from {}",
@@ -545,16 +527,8 @@ impl HurlDebugSession {
         Ok(())
     }
 
-    /// Discovers workspace .env files and loads settings.json variables.
-    ///
-    /// Looks for `.hurl/` directory relative to the hurl file's parent or
-    /// a provided workspace root. Discovers:
-    /// - `.hurl/.env`, `.hurl/.env.local`, `.hurl/.env.<HURL_ENV>`
-    /// - `.hurl/.env.cache`, or `.hurl/.env.cache.<profile>` with a profile
-    /// - Variable files from `settings.json` `variables.files`
-    /// - Inline variables from `settings.json` `variables.inline`
-    /// - Profile variables if a profile name is provided
-    /// - Launch config variables (highest priority)
+    /// Finds the file's project (or takes `workspace_root`) and reads the variables a run
+    /// there starts with, then the launch configuration's, which win over them.
     fn load_workspace_variables(
         &mut self,
         workspace_root: Option<&str>,
@@ -586,152 +560,27 @@ impl HurlDebugSession {
         self.runner = None;
         self.settings = None;
 
-        self.env_files.clear();
-        self.inline_variables.clear();
-
-        // The workspace levels from the outermost down to this project, as in the runner.
-        let lv = hurl_runner::levels::levels(&root);
-        let hurl_env = std::env::var("HURL_ENV").ok();
-        let mut origins = HashMap::new();
-
-        // 1. Discover standard .env files
-        if lv.is_empty() {
-            for pattern in ENV_PATTERNS {
-                let path = root.join(pattern);
-                if path.exists() {
-                    tracing::debug!("Found env file: {}", path.display());
-                    self.env_files.push(path);
-                }
-            }
-
-            // Check for HURL_ENV-specific file
-            if let Some(env) = &hurl_env {
-                let env_specific = root.join(format!(".hurl/.env.{}", env));
-                if env_specific.exists() {
-                    tracing::debug!("Found env-specific file: {}", env_specific.display());
-                    self.env_files.push(env_specific);
-                }
-            }
-        } else {
-            self.env_files
-                .extend(hurl_runner::levels::env_files(&lv, hurl_env.as_deref()));
-        }
-
-        // 2. Load settings.json if it exists: every level's, merged, the nearest winning.
-        let config_path = root.join(CONFIG_FILE);
-        let settings = if lv.iter().any(|l| l.settings_path().is_file()) {
-            let (merged, from) = hurl_runner::levels::merged_settings(&lv);
-            origins = from.into_iter().collect();
-            Some(merged)
-        } else if config_path.exists() {
-            tracing::debug!("Loading settings from: {}", config_path.display());
-            fs::read_to_string(&config_path)
-                .ok()
-                .and_then(|content| hurl_runner::jsonc::parse(&content).ok())
-        } else {
-            None
-        };
-        {
-            {
-                if let Some(settings) = settings {
-                    if let Some(scripts) = settings.get("scripts") {
-                        match serde_json::from_value::<ScriptsConfig>(scripts.clone()) {
-                            Ok(cfg) => self.scripts = cfg,
-                            Err(e) => tracing::warn!("Warning: invalid scripts settings: {e}"),
-                        }
-                    }
-                    // Extract variables.files
-                    if let Some(files) = settings
-                        .get("variables")
-                        .and_then(|v| v.get("files"))
-                        .and_then(|f| f.as_array())
-                    {
-                        for file_val in files {
-                            if let Some(file_str) = file_val.as_str() {
-                                let file_path = root.join(file_str);
-                                if file_path.exists() && !self.env_files.contains(&file_path) {
-                                    tracing::debug!(
-                                        "Found settings variable file: {}",
-                                        file_path.display()
-                                    );
-                                    self.env_files.push(file_path);
-                                }
-                            }
-                        }
-                    }
-
-                    // Extract variables.inline
-                    if let Some(inline) = settings
-                        .get("variables")
-                        .and_then(|v| v.get("inline"))
-                        .and_then(|i| i.as_object())
-                    {
-                        for (key, val) in inline {
-                            let val_str = match val {
-                                Value::String(s) => s.clone(),
-                                Value::Number(n) => n.to_string(),
-                                Value::Bool(b) => b.to_string(),
-                                _ => continue,
-                            };
-                            self.inline_variables.insert(key.clone(), val_str);
-                        }
-                    }
-                    // A project's own .env wins over the workspace's settings.
-                    let env_files: Vec<PathBuf> = self.env_files.iter().cloned().collect();
-                    for name in hurl_runner::levels::shadowed_inline(&origins, &env_files) {
-                        self.inline_variables.remove(&name);
-                    }
-
-                    // Apply profile if specified
-                    if let Some(profile_name) = profile {
-                        if let Some(profile_cfg) =
-                            settings.get("profiles").and_then(|p| p.get(profile_name))
-                        {
-                            tracing::debug!("Applying profile: {}", profile_name);
-                            if let Some(vars) =
-                                profile_cfg.get("variables").and_then(|v| v.as_object())
-                            {
-                                for (key, val) in vars {
-                                    let val_str = match val {
-                                        Value::String(s) => s.clone(),
-                                        Value::Number(n) => n.to_string(),
-                                        Value::Bool(b) => b.to_string(),
-                                        _ => continue,
-                                    };
-                                    self.inline_variables.insert(key.clone(), val_str);
-                                }
-                            }
-                        } else {
-                            tracing::warn!("profile '{}' not found in settings.json", profile_name);
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. What earlier runs with this profile captured (after settings files, before
-        // inline vars)
-        let cache_path = hurl_script::profile_files::capture_file(&root, profile);
-        if cache_path.exists() && !self.env_files.contains(&cache_path) {
-            tracing::debug!("Found env cache: {}", cache_path.display());
-            self.env_files.push(cache_path);
-        }
+        // The same variables, in the same order, as a run of the file.
+        let project = hurl_runner::session_variables(&root, profile).unwrap_or_else(|e| {
+            // Reported when the first request runs, which reads the settings again.
+            tracing::warn!("reading the project's variables: {e:#}");
+            Default::default()
+        });
+        self.scripts = project.scripts;
+        self.env_files = project.files.into_iter().collect();
+        self.inline_variables = project.inline.into_iter().collect();
 
         // The launch configuration's own file wins over the project's.
         if let Some(file) = launch_env_file {
             self.env_files.push(file.to_path_buf());
         }
 
-        // 4. Apply launch config variables (highest priority, overrides everything)
+        // So do its variables, over everything else.
         if let Some(vars) = launch_variables {
             for (key, val) in vars {
-                let val_str = match val {
-                    Value::String(s) => s.clone(),
-                    Value::Number(n) => n.to_string(),
-                    Value::Bool(b) => b.to_string(),
-                    _ => continue,
-                };
-                self.inline_variables.insert(key.clone(), val_str);
+                if let Some(text) = hurl_runner::scalar_text(val) {
+                    self.inline_variables.insert(key.clone(), text);
+                }
             }
         }
 
@@ -801,7 +650,7 @@ impl HurlDebugSession {
     /// files, then settings, the profile and the launch configuration.
     fn project_variables(&self) -> BTreeMap<String, Value> {
         let mut vars = hooks::env_variables();
-        vars.extend(hooks::read_dotenv_files(&self.env_files));
+        vars.extend(dotenv::read(&self.env_files));
         vars.extend(
             self.inline_variables
                 .iter()
@@ -1132,19 +981,6 @@ impl Drop for HurlDebugSession {
     }
 }
 
-/// Checks if a trimmed line starts with an HTTP method.
-///
-/// # Performance
-///
-/// Uses first-byte check as fast path before full string comparison.
-#[inline]
-fn is_http_method_line(trimmed: &str) -> bool {
-    matches!(
-        trimmed.as_bytes().first(),
-        Some(b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T')
-    ) && HTTP_METHODS.iter().any(|m| trimmed.starts_with(m))
-}
-
 // ============================================================================
 // Debug Adapter
 // ============================================================================
@@ -1214,11 +1050,7 @@ impl HurlDebugAdapter {
 
     /// Handles the launch request.
     ///
-    /// Parses the hurl file and loads workspace variables from:
-    /// - `.hurl/.env`, `.hurl/.env.local`, `.hurl/.env.<HURL_ENV>`
-    /// - `.hurl/settings.json` (inline variables, variable files, profiles)
-    /// - `.hurl/.env.cache`, or `.hurl/.env.cache.<profile>` with a profile
-    /// - Launch config `variables` and `profile` fields
+    /// Reads the file, the variables of its project and those of the launch configuration.
     fn handle_launch(&mut self, request: &Request, events: &mut SmallVec<[Event; 4]>) -> Response {
         let args = request.arguments.as_ref();
 
@@ -2408,30 +2240,6 @@ mod tests {
         let p = json_child_path(&format!("{p}[1]"), "ok.k");
         let found = doc.query(&p).expect("the generated path parses");
         assert_eq!(found, vec![&serde_json::json!(true)]);
-    }
-
-    // ========================================================================
-    // is_http_method_line
-    // ========================================================================
-
-    #[test]
-    fn method_get() {
-        assert!(is_http_method_line("GET https://example.com/api"));
-    }
-
-    #[test]
-    fn method_post() {
-        assert!(is_http_method_line("POST url"));
-    }
-
-    #[test]
-    fn not_method() {
-        assert!(!is_http_method_line("Content-Type: json"));
-    }
-
-    #[test]
-    fn method_empty() {
-        assert!(!is_http_method_line(""));
     }
 
     // ========================================================================

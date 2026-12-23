@@ -39,6 +39,11 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **A profile can turn certificate checks back on** with `"insecure": false`, when the project skips them. It could only turn them off.
 
 ### Fixed
+- **A run, the debugger and the editor use the same value for a variable.** With `variables.files` in `settings.json`, or captured values from an earlier run, each could pick another one. The nearest level now always wins: a project's `.env` over a file the workspace's settings name, too. In a level, the files that settings name win over captured values, whether or not there is a `.env`.
+- **Typing `{{name}}` quickly no longer leaves a stray `}`** after it when VS Code is busy.
+- **Requests with any method show in the outline, folding, CodeLens and completion**, such as `LOCK` or `PURGE`. Lines that look like a request inside a ``` body no longer do.
+- **`hurl-tools profiles` lists the workspace's profiles too**, in alphabetical order.
+- **`hurl-tools run` over several projects** works with a folder called `run`, and with options written together (`-oout.json`), which left a copy of the file in each project.
 - **A folder you don't trust can't sync API descriptions.** In Restricted Mode, **Sync API Schemas** and **Pull from OpenAPI/Swagger** still ran, and such a project could have its download send your secrets to a server it chose. The editor also no longer asks for a project's secrets before you trust it, and the settings page offers to manage trust.
 - **Stepping through a script from its first line** goes line by line. It ran the whole script and stopped in internal code.
 - **`cookies.set()` refuses what a cookie can't hold**, such as a `;` in a value or an invalid expiry, instead of saving a broken cookie. Its `expires` also takes a `Date` without a type error.

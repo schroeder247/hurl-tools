@@ -1401,6 +1401,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "hurl-embedded",
+ "hurl-project",
  "hurl-runner",
  "hurl-script",
  "jsonpath-rust",
@@ -1441,6 +1442,7 @@ dependencies = [
  "futures",
  "globwalk",
  "hurl-embedded",
+ "hurl-project",
  "hurl-script",
  "hurl_core",
  "hurlfmt",
@@ -1467,6 +1469,7 @@ dependencies = [
  "anyhow",
  "getrandom 0.3.4",
  "hurl-lsp",
+ "hurl-project",
  "hurl-runner",
  "hurl_core",
  "jsonpath-rust",
@@ -1485,6 +1488,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hurl-project"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "jsonc-parser",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hurl-runner"
 version = "0.2.1"
 dependencies = [
@@ -1498,6 +1512,7 @@ dependencies = [
  "hmac",
  "hurl",
  "hurl-embedded",
+ "hurl-project",
  "hurl-script",
  "hurl_core",
  "ignore",
@@ -1549,6 +1564,7 @@ dependencies = [
  "hurl-embedded",
  "hurl-lsp",
  "hurl-mcp",
+ "hurl-project",
  "hurl-runner",
  "hurl_core",
  "hurlfmt",
@@ -1562,7 +1578,6 @@ dependencies = [
  "tempfile",
  "tikv-jemallocator",
  "tokio",
- "toml 0.8.23",
  "tracing",
 ]
 
