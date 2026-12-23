@@ -7,6 +7,8 @@ completion, hovers and "did you mean" fixes, and `hurl-tools check` validates it
 Like VS Code's own `settings.json`, it is JSONC: `//` and `/* */` comments and trailing
 commas are fine, in the editor, at run time and in `hurl-tools check`.
 
+Nothing here is required. [Defaults, and why](./defaults.md) explains what happens without it.
+
 Settings merge from the workspace level down to the project, key by key; see
 [Workspaces](../guide/workspaces.md#how-inheritance-works).
 
@@ -74,21 +76,21 @@ HTTP request options
 | `cacert` | string |  | CA certificate file path to verify peer against (PEM format) |
 | `cert` | string |  | Client certificate file and optional password. Format: CERTIFICATE[:PASSWORD] |
 | `compressed` | boolean | `false` | Request compressed response (deflate or gzip) |
-| `connectTimeout` | integer | `300` | Maximum time allowed for connection in seconds |
+| `connectTimeout` | integer | `300` | Longest time to connect, in seconds, as in Hurl. A lower one, such as 10, makes a run fail sooner when a server is down. |
 | `connectTo` | string or array |  | Connect to another host and port instead of the URL's (--connect-to). One string or a list. Format: HOST1:PORT1:HOST2:PORT2 |
 | `digest` | boolean | `false` | Use HTTP Digest authentication, with `user` (--digest). |
 | `headers` | array |  | Custom headers to pass to server |
 | `httpVersion` | string |  | HTTP version to use. "2-prior-knowledge" sends HTTP/2 over plain HTTP without the Upgrade request (--http2-prior-knowledge). One of `1.0`, `1.1`, `2`, `2-prior-knowledge`, `3`. |
-| `insecure` | boolean | `false` | Allow insecure SSL connections (skip certificate verification) |
+| `insecure` | boolean | `false` | Skip the check of TLS certificates. Off, so that a wrong or expired certificate fails. For a local server with its own certificate, turn it on in that profile only, or name the certificate in `cacert`. |
 | `ipv4` | boolean | `false` | Use IPv4 addresses only |
 | `ipv6` | boolean | `false` | Use IPv6 addresses only |
 | `key` | string |  | Private key file path for client certificate |
 | `limitRate` | integer |  | Maximum transfer rate in bytes/second (0 = unlimited) |
-| `location` | boolean | `false` | Follow HTTP redirects |
-| `locationTrusted` | boolean | `false` | Follow redirects and send credentials to all hosts |
+| `location` | boolean | `false` | Follow HTTP redirects. Off, as in Hurl: a test then sees the redirect itself (`HTTP 302` and its `Location`). For one request, use `location: true` in its [Options]. |
+| `locationTrusted` | boolean | `false` | Follow redirects and send credentials to every host they lead to. Off, so that a redirect can't pass a password or token to another server. |
 | `maxFilesize` | integer |  | Maximum file size to download in bytes (0 = unlimited) |
 | `maxRedirs` | integer | `50` | Maximum number of redirects (-1 = unlimited) |
-| `maxTime` | integer | `300` | Maximum time for entire transfer in seconds |
+| `maxTime` | integer | `300` | Longest time for one request and its response, in seconds, as in Hurl. |
 | `negotiate` | boolean | `false` | Use Negotiate (SPNEGO) authentication |
 | `noHeaders` | array |  | Headers to remove from every request, by name (--no-header). |
 | `noproxy` | string |  | Hosts that should bypass proxy (comma-separated) |
@@ -111,7 +113,7 @@ Output formatting options
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `color` | boolean | `true` | Colorize terminal output |
+| `color` | boolean | `true` | Color the output on a terminal. Output that goes to a file or another program never has color codes. |
 | `curlExport` | string |  | Export requests to curl commands file path |
 | `errorFormat` | string | `"short"` | Error message format. One of `short`, `long`. |
 | `failWithBody` | boolean | `false` | Print the last response body even when the run fails (--fail-with-body). |
@@ -120,8 +122,8 @@ Output formatting options
 | `noOutput` | boolean | `false` | Suppress response body output |
 | `noPretty` | boolean | `false` | Don't prettify JSON responses |
 | `outputFile` | string |  | Output file path (instead of stdout) |
-| `pretty` | boolean | `true` | Prettify JSON response output |
-| `progressBar` | boolean | `true` | Show progress bar in test mode |
+| `pretty` | boolean | `true` | Format JSON responses on a terminal. A response that goes to a file or another program stays as the server sent it. |
+| `progressBar` | boolean | `true` | Show a progress bar in test mode, on a terminal and not in CI. |
 | `verbose` | boolean | `false` | Verbose output (show request/response headers) |
 | `verbosity` | string |  | How much --verbose prints: brief, verbose, or debug (like veryVerbose) (--verbosity). One of `brief`, `verbose`, `debug`. |
 | `veryVerbose` | boolean | `false` | Very verbose output (includes libcurl debug info) |
@@ -132,17 +134,18 @@ Execution options
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `continueOnError` | boolean | `false` | Run a file's remaining requests after one fails (by default a file stops at its first failure, as Hurl does, also with script hooks) |
+| `continueOnError` | boolean | `false` | Run a file's remaining requests after one fails. Off, as in Hurl: later requests usually need what the failed one should have returned. The other files run either way. |
 | `delay` | integer | `0` | Delay before each request in milliseconds |
 | `fromEntry` | integer |  | Start execution from entry number (1-based) |
 | `ignoreAsserts` | boolean | `false` | Skip every assert: run the requests only (--no-assert). |
-| `jobs` | integer | `1` | Maximum parallel jobs (0 = sequential) |
+| `jobs` | integer |  | How many files run at the same time with `parallel` (or `test`). By default, as many as the computer has CPU cores. |
 | `noJsonpathCoercion` | boolean | `false` | Compare JSONPath results as they are, without coercing a one-item list to its item (--no-jsonpath-coercion). |
-| `parallel` | boolean | `false` | Run files in parallel |
+| `parallel` | boolean | `false` | Run files at the same time. Off, so that files run in order and a login in one reaches the next. Turn it on when the files don't depend on each other: they then share no cookies. Files that use each other's captures, or scripts, run in order all the same. |
 | `repeat` | integer | `1` | Repeat execution N times (-1 = infinite) |
-| `retry` | integer | `0` | Maximum retry attempts (0 = no retry, -1 = unlimited) |
+| `retry` | integer | `0` | How many times to try a request again when it fails or an assert does not hold (-1 = until it passes). None by default, so an unstable API shows up instead of passing on the second try. For one request that polls, use `retry` in its [Options]. |
 | `retryInterval` | integer | `1000` | Interval between retries in milliseconds |
-| `test` | boolean | `false` | Run in Hurl's test mode (a summary per file instead of the last response body) |
+| `savedValues` | boolean | `false` | Start a run of a folder or the whole project with the captured values and cookies that earlier runs saved. Off, so that it gives the same result every time and in CI. A file or request that you run by name always starts with them. For one run, use --saved-values or --fresh. |
+| `test` | boolean | `false` | Run in Hurl's test mode: a summary per file instead of the last response body, and files run at the same time, as with `parallel`. |
 | `toEntry` | integer |  | Stop execution at entry number (1-based) |
 
 ### `variables`
@@ -183,7 +186,7 @@ Cookie handling options
 | `enabled` | boolean | `true` | false turns Hurl's cookie engine off: requests share no cookies and none are kept; input, output and persist are then ignored (--no-cookie-store). |
 | `input` | string |  | Read cookies from this file before requests |
 | `output` | string |  | Write cookies to this file after requests |
-| `persist` | boolean | `true` | Keep cookies in the project's jar (.hurl/cache/cookies.txt) between requests, files and runs, so a login in one file serves the others. Ignored when input or output names a file. |
+| `persist` | boolean | `true` | Keep cookies in the project's jar (.hurl/cache/cookies.txt) between requests, files and runs, so one login serves every request you send after it. Each profile has a jar of its own, so a session of one environment never reaches another. A run of a folder or the whole project starts without the kept ones (see `run.savedValues`). Ignored when input or output names a file. |
 
 ### `files`
 
@@ -212,9 +215,9 @@ JavaScript hooks in .hurl/scripts that run for every request. Bind a hook to one
 |---|---|---|---|
 | `before` | array |  | Scripts whose exported before() runs before every request, in order. |
 | `after` | array |  | Scripts whose exported after() runs after every request, in order. |
-| `timeoutMs` | integer | `5000` | Time limit for one hook call, in milliseconds, including files it runs with `hurl.run()`. |
+| `timeoutMs` | integer | `30000` | Time limit for one hook call, in milliseconds, including files it runs with `hurl.run()`. 30 seconds is enough to log in or poll a slow API, and still stops a script that hangs. |
 | `onError` | array |  | Scripts whose exported onError() runs when any request fails. It returns "retry", "skip", "continue" or "abort". Bind one to a request with `# @onError name.js`. |
-| `maxRetries` | integer | `2` | How many times onError handlers may run one request again. |
+| `maxRetries` | integer | `2` | How many times onError handlers may run one request again, so a handler that always asks for a retry stops. |
 | `maxDepth` | integer | `16` | How deep hurl.run() calls may nest, so a file that runs itself stops. |
 
 ### `profiles`
@@ -231,7 +234,7 @@ Run history in .hurl/history/: the last runs of each file, to compare responses.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | boolean | `true` | Record each run. |
+| `enabled` | boolean | `true` | Record each run, to compare it with later ones. Git ignores the folder. |
 | `maxRuns` | integer | `10` | Runs kept per .hurl file (pinned runs come on top). |
 | `maxSizeMb` | number | `50` | Size cap for the whole history, in MB; the oldest unpinned runs go first. |
 
@@ -243,7 +246,7 @@ A profile can override it under `profiles.<name>.mcp`.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `hosts` | array |  | Hosts agent runs may reach, replacing the default (localhost and the hosts of URL-valued variables): `api.example.com`, `api.example.com:8443`, `host:*`, `*.example.com`, `{{host}}`, or `*` for any host. Cloud metadata addresses are never reachable. |
-| `mutating` | string | `"confirm"` | Requests that change data: `confirm` asks the person first, `allow` sends them, `deny` never sends them. |
+| `mutating` | string | `"confirm"` | Requests that change data: `confirm` asks the person first, `allow` sends them, `deny` never sends them. The default asks, because an agent can misread a task and a deleted record stays deleted. |
 | `scripts` | boolean | `true` | Run JavaScript hooks in agent runs. When false, agent runs of files with hooks are refused. |
 | `maxBodyBytes` | integer | `65536` | The most of each response body an agent sees; longer bodies are cut. |
 | `timeoutSeconds` | integer | `120` | Longest an agent run may take before it is stopped. |

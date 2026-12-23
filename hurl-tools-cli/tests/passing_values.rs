@@ -322,3 +322,153 @@ fn a_script_logs_in_once_for_all_files() {
     assert_eq!(code, 0, "{text}");
     assert_eq!(text.matches("using tok-2").count(), 3, "{text}");
 }
+
+#[test]
+fn a_run_of_a_folder_or_project_starts_without_saved_values() {
+    let api = api();
+    let p = Project::new(&[
+        ("login.hurl", &login(&api)),
+        ("tests/users.hurl", &users(&api)),
+    ]);
+    // One after the other, named: the login serves the next run.
+    assert_eq!(p.run(&["login.hurl"]).0, 0);
+    let (code, text) = p.run(&["tests/users.hurl"]);
+    assert_eq!(code, 0, "{text}");
+    // The folder on its own doesn't work on a fresh clone, so it doesn't here either.
+    let (code, text) = p.run(&["tests"]);
+    assert_eq!(code, 3, "{text}");
+    assert!(
+        text.contains("have a value from an earlier run") && text.contains("--saved-values"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "captured in login.hurl: run login.hurl before tests/users.hurl, in the same run."
+        ),
+        "{text}"
+    );
+    // The project passes, and leaves its values for what is sent next.
+    std::fs::remove_file(p.0.path().join(".hurl/.env.cache")).unwrap();
+    for _ in 0..2 {
+        let (code, text) = p.run(&[]);
+        assert_eq!(code, 0, "{text}");
+    }
+    let (code, text) = p.run(&["tests/users.hurl"]);
+    assert_eq!(code, 0, "{text}");
+
+    // Both ways to ask for the other behavior.
+    assert_eq!(p.run(&["--saved-values", "tests"]).0, 0);
+    assert_eq!(p.run(&["--fresh", "tests/users.hurl"]).0, 3);
+    p.write(".hurl/settings.json", r#"{"run": {"savedValues": true}}"#);
+    assert_eq!(p.run(&["tests"]).0, 0);
+    assert_eq!(p.run(&["--fresh", "tests"]).0, 3);
+}
+
+/// A script that makes an id only when there is none reused it on the second run.
+#[test]
+fn a_whole_run_gives_scripts_no_results_or_values_of_earlier_ones() {
+    let api = api();
+    let look = r#"
+        console.log("id", vars.has("uid"), "last", !!steps.login?.response, "other", !!steps.from("b.hurl").b?.response);"#;
+    let p = Project::new(&[
+        ("a.hurl", &format!("# @before look.js\n{}", login(&api))),
+        ("b.hurl", &format!("# @name b\nGET {api}/login\nHTTP 200\n")),
+        (".hurl/scripts/look.js", look),
+    ]);
+    for _ in 0..2 {
+        let (code, text) = p.run(&[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("id false last false other false"), "{text}");
+    }
+    let (code, text) = p.run(&["a.hurl"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("id true last true other true"), "{text}");
+}
+
+#[test]
+fn projects_of_one_run_start_fresh_too() {
+    let api = api();
+    let p = Project::new(&[
+        ("one/.hurl/settings.json", "{}"),
+        ("one/login.hurl", &login(&api)),
+        ("one/sub/users.hurl", &users(&api)),
+        ("two/.hurl/settings.json", "{}"),
+        ("two/x.hurl", &format!("GET {api}/login\nHTTP 200\n")),
+    ]);
+    assert_eq!(p.run(&["one/login.hurl"]).0, 0);
+    let (code, text) = p.run(&["one/sub", "two"]);
+    assert_eq!(code, 3, "{text}");
+    // Named files continue from what is saved, however many projects they are of.
+    let (code, text) = p.run(&["one/sub/users.hurl", "two/x.hurl"]);
+    assert_eq!(code, 0, "{text}");
+}
+
+/// The editors run each file of a folder in a process of its own.
+#[test]
+fn processes_of_one_run_pass_values_through_its_folder() {
+    let api = api();
+    let p = Project::new(&[("a.hurl", &login(&api)), ("b.hurl", &users(&api))]);
+    let run = |shared: &Path, file: &str| {
+        Command::new(BIN)
+            .args(["run", "--json", "--cache-captures", file])
+            .current_dir(p.0.path())
+            .env("NO_PROXY", "127.0.0.1")
+            .env("HURL_TOOLS_WHOLE_RUN", shared)
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    assert_eq!(run(first.path(), "b.hurl"), Some(3));
+    assert_eq!(run(first.path(), "a.hurl"), Some(0));
+    assert_eq!(run(first.path(), "b.hurl"), Some(0));
+    assert_eq!(run(second.path(), "b.hurl"), Some(3), "another run");
+    assert_eq!(p.run(&["b.hurl"]).0, 0, "a request sent after it");
+}
+
+/// The body goes to a file or a program as the server sent it, as with `hurl`.
+#[test]
+fn a_response_that_is_not_shown_on_a_terminal_is_not_reformatted() {
+    let api = api();
+    let p = Project::new(&[("a.hurl", &format!("GET {api}/login\nHTTP 200\n"))]);
+    assert_eq!(p.run(&["a.hurl"]).1.trim_end().lines().count(), 1);
+}
+
+/// `/in` sets a session cookie, `/me` answers 401 without it.
+#[test]
+fn a_whole_run_starts_without_saved_cookies_and_saves_its_own() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let head: Vec<String> = BufReader::new(stream.try_clone().unwrap())
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|l| !l.is_empty())
+                .collect();
+            let known = head
+                .iter()
+                .any(|l| l.starts_with("Cookie:") && l.contains("sid=1"));
+            let (code, set) = match (head[0].contains("/in"), known) {
+                (true, _) => (200, "Set-Cookie: sid=1; Path=/\r\n"),
+                (_, true) => (200, ""),
+                _ => (401, ""),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {code} X\r\n{set}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    });
+    let p = Project::new(&[
+        ("in.hurl", &format!("GET {api}/in\nHTTP 200\n")),
+        ("tests/me.hurl", &format!("GET {api}/me\nHTTP 200\n")),
+    ]);
+    let me = |args: &[&str]| p.run(args).0;
+    assert_eq!(me(&["in.hurl"]), 0);
+    assert_eq!(me(&["tests/me.hurl"]), 0);
+    assert_eq!(me(&["tests"]), 4, "a fresh run has no session");
+    assert_eq!(me(&["tests/me.hurl"]), 0, "and leaves the saved one alone");
+    assert_eq!(me(&[]), 0, "in.hurl runs first");
+}

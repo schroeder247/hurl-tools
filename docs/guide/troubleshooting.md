@@ -31,6 +31,13 @@ Show Workspace Levels** to see which ones that is.
 **Send** reuses captures from the last run of earlier requests. Use **Run to here** to run
 them again first, or **Hurl: Clear Captured Values** to forget them.
 
+### A folder run says a variable is undefined, but Send works
+
+**Send** uses values that earlier runs captured. A run of a folder or the whole project
+[starts without them](../reference/defaults.md#values-from-earlier-runs), as CI does. The run names
+the file that captures the value: give it a name that sorts before the files that need it, or put both in
+the folder you run.
+
 ### A value comes from the wrong place
 
 Hover the `{{variable}}` to see its value and source, and check the

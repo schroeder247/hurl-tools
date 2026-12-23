@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { HurlExtensionApi } from '../extension';
-import { EchoServer, eventually, startEchoServer } from './helpers';
+import { EchoServer, eventually, eventuallyAsync, startEchoServer } from './helpers';
 
 /**
  * A multi-root workspace with two kinds of project: one embedded in an app's repo
@@ -84,6 +84,31 @@ describe('Hurl in a multi-root workspace', () => {
         await vscode.commands.executeCommand('hurl.runFolder', vscode.Uri.file(path.join(root, 'monorepo/api-tests/users')));
         await eventually('the folder\'s request', () => (server.hits.includes('/echo/embedded') ? true : undefined));
         assert.ok(!server.hits.includes('/echo/standalone'));
+    });
+
+    it('runs a folder without the values of earlier runs, and a file on its own with them', async function () {
+        this.timeout(90000);
+        const project = path.join(root, 'monorepo/api-tests');
+        const dir = path.join(project, 'whole');
+        const cache = path.join(project, '.hurl/.env.cache');
+        fs.mkdirSync(dir, { recursive: true });
+        const write = (name: string, text: string) => fs.writeFileSync(path.join(dir, name), text);
+        write('1-early.hurl', 'GET {{host}}/echo/early-{{late}}\nHTTP 200\n');
+        write('2-set.hurl', 'GET {{host}}/echo/new\nHTTP 200\n[Captures]\nlate: body\n');
+        write('3-use.hurl', 'GET {{host}}/echo/use-{{late}}\nHTTP 200\n');
+        fs.writeFileSync(cache, 'late="old"\n');
+        try {
+            await eventuallyAsync('the new files in Test Explorer', async () => ((await api.testTree()).includes('3-use.hurl') ? true : undefined), 15000);
+            server.hits.length = 0;
+            await vscode.commands.executeCommand('hurl.runFolder', vscode.Uri.file(dir));
+            assert.deepStrictEqual(server.hits.filter((h) => h.startsWith('/echo/')), ['/echo/new', '/echo/use-new'], 'in order, and nothing with the old value');
+            assert.match(fs.readFileSync(cache, 'utf8'), /late="new"/, 'the run saves its values');
+            // One of its files, run by itself, continues from them.
+            await vscode.commands.executeCommand('hurl.sendRequest', vscode.Uri.file(path.join(dir, '1-early.hurl')), 1);
+            assert.ok(server.hits.includes('/echo/early-new'), server.hits.join(' '));
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     });
 
     it('shows language server diagnostics in both folders', async function () {
