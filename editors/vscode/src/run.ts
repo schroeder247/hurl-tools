@@ -98,6 +98,28 @@ export interface RunOptions {
     /** 1-based line: run every entry up to the one there. */
     toLine?: number;
     profile?: string;
+    /**
+     * The folder that the files of one run of a folder or project share ({@link WholeRun}).
+     * Without it, the run continues from the saved captures and cookies.
+     */
+    whole?: string;
+}
+
+/**
+ * A run of a folder or a whole project, whose files run one by one. It starts without the
+ * captured values and cookies that earlier runs saved, as `hurl-tools run` and CI do, so it
+ * passes or fails the same every time. Its files pass their values on through a private folder.
+ */
+export class WholeRun implements vscode.Disposable {
+    readonly dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hurl-run-'));
+
+    dispose(): void {
+        try {
+            fs.rmSync(this.dir, { recursive: true, force: true });
+        } catch {
+            // Windows, while something still reads it: the system clears its temp folder.
+        }
+    }
 }
 
 /** Extra environment for a project's runs (its secrets); set once by the extension. */
@@ -196,7 +218,11 @@ export async function runHurl(
     const cwd = projectRoot(file);
     const done = editorRunStarted(cwd);
     const secretsOut = path.join(os.tmpdir(), `hurl-secrets-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
-    const env = { ...(await runEnvironment(cwd)), HURL_TOOLS_SECRETS_OUT: secretsOut };
+    const env = {
+        ...(await runEnvironment(cwd)),
+        HURL_TOOLS_SECRETS_OUT: secretsOut,
+        ...(options.whole && { HURL_TOOLS_WHOLE_RUN: options.whole })
+    };
     return new Promise((resolve, reject) => {
         const child = spawn(tool.command, args, { cwd, env });
         const out: Buffer[] = [];

@@ -194,6 +194,10 @@ function M.execute(req, on_done)
         )
         local env = state.env(root)
         env.HURL_TOOLS_SECRETS_OUT = secrets_out
+        if req.folder then
+            -- A folder starts without saved captures and cookies, as in a terminal and in CI.
+            env.HURL_TOOLS_WHOLE_RUN = "1"
+        end
 
         -- Marks: "running" on the requests this run sends.
         local unmark = function() end

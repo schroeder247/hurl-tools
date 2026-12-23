@@ -77,6 +77,7 @@ const SECTIONS: &[Section] = &[
         "Runs",
         &[
             ("Retries", &["retry", "retryInterval"]),
+            ("Values from earlier runs", &["savedValues"]),
             (
                 "Order and speed",
                 &[

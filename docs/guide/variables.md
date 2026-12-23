@@ -110,9 +110,9 @@ Authorization: Bearer {{token}}
   name the files in order. Files that use each other's captures run one after another, also with
   `"parallel": true`.
 - **Between runs**, `.hurl/.env.cache` keeps captured values, so you can log in once and then send
-  any other request on its own. Values that span several lines are for the current run only.
-- **What a script sets** with `vars.set()` lasts for the run, so each `hurl-tools run` starts
-  fresh. `vars.persist()` keeps a value for good. The editors keep both between sends, and so does
+  any other request or file on its own. A run of a folder or the whole project starts without them,
+  so it gives [the same result every time](../reference/defaults.md#values-from-earlier-runs). Values that span several lines are for the current run only.
+- **What a script sets** with `vars.set()` lasts for the run. `vars.persist()` keeps a value for good. The editors keep both between sends, and so does
   `hurl-tools run --cache-captures`.
 - **A capture marked `redact`** reaches the files after it, but is never saved.
 - `settings.json`, the profile, `--variable` and secrets win over a value from another file.

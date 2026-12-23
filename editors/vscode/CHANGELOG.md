@@ -9,7 +9,19 @@ its notes say what to check. Release tags are `v<version>`; every 0.x version is
 
 ## [Unreleased]
 
+### Changed
+- **A run of a folder or a whole project starts without saved captures and cookies**, in VS Code, Neovim and a terminal, so it gives the same result every time and in CI. A request or file you run by itself, and **Rerun Failed Tests**, still start with them. A run that lacks a saved value says so. `"run": { "savedValues": true }`, `--saved-values` and `--fresh` choose otherwise.
+- **Scripts may take 30 seconds** instead of 5 (`scripts.timeoutMs`), enough to log in or poll a slow API.
+- **A response written to a file or another program** stays as the server sent it: `hurl-tools run users.hurl > users.json` no longer reformats or colors it.
+- **`run.jobs` is the number of CPU cores unless set**, as in Hurl, and `1` now runs one file at a time.
+
+### Added
+- **[Defaults, and why](https://schroeder247.github.io/hurl-tools/reference/defaults)**: what happens when you set nothing, and the reason. The settings page says it at each setting.
+
 ### Fixed
+- **A cookie from one file reaches the next in the same run** also when no file has scripts or captures. It used to arrive only in the run after.
+- **Test Explorer runs the files of a folder in the order of their names**, as a terminal does.
+- **`"progressBar": false`** turns the progress bar off.
 - **Go to a setting in `settings.json`** from the settings page right after changing it lands on that setting. It could open the file at its first line.
 
 ## [0.2.2] - 2026-12-23

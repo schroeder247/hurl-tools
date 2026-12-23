@@ -56,6 +56,11 @@ bodies, so a CI log reads as a test report:
 2 files, 5 requests: 1 passed, 1 failed (210 ms)
 ```
 
+A run of a folder or the whole project starts without the values and cookies that earlier runs
+saved, so it does the same on your machine as in CI. Files that you name start with them:
+`hurl-tools run login.hurl`, then `hurl-tools run orders.hurl`. `--saved-values` and `--fresh`
+choose the other way for one run. See [Defaults, and why](../reference/defaults.md).
+
 Hurl's own error report for each failure comes before it. With one file, `run` prints the
 last response body, like `hurl`.
 

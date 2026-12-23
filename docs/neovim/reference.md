@@ -15,8 +15,8 @@ in `:help hurl`.
 | `:[range]Hurl run [file]` | Runs the file, or the range |
 | `:Hurl run-to` | Runs from the top up to the request under the cursor |
 | `:Hurl run-from` | Runs the request under the cursor and all after it |
-| `:Hurl run-folder [dir]` | Runs every file in a folder and below, each with its own project |
-| `:Hurl run-all` | Runs the project's files (`files.patterns`) |
+| `:Hurl run-folder [dir]` | Runs every file in a folder and below, each with its own project, without values saved by earlier runs |
+| `:Hurl run-all` | Runs the project's files (`files.patterns`), without values saved by earlier runs |
 | `:Hurl rerun [failed]` | Runs the last run again, or only the project's files that have failures |
 | `:Hurl cancel` | Stops running requests |
 | `:Hurl watch` | Runs the file each time it, or a script, `.env` file or helper it can use, is saved. Again: stops |
