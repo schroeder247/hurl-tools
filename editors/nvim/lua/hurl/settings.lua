@@ -958,9 +958,7 @@ function M.open(root, key)
     else
         buf = buf or make()
         M.s.buf = buf
-        vim.cmd("botright vertical " .. math.max(40, math.min(84, math.floor(vim.o.columns / 2))) .. "split")
-        win = vim.api.nvim_get_current_win()
-        vim.api.nvim_win_set_buf(win, buf)
+        win = require("hurl.response").open_panel(buf, math.max(40, math.min(84, math.floor(vim.o.columns / 2))))
         for o, v in pairs({
             number = false,
             relativenumber = false,

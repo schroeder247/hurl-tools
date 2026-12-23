@@ -19,8 +19,14 @@ function M.check()
         if not v then
             h.warn("`hurl-tools --version` failed: the binary may be for another platform")
         end
+        if tool.too_old then
+            h.warn("the hurl-tools on PATH is too old and isn't used: " .. tool.too_old, {
+                "Update or remove it, so a terminal outside Neovim runs the same one",
+            })
+        end
     else
-        h.error("hurl-tools not found" .. (source and (": " .. source) or ""), {
+        local why = tool.too_old and (tool.too_old .. " is too old for this plugin") or source
+        h.error((tool.too_old and "no usable hurl-tools" or "hurl-tools not found") .. (why and (": " .. why) or ""), {
             "Run :Hurl install (Linux, macOS)",
             "Or download it from https://github.com/schroeder247/hurl-tools/releases and put it on PATH",
             "Or set require('hurl').setup({ cmd = '/path/to/hurl-tools' })",

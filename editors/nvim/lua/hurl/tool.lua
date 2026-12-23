@@ -39,8 +39,21 @@ end
 
 local cached
 
---- The hurl-tools command, and where it was found; nil when there is none.
----@return string|nil path, string|nil source
+--- Runs `<p> --version`: its version ("?" when it didn't answer in time), or nil for a
+--- hurl-tools from before there was a version, which has no `run` or `lsp` either.
+local function probe(p)
+    local ok, res = pcall(function()
+        return vim.system({ p, "--version" }, { text = true }):wait(5000)
+    end)
+    if not ok then
+        return nil
+    end
+    if res.code == 0 then
+        return vim.trim(res.stdout or ""):match("(%d+%.%d+%.%d+[%w%.%-]*)") or "?"
+    end
+    return res.code == 124 and "?" or nil
+end
+
 --- Puts the folder of a hurl-tools found off PATH on this Neovim's PATH, so `:terminal`
 --- and `:!` run the same `hurl-tools` (and `hurl-lsp`, `hurl-runner`) as the plugin.
 local function share(p)
@@ -49,11 +62,11 @@ local function share(p)
     end
     local dir = vim.fs.dirname(p)
     local sep = vim.fn.has("win32") == 1 and ";" or ":"
-    if not (sep .. (vim.env.PATH or "") .. sep):find(sep .. dir .. sep, 1, true) then
-        vim.env.PATH = dir .. sep .. (vim.env.PATH or "")
-    end
+    vim.env.PATH = dir .. sep .. (vim.env.PATH or "")
 end
 
+--- The hurl-tools command, and where it was found; nil when there is none.
+---@return string|nil path, string|nil source
 function M.path()
     local p, source = M.find()
     if p and source ~= "PATH" then
@@ -61,6 +74,16 @@ function M.path()
     end
     return p, source
 end
+
+--- Whether version `a` is newer than `b`. Unknown versions are not.
+function M.newer(a, b)
+    local ok, order = pcall(vim.version.cmp, a, b)
+    return ok and order > 0
+end
+
+--- A hurl-tools on PATH that find() passed over because it is too old to use, for messages.
+---@type string|nil
+M.too_old = nil
 
 function M.find()
     local configured = config.options.cmd
@@ -74,15 +97,21 @@ function M.find()
     if cached and executable(cached[1]) then
         return cached[1], cached[2]
     end
-    local candidates = {
-        { vim.fn.exepath(exe), "PATH" },
-        { vim.fs.joinpath(M.install_dir(), exe), ":Hurl install" },
-    }
-    for _, c in ipairs(candidates) do
-        if executable(c[1]) then
-            cached = c
-            return c[1], c[2]
+    M.too_old = nil
+    local on_path = vim.fn.exepath(exe)
+    local installed = vim.fs.joinpath(M.install_dir(), exe)
+    if executable(on_path) then
+        local version = probe(on_path)
+        if not version then
+            M.too_old = on_path
+        elseif not (executable(installed) and M.newer(probe(installed), version)) then
+            cached = { on_path, "PATH" }
+            return on_path, "PATH"
         end
+    end
+    if executable(installed) then
+        cached = { installed, ":Hurl install" }
+        return installed, cached[2]
     end
     local v = from_vscode()
     if v then
@@ -102,7 +131,12 @@ function M.missing()
     if not warned then
         warned = true
         vim.notify(
-            "hurl-tools not found. Run :Hurl install, put it on PATH, or set setup({ cmd = ... }). See :checkhealth hurl.",
+            (
+                M.too_old
+                    and "The hurl-tools at " .. vim.fn.fnamemodify(M.too_old, ":~") .. " is too old for this plugin."
+                or "hurl-tools not found."
+            )
+                .. " Run :Hurl install, put it on PATH, or set setup({ cmd = ... }). See :checkhealth hurl.",
             vim.log.levels.WARN,
             { title = "Hurl" }
         )

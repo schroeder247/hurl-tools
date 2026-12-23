@@ -10,6 +10,71 @@ function M.quote(s)
     end))
 end
 
+-- Marks a number kept as its text: a value can't start with this by accident.
+local EXACT = "\1n:"
+
+--- Decodes JSON, keeping numbers a Lua number can't hold (ids of 16 digits and more, 1e400)
+--- as `exact` strings. `M.text` writes them back as they were.
+function M.decode(text, opts)
+    if text:find("%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d") or text:find("%d[eE][+-]?%d%d%d") then
+        local out, pos = {}, 1
+        while pos <= #text do
+            local quote = text:find('"', pos, true)
+            local plain = text:sub(pos, (quote or #text + 1) - 1)
+            table.insert(out, (plain:gsub("-?%d[%d.eE+-]*", function(num)
+                local digits = num:gsub("[eE].*", ""):gsub("%D", "")
+                if #digits >= 16 or num:find("[eE][+-]?%d%d%d") then
+                    return '"\\u0001n:' .. num .. '"'
+                end
+            end)))
+            if not quote then
+                break
+            end
+            local stop = quote + 1
+            while true do
+                local at = text:find('["\\]', stop)
+                if not at or text:byte(at) == 34 then
+                    stop = at or #text
+                    break
+                end
+                stop = at + 2
+            end
+            table.insert(out, text:sub(quote, stop))
+            pos = stop + 1
+        end
+        text = table.concat(out)
+    end
+    return vim.json.decode(text, opts or {})
+end
+
+--- A decoded value as text: a string as it is, anything else as JSON.
+function M.text(v)
+    if type(v) == "string" then
+        return (v:gsub("^" .. EXACT, ""))
+    end
+    return (vim.json.encode(v):gsub('"\\u0001n:([^"]*)"', "%1"))
+end
+
+--- The text of a run file (.hurl/cache, .hurl/history) with each response body as a string,
+--- so that decoding it keeps the server's key order and numbers. The runner indents these
+--- files, and JSON strings hold no line breaks, so a body ends at the bracket below its key.
+function M.keep_bodies(text)
+    local out, pos = {}, 1
+    while true do
+        local s, e, indent, open = text:find('\n( +)"body": ([{%[])\n', pos)
+        local close = s and text:find("\n" .. indent .. (open == "{" and "}" or "]"), e, true)
+        if not close then
+            break
+        end
+        local stop = close + #indent + 1
+        table.insert(out, text:sub(pos, e - 2))
+        table.insert(out, M.quote((text:sub(e - 1, stop):gsub("\n *", ""))))
+        pos = stop + 1
+    end
+    table.insert(out, text:sub(pos))
+    return table.concat(out)
+end
+
 local function path_key(base, key)
     if key:match("^[A-Za-z_][A-Za-z0-9_]*$") then
         return base .. "." .. key

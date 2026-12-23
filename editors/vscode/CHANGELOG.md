@@ -65,6 +65,9 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **Problems in a `settings.json` with comments** are shown on the right line, and a missing `scripts.onError` file is reported like the other hooks.
 - **`js cookies.delete()` in the Debug Console** changes the cookies the next request sends. It did nothing.
 - **Completion and checks find schemas pulled right after VS Code starts**, or together with a new folder. They could be missed until a schema file changed again.
+- **Neovim shows long numbers exactly** in stored responses and captured values: an id such as `1871234567890123456` lost its last digits.
+- **Neovim finds a `hurl-tools` that is too old** and says so, instead of failing in unclear ways.
+- **Neovim's settings and variables panels** open below the response when the window is narrow, a request that got no answer says "no response" instead of "not sent", stored results name the profile they ran with, and **`:Hurl compare`** lists each run's profile.
 
 ## [0.2.1] - 2026-12-21
 
