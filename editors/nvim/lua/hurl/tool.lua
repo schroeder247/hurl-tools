@@ -131,8 +131,12 @@ function M.missing()
     if not warned then
         warned = true
         vim.notify(
-            (M.too_old and "The hurl-tools at " .. vim.fn.fnamemodify(M.too_old, ":~") .. " is too old for this plugin."
-                or "hurl-tools not found.") .. " Run :Hurl install, put it on PATH, or set setup({ cmd = ... }). See :checkhealth hurl.",
+            (
+                M.too_old
+                    and "The hurl-tools at " .. vim.fn.fnamemodify(M.too_old, ":~") .. " is too old for this plugin."
+                or "hurl-tools not found."
+            )
+                .. " Run :Hurl install, put it on PATH, or set setup({ cmd = ... }). See :checkhealth hurl.",
             vim.log.levels.WARN,
             { title = "Hurl" }
         )

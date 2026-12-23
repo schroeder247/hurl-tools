@@ -21,17 +21,12 @@ function M.decode(text, opts)
         while pos <= #text do
             local quote = text:find('"', pos, true)
             local plain = text:sub(pos, (quote or #text + 1) - 1)
-            table.insert(
-                out,
-                (
-                    plain:gsub("-?%d[%d.eE+-]*", function(num)
-                        local digits = num:gsub("[eE].*", ""):gsub("%D", "")
-                        if #digits >= 16 or num:find("[eE][+-]?%d%d%d") then
-                            return '"\\u0001n:' .. num .. '"'
-                        end
-                    end)
-                )
-            )
+            table.insert(out, (plain:gsub("-?%d[%d.eE+-]*", function(num)
+                local digits = num:gsub("[eE].*", ""):gsub("%D", "")
+                if #digits >= 16 or num:find("[eE][+-]?%d%d%d") then
+                    return '"\\u0001n:' .. num .. '"'
+                end
+            end)))
             if not quote then
                 break
             end
