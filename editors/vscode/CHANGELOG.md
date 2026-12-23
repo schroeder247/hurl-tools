@@ -22,7 +22,13 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **Scripts are quicker to work on in Neovim.** `:Hurl send` in a script tries it on the last request, watch mode also reacts to scripts, `.env` files and helpers, failed checks are marked on the script's line, and `console.log()` shows in the response's Log view. `:Hurl rerun failed` runs only the files with failures, and `:Hurl find login` goes straight to a request.
 - **VS Code's own Hurl settings are in groups**: editor, runs and responses, testing, project checks, AI agents, and tools.
 
+- **Files pass values on.** What a file captures, or its scripts set, the files after it in the same run can use as `{{name}}`. A login file followed by the files that need its token now works in one `hurl-tools run` and in CI, as it did in Test Explorer. A capture marked `redact` is passed on too, and never saved.
+- **`steps.from("login.hurl").login`** gives a script the requests of another file, with their responses and captures: from this run, or from the last one.
+
 ### Changed
+- **`hurl-tools run` keeps captured values for later runs**, as the editors do. It used to need `--cache-captures`, which now adds what scripts set with `vars.set()`.
+- **A run that lacks a value names the file that captures it.**
+- **Numbers and lists keep their type in scripts** when they come from an earlier run.
 - **Ctrl+Enter above the first request sends that request**, as in a new project's `example.hurl`.
 - **A request without a response section** is a hint, not a warning.
 - **Comparing two responses or runs puts the older one on the left.**

@@ -134,9 +134,8 @@ pub fn run_vars(after: &str) -> Vec<String> {
         .collect()
 }
 
-/// Variables other files of the project pass to `file` with `hurl.run(..., { vars })`, so a
-/// helper file's inputs are not reported as undefined.
-pub fn caller_variables(file: &Path, root: &Path) -> HashSet<String> {
+/// The project's `.hurl` files, up to 500.
+fn project_files(root: &Path) -> Vec<PathBuf> {
     const SKIP: [&str; 6] = ["node_modules", ".git", ".hurl", "target", "out", "dist"];
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {
@@ -158,14 +157,32 @@ pub fn caller_variables(file: &Path, root: &Path) -> HashSet<String> {
             }
         }
     }
+    let mut files = Vec::new();
+    walk(root, &mut files);
+    files
+}
+
+/// Variables that scripts of other files of the project set. A run passes them on to the
+/// files after it and keeps them for later runs, as it does with captures.
+pub fn set_in_other_files(file: &Path, root: &Path) -> HashSet<String> {
+    let scripts_dir = root.join(SCRIPTS_DIR);
+    project_files(root)
+        .into_iter()
+        .filter(|f| f != file)
+        .filter_map(|f| fs::read_to_string(f).ok())
+        .flat_map(|content| set_variables(&content, &scripts_dir))
+        .collect()
+}
+
+/// Variables other files of the project pass to `file` with `hurl.run(..., { vars })`, so a
+/// helper file's inputs are not reported as undefined.
+pub fn caller_variables(file: &Path, root: &Path) -> HashSet<String> {
     let mut names = HashSet::new();
     let Ok(target) = file.canonicalize() else {
         return names;
     };
     let scripts_dir = root.join(SCRIPTS_DIR);
-    let mut files = Vec::new();
-    walk(root, &mut files);
-    for caller in files {
+    for caller in project_files(root) {
         if caller.canonicalize().ok().as_deref() == Some(target.as_path()) {
             continue;
         }

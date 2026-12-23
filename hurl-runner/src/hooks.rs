@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::passing::Passed;
 use anyhow::{Context, Result};
 pub use hurl_embedded::inspect::{Edit, Event};
 pub use hurl_script::JarCookie;
@@ -245,6 +246,8 @@ pub struct ScriptedRun {
     /// Auth for each request (settings `auth`): a request's own credentials or
     /// `# @auth none` win.
     pub auth: Option<crate::auth::Applied>,
+    /// What the files of the run pass on to each other.
+    pub passed: Passed,
 }
 
 /// A hook `test()`: where it is bound, its message, and whether it passed.
@@ -764,6 +767,16 @@ impl EntryRunner {
             hurl_version: hurl_embedded::HURL_VERSION.trim().to_string(),
             tools_version: env!("CARGO_PKG_VERSION").to_string(),
         };
+        // Secrets of files before this one are captures, which this file may replace.
+        let dynamic = run
+            .passed
+            .secret_names()
+            .into_iter()
+            .filter_map(|name| {
+                let value = run.secrets.get(&name)?.clone();
+                Some((name, Value::String(value)))
+            })
+            .collect();
         let content = crate::partial::read(file).unwrap_or_default();
         let auth_requests = if run.auth.is_some() {
             crate::auth::requests(&content)
@@ -782,7 +795,7 @@ impl EntryRunner {
             start,
             id,
             vars: run.vars.clone(),
-            dynamic: BTreeMap::new(),
+            dynamic,
             run,
             project,
             workspace,
@@ -1198,6 +1211,20 @@ impl EntryRunner {
             match persist_variable(&root, &p.name, &p.value, p.local) {
                 Ok(path) => {
                     tracing::info!(name = %p.name, file = %path.display(), "variable saved");
+                    if let Ok(mut noted) = NOTED.lock() {
+                        noted.persisted.insert(p.name.clone());
+                    }
+                    // The next files of this run started before it was in the file.
+                    let saved = BTreeMap::from([(p.name.clone(), p.value.clone())]);
+                    self.run.passed.take_in(
+                        &path
+                            .strip_prefix(&root)
+                            .unwrap_or(&path)
+                            .display()
+                            .to_string(),
+                        &saved,
+                        &BTreeMap::new(),
+                    );
                     trace::event(
                         "var.persist",
                         "",
@@ -2225,6 +2252,14 @@ impl EntryRunner {
     /// Merges the per-request results into one result for the file in the report.
     pub fn finish(mut self) -> Result<()> {
         self.redact_jar();
+        // A file that `hurl.run()` runs gives its captures to the script that called it,
+        // which decides what to keep.
+        let passed = &self.run.passed;
+        if self.run.depth == 0 {
+            let name = self.file.display().to_string();
+            passed.take_in(&name, &self.dynamic, &self.run.secrets);
+        }
+        passed.keep_steps(&self.file, self.steps.values());
         self.set_done_aside();
         merge_file_results(&mut self.done, self.start);
         if self.done.is_empty() {
@@ -2248,6 +2283,8 @@ pub(crate) struct Noted {
     pub secrets: std::collections::BTreeSet<String>,
     /// Names of captures and hook variables that are or contain a secret.
     pub hidden: std::collections::BTreeSet<String>,
+    /// Names of variables that `vars.persist()` saved in an env file.
+    pub persisted: std::collections::BTreeSet<String>,
 }
 
 pub(crate) static NOTED: once_cell::sync::Lazy<std::sync::Mutex<Noted>> =
@@ -2292,21 +2329,21 @@ struct NestedCall {
     failed: FailedRuns,
 }
 
-/// `hurl.run()` runs only `.hurl` files inside the workspace (the repository, else the
-/// topmost `.hurl/` level), so a script can't make the runner read files elsewhere.
-fn confine_call(file: &Path, root: &Path, asked: &str) -> Result<()> {
+/// `hurl.run()` and `steps.from()` take only `.hurl` files inside the workspace (the
+/// repository, else the topmost `.hurl/` level), so a script can't make the runner read files elsewhere.
+fn confine_call(call: &str, file: &Path, root: &Path, asked: &str) -> Result<()> {
     if !file
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("hurl"))
     {
-        anyhow::bail!("hurl.run() runs .hurl files only, not {asked}");
+        anyhow::bail!("{call} takes .hurl files only, not {asked}");
     }
     let boundary = crate::levels::workspace_boundary(root);
     // Both sides canonical (symlinks resolved, `..` gone), so the prefix test is exact.
     let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     if !real(file).starts_with(real(&boundary)) {
         anyhow::bail!(
-            "hurl.run() runs files inside the workspace ({}) only; {asked} is outside it",
+            "{call} takes files inside the workspace ({}) only; {asked} is outside it",
             boundary.display()
         );
     }
@@ -2329,25 +2366,51 @@ struct NestedRequest {
 }
 
 impl NestedCall {
+    /// The file a script names: next to the file it runs for, else from the project's folder.
+    fn locate(&self, call: &str, asked: &str) -> Result<PathBuf> {
+        let file = [self.caller_dir.join(asked), self.root.join(asked)]
+            .into_iter()
+            .find(|p| p.is_file())
+            .with_context(|| format!("no file {asked} next to the caller or in the project"))?;
+        confine_call(call, &file, &self.root, asked)?;
+        Ok(file)
+    }
+
+    /// The latest results of another file's requests, for `steps.from()`: from this run
+    /// when the file ran in it, else from the cache.
+    fn steps_from(&self, asked: &str) -> Result<Value> {
+        let file = self.locate("steps.from()", asked)?;
+        if let Some(steps) = self.run.passed.steps(&file) {
+            return Ok(serde_json::json!({ "steps": steps }));
+        }
+        let content =
+            fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+        let entries = entry_hooks(&content, &ScriptsConfig::default()).with_context(|| {
+            format!(
+                "{asked} does not parse: {}",
+                parse_error(&content).unwrap_or_default()
+            )
+        })?;
+        let steps = cached_steps(&file, &entries, self.run.profile.as_deref());
+        Ok(serde_json::json!({ "steps": steps.values().collect::<Vec<_>>() }))
+    }
+
     /// Runs the file `request` names and returns what the hook gets back: its exit code,
     /// captures, steps and hook tests.
     fn run(self, request: &str) -> Result<Value> {
+        let asked: Value = serde_json::from_str(request).context("reading the script's call")?;
+        if let Some(file) = asked["stepsFrom"].as_str() {
+            return self.steps_from(file);
+        }
         let req: NestedRequest =
-            serde_json::from_str(request).context("reading the hurl.run() call")?;
+            serde_json::from_value(asked).context("reading the hurl.run() call")?;
         let max = self.run.scripts.max_depth.unwrap_or(16);
         if self.run.depth + 1 > max {
             anyhow::bail!(
                 "hurl.run() calls nest deeper than {max} (scripts.maxDepth): is a file running itself?"
             );
         }
-        let wanted = Path::new(&req.file);
-        let file = [self.caller_dir.join(wanted), self.root.join(wanted)]
-            .into_iter()
-            .find(|p| p.is_file())
-            .with_context(|| {
-                format!("no file {} next to the caller or in the project", req.file)
-            })?;
-        confine_call(&file, &self.root, &req.file)?;
+        let file = self.locate("hurl.run()", &req.file)?;
         let content =
             fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
         let entries = entry_hooks(&content, &self.run.scripts).with_context(|| {
@@ -3086,7 +3149,13 @@ fn cached_steps(
                 captures: e
                     .captures
                     .into_iter()
-                    .map(|c| (c.name, Value::String(c.value)))
+                    // Saved redacted, a secret is no value to work with.
+                    .filter(|c| c.value != "***")
+                    .map(|c| {
+                        let text = Value::String(c.value.clone());
+                        let typed = c.literal.then(|| serde_json::from_str(&c.value).ok());
+                        (c.name, typed.flatten().unwrap_or(text))
+                    })
                     .collect(),
                 response,
                 from_cache: true,
@@ -3095,6 +3164,53 @@ fn cached_steps(
         );
     }
     steps
+}
+
+/// The results of a file that Hurl ran in one go, as `steps` shows them: `result` is the
+/// file in Hurl's report, `captured` what it captured, with real values where the report
+/// has them redacted.
+pub(crate) fn plain_steps(
+    file: &Path,
+    result: &Value,
+    captured: &[(String, Value)],
+    report_dir: &Path,
+) -> Vec<StepInfo> {
+    let content = crate::partial::read(file).unwrap_or_default();
+    let entries = entry_hooks(&content, &ScriptsConfig::default()).unwrap_or_default();
+    let mut steps: BTreeMap<u32, StepInfo> = BTreeMap::new();
+    let mut captured = captured.iter();
+    for e in result["entries"].as_array().into_iter().flatten() {
+        let index = e["index"].as_u64().unwrap_or(0) as u32;
+        let Some(entry) = entries.iter().find(|h| h.index == index) else {
+            continue;
+        };
+        let captures = e["captures"].as_array().into_iter().flatten();
+        let captures = captures
+            .filter_map(|c| {
+                let name = c["name"].as_str()?;
+                // Both lists are in the order the requests ran.
+                let real = captured.by_ref().find(|(n, _)| n == name);
+                let value = real.map_or_else(|| c["value"].clone(), |(_, v)| v.clone());
+                Some((name.to_string(), value))
+            })
+            .collect();
+        let sent = sent_request(e);
+        let step = StepInfo {
+            index,
+            line: entry.line,
+            name: entry.name.clone(),
+            method: entry.method.clone(),
+            url: sent
+                .as_ref()
+                .map_or_else(|| entry.url.clone(), |r| r.url.clone()),
+            request: sent,
+            captures,
+            response: response_info(e, report_dir),
+            from_cache: false,
+        };
+        steps.insert(index, step);
+    }
+    steps.into_values().collect()
 }
 
 fn pairs(v: &Value) -> Vec<Header> {
@@ -3397,6 +3513,8 @@ pub fn read_dotenv_files(files: &[PathBuf]) -> BTreeMap<String, Value> {
         let Ok(text) = fs::read_to_string(f) else {
             continue;
         };
+        // The capture cache quotes text, so what isn't quoted is a number, a list, ...
+        let typed = text.starts_with(crate::dotenv::CACHE_HEADER);
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -3406,6 +3524,10 @@ pub fn read_dotenv_files(files: &[PathBuf]) -> BTreeMap<String, Value> {
             let line = line.strip_prefix("export ").unwrap_or(line);
             if let Some((k, v)) = line.split_once('=') {
                 let v = v.trim();
+                if let (true, Ok(value)) = (typed && !v.starts_with('"'), serde_json::from_str(v)) {
+                    vars.insert(k.trim().to_string(), value);
+                    continue;
+                }
                 let v = v
                     .strip_prefix('"')
                     .and_then(|s| s.strip_suffix('"'))

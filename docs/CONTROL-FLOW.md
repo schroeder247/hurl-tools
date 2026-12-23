@@ -49,7 +49,9 @@ scripts, cookies and history. A level differs only in where it sits in the tree.
 - Hooks: a script a project does not have is taken from the nearest level above.
 - Helper files that hooks run with `hurl.run(file, { vars })`, and that read a passed
   variable, are left out of project and workspace runs and Test Explorer.
-- Not built yet: `# @export`, `steps.from(...)`, secrets per level.
+- Values that a file captures, or its scripts set, reach the files after it in the run. Captures
+  also reach later runs, through `.hurl/.env.cache`. `steps.from("login.hurl")` reads another file's requests.
+- Not built yet: `# @export`, secrets per level.
 
 ### Steps across files and levels
 

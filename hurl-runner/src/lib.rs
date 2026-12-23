@@ -32,6 +32,7 @@ pub mod jsonc;
 pub mod levels;
 pub mod logging;
 pub mod partial;
+pub mod passing;
 pub mod reports;
 pub mod request_edit;
 pub mod runlog;
@@ -142,8 +143,9 @@ struct RunArgs {
     #[arg(long, conflicts_with = "at_line", value_parser = clap::value_parser!(u32).range(1..))]
     from_line: Option<u32>,
 
-    /// Keep captured values for later runs with the same profile
-    #[arg(long)]
+    /// Keep what scripts set with vars.set() for later runs too, as the editors do. What
+    /// requests capture is always kept
+    #[arg(long, hide = true)]
     cache_captures: bool,
 
     /// File to keep captured values in (default: .hurl/.env.cache, or
@@ -2310,7 +2312,10 @@ fn run_hurl_with_report(
             "runs from an agent can't use http.unixSocket: they must go through the host check"
         );
     }
-    let exit_code = if scripted.is_empty() {
+    let fixed = fixed_names(&config, &hurl_args);
+    // Files that use what another one captures run in turn, not in one Hurl call.
+    let in_turn = !scripted.is_empty() || passing::needs_order(&args.files, &fixed);
+    let exit_code = if !in_turn {
         // Execute hurl - output goes to stdout, report goes to temp dir
         // Run the embedded Hurl CLI in-process: no separate `hurl` install is needed.
         let text_from = args.files.first().and_then(|f| partial::text_of(f));
@@ -2334,12 +2339,13 @@ fn run_hurl_with_report(
         print_masked_output(masked_output.as_deref(), &known_secrets(&config));
         code
     } else {
-        run_with_hooks(
+        run_in_turn(
             &args,
             &config,
             &hurl_config,
             &report_dir,
             &scripted,
+            fixed,
             masked_output.as_deref(),
         )?
     };
@@ -2365,13 +2371,7 @@ fn run_hurl_with_report(
     let scripted_paths: Vec<&PathBuf> = scripted.iter().map(|(f, _)| f).collect();
     trace_report_steps(&report_dir, &scripted_paths);
     let sources = variable_sources(&config, args.profile.as_deref());
-    let logs = run_logs(
-        &report_dir,
-        &scripted_paths,
-        &config,
-        &hurl_config,
-        &sources,
-    );
+    let logs = run_logs(&report_dir, in_turn, &config, &hurl_config, &sources);
     if jar_before.is_some() {
         let saved = runlog::save_origins(&project_jar);
         if let Err(e) = saved {
@@ -2487,9 +2487,12 @@ fn run_hurl_with_report(
                 );
             }
 
-            // Collect captures, and the variables hooks set (`vars.set`), so a request sent
-            // on its own later sees them too, as it sees captures.
-            for entry in &file_results.entries {
+            // Collect captures, and for the editors also what hooks set (`vars.set`), so a
+            // request sent on its own later sees both.
+            // Those of a draft (an agent's is under `.hurl/`) would replace the project's own.
+            let draft = !kept || hurl_file.components().any(|c| c.as_os_str() == ".hurl");
+            let keeps = !draft || args.cache_captures;
+            for entry in file_results.entries.iter().filter(|_| keeps) {
                 for capture in &entry.captures {
                     // Redacted, it would reach a later request as `***`.
                     if hidden.contains(&capture.name) && capture.value.contains("***") {
@@ -2498,7 +2501,9 @@ fn run_hurl_with_report(
                         all_captures.push(capture.clone());
                     }
                 }
-                for hook in &entry.hooks {
+                // A script that makes a value when there is none (`if (!vars.has("id"))`) counts
+                // on a fresh start, and has `vars.persist()` for what is to stay.
+                for hook in entry.hooks.iter().filter(|_| args.cache_captures) {
                     let Some(vars) = hook["vars"].as_object() else {
                         continue;
                     };
@@ -2517,7 +2522,7 @@ fn run_hurl_with_report(
                                 Value::String(s) => s.clone(),
                                 other => other.to_string(),
                             },
-                            literal: value.is_number() || value.is_boolean(),
+                            literal: !value.is_string(),
                         });
                     }
                 }
@@ -2526,7 +2531,8 @@ fn run_hurl_with_report(
     }
 
     if args.cache_file.is_none() {
-        note_captures_elsewhere(&config, args.profile.as_deref(), &undefined);
+        note_captures_elsewhere(&config, args.profile.as_deref(), &mut undefined);
+        note_capturing_files(&args.files, &undefined);
     }
     if recorded {
         if let Err(e) = history::prune(&workspace_root, &config.history) {
@@ -2535,8 +2541,14 @@ fn run_hurl_with_report(
         }
     }
 
-    // Update .env.cache if --cache-captures is enabled
-    if args.cache_captures && !(all_captures.is_empty() && unsaved.is_empty()) {
+    // `vars.persist()` put these in an env file: a cached copy would win over it, also after
+    // someone edits the file.
+    if let Ok(noted) = hooks::NOTED.lock() {
+        all_captures.retain(|c| !noted.persisted.contains(&c.name));
+        unsaved.extend(noted.persisted.iter().cloned());
+    }
+    // Later runs read these as {{name}}.
+    if !(all_captures.is_empty() && unsaved.is_empty()) {
         update_env_cache(env_cache_file, &all_captures, &unsaved)?;
 
         if args.verbose || std::env::var("HURL_RUNNER_DEBUG").is_ok() {
@@ -2726,7 +2738,7 @@ fn trace_report_steps(report_dir: &Path, skip: &[&PathBuf]) {
 /// The run log of each file in the report, by the name the report has for it.
 fn run_logs(
     report_dir: &Path,
-    scripted: &[&PathBuf],
+    in_turn: bool,
     config: &HurlConfig,
     hurl_config: &HurlConfig,
     sources: &BTreeMap<String, String>,
@@ -2745,8 +2757,8 @@ fn run_logs(
         let Some(name) = f["filename"].as_str() else {
             continue;
         };
-        // With hooks in the run, each file was logged when it ran.
-        if scripted.is_empty() {
+        // Files that ran in turn were logged when they ran.
+        if !in_turn {
             let auth = config.auth_applied.as_ref();
             runlog::add_plain(f, name, vars.clone(), sources, auth, &args, &secrets);
         }
@@ -3032,14 +3044,47 @@ fn walkdir_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Names whose value a file of the run can't replace for the files after it: what
+/// settings.json, the profile, `--variable` and secrets define, as with cached captures.
+fn fixed_names(config: &HurlConfig, hurl_args: &[String]) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = config.variables.inline.keys().cloned().collect();
+    names.extend(secret_values(config).into_keys());
+    for pair in hurl_args.windows(2).filter(|a| a[0] == "--secrets-file") {
+        names.extend(hooks::read_dotenv_files(&[PathBuf::from(&pair[1])]).into_keys());
+    }
+    names
+}
+
+/// Hands what a file without hooks captured to the files after it.
+fn pass_on(
+    passed: &passing::Passed,
+    file: &Path,
+    captures: &[(String, Value)],
+    redacted: &[String],
+    secrets: &[String],
+) {
+    let vars: BTreeMap<String, Value> = captures.iter().cloned().collect();
+    // An empty secret is none: Hurl would replace it between all characters.
+    let mut known: BTreeMap<String, String> = vars
+        .iter()
+        .filter(|(name, _)| redacted.contains(name))
+        .filter_map(|(name, v)| Some((name.clone(), v.as_str()?.to_string())))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    let others = secrets.iter().enumerate();
+    known.extend(others.map(|(i, v)| (format!("{}{i}", hurl_script::FORMER_SECRET), v.clone())));
+    passed.take_in(&file.display().to_string(), &vars, &known);
+}
+
 /// Runs every file, scripted ones request by request, plain ones through Hurl directly.
 /// Returns the first non-zero exit code.
-fn run_with_hooks(
+fn run_in_turn(
     args: &RunArgs,
     config: &HurlConfig,
     hurl_config: &HurlConfig,
     report_dir: &Path,
     scripted: &[(PathBuf, Vec<hooks::EntryHooks>)],
+    fixed: BTreeSet<String>,
     masked_output: Option<&Path>,
 ) -> Result<i32> {
     let root = std::env::current_dir().unwrap_or_default();
@@ -3059,9 +3104,13 @@ fn run_with_hooks(
             .iter()
             .map(|(k, v)| (k.clone(), v.clone())),
     );
-    let secrets = secret_values(config);
+    let own_secrets = secret_values(config);
     let mut sources = variable_sources(config, args.profile.as_deref());
-    sources.extend(secrets.keys().map(|k| (k.clone(), "secret".to_string())));
+    sources.extend(
+        own_secrets
+            .keys()
+            .map(|k| (k.clone(), "secret".to_string())),
+    );
 
     let mut code = 0;
     let report_path = report_dir.join("report.json");
@@ -3069,8 +3118,12 @@ fn run_with_hooks(
     // adds to what it does not know (hook records, skipped requests), and rereading a
     // growing report for each file would slow long runs down.
     let mut done = Vec::new();
+    let passed = passing::Passed::new(report_dir, fixed);
     for file in &args.files {
         let mut file_args = build_hurl_args(hurl_config, &[]);
+        let (mut vars, mut sources, mut secrets) =
+            (vars.clone(), sources.clone(), own_secrets.clone());
+        passed.give(&mut vars, &mut sources, &mut secrets, &mut file_args);
         if let Some(path) = masked_output {
             file_args.extend(["--output".to_string(), path.display().to_string()]);
         }
@@ -3080,9 +3133,9 @@ fn run_with_hooks(
                 base_args: reports::without_own_reports(hooks::without_entry_range(file_args)),
                 report_dir: report_dir.to_path_buf(),
                 host: host.clone(),
-                vars: vars.clone(),
-                sources: sources.clone(),
-                secrets: secrets.clone(),
+                vars,
+                sources,
+                secrets,
                 profile: args.profile.clone(),
                 from_entry: config.run.from_entry,
                 to_entry: config.run.to_entry,
@@ -3092,6 +3145,7 @@ fn run_with_hooks(
                 call_path: String::new(),
                 depth: 0,
                 auth: config.auth_applied.clone(),
+                passed: passed.clone(),
             };
             hooks::run_file(run, file, entries)?
         } else {
@@ -3102,6 +3156,13 @@ fn run_with_hooks(
             if args.json {
                 file_args.push("--no-output".into());
             }
+            // The settings' own secrets are among the arguments already.
+            for (name, value) in secrets
+                .iter()
+                .filter(|(name, _)| !own_secrets.contains_key(*name))
+            {
+                file_args.extend(["--secret".into(), format!("{name}={value}")]);
+            }
             file_args.push(file.display().to_string());
             let code = hurl_embedded::run_cli(
                 std::iter::once(std::ffi::OsString::from("hurl"))
@@ -3110,13 +3171,25 @@ fn run_with_hooks(
             let captured = hurl_embedded::take_captured();
             hooks::note_captured(&captured);
             runlog::keep_sent(captured.sent);
+            pass_on(
+                &passed,
+                file,
+                &captured.captures,
+                &captured.redacted,
+                &captured.secrets,
+            );
             // Logged now: what sets a cookie or sends a request next comes after it.
             let report = hooks::read_report(&report_path);
             if let Some(result) = report.last() {
                 let name = file.display().to_string();
                 let auth = config.auth_applied.as_ref();
                 let own = reports::without_own_reports(build_hurl_args(hurl_config, &[]));
-                runlog::add_plain(result, &name, vars.clone(), &sources, auth, &own, &secrets);
+                runlog::add_plain(result, &name, vars, &sources, auth, &own, &secrets);
+                // Only scripts read them.
+                if !scripted.is_empty() {
+                    let steps = hooks::plain_steps(file, result, &captured.captures, report_dir);
+                    passed.keep_steps(file, steps.iter());
+                }
             }
             hurl_embedded::exit_code_to_i32(code)
         };
@@ -3561,7 +3634,7 @@ struct CaptureResult {
     name: String,
     value: String,
     /// A number, boolean or null (not text): cached unquoted so it keeps its type.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     literal: bool,
 }
 
@@ -3850,7 +3923,7 @@ const RUNTIME_ERROR: i32 = 3;
 fn note_captures_elsewhere(
     config: &HurlConfig,
     profile: Option<&str>,
-    undefined: &BTreeSet<String>,
+    undefined: &mut BTreeSet<String>,
 ) {
     let root = std::env::current_dir().unwrap_or_default();
     let mut others: Vec<Option<&str>> = config.profiles.keys().map(|p| Some(p.as_str())).collect();
@@ -3865,19 +3938,61 @@ fn note_captures_elsewhere(
         Some(p) => format!("profile {p:?}"),
         None => "no profile".to_string(),
     };
-    for name in undefined {
+    undefined.retain(|name| {
         let start = format!("{name}=");
         let Some((from, _)) = captured
             .iter()
             .find(|(_, text)| text.lines().any(|l| l.starts_with(&start)))
         else {
-            continue;
+            return true;
         };
         eprintln!(
             "note: {name} was captured with {}, and this run uses {}. Each profile keeps its own captures: send the request that captures {name} with this one too.",
             shown(*from),
             shown(profile),
         );
+        false
+    });
+}
+
+/// Says which files capture the variables the run lacked, when they didn't run before the
+/// file that needs them.
+fn note_capturing_files(files: &[PathBuf], undefined: &BTreeSet<String>) {
+    if undefined.is_empty() {
+        return;
+    }
+    let root = std::env::current_dir().unwrap_or_default();
+    let shown = |f: &Path| f.strip_prefix(&root).unwrap_or(f).display().to_string();
+    let mut notes: BTreeMap<(String, String, bool), Vec<&str>> = BTreeMap::new();
+    for name in undefined {
+        let uses = |f: &PathBuf| {
+            let entries = partial::read(f).map(|text| dataflow::parse_entries(&text));
+            entries.is_ok_and(|all| all.iter().any(|e| e.uses.contains(name)))
+        };
+        let Some(at) = files.iter().position(uses) else {
+            continue;
+        };
+        let Some((by, redacted)) = passing::captured_by(&root, &files[at], name) else {
+            continue;
+        };
+        // It did run, and captured nothing: its own error says why.
+        let by = shown(&by);
+        if !files[..at].iter().any(|f| shown(f) == by) {
+            let user = shown(&files[at]);
+            notes.entry((by, user, redacted)).or_default().push(name);
+        }
+    }
+    for ((by, user, redacted), names) in notes {
+        let what = format!(
+            "{} {} captured in {by}",
+            names.join(" and "),
+            if names.len() == 1 { "is" } else { "are" }
+        );
+        if redacted {
+            eprintln!("note: {what}, marked redact, so never saved: run {by} before {user} in the same run.");
+        } else {
+            eprintln!("note: {what}: run {by} before {user}, in the same run or an earlier one.");
+        }
     }
 }
 
@@ -3956,8 +4071,11 @@ fn update_env_cache(
     }
 
     let mut out = String::new();
-    out.push_str("# Hurl Capture Cache\n");
-    out.push_str("# Auto-generated by hurl-runner --cache-captures\n");
+    out.push_str(dotenv::CACHE_HEADER);
+    out.push('\n');
+    out.push_str(
+        "# Written by Hurl runs. Don't edit: the next run replaces the values it captures.\n",
+    );
     out.push_str(&format!("# Last updated: {}\n\n", chrono_lite_now()));
     for (name, raw) in &cache {
         out.push_str(&format!("{name}={raw}\n"));
