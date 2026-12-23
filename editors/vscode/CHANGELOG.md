@@ -22,6 +22,7 @@ its notes say what to check. Release tags are `v<version>`; every 0.x version is
 - **A cookie from one file reaches the next in the same run** also when no file has scripts or captures. It used to arrive only in the run after.
 - **Test Explorer runs the files of a folder in the order of their names**, as a terminal does.
 - **`"progressBar": false`** turns the progress bar off.
+- **Folders you copy, check out, rename or delete** show up right away in Test Explorer and the Hurl view. On Linux, their files were usually missed until the next refresh.
 - **Go to a setting in `settings.json`** from the settings page right after changing it lands on that setting. It could open the file at its first line.
 
 ## [0.2.2] - 2026-12-23
