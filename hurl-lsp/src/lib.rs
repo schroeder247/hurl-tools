@@ -2041,9 +2041,15 @@ fn fix_variable_edits(line: &str, position: Position, items: &mut [CompletionIte
             new_text: new_text.clone(),
         }));
         item.insert_text = None;
-        item.filter_text = Some(new_text);
+        // One that a plain word must not match keeps its own filter.
+        if open.is_some() || item.filter_text.as_deref() != Some(ONLY_BRACES) {
+            item.filter_text = Some(new_text);
+        }
     }
 }
+
+/// Filter text of a variable that only `{{`, not a plain word, may complete to.
+const ONLY_BRACES: &str = "{{";
 
 fn url_matches_pattern(url: &str, pattern: &str) -> bool {
     // Extract path from URL for matching
@@ -2717,6 +2723,14 @@ fn find_current_entry_method(lines: &[&str], current_line: usize) -> Option<Stri
     None
 }
 
+/// The name typed so far of a `{{variable}}` that is still open before the cursor.
+fn open_variable(before: &str) -> Option<&str> {
+    let name = before[before.rfind("{{")? + 2..].trim_start();
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        .then_some(name)
+}
+
 fn get_completion_context(content: &str, position: Position) -> CompletionContext {
     let lines: Vec<&str> = content.lines().collect();
     let line_num = position.line as usize;
@@ -2734,6 +2748,13 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
         }
         // Full "HTTP" or "HTTP/" -> show versions
         return CompletionContext::HttpVersion;
+    }
+
+    // Inside a variable of the URL only variables fit (`GET {{ho`).
+    if open_variable(text_before_cursor).is_some_and(|name| !name.is_empty())
+        && !trimmed.starts_with("{{")
+    {
+        return CompletionContext::VariableAfterDoubleBrace;
     }
 
     // Check for URL completion after HTTP method (e.g., "GET", "GET ", "POST {{host}}")
@@ -2758,6 +2779,11 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
         && !text_before_cursor.contains(';')
     {
         return CompletionContext::InlineBytes;
+    }
+
+    // A half-typed variable, as in `{{to` or `{{to|}}`.
+    if open_variable(text_before_cursor).is_some() && !trimmed.starts_with("{{") {
+        return CompletionContext::VariableAfterDoubleBrace;
     }
 
     // {{ at line start is not valid Hurl syntax - suppress completions
@@ -5523,7 +5549,7 @@ impl HurlLanguageServer {
                         start: Position { line: entry_line, character: 0 },
                         end: Position { line: entry_line, character: 10 },
                     },
-                    severity: Some(DiagnosticSeverity::WARNING),
+                    severity: Some(DiagnosticSeverity::HINT),
                     source: Some("hurl-lsp".to_string()),
                     code: Some(NumberOrString::String("L003".to_string())),
                     message: format!("Entry {} has no response section. The response status will not be validated.", entry_idx + 1),
@@ -6998,6 +7024,11 @@ impl HurlLanguageServer {
     ) -> Result<Option<CompletionResponse>> {
         let uri = &params.text_document_position.text_document.uri;
         let position = params.text_document_position.position;
+        // The list opened because of a character such as `/`, not on request.
+        let by_character = params
+            .context
+            .as_ref()
+            .is_some_and(|c| c.trigger_kind == CompletionTriggerKind::TRIGGER_CHARACTER);
 
         if settings_file::is_settings(uri.path()) {
             let content = self.documents.get(&uri.to_string()).map(|c| c.clone());
@@ -7265,6 +7296,17 @@ impl HurlLanguageServer {
                     }
                 }
 
+                // Past the start of the URL, a plain word is text: `/token` and Enter must
+                // not become `/{{token}}`. The variables are listed on request until a word
+                // is typed, and again after `{{`.
+                let past_start = current_url_part.contains(['/', '?', '=', '&']);
+                let variable_filter = past_start.then(|| ONLY_BRACES.to_string());
+                if past_start && by_character {
+                    url_vars.clear();
+                    other_vars.clear();
+                    used_vars.clear();
+                }
+
                 // Priority 0: URL variables not yet used
                 for (name, var_info, method_usage) in url_vars {
                     let base_detail = Self::format_var_detail(var_info);
@@ -7278,6 +7320,7 @@ impl HurlLanguageServer {
                         kind: Some(CompletionItemKind::VARIABLE),
                         detail: Some(detail),
                         sort_text: Some(format!("0{}", name)),
+                        filter_text: variable_filter.clone(),
                         ..Default::default()
                     });
                 }
@@ -7300,6 +7343,7 @@ impl HurlLanguageServer {
                         kind: Some(CompletionItemKind::VARIABLE),
                         detail: Some(Self::format_var_detail(var_info)),
                         sort_text: Some(format!("2{}", name)),
+                        filter_text: variable_filter.clone(),
                         ..Default::default()
                     });
                 }
@@ -7311,6 +7355,7 @@ impl HurlLanguageServer {
                         kind: Some(CompletionItemKind::VARIABLE),
                         detail: Some(format!("{} (in url)", Self::format_var_detail(var_info))),
                         sort_text: Some(format!("3{}", name)),
+                        filter_text: variable_filter.clone(),
                         ..Default::default()
                     });
                 }
@@ -7356,11 +7401,20 @@ impl HurlLanguageServer {
                     // filters the typed text by prefix): the host variable, the path, or
                     // the path without its slash. The host always goes in.
                     let typed = current_url_part.trim();
+                    let typed_host = var_re
+                        .captures(typed)
+                        .filter(|c| c.get(0).is_some_and(|m| m.start() == 0))
+                        .map(|c| c[1].to_string())
+                        .filter(|name| vars.contains_key(name));
                     for op in query_params::operations(&root)
                         .iter()
                         .filter(|o| method.is_empty() || o.method == method)
                     {
-                        let host = op.host_variable.clone().unwrap_or_else(|| base.clone());
+                        // A host variable that is already typed stays.
+                        let host = typed_host
+                            .clone()
+                            .or_else(|| op.host_variable.clone())
+                            .unwrap_or_else(|| base.clone());
                         let mut n = 0;
                         let snippet_path: String = op
                             .path
@@ -10523,6 +10577,29 @@ mod tests {
             ),
             CompletionContext::VariableAfterDoubleBrace
         ));
+    }
+
+    #[test]
+    fn ctx_half_typed_variable() {
+        for line in [
+            "Authorization: Bearer {{to",
+            "Accept: {{to",
+            "GET {{ho",
+            "GET {{host}}/x/{{i",
+            "X-Id: {{ na",
+        ] {
+            let content = format!("GET url\n{line}}}}}");
+            let at = Position::new(1, line.len() as u32);
+            assert!(
+                matches!(
+                    get_completion_context(&content, at),
+                    CompletionContext::VariableAfterDoubleBrace
+                ),
+                "{line}"
+            );
+        }
+        assert_eq!(open_variable("GET {{host}}/x"), None);
+        assert_eq!(open_variable("X: {{getEnv \"A"), None);
     }
 
     #[test]

@@ -167,7 +167,7 @@ interface HurlStep<B = any> {
     /** What was sent, if the request ran in this run. */
     readonly request?: HurlSentRequest;
     /** The request's captures, by name. */
-    readonly captures: Readonly<Record<string, unknown>>;
+    readonly captures: Readonly<Record<string, any>>;
     /** Undefined if the request has not run yet. */
     readonly response?: HurlResponse<B>;
     /** True when the data comes from an earlier run's cache. */
@@ -177,13 +177,13 @@ interface HurlStep<B = any> {
 /** Steps by 1-based index and by `# @name`; names seen in cached runs are typed. */
 type HurlSteps = HurlProjectSteps & { readonly [indexOrName: string | number]: HurlStep | undefined };
 
-/** A value a variable can hold. */
-type HurlValue = string | number | boolean | null;
+/** A value a variable can hold: anything JSON has, also lists and objects. */
+type HurlValue = string | number | boolean | null | object;
 
 /** Variables: Hurl's own (env files, settings, captures) plus those hooks set. */
 interface HurlVariables {
     get<K extends keyof HurlProjectVariables>(name: K): HurlProjectVariables[K];
-    get(name: string): unknown;
+    get(name: string): any;
     has(name: string): boolean;
     /** Sets a variable for this request (in a `before` hook) and all later ones in this run. */
     set(name: string, value: HurlValue): void;
@@ -256,7 +256,7 @@ interface HurlProject {
      * Variables by name, e.g. `project.variables.host`: their current value (env files,
      * settings, profile, captures, hooks). Assigning one is the same as `vars.set`.
      */
-    variables: HurlProjectVariables & Record<string, unknown>;
+    variables: HurlProjectVariables & Record<string, any>;
     /** Where each variable comes from, e.g. `project.sources.host` is ".hurl/.env". */
     readonly sources: Readonly<Record<string, string>>;
 }
@@ -345,7 +345,7 @@ interface HurlRunStep {
     readonly status: 'passed' | 'failed' | 'skipped';
     /** The response's HTTP status, when the request was sent. */
     readonly httpStatus?: number;
-    readonly captures: Readonly<Record<string, unknown>>;
+    readonly captures: Readonly<Record<string, any>>;
     readonly failures: readonly { line: number; message: string }[];
     readonly skipped?: string;
     /** How many times an onError handler had it run again. */
@@ -363,7 +363,7 @@ interface HurlRunResult {
     readonly passed: boolean;
     readonly failed: boolean;
     /** Every capture of the file, later requests winning. */
-    readonly captures: Readonly<Record<string, unknown>>;
+    readonly captures: Readonly<Record<string, any>>;
     readonly steps: readonly HurlRunStep[];
     /** Hook tests of the file. */
     readonly tests: readonly { name: string; passed: boolean; message?: string; line: number }[];
@@ -478,15 +478,15 @@ type HurlErrorDecision =
     | 'skip'
     | 'continue'
     | 'abort'
-    | { action: 'retry'; /** Variables for the next attempt. */ vars?: Record<string, unknown> }
+    | { action: 'retry'; /** Variables for the next attempt. */ vars?: Record<string, unknown>; /** Milliseconds to wait first. */ wait?: number }
     | { action: 'skip' | 'abort'; reason?: string }
     | { action: 'continue' };
 
 /** What `export function onError(ctx)` receives when its request fails. Return what happens next; nothing means continue. */
 interface HurlErrorContext extends HurlContext {
     event: HurlErrorEvent;
-    /** Runs the request again, with `vars` for the next attempt. */
-    retry(options?: { vars?: Record<string, unknown> }): void;
+    /** Runs the request again, with `vars` for the next attempt, after `wait` milliseconds. */
+    retry(options?: { vars?: Record<string, unknown>; wait?: number }): void;
     /** Marks the request skipped and goes on with the next one. */
     skip(reason?: string): void;
     /** Stops the run here. */
@@ -527,8 +527,12 @@ declare function test(name: string, fn: () => void | Promise<void>): Promise<voi
 declare function expect(actual: unknown): HurlExpectation & { not: HurlExpectation };
 /** In a @before script: don't send this request (it counts as skipped). In an @onError script: mark it skipped and go on. */
 declare function skip(reason?: string): void;
-/** In an @onError script: run the request again, with `vars` for the next attempt. */
-declare function retry(options?: { vars?: Record<string, unknown> }): void;
+/**
+ * In an @onError script: run the request again, with `vars` for the next attempt, after
+ * `wait` milliseconds. The wait doesn't count towards `scripts.timeoutMs`.
+ * @example if (event.status === 429) retry({ wait: 1000 * Number(response.headers.get("Retry-After") ?? 1) });
+ */
+declare function retry(options?: { vars?: Record<string, unknown>; wait?: number }): void;
 /** In an @onError script: stop the run here. */
 declare function abort(reason?: string): void;
 
@@ -593,3 +597,58 @@ declare class TextDecoder {
 /** Base64 of a Latin-1 string. For bytes or UTF-8 text use `hurl.hash`/`hurl.hmac` with "base64", or encode first. */
 declare function btoa(data: string): string;
 declare function atob(data: string): string;
+/** A deep copy of a value. */
+declare function structuredClone<T>(value: T): T;
+
+/**
+ * Runs `fn` after `ms` milliseconds. The script ends when its timers have, within
+ * `scripts.timeoutMs`. To wait before a retry, use `retry({ wait: ms })`, which has no limit.
+ * @example await new Promise((done) => setTimeout(done, 500));
+ */
+declare function setTimeout(fn: (...args: any[]) => unknown, ms?: number, ...args: any[]): number;
+declare function setInterval(fn: (...args: any[]) => unknown, ms?: number, ...args: any[]): number;
+declare function clearTimeout(id: number | undefined): void;
+declare function clearInterval(id: number | undefined): void;
+
+/** A query string's names and values, as in browsers and Node. */
+declare class URLSearchParams {
+    constructor(init?: string | URLSearchParams | Record<string, string | number | boolean> | Iterable<[string, string]>);
+    readonly size: number;
+    get(name: string): string | null;
+    getAll(name: string): string[];
+    has(name: string, value?: string): boolean;
+    append(name: string, value: string | number | boolean): void;
+    set(name: string, value: string | number | boolean): void;
+    delete(name: string, value?: string): void;
+    sort(): void;
+    forEach(fn: (value: string, name: string, params: URLSearchParams) => void): void;
+    entries(): IterableIterator<[string, string]>;
+    keys(): IterableIterator<string>;
+    values(): IterableIterator<string>;
+    [Symbol.iterator](): IterableIterator<[string, string]>;
+    toString(): string;
+}
+
+/**
+ * A parsed URL, as in browsers and Node.
+ * @example const { pathname, searchParams } = new URL(request.url);
+ */
+declare class URL {
+    constructor(url: string | URL, base?: string | URL);
+    static canParse(url: string | URL, base?: string | URL): boolean;
+    static parse(url: string | URL, base?: string | URL): URL | null;
+    href: string;
+    readonly origin: string;
+    protocol: string;
+    username: string;
+    password: string;
+    host: string;
+    hostname: string;
+    port: string;
+    pathname: string;
+    search: string;
+    readonly searchParams: URLSearchParams;
+    hash: string;
+    toString(): string;
+    toJSON(): string;
+}

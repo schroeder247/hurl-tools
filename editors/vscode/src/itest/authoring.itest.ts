@@ -244,6 +244,26 @@ describe('Authoring with IntelliSense', function () {
             await accept(ed, () => /^GET \{\{(?!nope)\w+\}\}\/pets\/1$/.test(ed.document.lineAt(0).text), 'GET {{<another>}}/pets/1');
         });
 
+        it('leaves a typed path alone when it reads like a variable or a snippet', async () => {
+            const ed = await fresh('t-path.hurl', '');
+            for (const word of ['host', 'get', 'health']) {
+                await keys(`GET {{host}}/${word}`);
+                await new Promise((r) => setTimeout(r, 600));
+                await vscode.commands.executeCommand('acceptSelectedSuggestionOnEnter');
+                assert.strictEqual(lineText(ed), `GET {{host}}/${word}`);
+                await vscode.commands.executeCommand('hideSuggestWidget');
+                await keys('\nHTTP 200\n\n');
+            }
+        });
+
+        it('offers a schema written while the editor is open', async () => {
+            const ed = await fresh('t-new-schema.hurl', 'POST {{host}}/crates\n{');
+            assert.ok(!(await complete(ed, '{')).some((i) => /crate_label/.test(text(i))));
+            fs.mkdirSync(f('.hurl/schemas/request'), { recursive: true });
+            fs.writeFileSync(f('.hurl/schemas/request/crates.schema.json'), JSON.stringify({ type: 'object', 'x-url': '**/crates', properties: { crate_label: { type: 'string' } }, required: ['crate_label'] }));
+            await completesWith(ed, /crate_label/, '{');
+        });
+
         it('completes a hyphenated header from a partial prefix and its value with Enter', async () => {
             const ed = await fresh('t-header.hurl', 'POST {{host}}/pets\n');
             await keys('Content-Ty');

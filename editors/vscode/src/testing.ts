@@ -1,7 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { entryLabel, parseEntries } from './model';
-import { formatRun } from './logFormat';
+import { formatRun, gist } from './logFormat';
 import { logOptions } from './log';
 import { findHurlFiles, isLibraryFile } from './discovery';
 import { calledHelpers } from './helpers';
@@ -12,6 +12,11 @@ import { ensureTrusted, RESTRICTED_MESSAGE } from './trust';
 
 /** Shown next to each project in the Testing view while the folder is not trusted. */
 const UNTRUSTED = 'Restricted Mode: trust this folder to run';
+
+/** An assert's message with what was wrong first: the editor shows one line of it. */
+function assertText(message?: string): string {
+    return message?.includes('\n') ? `${gist(message)}\n\n${message}` : message ?? 'Assert failed';
+}
 
 /** What a test item stands for. Files and entries are the runnable units. */
 type Kind = 'workspace' | 'project' | 'folder' | 'file' | 'entry';
@@ -471,7 +476,7 @@ export class HurlTestController implements vscode.Disposable {
             }
             anyFailed = true;
             const messages = failures.map((a) => {
-                const m = new vscode.TestMessage(a.message ?? 'Assert failed');
+                const m = new vscode.TestMessage(assertText(a.message));
                 m.location = new vscode.Location(uri, new vscode.Position(Math.max(a.line - 1, 0), 0));
                 return m;
             });
