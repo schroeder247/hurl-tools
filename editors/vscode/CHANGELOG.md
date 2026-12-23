@@ -29,6 +29,8 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **A profile can turn certificate checks back on** with `"insecure": false`, when the project skips them. It could only turn them off.
 
 ### Fixed
+- **One broken request no longer stops the others.** Send, Run to here and `hurl-tools run --at-line`, `--to-line` and `--from-line` leave out requests with a syntax error outside the ones they run. They used to send nothing.
+- **Sending a request below one with a method of your own**, such as `SEARCH`, sends the right one. It sent the request before it.
 - **Enter after a URL no longer rewrites it.** `GET {{host}}/health` could turn into a snippet, `/token` into `/{{token}}`, and a synced API could swap the host variable you typed. Snippets are offered at the start of a line only.
 - **A half-typed variable completes.** `{{to` and <kbd>Tab</kbd> inserted a whole request inside the braces.
 - **A request polled with `retry` shows its last result.** A poll that passed read as "7 requests, 2 failed", and Send opened the first failed try.

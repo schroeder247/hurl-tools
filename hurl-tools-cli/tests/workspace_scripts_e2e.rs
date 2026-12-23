@@ -478,3 +478,45 @@ fn captures_are_ignored_by_git_in_a_project_made_by_hand() {
         .unwrap()
         .contains(".env.cache"));
 }
+
+#[test]
+fn a_request_runs_with_its_hooks_while_another_has_a_syntax_error() {
+    let host = echo_server();
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join(".hurl/scripts/mark.js"),
+        "request.headers.set('X-Mark', 'yes');\n",
+    );
+    let text = format!(
+        "GET {host}/a\n[Nope]\n\n# @before mark.js\nGET {host}/b\nHTTP 200\n[Asserts]\njsonpath \"$.headers['x-mark']\" == \"yes\"\n\nGET {host}/c\nHTTP 200\n\npo\n"
+    );
+    let file = dir.path().join("typing.hurl");
+    write(&file, &text);
+    let run = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .args(["run", "typing.hurl"])
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    for line in ["5", "10"] {
+        let (code, stderr) = run(&["--at-line", line]);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(
+            stderr.contains("lines 1, 13 have syntax errors"),
+            "{stderr}"
+        );
+    }
+    // The broken one, a run through it, and the whole file still stop at the error.
+    for args in [&["--at-line", "1"][..], &["--to-line", "5"], &[]] {
+        let (code, stderr) = run(args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains("typing.hurl:2:"), "{args:?}: {stderr}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}

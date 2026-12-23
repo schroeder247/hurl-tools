@@ -31,6 +31,7 @@ pub mod hooks;
 pub mod jsonc;
 pub mod levels;
 pub mod logging;
+pub mod partial;
 pub mod reports;
 pub mod request_edit;
 pub mod runlog;
@@ -1109,16 +1110,8 @@ fn find_entry_at_line(content: &str, line_number: u32) -> Option<u32> {
         if fenced {
             continue;
         }
-        if let Some(first_byte) = trimmed.as_bytes().first() {
-            if matches!(
-                first_byte,
-                b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T' | b'L' | b'U' | b'V'
-            ) && HTTP_METHODS
-                .iter()
-                .any(|m| trimmed.starts_with(m) && trimmed[m.len()..].starts_with([' ', '\t']))
-            {
-                starts.push(idx + 1);
-            }
+        if partial::is_request_line(trimmed) {
+            starts.push(idx + 1);
         }
     }
     if starts.is_empty() {
@@ -1468,6 +1461,23 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
                 if args.to_line.is_none() {
                     config.run.to_entry = None;
                 }
+            }
+        }
+    }
+
+    // Some requests of a file: a broken one among the others doesn't stop them.
+    if args.at_line.or(args.to_line).or(args.from_line).is_some() {
+        if let Some((file, content)) = args
+            .files
+            .first()
+            .and_then(|f| Some((f, fs::read_to_string(f).ok()?)))
+        {
+            let from = config.run.from_entry.unwrap_or(1);
+            let to = config.run.to_entry.unwrap_or(u32::MAX);
+            let at = args.at_line.or(args.to_line).map(|l| l as usize);
+            if let Some(p) = partial::without_broken(&content, from, to, at) {
+                eprintln!("{}", partial::note(file, &p.left_out));
+                partial::use_text(file, p.text);
             }
         }
     }
@@ -2226,7 +2236,7 @@ fn run_hurl_with_report(
             .files
             .iter()
             .flat_map(|file| {
-                let content = fs::read_to_string(file).unwrap_or_default();
+                let content = partial::read(file).unwrap_or_default();
                 header_check::warnings(file, &content, &known)
             })
             .collect();
@@ -2288,10 +2298,21 @@ fn run_hurl_with_report(
     let exit_code = if scripted.is_empty() {
         // Execute hurl - output goes to stdout, report goes to temp dir
         // Run the embedded Hurl CLI in-process: no separate `hurl` install is needed.
-        let code = hurl_embedded::exit_code_to_i32(hurl_embedded::run_cli(
-            std::iter::once(std::ffi::OsString::from("hurl"))
-                .chain(hurl_args.iter().map(std::ffi::OsString::from)),
-        ));
+        let text_from = args.files.first().and_then(|f| partial::text_of(f));
+        if text_from.is_some() {
+            // Hurl's parallel workers read the file themselves.
+            hurl_args.retain(|a| a != "--parallel");
+        }
+        let hurl_args = std::iter::once(std::ffi::OsString::from("hurl"))
+            .chain(hurl_args.iter().map(std::ffi::OsString::from));
+        let code = hurl_embedded::exit_code_to_i32(match text_from {
+            Some(text) => {
+                let path = report_dir.join("partial.hurl");
+                fs::write(&path, text).context("writing the requests to run")?;
+                hurl_embedded::run_cli_with_text_from(hurl_args, &path)
+            }
+            None => hurl_embedded::run_cli(hurl_args),
+        });
         let captured = hurl_embedded::take_captured();
         hooks::note_captured(&captured);
         runlog::keep_sent(captured.sent);
@@ -2699,7 +2720,7 @@ fn scripted_files(
     files
         .iter()
         .filter_map(|f| {
-            let content = fs::read_to_string(f).ok()?;
+            let content = partial::read(f).ok()?;
             let entries = hooks::entry_hooks(&content, scripts)?;
             let per_request = auth.is_some_and(|a| a.per_request(&content));
             (hooks::has_hooks(&entries) || per_request).then(|| (f.clone(), entries))
@@ -3094,7 +3115,7 @@ fn run_with_hooks(
 fn masked_output_path(args: &RunArgs, config: &HurlConfig, report_dir: &Path) -> Option<PathBuf> {
     let printing = !args.json && !config.output.no_output && config.output.output_file.is_none();
     let redacts =
-        |f: &PathBuf| fs::read_to_string(f).is_ok_and(|text| hooks::has_redacted_captures(&text));
+        |f: &PathBuf| partial::read(f).is_ok_and(|text| hooks::has_redacted_captures(&text));
     let secrets = || !secret_values(config).is_empty() || args.files.iter().any(redacts);
     (printing && secrets()).then(|| report_dir.join("stdout.out"))
 }
@@ -4121,6 +4142,14 @@ mod tests {
             "POST https://a\n```\nGET is not a request here\n```\nHTTP 200\n\nGET https://b\n";
         assert_eq!(find_entry_at_line(content, 5), Some(1));
         assert_eq!(find_entry_at_line(content, 7), Some(2));
+    }
+
+    #[test]
+    fn a_method_of_ones_own_is_a_request() {
+        // Hurl sends it, so it counts: the next request must not get its number.
+        let content = "GET http://a\nHTTP 200\n\nSEARCH http://b\nHTTP 200\n\nGET http://c\n";
+        assert_eq!(find_entry_at_line(content, 4), Some(2));
+        assert_eq!(find_entry_at_line(content, 7), Some(3));
     }
 
     #[test]

@@ -31,6 +31,10 @@ Above every request, CodeLens offers:
 - **Debug**: the same, but stops at breakpoints. See [Debugging](./testing.md#debugging).
 - **Copy as cURL**: the request as a `curl` command, with variables filled in.
 
+A request you are still writing doesn't stop the others: **Send** and **Run to here** leave out
+requests with a syntax error outside what they run, and the log says which. A run of the whole
+file still stops at the error, as in Hurl.
+
 After a run, each request line gets a ✓ or ✗. A run of the whole file (or up to a request)
 that stops at a failure clears the marks of the requests it didn't reach, so an old ✓ never
 reads as part of this run. The outcome shows in the status bar until the next run. A run
