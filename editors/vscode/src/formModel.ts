@@ -5,7 +5,7 @@
  * one line at a time, so comments, other sections and formatting are kept.
  * No `vscode` import, so these are unit-tested with plain mocha.
  */
-import { HTTP_METHODS, parseEntries } from './model';
+import { isMethodLine, parseEntries } from './model';
 
 export type FormKind = 'headers' | 'query' | 'form' | 'multipart';
 export const FORM_KINDS: FormKind[] = ['headers', 'query', 'form', 'multipart'];
@@ -379,6 +379,5 @@ export function applyLineEdit(text: string, e: LineEdit): string {
 }
 
 export function isRequestLine(text: string): boolean {
-    const m = /^\s*([A-Z]+)\s+\S/.exec(text);
-    return !!m && HTTP_METHODS.includes(m[1]);
+    return isMethodLine(text) !== null;
 }

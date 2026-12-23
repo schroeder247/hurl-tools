@@ -638,36 +638,27 @@ struct Caller {
 }
 
 /// What hooks see as `workspace`: the levels above project `root`, with the variables
-/// the project inherits from them (each level's env files, then its inline settings; the
-/// nearest level winning). `None` when `root` is the only level.
+/// the project inherits from them (the nearest level winning). `None` when `root` is the only level.
 fn workspace_info(root: &Path) -> Option<ProjectInfo> {
     let lv = crate::levels::levels(root);
     let upper = &lv[..lv.len().checked_sub(1)?];
     let top = upper.first()?;
-    let hurl_env = std::env::var("HURL_ENV").ok();
     let shown = |p: &Path| p.display().to_string().replace('\\', "/");
     let mut variables = BTreeMap::new();
     let mut sources = BTreeMap::new();
-    let mut levels = Vec::new();
-    for level in upper {
-        let mut own = BTreeMap::new();
-        for f in level.env_files(hurl_env.as_deref()) {
-            let label = crate::levels::shown_from(&f, root);
-            for (k, v) in crate::dotenv::read(std::slice::from_ref(&f)) {
-                sources.insert(k.clone(), label.clone());
-                own.insert(k, v);
-            }
+    let mut own = vec![BTreeMap::new(); upper.len()];
+    for (name, all) in hurl_project::variables::definitions(root, None) {
+        for d in all.into_iter().filter(|d| d.level < upper.len()) {
+            sources.insert(name.clone(), crate::levels::shown_from(&d.file, root));
+            variables.insert(name.clone(), d.value.clone());
+            own[d.level].insert(name.clone(), d.value);
         }
-        if let Some(inline) = level.settings()["variables"]["inline"].as_object() {
-            let label = crate::levels::shown_from(&level.settings_path(), root);
-            for (k, v) in inline {
-                sources.insert(k.clone(), label.clone());
-                own.insert(k.clone(), v.clone());
-            }
-        }
-        variables.extend(own.clone());
-        levels.push(serde_json::json!({"root": shown(&level.dir), "variables": own}));
     }
+    let levels = upper
+        .iter()
+        .zip(own)
+        .map(|(l, own)| serde_json::json!({"root": shown(&l.dir), "variables": own}))
+        .collect();
     Some(ProjectInfo {
         root: shown(&top.dir),
         scope: ".".into(),
@@ -3110,10 +3101,9 @@ fn cached_steps(
     if let Some(project) = abs.ancestors().skip(1).find(|d| crate::is_project_dir(d)) {
         roots.push(project.to_path_buf());
     }
-    let cache: Option<crate::HurlFileCache> = roots.iter().find_map(|root| {
-        let text = fs::read_to_string(crate::cache_path_for(root, file)).ok()?;
-        serde_json::from_str(&text).ok()
-    });
+    let cache = roots
+        .iter()
+        .find_map(|root| hurl_project::results::FileResults::read(root, file));
     let mut steps = BTreeMap::new();
     for e in cache.map(|c| c.entries).unwrap_or_default() {
         if e.profile.as_deref() != profile {

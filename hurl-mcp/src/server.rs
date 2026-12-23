@@ -429,7 +429,7 @@ impl HurlMcp {
             for f in project::hurl_files(&dir) {
                 let rel = display_path(&f, &self.root);
                 let content = std::fs::read_to_string(&f).unwrap_or_default();
-                let cache = read_cache(&dir, &f);
+                let cache = crate::project::last_results(&dir, &f);
                 let cached = |line: u32| {
                     cache["entries"]
                         .as_array()
@@ -1038,7 +1038,7 @@ impl HurlMcp {
             detail: args.detail.unwrap_or_default(),
             select: args.select.clone(),
         };
-        let cache = read_cache(&dir, &path);
+        let cache = crate::project::last_results(&dir, &path);
         if cache.is_null() {
             return Ok(text_result(
                 json!({"file": args.file, "result": null, "note": "No result yet: the file has not been run (or its cache was cleared)."}),
@@ -1352,7 +1352,7 @@ impl HurlMcp {
                 }
             };
             let mut plan_json = plan.to_json(&self.root);
-            let known = project.variables(profile.as_deref());
+            let known = project.known_variables(profile.as_deref());
             for r in plan_json["requests"].as_array_mut().into_iter().flatten() {
                 let template = r["url"].as_str().unwrap_or_default().to_string();
                 let (url, unresolved) = resolve_template(&template, &known, &variables);
@@ -1634,27 +1634,6 @@ impl ServerHandler for HurlMcp {
 }
 
 const INSTRUCTIONS: &str = "Hurl Tools: run and inspect the Hurl HTTP requests of this project (.hurl files, settings and profiles in .hurl/). Start with hurl_project, then hurl_list_requests. Check new or edited requests with hurl_check before running them; hurl_schema gives the API's schema for a request, hurl_reference gives Hurl syntax (asserts, filters, options), hurl_graph shows where values come from, hurl_history what changed between runs. Results are compact JSON: pass `select` (a JSONPath) or `detail: \"summary\"` to hurl_run and hurl_last_result to read less, and `filter` or `status` to hurl_list_requests. hurl_run and hurl_send reach only the project's own hosts; requests that change data need the person's approval or are refused, depending on the project's policy. Edit .hurl files with your own file tools.";
-
-/// The cache document of a .hurl file, or null.
-fn read_cache(project: &Path, file: &Path) -> Value {
-    let rel = file
-        .canonicalize()
-        .ok()
-        .and_then(|f| {
-            project
-                .canonicalize()
-                .ok()
-                .and_then(|p| f.strip_prefix(&p).ok().map(Path::to_path_buf))
-        })
-        .unwrap_or_else(|| PathBuf::from(file.file_name().unwrap_or_default()));
-    let mut name = rel.into_os_string();
-    name.push(".json");
-    let path = project.join(".hurl/cache").join(name);
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null)
-}
 
 fn client_name(ctx: &RequestContext<RoleServer>) -> String {
     ctx.client_info()

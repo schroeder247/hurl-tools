@@ -1,7 +1,8 @@
 # Control flow, event hooks and tracing (design)
 
-Status: planned, built after the script API (PR 33). This is the design that the work
-follows. Nothing in it is shipped yet.
+Status: the design that the work followed. Most of it is shipped; the
+[scripts guide](./guide/scripts.md) says what works today. These parts are not built:
+`# @data`, `hurl.parallel`, `@onEvent`, `# @export` and per-level secrets.
 
 ## Rules
 

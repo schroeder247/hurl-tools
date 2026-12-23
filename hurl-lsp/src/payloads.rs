@@ -15,14 +15,10 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Posit
 
 /// Where Hurl looks for `file,` paths of `hurl_file` in the project at `project_root`.
 pub fn file_root(project_root: &Path, hurl_file: &Path) -> PathBuf {
-    let configured = std::fs::read_to_string(project_root.join(".hurl/settings.json"))
+    let settings = hurl_project::levels::project_settings(project_root).map(|(s, _)| s);
+    let configured = settings
         .ok()
-        .and_then(|s| hurl_project::jsonc::parse(&s).ok())
-        .and_then(|v| {
-            v.pointer("/files/root")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
+        .and_then(|s| Some(s["files"]["root"].as_str()?.to_string()));
     match configured {
         Some(root) => project_root.join(root),
         None => hurl_file

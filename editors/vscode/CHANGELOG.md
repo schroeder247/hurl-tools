@@ -39,6 +39,8 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **A profile can turn certificate checks back on** with `"insecure": false`, when the project skips them. It could only turn them off.
 
 ### Fixed
+- **Agents and `hurl-tools sync` see the values that runs use**: from every level, `variables.files` and `HURL_ENV`. A sync no longer adds a `host` that the workspace already sets. `hurl_run` with `dryRun` and `hurl_graph` know captured values too; which hosts an agent may reach never depends on them.
+- **The pipeline, notebooks and Neovim find requests with any method**, by the same rules as the editor.
 - **A run, the debugger and the editor use the same value for a variable.** With `variables.files` in `settings.json`, or captured values from an earlier run, each could pick another one. The nearest level now always wins: a project's `.env` over a file the workspace's settings name, too. In a level, the files that settings name win over captured values, whether or not there is a `.env`.
 - **Typing `{{name}}` quickly no longer leaves a stray `}`** after it when VS Code is busy.
 - **Requests with any method show in the outline, folding, CodeLens and completion**, such as `LOCK` or `PURGE`. Lines that look like a request inside a ``` body no longer do.

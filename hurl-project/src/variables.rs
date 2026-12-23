@@ -11,11 +11,13 @@
 //! [`Order::overridden`] tells which settings of an upper level must be left out for a
 //! nearer level's file to win.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+
 use crate::dotenv;
-use crate::levels::Level;
+use crate::levels::{self, Level};
 
 /// What a file with variables is to its level. In a level, the later kind wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,6 +46,56 @@ pub struct Order {
     pub files: Vec<File>,
 }
 
+/// One place that gives a variable a value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Definition {
+    pub value: Value,
+    pub file: PathBuf,
+    /// The place of its level in the project's levels, 0 for the outermost.
+    pub level: usize,
+    /// `None` for the settings themselves (`variables.inline`).
+    pub kind: Option<Kind>,
+}
+
+/// Everything that gives a variable a value in the project at `root`, by name, the winning
+/// definition last. `captures` too, when given. The profile, `--variable`, secrets and the
+/// environment are not files of a level: they are left to the caller.
+pub fn definitions(root: &Path, captures: Option<&Path>) -> BTreeMap<String, Vec<Definition>> {
+    let levels = levels::levels(root);
+    let naming = naming_level(&levels);
+    let list = naming.map(|l| (&levels[l], levels[l].settings()));
+    let named: Vec<PathBuf> = list
+        .iter()
+        .flat_map(|(l, s)| {
+            let files = s["variables"]["files"].as_array().into_iter().flatten();
+            files.filter_map(|f| Some(l.dir.join(f.as_str()?)))
+        })
+        .collect();
+    let order = Order::new(root, &levels, &named, naming, captures);
+    let mut out: BTreeMap<String, Vec<Definition>> = BTreeMap::new();
+    for (level, l) in order.levels.iter().enumerate() {
+        let mut add = |name: String, value: Value, file: &Path, kind: Option<Kind>| {
+            out.entry(name).or_default().push(Definition {
+                value,
+                file: file.to_path_buf(),
+                level,
+                kind,
+            });
+        };
+        for f in order.files.iter().filter(|f| f.level == level) {
+            for (name, value) in dotenv::read(std::slice::from_ref(&f.path)) {
+                add(name, value, &f.path, Some(f.kind));
+            }
+        }
+        if let Some(inline) = l.settings()["variables"]["inline"].as_object() {
+            for (name, value) in inline.iter().filter(|(_, v)| !v.is_null()) {
+                add(name.clone(), value.clone(), &l.settings_path(), None);
+            }
+        }
+    }
+    out
+}
+
 /// The environment that `HURL_ENV` names, whose `.env.<name>` files count.
 pub fn hurl_env() -> Option<String> {
     std::env::var("HURL_ENV").ok().filter(|e| !e.is_empty())
@@ -67,7 +119,7 @@ impl Order {
         levels: &[Level],
         named: &[PathBuf],
         naming: Option<usize>,
-        captures: &Path,
+        captures: Option<&Path>,
     ) -> Self {
         // A project in the home folder has no levels, but files all the same.
         let levels = match levels {
@@ -87,7 +139,7 @@ impl Order {
                 kind: Kind::Env,
             }));
         }
-        if captures.is_file() {
+        if let Some(captures) = captures.filter(|c| c.is_file()) {
             files.push(File {
                 path: root.join(captures),
                 level: nearest,
@@ -185,7 +237,7 @@ mod tests {
             .map(|f| PathBuf::from(f.as_str().unwrap()))
             .collect();
         let captures = root.join(".hurl/.env.cache");
-        let order = Order::new(root, &lv, &named, naming_level(&lv), &captures);
+        let order = Order::new(root, &lv, &named, naming_level(&lv), Some(&captures));
         (order, origins.into_iter().collect())
     }
 
@@ -253,6 +305,14 @@ mod tests {
         let (_tmp, root) = project(&files);
         let (order, origins) = order(&root);
         assert_eq!(order.overridden(&origins), ["cap", "env", "named"]);
+        let captures = root.join(".hurl/.env.cache");
+        let all = definitions(&root, Some(&captures));
+        let wins = |name: &str| all[name].last().unwrap().value.clone();
+        for name in ["env", "cap", "named"] {
+            assert_eq!(wins(name), "2", "{name}");
+        }
+        assert_eq!((wins("own"), wins("ws")), (3.into(), 1.into()));
+        assert!(!definitions(&root, None)["cap"].iter().any(|d| d.level == 1));
         assert!(order.is_own(&origins["own"]) && !order.is_own(&origins["ws"]));
     }
 
@@ -260,7 +320,7 @@ mod tests {
     fn a_folder_without_levels_has_its_own_files() {
         let (_tmp, root) = project(&[("p/.hurl/.env", "a=1\n"), ("p/x.env", "a=2\n")]);
         let named = [PathBuf::from("x.env"), root.join(".hurl/.env")];
-        let order = Order::new(&root, &[], &named, None, Path::new("missing"));
+        let order = Order::new(&root, &[], &named, None, None);
         assert_eq!(shown(&order, &root), ["p/.hurl/.env", "p/x.env"]);
     }
 }

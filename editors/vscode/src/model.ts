@@ -4,8 +4,10 @@
  */
 import { numberText } from './json';
 
+/** The same list as hurl-project's `requests.rs`. */
 export const HTTP_METHODS = [
-    'GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH', 'QUERY'
+    'GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS', 'CONNECT', 'TRACE', 'QUERY',
+    'LINK', 'UNLINK', 'PURGE', 'LOCK', 'UNLOCK', 'PROPFIND', 'VIEW'
 ];
 
 /** One request/response entry in a Hurl file. Lines are 0-based. */
@@ -30,21 +32,22 @@ export interface HurlEntry {
     name?: string;
 }
 
-const METHOD_LINE = /^\s*([A-Z][A-Z0-9_-]*)\s+(\S.*?)\s*$/;
+const METHOD_LINE = /^\s*([A-Z]+)\s+(\S.*?)\s*$/;
 const STATUS_LINE = /^\s*HTTP(\/[\d.]+)?\s+(\d{3}|\*)\s*(#.*)?$/;
 const SECTION = /^\s*\[([A-Za-z]+)\]\s*(#.*)?$/;
 const CAPTURE = /^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:/;
 const VARIABLE = /\{\{\s*([\p{L}\p{N}_-]+)\s*\}\}/gu;
 
-function isMethodLine(text: string): RegExpMatchArray | null {
+/** The request line `text` is, as `[all, method, target]`: the rule of hurl-project's `requests.rs`. */
+export function isMethodLine(text: string): RegExpMatchArray | null {
     const m = METHOD_LINE.exec(text);
-    if (!m) {
+    if (!m || m[1] === 'HTTP') {
         return null;
     }
     // Any uppercase word followed by a URL-ish token is a request line in Hurl, but we
     // require a known method or a URL/template target to avoid false positives in bodies.
     const target = m[2];
-    if (HTTP_METHODS.includes(m[1]) || /^(https?:\/\/|\{\{)/.test(target)) {
+    if (HTTP_METHODS.includes(m[1]) || /^(https?:\/\/|\{\{|\/)/.test(target)) {
         return m;
     }
     return null;
