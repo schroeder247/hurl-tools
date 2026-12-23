@@ -177,6 +177,16 @@ test("project: entries, names, status and asserts lines", function()
     eq("login: POST /login", project.label(es[1]))
 end)
 
+test("project: finds the requests that the Rust crates and the VS Code extension find", function()
+    local here = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
+    local dir = here .. "/../../vscode/src/test/fixtures/requests/"
+    local found = {}
+    for _, e in ipairs(require("hurl.project").entries(vim.fn.readfile(dir .. "requests.hurl"))) do
+        table.insert(found, { e.line, e.method })
+    end
+    eq(vim.json.decode(table.concat(vim.fn.readfile(dir .. "requests.json"))), found)
+end)
+
 test("project: inserting asserts and captures", function()
     local project = require("hurl.project")
     local lines = { "GET {{host}}/a", "HTTP 200", "[Asserts]", "status == 200", "", "# @name next", "GET {{host}}/b" }

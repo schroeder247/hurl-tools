@@ -249,14 +249,7 @@ fn script_source(project: &Project, name: &str) -> Option<String> {
 /// The last run's entry in the shape the data flow reads (`calls`, `captures`), from the
 /// project's cache, by 1-based line.
 fn cached_results(project: &Path, file: &Path) -> BTreeMap<usize, Value> {
-    let rel = file.strip_prefix(project).unwrap_or(file);
-    let cache = project
-        .join(".hurl/cache")
-        .join(format!("{}.json", rel.to_string_lossy()));
-    let doc: Value = std::fs::read_to_string(cache)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null);
+    let doc = crate::project::last_results(project, file);
     doc["entries"]
         .as_array()
         .into_iter()
@@ -279,7 +272,7 @@ fn cached_results(project: &Path, file: &Path) -> BTreeMap<usize, Value> {
 /// the files hooks call. Captured values from the last run are included unless sensitive.
 pub fn file_graph(project: &Project, file: &Path, root: &Path, profile: Option<&str>) -> Value {
     let text = std::fs::read_to_string(file).unwrap_or_default();
-    let vars = project.variables(profile);
+    let vars = project.known_variables(profile);
     let results = cached_results(&project.dir, file);
     let flow = dataflow::build_data_flow(
         &text,
@@ -373,7 +366,7 @@ pub fn project_graph(
     profile: Option<&str>,
     variable: Option<&str>,
 ) -> Value {
-    let vars = project.variables(profile);
+    let vars = project.known_variables(profile);
     let mut table: BTreeMap<String, (Vec<Value>, Vec<Value>)> = BTreeMap::new();
     for (name, defs) in &vars {
         for d in defs {

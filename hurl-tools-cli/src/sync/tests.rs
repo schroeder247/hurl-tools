@@ -659,16 +659,24 @@ fn a_description_on_a_file_host_has_no_server_and_says_so() {
 #[test]
 fn a_host_variable_named_only_by_a_source_still_gets_its_value() {
     // A source's own "hostVariable" mentions the name: that is not a value for it.
-    let settings = r#"{"sync": {"sources": [{"name": "crates", "hostVariable": "crates_host"}]}}"#;
-    assert!(!super::settings_defines(settings, "crates_host"));
-    assert!(super::settings_defines(
-        r#"{"variables": {"inline": {"crates_host": "https://x"}}}"#,
-        "crates_host"
-    ));
-    assert!(super::settings_defines(
-        r#"{"profiles": {"dev": {"variables": {"crates_host": "http://localhost"}}}}"#,
-        "crates_host"
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("api");
+    fs::create_dir_all(dir.path().join(".git")).unwrap();
+    fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+    fs::create_dir_all(project.join(".hurl")).unwrap();
+    let with = |settings: &str| {
+        fs::write(project.join(".hurl/settings.json"), settings).unwrap();
+        super::defined(&project, "crates_host")
+    };
+    let named = r#"{"sync": {"sources": [{"name": "crates", "hostVariable": "crates_host"}]}}"#;
+    assert_eq!(with(named), None);
+    let inline = r#"{"variables": {"inline": {"crates_host": "https://x"}}}"#;
+    assert_eq!(with(inline).as_deref(), Some("https://x"));
+    let dev = r#"{"profiles": {"dev": {"variables": {"crates_host": "http://localhost"}}}}"#;
+    assert_eq!(with(dev).as_deref(), Some(""));
+    // The workspace's value counts too: a run uses it.
+    fs::write(dir.path().join(".hurl/.env"), "crates_host=https://ws\n").unwrap();
+    assert_eq!(with(named).as_deref(), Some("https://ws"));
 }
 
 /// Names that Hurl or a file system doesn't take as they are.

@@ -1,4 +1,6 @@
 import * as assert from 'assert';
+import * as fs from 'fs';
+import * as path from 'path';
 import {
     buildPipeline, entryAtLine, entryLabel, hurlLiteral, jsonPathOf, parseEntries,
     commentLines, joinCells, pipelineToMermaid, sectionInsertion, splitCells
@@ -28,6 +30,15 @@ const FILE = [
 ].join('\n');
 
 describe('parseEntries', () => {
+    it('finds the requests that the Rust crates and the Neovim plugin find', () => {
+        const dir = path.join(__dirname, '../../src/test/fixtures/requests');
+        const found = parseEntries(fs.readFileSync(path.join(dir, 'requests.hurl'), 'utf8'));
+        assert.deepStrictEqual(
+            found.map((e) => [e.line + 1, e.method]),
+            JSON.parse(fs.readFileSync(path.join(dir, 'requests.json'), 'utf8'))
+        );
+    });
+
     const entries = parseEntries(FILE);
 
     it('finds request lines and skips multiline bodies', () => {

@@ -2,8 +2,9 @@
 //!
 //! Works on text that doesn't parse, as a file does while someone types in it. Hurl takes
 //! any word in capitals as a method, so `LOCK {{host}}/x` and `GTE http://x` are requests
-//! too. Lines of a ``` body never are, whatever they look like. The VS Code extension has
-//! the same rules for its pipeline view (`dataFlow.ts`).
+//! too. Lines of a ``` body never are, whatever they look like. The VS Code extension
+//! (`model.ts`) and the Neovim plugin (`project.lua`) have the same rules, checked against
+//! the same file.
 
 /// The methods Hurl files use, the common ones first.
 pub const METHODS: &[&str] = &[
@@ -110,6 +111,25 @@ mod tests {
         }
         assert!(begins_request("GET ") && !begins_request("GET") && !begins_request("GETTING x"));
         assert!(!begins_request("HTTP 200") && !begins_request(""));
+    }
+
+    /// The same file is read by the tests of the VS Code extension and the Neovim plugin.
+    #[test]
+    fn finds_the_requests_every_editor_finds() {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../editors/vscode/src/test/fixtures/requests/"
+        );
+        let read = |name: &str| std::fs::read_to_string(format!("{dir}{name}")).unwrap();
+        let text = read("requests.hurl");
+        let lines: Vec<&str> = text.lines().collect();
+        let found: Vec<(usize, &str)> = request_lines(&lines)
+            .into_iter()
+            .map(|i| (i + 1, lines[i].split_whitespace().next().unwrap()))
+            .collect();
+        let expected = read("requests.json");
+        let expected: Vec<(usize, &str)> = serde_json::from_str(&expected).unwrap();
+        assert_eq!(found, expected);
     }
 
     #[test]

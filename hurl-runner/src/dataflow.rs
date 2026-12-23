@@ -5,18 +5,14 @@
 //! are checked against the same fixtures in `editors/vscode/src/test/fixtures/dataflow/`, so
 //! the editor's graph, `hurl-tools mcp` and the CLI agree.
 
+use hurl_project::requests::is_request_line;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
-pub const HTTP_METHODS: &[&str] = &[
-    "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH", "QUERY",
-];
-
-static METHOD_LINE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^\s*([A-Z][A-Z0-9_-]*)\s+(\S.*?)\s*$").unwrap());
+static METHOD_LINE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*([A-Z]+)\s+(\S.*?)\s*$").unwrap());
 static STATUS_LINE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^\s*HTTP(/[\d.]+)?\s+(\d{3}|\*)\s*(#.*)?$").unwrap());
 static SECTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*\[([A-Za-z]+)\]\s*(#.*)?$").unwrap());
@@ -49,17 +45,7 @@ fn method_line(text: &str) -> Option<(String, String)> {
     let m = METHOD_LINE.captures(text)?;
     let method = m[1].to_string();
     let target = URL_COMMENT.replace(&m[2], "").into_owned();
-    // Any upper-case word before a URL-ish token is a request line in Hurl; require a known
-    // method or a URL/template target, so body text is not taken for one.
-    if HTTP_METHODS.contains(&method.as_str())
-        || target.starts_with("http://")
-        || target.starts_with("https://")
-        || target.starts_with("{{")
-    {
-        Some((method, target))
-    } else {
-        None
-    }
+    is_request_line(text).then_some((method, target))
 }
 
 fn collect_uses(raw: &str, entry: Option<&mut Entry>) {

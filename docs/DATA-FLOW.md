@@ -46,7 +46,7 @@ flowchart LR
 
 | Data | Produced by | Read by | Stored in | Committed |
 |---|---|---|---|---|
-| Variables | You: `settings.json` `variables.inline`, profiles, `.env*` files; `HURL_<name>` in the environment | `{{name}}` in requests, hooks (`vars.get`) | `.hurl/settings.json`, `.hurl/.env`, `.env.<profile>`, `.env.local` | yes, except `.env.local` |
+| Variables | You: `settings.json` `variables.inline`, profiles, `.env*` files; `HURL_VARIABLE_<name>` in the environment | `{{name}}` in requests, hooks (`vars.get`) | `.hurl/settings.json`, `.hurl/.env`, `.env.<profile>`, `.env.local` | yes, except `.env.local` |
 | Precedence | CLI arguments, then `settings.json`, then `.env.local`, then `.env` | | | |
 | Secrets | **Hurl: Set Secret** (OS keychain); `HURL_SECRET_<name>` in CI | `{{name}}`, redacted in output, cache and history | keychain, never on disk in the project | no |
 | Captures | `[Captures]` of a request | `{{name}}` in later requests of the file and in the files after it; hooks (`vars`, `steps`) | the cache (`captures`), `.env.cache` (`.env.cache.<profile>` with a profile); one marked `redact` is saved nowhere | no |

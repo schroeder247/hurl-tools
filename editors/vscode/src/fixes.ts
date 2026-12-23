@@ -1,5 +1,6 @@
 /** Pure helpers for the quick fixes in quickFixes.ts. */
 import { escapeKey, escapeValue } from './formModel';
+import { isMethodLine } from './model';
 
 /** Edit distance between two strings: insertions, deletions, substitutions and swaps of neighbours. */
 export function distance(a: string, b: string): number {
@@ -53,7 +54,7 @@ export function capturedNames(text: string): string[] {
         const t = line.trim();
         if (SECTION.test(t)) {
             inCaptures = t.startsWith('[Captures]');
-        } else if (/^[A-Z]+ \S/.test(t) || /^HTTP/.test(t)) {
+        } else if (isMethodLine(t) || /^HTTP/.test(t)) {
             inCaptures = false;
         } else if (inCaptures) {
             const m = /^([A-Za-z_][\w-]*)\s*:/.exec(t);
@@ -100,7 +101,7 @@ function queryValue(s: string): string {
  * `lines` is the whole file and `at` the request line; undefined when the URL has no query.
  */
 export function moveQueryToSection(lines: string[], at: number): LineEdit[] | undefined {
-    const m = isRequest(lines[at] ?? '') ? METHOD_LINE.exec(lines[at]) : null;
+    const m = isMethodLine(lines[at] ?? '') ? METHOD_LINE.exec(lines[at]) : null;
     if (!m) {
         return undefined;
     }
@@ -124,7 +125,7 @@ export function moveQueryToSection(lines: string[], at: number): LineEdit[] | un
     }
     // The request part ends at the response line or the next request.
     let end = at + 1;
-    while (end < lines.length && !/^\s*HTTP(\/[\d.]+)?\s/.test(lines[end]) && !isRequest(lines[end])) {
+    while (end < lines.length && !/^\s*HTTP(\/[\d.]+)?\s/.test(lines[end]) && !isMethodLine(lines[end])) {
         end++;
     }
     let headersEnd = at + 1;
@@ -142,11 +143,4 @@ export function moveQueryToSection(lines: string[], at: number): LineEdit[] | un
         edits.push({ line: headersEnd, text: ['[Query]', ...params].join('\n'), insert: true });
     }
     return edits;
-}
-
-const METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS', 'CONNECT', 'TRACE', 'QUERY']);
-
-function isRequest(line: string): boolean {
-    const w = /^\s*([A-Z]+)\s+\S/.exec(line);
-    return !!w && METHODS.has(w[1]);
 }

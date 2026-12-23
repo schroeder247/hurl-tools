@@ -1,7 +1,8 @@
 //! What the server knows about the folder it serves: its projects (folders with `.hurl/`),
 //! their merged settings, profiles, variables and `.hurl` files. Read-only.
 
-use hurl_runner::levels::{self, Level};
+use hurl_project::levels::{self, Level};
+use hurl_project::{profile_files::capture_file, variables};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -151,39 +152,55 @@ impl Project {
         names
     }
 
-    /// Every definition of every variable, lowest precedence first: env files of each
-    /// level (upper levels first), inline settings, then the profile's variables.
+    /// Every definition of every variable that people wrote, the winning one last: env
+    /// files, settings and the files they name, then the profile's variables. The agent's
+    /// policy rests on it (the hosts of URL-valued variables are allowed), so what
+    /// responses gave is not in it: see [`Self::known_variables`].
     pub fn variables(&self, profile: Option<&str>) -> BTreeMap<String, Vec<VarSource>> {
+        self.definitions(profile, None)
+    }
+
+    /// [`Self::variables`] and the values that runs with `profile` captured, as a run would
+    /// use them.
+    pub fn known_variables(&self, profile: Option<&str>) -> BTreeMap<String, Vec<VarSource>> {
+        self.definitions(profile, Some(&capture_file(&self.dir, profile)))
+    }
+
+    fn definitions(
+        &self,
+        profile: Option<&str>,
+        captures: Option<&Path>,
+    ) -> BTreeMap<String, Vec<VarSource>> {
         let mut out: BTreeMap<String, Vec<VarSource>> = BTreeMap::new();
-        for file in self.levels.iter().flat_map(|l| l.env_files(None)) {
-            for (name, value) in read_env_file(&file) {
-                let source = file
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                out.entry(name).or_default().push(VarSource {
-                    value,
-                    source,
-                    file: file.clone(),
-                });
-            }
+        for (name, all) in variables::definitions(&self.dir, captures) {
+            let sources = all.into_iter().map(|d| VarSource {
+                value: value_text(&d.value),
+                source: match d.kind {
+                    None => "settings".into(),
+                    Some(_) => d
+                        .file
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into(),
+                },
+                file: d.file,
+            });
+            out.insert(name, sources.collect());
         }
-        let settings_file = self.dir.join(".hurl/settings.json");
-        let mut add = |obj: &Value, source: String| {
-            for (name, v) in obj.as_object().into_iter().flatten() {
-                out.entry(name.clone()).or_default().push(VarSource {
-                    value: value_text(v),
-                    source: source.clone(),
-                    file: settings_file.clone(),
-                });
-            }
-        };
-        add(&self.settings["variables"]["inline"], "settings".into());
-        if let Some(p) = profile {
-            add(
-                &self.settings["profiles"][p]["variables"],
-                format!("profile {p}"),
-            );
+        let Some(p) = profile else { return out };
+        let set = self.settings["profiles"][p]["variables"].as_object();
+        for (name, v) in set.into_iter().flatten() {
+            // The nearest level that sets it, as merged settings take it from there.
+            let from = self.levels.iter().rev().find(|l| {
+                let own = &l.settings()["profiles"][p]["variables"][name];
+                !own.is_null()
+            });
+            out.entry(name.clone()).or_default().push(VarSource {
+                value: value_text(v),
+                source: format!("profile {p}"),
+                file: from.map(Level::settings_path).unwrap_or_default(),
+            });
         }
         out
     }
@@ -324,7 +341,7 @@ impl Project {
         profiles.extend(self.profiles().into_iter().map(Some));
         let proxy_names = self.proxy_variable_names();
         for p in profiles {
-            for (name, defs) in self.variables(p.as_deref()) {
+            for (name, defs) in self.known_variables(p.as_deref()) {
                 if is_sensitive(&name) || proxy_names.contains(&name) {
                     out.extend(defs.into_iter().map(|d| d.value));
                 }
@@ -381,28 +398,12 @@ pub fn redact(value: &mut Value, secrets: &[String]) {
     }
 }
 
-/// `name=value` pairs of an env file, read the way runs read it.
-pub fn read_env_file(path: &Path) -> Vec<(String, String)> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(converted) = hurl_runner::dotenv::to_hurl(path, &text) else {
-        return Vec::new();
-    };
-    converted
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .filter_map(|l| l.split_once('='))
-        // Hurl drops one pair of double quotes (single quotes are already converted).
-        .map(|(k, v)| {
-            let v = v
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .unwrap_or(v);
-            (k.trim().to_string(), v.to_string())
-        })
-        .filter(|(k, _)| !k.is_empty())
-        .collect()
+/// What the last run of `file` left in the project's cache, or null.
+pub fn last_results(project: &Path, file: &Path) -> Value {
+    fs::read_to_string(hurl_project::results::path_for(project, file))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null)
 }
 
 fn value_text(v: &Value) -> String {
@@ -454,16 +455,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn env_values_are_the_values_runs_use() {
+    fn captured_values_are_known_but_never_what_the_policy_rests_on() {
         let dir = tempfile::tempdir().unwrap();
-        let f = dir.path().join(".env");
-        fs::write(&f, "export a=\"x y\"\nb='s q'\nc=plain\n").unwrap();
-        let got = read_env_file(&f);
+        fs::create_dir_all(dir.path().join(".hurl")).unwrap();
+        fs::write(dir.path().join(".hurl/.env"), "next='http://a'\n").unwrap();
+        fs::write(
+            dir.path().join(".hurl/.env.cache"),
+            "next=\"http://elsewhere\"\nlogin_token=\"tok-abcdef\"\n",
+        )
+        .unwrap();
+        let p = Project::load(dir.path());
+        let values = |all: BTreeMap<String, Vec<VarSource>>| -> Vec<String> {
+            all["next"].iter().map(|d| d.value.clone()).collect()
+        };
+        assert_eq!(values(p.variables(None)), ["http://a"]);
         assert_eq!(
-            got,
-            [("a", "x y"), ("b", "s q"), ("c", "plain")]
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+            values(p.known_variables(None)),
+            ["http://a", "http://elsewhere"]
         );
+        assert!(p.sensitive_values().contains(&"tok-abcdef".to_string()));
     }
 
     #[test]

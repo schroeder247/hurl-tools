@@ -15,6 +15,7 @@ pub mod generate;
 pub mod spec;
 
 use anyhow::{bail, Context, Result};
+use hurl_project::levels::{levels, merged_settings};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,7 +49,7 @@ pub struct Source {
     pub host_variable: Option<String>,
     /// Headers sent when downloading `from`, e.g. `{"Authorization": "Bearer {{spec_token}}"}`.
     /// `{{name}}` is read from the secret `HURL_SECRET_<name>` (the VS Code extension's
-    /// keychain secrets), `HURL_<name>`, `.hurl/.env.local`, then `.hurl/.env`.
+    /// keychain secrets), then the project's variables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<BTreeMap<String, String>>,
     /// A source being added: when `host` already belongs to something else, it gets its
@@ -239,8 +240,7 @@ fn shell(cmd: &str) -> std::process::Command {
 
 /// Replaces `{{name}}` in a source header with a secret or variable of the project.
 fn expand(root: &Path, text: &str) -> Result<String> {
-    let files = [root.join(".hurl/.env"), root.join(".hurl/.env.local")];
-    let dotenv = hurl_project::dotenv::read(&files);
+    let project = hurl_project::variables::definitions(root, None);
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
@@ -249,9 +249,9 @@ fn expand(root: &Path, text: &str) -> Result<String> {
         };
         let name = rest[start + 2..start + 2 + len].trim();
         let value = std::env::var(format!("HURL_SECRET_{name}"))
-            .or_else(|_| std::env::var(format!("HURL_{name}")))
             .ok()
-            .or_else(|| dotenv.get(name).and_then(Value::as_str).map(str::to_string));
+            .or_else(|| hurl_runner::scalar_text(&project.get(name)?.last()?.value))
+            .or_else(|| std::env::var(format!("HURL_VARIABLE_{name}")).ok());
         let Some(value) = value else {
             bail!("{{{{{name}}}}} is not set: store it as a secret (Hurl: Set Secret, or HURL_SECRET_{name}) or in .hurl/.env.local");
         };
@@ -758,27 +758,18 @@ pub fn plan_accepting(
     }
 }
 
-/// The value the project gives `var` (in .hurl/.env, .env.local or settings variables),
-/// `Some("")` when it is defined some other way, or `None`.
+/// The value the project gives `var`, `Some("")` when only a profile or the environment
+/// does, or `None`.
 fn defined(root: &Path, var: &str) -> Option<String> {
-    let files = [root.join(".hurl/.env"), root.join(".hurl/.env.local")];
-    if let Some(v) = hurl_project::dotenv::read(&files).get(var) {
-        return Some(v.as_str().unwrap_or_default().to_string());
+    let mut project = hurl_project::variables::definitions(root, None);
+    if let Some(winner) = project.remove(var).and_then(|mut all| all.pop()) {
+        return Some(hurl_runner::scalar_text(&winner.value).unwrap_or_default());
     }
-    if std::env::var(format!("HURL_{var}")).is_ok() {
-        return Some(String::new());
-    }
-    let settings = fs::read_to_string(root.join(".hurl/settings.json")).unwrap_or_default();
-    let settings: Value = hurl_runner::jsonc::parse(&settings).unwrap_or(Value::Null);
-    if let Some(v) = settings.pointer(&format!("/variables/inline/{var}")) {
-        return Some(v.as_str().unwrap_or_default().to_string());
-    }
-    settings["profiles"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .any(|(_, p)| p.pointer(&format!("/variables/{var}")).is_some())
-        .then(String::new)
+    let (settings, _) = merged_settings(&levels(root));
+    let mut profiles = settings["profiles"].as_object().into_iter().flatten();
+    let elsewhere = profiles.any(|(_, p)| p["variables"].get(var).is_some())
+        || std::env::var_os(format!("HURL_VARIABLE_{var}")).is_some();
+    elsewhere.then(String::new)
 }
 
 /// The variable a source's requests use for the base URL. A source being added keeps
@@ -1101,7 +1092,6 @@ fn seed_hosts(root: &Path, sources: &[Source], only: &Option<String>) {
         return;
     };
     let env = root.join(".hurl/.env");
-    let settings = fs::read_to_string(root.join(".hurl/settings.json")).unwrap_or_default();
     for s in sources
         .iter()
         .filter(|s| only.as_ref().is_none_or(|o| *o == s.name))
@@ -1121,11 +1111,7 @@ fn seed_hosts(root: &Path, sources: &[Source], only: &Option<String>) {
         {
             continue;
         }
-        let files = [env.clone(), root.join(".hurl/.env.local")];
-        let defined = hurl_project::dotenv::read(&files).contains_key(var)
-            || std::env::var(format!("HURL_{var}")).is_ok()
-            || settings_defines(&settings, var);
-        if defined {
+        if defined(root, var).is_some() {
             continue;
         }
         let mut text = fs::read_to_string(&env).unwrap_or_default();
@@ -1137,20 +1123,6 @@ fn seed_hosts(root: &Path, sources: &[Source], only: &Option<String>) {
             println!("Set {var}={server} in .hurl/.env");
         }
     }
-}
-
-/// Whether settings.json gives `var` a value: in `variables.inline` or a profile's
-/// `variables` (not just mentions it, as a source's `hostVariable` does).
-fn settings_defines(settings: &str, var: &str) -> bool {
-    let Ok(doc) = hurl_runner::jsonc::parse(settings) else {
-        return false;
-    };
-    doc["variables"]["inline"].get(var).is_some()
-        || doc["profiles"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .any(|(_, p)| p["variables"].get(var).is_some())
 }
 
 fn print_summary(plan: &Plan, preview: bool) {

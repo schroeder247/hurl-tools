@@ -38,14 +38,14 @@ pub mod trace;
 use hurl_project::profile_files::capture_file;
 pub use hurl_project::profile_files::cookie_jar as cookie_jar_file;
 pub use hurl_project::{dotenv, is_project_dir, jsonc, levels};
-use hurl_project::{requests, variables};
+use hurl_project::{requests, results, variables};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::Parser;
 use once_cell::sync::Lazy;
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -659,7 +659,7 @@ impl HurlConfig {
     fn order_variables(&mut self, root: &Path, captures: &Path, own_file: bool) {
         let lv = levels::levels(root);
         let naming = (!own_file).then(|| variables::naming_level(&lv)).flatten();
-        let order = variables::Order::new(root, &lv, &self.variables.files, naming, captures);
+        let order = variables::Order::new(root, &lv, &self.variables.files, naming, Some(captures));
         for name in order.overridden(&self.inline_origins) {
             tracing::debug!(variable = %name, "a nearer level's file overrides the workspace settings");
             self.variables.inline.remove(&name);
@@ -2295,7 +2295,7 @@ fn run_hurl_with_report(
                 e.profile = args.profile.clone();
             }
             // Save assertion and response cache for this file
-            let cache_path = cache_path_for(&workspace_root, hurl_file);
+            let cache_path = results::path_for(&workspace_root, hurl_file);
             let kept = !is_scratch(hurl_file);
             if let Some(parent) = cache_path.parent().filter(|_| kept) {
                 let _ = fs::create_dir_all(parent);
@@ -2332,7 +2332,7 @@ fn run_hurl_with_report(
             // the requests that didn't run; readers drop any whose content hash is stale.
             if let Some(previous) = fs::read_to_string(&cache_path)
                 .ok()
-                .and_then(|text| serde_json::from_str::<HurlFileCache>(&text).ok())
+                .and_then(|text| serde_json::from_str::<results::FileResults>(&text).ok())
             {
                 merge_previous_entries(
                     &mut file_results,
@@ -2408,7 +2408,7 @@ fn run_hurl_with_report(
                         if value.as_str() == Some("***") || value.is_null() {
                             continue;
                         }
-                        all_captures.push(CaptureResult {
+                        all_captures.push(results::CaptureResult {
                             name: name.clone(),
                             value: match value {
                                 Value::String(s) => s.clone(),
@@ -3151,141 +3151,8 @@ fn print_masked_output(path: Option<&Path>, secrets: &BTreeMap<String, String>) 
     let _ = out.flush();
 }
 
-// ============================================================================
-// Cache Data Structures
-// ============================================================================
-
-/// Cached results for a single hurl file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct HurlFileCache {
-    /// Cache format version (see `CACHE_VERSION`)
-    #[serde(default)]
-    version: u32,
-    /// Hurl version that produced the results
-    #[serde(default)]
-    hurl_version: String,
-    /// Profile the run used, if any
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    profile: Option<String>,
-    /// Original file path
-    file: String,
-    /// When the cache was created
-    timestamp: String,
-    /// Whether all entries succeeded
-    success: bool,
-    /// Total execution time in ms
-    time_ms: u64,
-    /// Results for each entry
-    entries: Vec<EntryCacheResult>,
-}
-
-/// Cached results for a single entry (HTTP request).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct EntryCacheResult {
-    /// Entry index (1-based)
-    index: u32,
-    /// Profile of the run that sent this request: a partial run keeps the results of
-    /// earlier ones, which may have used another
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    profile: Option<String>,
-    /// Line number where entry starts
-    line: u32,
-    /// Line number where entry ends (exclusive)
-    #[serde(default)]
-    end_line: u32,
-    /// Hash of entry content for cache invalidation
-    #[serde(default)]
-    content_hash: String,
-    /// HTTP method and URL
-    request: String,
-    /// Whether entry succeeded
-    success: bool,
-    /// Response status code
-    status: Option<u16>,
-    /// Execution time in ms
-    time_ms: u64,
-    /// Assertion results
-    asserts: Vec<AssertResult>,
-    /// Captured variables
-    captures: Vec<CaptureResult>,
-    /// Last response of the entry (secrets already redacted by Hurl)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    response: Option<CachedResponse>,
-    /// When the entry's first call started and its last call ended (UTC, from Hurl).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    started_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    finished_at: Option<String>,
-    /// The request as sent on the last call: resolved URL, headers, query and cookies
-    /// (secrets redacted by Hurl). Hurl's report has no request body.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sent: Option<CachedRequest>,
-    /// Variables the entry's text uses and the layer each value came from (no values).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    variables: Vec<VariableUse>,
-    /// What each JavaScript hook of the entry did: variables set, tests, logs, errors.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    hooks: Vec<Value>,
-    /// The request's `# @name`, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    /// Why a hook or an `onError` handler skipped the request; it then counts as passed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    skipped: Option<String>,
-    /// The request as a cURL command line (secrets redacted), for "Copy as cURL" later.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    curl: Option<String>,
-}
-
-/// The resolved request of an entry's last call.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CachedRequest {
-    method: String,
-    url: String,
-    #[serde(default)]
-    headers: Vec<CachedHeader>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    query: Vec<CachedHeader>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    cookies: Vec<CachedHeader>,
-}
-
-/// A `{{name}}` an entry uses and where its value came from.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-struct VariableUse {
-    name: String,
-    /// `secret`, `profile <name>`, `settings.json`, a variables file path, `env
-    /// HURL_VARIABLE_<name>`, `capture (request N)`, `hook <script> (request N)`,
-    /// `function`, or `undefined`.
-    source: String,
-}
-
-/// Version of the `.hurl/cache/*.json` format. 2 adds `version`, `hurl_version`,
-/// `profile` and per-entry `response`, and mirrors the source path under `cache/`.
-/// 3 adds per-entry `started_at`, `finished_at`, `sent`, `variables` and `hooks`, and a
-/// run of some requests keeps the latest results of the others.
-const CACHE_VERSION: u32 = 3;
-
 /// Bodies above this size are not cached (completion only needs their shape).
 const CACHE_BODY_LIMIT: usize = 1024 * 1024;
-
-/// The response of an entry's last call, kept for editor completion and viewers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CachedResponse {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    content_type: Option<String>,
-    #[serde(default)]
-    headers: Vec<CachedHeader>,
-    /// JSON bodies as JSON, other UTF-8 bodies as a string; binary or oversized bodies are left out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    body: Option<Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CachedHeader {
-    name: String,
-    value: String,
-}
 
 /// Reads the body file Hurl's JSON report points at and keeps it if small and textual.
 fn cached_body(report_dir: &Path, rel: &str) -> Option<Value> {
@@ -3298,16 +3165,16 @@ fn cached_body(report_dir: &Path, rel: &str) -> Option<Value> {
 }
 
 /// The request a call of Hurl's JSON report sent.
-fn cached_request(call: &Value) -> Option<CachedRequest> {
+fn cached_request(call: &Value) -> Option<results::Request> {
     let req = call.get("request")?;
-    let pairs = |key: &str| -> Vec<CachedHeader> {
+    let pairs = |key: &str| -> Vec<results::Header> {
         req.get(key)
             .and_then(Value::as_array)
             .map(|items| {
                 items
                     .iter()
                     .filter_map(|h| {
-                        Some(CachedHeader {
+                        Some(results::Header {
                             name: h.get("name")?.as_str()?.to_string(),
                             value: h.get("value")?.as_str()?.to_string(),
                         })
@@ -3316,7 +3183,7 @@ fn cached_request(call: &Value) -> Option<CachedRequest> {
             })
             .unwrap_or_default()
     };
-    Some(CachedRequest {
+    Some(results::Request {
         method: req.get("method")?.as_str()?.to_string(),
         url: req.get("url")?.as_str()?.to_string(),
         headers: pairs("headers"),
@@ -3357,8 +3224,8 @@ fn variable_uses(
     lines: &[&str],
     dynamic: &BTreeMap<String, String>,
     sources: &BTreeMap<String, String>,
-) -> Vec<VariableUse> {
-    let mut uses: Vec<VariableUse> = Vec::new();
+) -> Vec<results::VariableUse> {
+    let mut uses: Vec<results::VariableUse> = Vec::new();
     for line in lines {
         if line.trim_start().starts_with('#') {
             continue;
@@ -3388,7 +3255,7 @@ fn variable_uses(
             } else {
                 "undefined".to_string()
             };
-            uses.push(VariableUse { name, source });
+            uses.push(results::VariableUse { name, source });
         }
     }
     uses
@@ -3440,15 +3307,15 @@ fn variable_sources(config: &HurlConfig, profile: Option<&str>) -> BTreeMap<Stri
 }
 
 /// Builds the cached response from a call of Hurl's JSON report.
-fn cached_response(call: &Value, report_dir: &Path) -> Option<CachedResponse> {
+fn cached_response(call: &Value, report_dir: &Path) -> Option<results::Response> {
     let resp = call.get("response")?;
-    let headers: Vec<CachedHeader> = resp
+    let headers: Vec<results::Header> = resp
         .get("headers")
         .and_then(Value::as_array)
         .map(|hs| {
             hs.iter()
                 .filter_map(|h| {
-                    Some(CachedHeader {
+                    Some(results::Header {
                         name: h.get("name")?.as_str()?.to_string(),
                         value: h.get("value")?.as_str()?.to_string(),
                     })
@@ -3464,7 +3331,7 @@ fn cached_response(call: &Value, report_dir: &Path) -> Option<CachedResponse> {
         .get("body")
         .and_then(Value::as_str)
         .and_then(|rel| cached_body(report_dir, rel));
-    Some(CachedResponse {
+    Some(results::Response {
         content_type,
         headers,
         body,
@@ -3478,63 +3345,6 @@ fn is_scratch(file: &Path) -> bool {
         let name = n.to_string_lossy();
         name.starts_with('.') && name.ends_with(".notebook.hurl")
     })
-}
-
-/// Where the cache for `hurl_file` lives: its path relative to the project root,
-/// mirrored under `.hurl/cache/`, so files with the same name in different folders differ.
-fn cache_path_for(root: &Path, hurl_file: &Path) -> PathBuf {
-    // Relative paths are relative to the project root. Canonicalize both sides so a
-    // symlinked folder (macOS /var -> /private/var) still strips.
-    let abs = |p: &Path| {
-        let joined = if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            root.join(p)
-        };
-        joined.canonicalize().unwrap_or(joined)
-    };
-    let file = abs(hurl_file);
-    let rel = file
-        .strip_prefix(abs(root))
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|_| PathBuf::from(file.file_name().unwrap_or_default()));
-    let mut name = rel.into_os_string();
-    name.push(".json");
-    root.join(".hurl/cache").join(name)
-}
-
-/// Compute a simple hash of a string (FNV-1a style)
-fn compute_content_hash(content: &str) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    content.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
-}
-
-/// Result of a single assertion.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct AssertResult {
-    /// Line number of the assertion
-    line: u32,
-    /// Whether assertion passed
-    success: bool,
-    /// Error message if failed; for a hook test, also when it passed
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
-    /// For a hook `test()`: its name (the line is the hook's `# @before`/`# @after`)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    test: Option<String>,
-}
-
-/// Result of a capture.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CaptureResult {
-    name: String,
-    value: String,
-    /// A number, boolean or null (not text): cached unquoted so it keeps its type.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    literal: bool,
 }
 
 /// The result of `hurl_file` among a report's. Folders often hold files with the same name,
@@ -3559,7 +3369,7 @@ fn parse_file_result(
     hurl_file: &Path,
     report_dir: &Path,
     sources: &BTreeMap<String, String>,
-) -> Result<HurlFileCache> {
+) -> Result<results::FileResults> {
     let success = file_result
         .get("success")
         .and_then(|s| s.as_bool())
@@ -3656,7 +3466,7 @@ fn parse_file_result(
                         None
                     };
 
-                    asserts.push(AssertResult {
+                    asserts.push(results::AssertResult {
                         line: assert_line,
                         success: assert_success,
                         message,
@@ -3680,7 +3490,7 @@ fn parse_file_result(
                             Value::Null => "".to_string(),
                             _ => value.to_string(),
                         };
-                        captures.push(CaptureResult {
+                        captures.push(results::CaptureResult {
                             name: name.to_string(),
                             value: value_str,
                             literal: matches!(value, Value::Number(_) | Value::Bool(_)),
@@ -3718,7 +3528,7 @@ fn parse_file_result(
                 let start_idx = (line - 1) as usize;
                 let end_idx = ((end_line - 1) as usize).min(file_lines.len());
                 let entry_text: String = file_lines[start_idx..end_idx].join("\n");
-                compute_content_hash(&entry_text)
+                results::content_hash(&entry_text)
             } else {
                 String::new()
             };
@@ -3750,7 +3560,7 @@ fn parse_file_result(
                 .and_then(Value::as_str)
                 .filter(|c| !c.is_empty())
                 .map(str::to_string);
-            entries.push(EntryCacheResult {
+            entries.push(results::EntryResult {
                 profile: None,
                 curl,
                 index,
@@ -3775,8 +3585,8 @@ fn parse_file_result(
         }
     }
 
-    Ok(HurlFileCache {
-        version: CACHE_VERSION,
+    Ok(results::FileResults {
+        version: results::VERSION,
         hurl_version: hurl_embedded::HURL_VERSION.trim().to_string(),
         profile: None,
         file: hurl_file.to_string_lossy().to_string(),
@@ -3789,8 +3599,8 @@ fn parse_file_result(
 
 /// Adds the entries of an earlier cache that this run didn't execute, in file order.
 fn merge_previous_entries(
-    current: &mut HurlFileCache,
-    previous: HurlFileCache,
+    current: &mut results::FileResults,
+    previous: results::FileResults,
     from_entry: Option<u32>,
     to_entry: Option<u32>,
 ) {
@@ -3801,7 +3611,7 @@ fn merge_previous_entries(
     // Requests the run was asked for but didn't reach (it stopped at a failure) keep no
     // old result: an old pass would read as a pass of this run.
     let asked = |i: u32| from_entry.is_none_or(|f| i >= f) && to_entry.is_none_or(|t| i <= t);
-    let kept: Vec<EntryCacheResult> = previous
+    let kept: Vec<results::EntryResult> = previous
         .entries
         .into_iter()
         .filter(|e| !ran.contains(&e.index) && !asked(e.index))
@@ -3904,7 +3714,7 @@ fn note_capturing_files(files: &[PathBuf], undefined: &BTreeSet<String>) {
 /// now.
 fn update_env_cache(
     cache_file: &Path,
-    new_captures: &[CaptureResult],
+    new_captures: &[results::CaptureResult],
     unsaved: &BTreeSet<String>,
 ) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom};
@@ -3984,59 +3794,6 @@ fn update_env_cache(
     file.write_all(out.as_bytes())
         .with_context(|| format!("Failed to write cache file: {}", cache_file.display()))?;
     Ok(())
-}
-
-/// Parses a .env file into a HashMap.
-#[cfg(test)]
-fn parse_env_file(content: &str) -> HashMap<String, String> {
-    let mut vars = HashMap::new();
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-
-        // Skip comments and empty lines
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-
-        // Parse KEY=VALUE
-        if let Some(eq_pos) = trimmed.find('=') {
-            let key = trimmed[..eq_pos].trim().to_string();
-            let value = trimmed[eq_pos + 1..].trim();
-
-            // Remove surrounding quotes if present
-            let value = if (value.starts_with('"') && value.ends_with('"'))
-                || (value.starts_with('\'') && value.ends_with('\''))
-            {
-                value[1..value.len() - 1].to_string()
-            } else {
-                value.to_string()
-            };
-
-            vars.insert(key, value);
-        }
-    }
-
-    vars
-}
-
-/// Escapes special characters in env values. (No longer used for the cache: Hurl does
-/// not unescape. Kept for its regression tests.)
-#[cfg(test)]
-fn escape_env_value(value: &str) -> String {
-    // If value contains spaces, newlines, or special chars, quote it
-    if value.contains(' ')
-        || value.contains('\n')
-        || value.contains('"')
-        || value.contains('\'')
-        || value.contains('#')
-        || value.contains('$')
-    {
-        // Use double quotes and escape internal double quotes
-        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-    } else {
-        value.to_string()
-    }
 }
 
 /// Returns current timestamp in UTC.
@@ -4235,78 +3992,6 @@ mod tests {
     }
 
     // ========================================================================
-    // parse_env_file tests
-    // ========================================================================
-
-    #[test]
-    fn env_simple() {
-        let result = parse_env_file("KEY=value");
-        assert_eq!(result.get("KEY").unwrap(), "value");
-    }
-
-    #[test]
-    fn env_double_quoted() {
-        let result = parse_env_file("KEY=\"value\"");
-        assert_eq!(result.get("KEY").unwrap(), "value");
-    }
-
-    #[test]
-    fn env_single_quoted() {
-        let result = parse_env_file("KEY='value'");
-        assert_eq!(result.get("KEY").unwrap(), "value");
-    }
-
-    #[test]
-    fn env_with_comments() {
-        let content = "# This is a comment\nKEY1=val1\n# Another comment\nKEY2=val2\n";
-        let result = parse_env_file(content);
-        assert_eq!(result.len(), 2);
-        assert_eq!(result.get("KEY1").unwrap(), "val1");
-        assert_eq!(result.get("KEY2").unwrap(), "val2");
-    }
-
-    #[test]
-    fn env_empty_lines() {
-        let content = "\n\nKEY1=val1\n\n\nKEY2=val2\n\n";
-        let result = parse_env_file(content);
-        assert_eq!(result.len(), 2);
-        assert_eq!(result.get("KEY1").unwrap(), "val1");
-        assert_eq!(result.get("KEY2").unwrap(), "val2");
-    }
-
-    // ========================================================================
-    // escape_env_value tests
-    // ========================================================================
-
-    #[test]
-    fn escape_simple() {
-        assert_eq!(escape_env_value("hello"), "hello");
-    }
-
-    #[test]
-    fn escape_with_spaces() {
-        let result = escape_env_value("hello world");
-        assert!(result.starts_with('"') && result.ends_with('"'));
-        assert!(result.contains("hello world"));
-    }
-
-    #[test]
-    fn escape_with_quotes() {
-        let result = escape_env_value("say \"hi\"");
-        // Should be wrapped in double quotes with internal quotes escaped
-        assert!(result.starts_with('"'));
-        assert!(result.ends_with('"'));
-        assert!(result.contains("\\\""));
-    }
-
-    #[test]
-    fn escape_with_hash() {
-        let result = escape_env_value("val # comment");
-        assert!(result.starts_with('"') && result.ends_with('"'));
-        assert!(result.contains("val # comment"));
-    }
-
-    // ========================================================================
     // build_hurl_args tests
     // ========================================================================
 
@@ -4469,21 +4154,21 @@ mod tests {
     }
 
     // ========================================================================
-    // compute_content_hash tests
+    // results::content_hash tests
     // ========================================================================
 
     #[test]
     fn hash_deterministic() {
         let input = "GET https://example.com\nHTTP 200\n";
-        let hash1 = compute_content_hash(input);
-        let hash2 = compute_content_hash(input);
+        let hash1 = results::content_hash(input);
+        let hash2 = results::content_hash(input);
         assert_eq!(hash1, hash2);
     }
 
     #[test]
     fn hash_different() {
-        let hash1 = compute_content_hash("GET https://example.com\nHTTP 200\n");
-        let hash2 = compute_content_hash("POST https://example.com\nHTTP 201\n");
+        let hash1 = results::content_hash("GET https://example.com\nHTTP 200\n");
+        let hash2 = results::content_hash("POST https://example.com\nHTTP 201\n");
         assert_ne!(hash1, hash2);
     }
 }
@@ -4655,7 +4340,7 @@ mod cache_v2_tests {
 
     #[test]
     fn partial_runs_keep_the_other_entries() {
-        let entry = |index: u32, status: u16, success: bool| EntryCacheResult {
+        let entry = |index: u32, status: u16, success: bool| results::EntryResult {
             index,
             line: index * 10,
             end_line: index * 10 + 5,
@@ -4677,8 +4362,8 @@ mod cache_v2_tests {
             curl: None,
             profile: None,
         };
-        let file = |entries: Vec<EntryCacheResult>| HurlFileCache {
-            version: CACHE_VERSION,
+        let file = |entries: Vec<results::EntryResult>| results::FileResults {
+            version: results::VERSION,
             hurl_version: String::new(),
             profile: None,
             file: "a.hurl".into(),
@@ -4719,9 +4404,9 @@ mod cache_v2_tests {
         let root = tmp.path();
         std::fs::create_dir_all(root.join("users")).unwrap();
         std::fs::write(root.join("users/login.hurl"), "GET http://x\n").unwrap();
-        let p = cache_path_for(root, &root.join("users/login.hurl"));
+        let p = results::path_for(root, &root.join("users/login.hurl"));
         assert_eq!(p, root.join(".hurl/cache/users/login.hurl.json"));
-        let rel = cache_path_for(root, Path::new("users/login.hurl"));
+        let rel = results::path_for(root, Path::new("users/login.hurl"));
         assert!(
             rel.ends_with(".hurl/cache/users/login.hurl.json"),
             "{}",
@@ -4895,8 +4580,8 @@ mod curl_jar_tests {
 mod env_cache_tests {
     use super::*;
 
-    fn capture(name: &str, value: &str, literal: bool) -> CaptureResult {
-        CaptureResult {
+    fn capture(name: &str, value: &str, literal: bool) -> results::CaptureResult {
+        results::CaptureResult {
             name: name.into(),
             value: value.into(),
             literal,

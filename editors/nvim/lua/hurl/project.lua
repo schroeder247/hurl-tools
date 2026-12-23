@@ -3,7 +3,12 @@ local M = {}
 
 local uv = vim.uv or vim.loop
 
-M.HTTP_METHODS = { "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH", "QUERY" }
+-- The same list as hurl-project's `requests.rs`.
+-- stylua: ignore
+M.HTTP_METHODS = {
+    "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE", "QUERY",
+    "LINK", "UNLINK", "PURGE", "LOCK", "UNLOCK", "PROPFIND", "VIEW",
+}
 local METHOD_SET = {}
 for _, m in ipairs(M.HTTP_METHODS) do
     METHOD_SET[m] = true
@@ -403,11 +408,11 @@ function M.section_of(text)
 end
 
 local function method_line(text)
-    local method, target = text:match("^%s*([A-Z][A-Z0-9_%-]*)%s+(%S.-)%s*$")
-    if not method then
+    local method, target = text:match("^%s*([A-Z]+)%s+(%S.-)%s*$")
+    if not method or method == "HTTP" then
         return nil
     end
-    if METHOD_SET[method] or target:match("^https?://") or target:match("^{{") then
+    if METHOD_SET[method] or target:match("^https?://") or target:match("^{{") or target:match("^/") then
         return method, target
     end
 end
@@ -437,11 +442,13 @@ function M.entries(lines)
     end
     for i, raw in ipairs(lines) do
         local trimmed = vim.trim(raw)
-        if trimmed:sub(1, 3) == "```" then
-            if not (not in_fence and trimmed:sub(4):find("```", 1, true)) then
-                in_fence = not in_fence
-            end
-        elseif in_fence or trimmed == "" or trimmed:sub(1, 1) == "#" then
+        local inside = in_fence
+        if inside or trimmed:sub(1, 1) ~= "#" then
+            -- A body starts with its fence; an assert has one after its predicate.
+            local _, fences = raw:gsub("```", "")
+            in_fence = in_fence ~= (fences % 2 == 1)
+        end
+        if inside or trimmed:sub(1, 3) == "```" or trimmed == "" or trimmed:sub(1, 1) == "#" then
             -- skip
         else
             local m, target = method_line(raw)

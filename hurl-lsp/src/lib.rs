@@ -32,6 +32,7 @@ use hurl_project::profile_files::{capture_file, capture_file_name};
 use hurl_project::requests::{
     begins_request, begun_request_lines as request_starts, outside_bodies, METHODS,
 };
+use hurl_project::results::{AssertResult, EntryResult, FileResults, Header};
 use hurl_project::{dotenv, jsonc, variables};
 use once_cell::sync::Lazy;
 use quick_xml::events::Event;
@@ -732,155 +733,21 @@ struct VariableInfo {
 }
 
 // ============================================================================
-// Assertion Cache Data Structures (matches hurl-runner output)
+// Results of the last run
 // ============================================================================
 
-/// Cached results for a single hurl file.
-#[derive(Debug, Clone, Deserialize)]
-struct HurlFileCache {
-    /// Original file path
-    #[allow(dead_code)]
-    file: String,
-    /// When the cache was created
-    timestamp: String,
-    /// Whether all entries succeeded
-    #[allow(dead_code)]
-    success: bool,
-    /// Total execution time in ms
-    #[allow(dead_code)]
-    time_ms: u64,
-    /// Results for each entry
-    entries: Vec<EntryCacheResult>,
-}
-
-/// Cached results for a single entry (HTTP request).
-#[derive(Debug, Clone, Deserialize)]
-struct EntryCacheResult {
-    /// Entry index (1-based)
-    #[allow(dead_code)]
-    index: u32,
-    /// Line number where entry starts
-    line: u32,
-    /// Line number where entry ends (exclusive)
-    #[serde(default)]
-    end_line: u32,
-    /// Hash of entry content for cache validation
-    #[serde(default)]
-    content_hash: String,
-    /// HTTP method and URL
-    request: String,
-    /// Whether entry succeeded
-    #[allow(dead_code)]
-    success: bool,
-    /// Response status code
-    status: Option<u16>,
-    /// Execution time in ms
-    time_ms: u64,
-    /// Assertion results
-    asserts: Vec<AssertCacheResult>,
-    /// Captured variables
-    #[allow(dead_code)]
-    captures: Vec<CaptureCacheResult>,
-    /// Last response (cache format 2+)
-    #[serde(default)]
-    response: Option<CachedResponse>,
-}
-
-/// The last response of an entry, as hurl-runner caches it.
-#[derive(Debug, Clone, Deserialize)]
-struct CachedResponse {
-    #[serde(default)]
-    body: Option<serde_json::Value>,
-    #[serde(default)]
-    headers: Vec<CachedHeader>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct CachedHeader {
-    name: String,
-    value: String,
-}
-
-/// Result of a single assertion from cache.
-#[derive(Debug, Clone, Deserialize)]
-struct AssertCacheResult {
-    /// Line number of the assertion
-    line: u32,
-    /// Whether assertion passed
-    success: bool,
-    /// Error message if failed
-    message: Option<String>,
-}
-
-/// Result of a capture from cache.
-#[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
-struct CaptureCacheResult {
-    name: String,
-    value: String,
-}
-
-/// Compute content hash for cache validation (must match hurl-runner)
-fn compute_content_hash(content: &str) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    content.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
-}
-
-/// Load cache file for a hurl URI, validate content hashes, return only valid entries.
-fn load_valid_cache(uri: &Url, workspace_root: &Path) -> Option<HurlFileCache> {
+/// The results of `uri`'s requests that haven't changed since they ran.
+fn load_valid_cache(uri: &Url, workspace_root: &Path) -> Option<FileResults> {
     let mut cache = load_cache(uri, workspace_root)?;
-
-    let file_path = uri.to_file_path().ok()?;
-    let file_content = match fs::read_to_string(&file_path) {
-        Ok(content) => content,
-        Err(_) => return None,
-    };
-    let file_lines: Vec<&str> = file_content.lines().collect();
-    let total_lines = file_lines.len() as u32;
-
-    cache.entries.retain(|entry| {
-        if !entry.content_hash.is_empty() && entry.line > 0 && entry.end_line > 0 {
-            let start_idx = (entry.line - 1) as usize;
-            let end_idx = ((entry.end_line - 1) as usize).min(file_lines.len());
-            if start_idx < file_lines.len() {
-                let entry_text: String = file_lines[start_idx..end_idx].join("\n");
-                let current_hash = compute_content_hash(&entry_text);
-                current_hash == entry.content_hash
-            } else {
-                false
-            }
-        } else {
-            entry.line <= total_lines
-        }
-    });
-
+    let content = fs::read_to_string(uri.to_file_path().ok()?).ok()?;
+    let lines: Vec<&str> = content.lines().collect();
+    cache.entries.retain(|entry| entry.is_current(&lines));
     Some(cache)
 }
 
-/// The cache of `uri` as written, including entries edited since they ran.
-fn load_cache(uri: &Url, workspace_root: &Path) -> Option<HurlFileCache> {
-    let file_name = uri
-        .to_file_path()
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))?;
-
-    // Format 2 mirrors the source path under .hurl/cache/; format 1 used the file name only.
-    let mirrored = uri.to_file_path().ok().and_then(|p| {
-        let rel = p.strip_prefix(workspace_root).ok()?.to_path_buf();
-        let mut name = rel.into_os_string();
-        name.push(".json");
-        Some(workspace_root.join(".hurl/cache").join(name))
-    });
-    let legacy = workspace_root
-        .join(".hurl/cache")
-        .join(format!("{}.json", file_name));
-    let cache_content = mirrored
-        .and_then(|p| fs::read_to_string(p).ok())
-        .or_else(|| fs::read_to_string(&legacy).ok())?;
-    serde_json::from_str(&cache_content).ok()
+/// The results of `uri` as written, including requests edited since they ran.
+fn load_cache(uri: &Url, workspace_root: &Path) -> Option<FileResults> {
+    FileResults::read(workspace_root, &uri.to_file_path().ok()?)
 }
 
 /// The line that starts the request that `line` is in, itself included.
@@ -898,7 +765,7 @@ fn entry_index_at(content: &str, line: u32) -> Option<u32> {
 
 /// Format hover text for an `[Asserts]` section header.
 fn format_assert_section_hover(
-    entry: &EntryCacheResult,
+    entry: &EntryResult,
     file_lines: &[&str],
     timestamp: &str,
 ) -> Option<String> {
@@ -956,8 +823,8 @@ fn format_assert_section_hover(
 }
 
 /// Format hover text for an individual assert line.
-fn format_assert_line_hover(entry: &EntryCacheResult, line_1based: u32) -> Option<String> {
-    let matching: Vec<&AssertCacheResult> = entry
+fn format_assert_line_hover(entry: &EntryResult, line_1based: u32) -> Option<String> {
+    let matching: Vec<&AssertResult> = entry
         .asserts
         .iter()
         .filter(|a| a.line == line_1based)
@@ -2294,7 +2161,7 @@ fn is_in_json_body(lines: &[&str], current_line: usize) -> bool {
             if trimmed.starts_with("HTTP") {
                 continue;
             }
-            if requests.contains(&i) {
+            if requests.binary_search(&i).is_ok() {
                 continue;
             }
             // Section headers like [Options] - but only if we're not in JSON
@@ -3036,7 +2903,7 @@ fn xpath_completions(xml: &str, typed: &str) -> Vec<CompletionItem> {
 }
 
 /// Header names of the cached response that start with `typed`.
-fn header_completions(headers: &[CachedHeader], typed: &str) -> Vec<CompletionItem> {
+fn header_completions(headers: &[Header], typed: &str) -> Vec<CompletionItem> {
     let mut seen = std::collections::HashSet::new();
     headers
         .iter()
@@ -6822,7 +6689,7 @@ impl LanguageServer for HurlLanguageServer {
         for (line_num, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
 
-            if starts.contains(&line_num) {
+            if starts.binary_search(&line_num).is_ok() {
                 entry_index += 1;
 
                 // Extract method and URL for display
@@ -11433,16 +11300,6 @@ mod tests {
         assert_eq!(current_request(&lines, 1), Some(("LOCK", "{{host}}/f")));
     }
 
-    #[test]
-    fn hash_deterministic() {
-        assert_eq!(compute_content_hash("hello"), compute_content_hash("hello"));
-    }
-
-    #[test]
-    fn hash_different() {
-        assert_ne!(compute_content_hash("hello"), compute_content_hash("world"));
-    }
-
     // ========================================================================
     // 3. Integration Tests — LSP Autocomplete, Dotenv, and Schema Completion
     // ========================================================================
@@ -14336,12 +14193,12 @@ mod tests {
     // Assertion Hover Tests
     // ========================================================================
 
-    fn make_entry(asserts: Vec<AssertCacheResult>) -> EntryCacheResult {
-        EntryCacheResult {
+    fn make_entry(asserts: Vec<AssertResult>) -> EntryResult {
+        EntryResult {
             index: 1,
             line: 1,
             end_line: 10,
-            content_hash: String::new(),
+
             request: "GET https://example.com/posts".to_string(),
             success: asserts.iter().all(|a| a.success),
             status: Some(200),
@@ -14349,26 +14206,30 @@ mod tests {
             asserts,
             captures: vec![],
             response: None,
+            ..Default::default()
         }
     }
 
     #[test]
     fn assert_section_hover_all_passed() {
         let entry = make_entry(vec![
-            AssertCacheResult {
+            AssertResult {
                 line: 5,
                 success: true,
                 message: None,
+                ..Default::default()
             },
-            AssertCacheResult {
+            AssertResult {
                 line: 7,
                 success: true,
                 message: None,
+                ..Default::default()
             },
-            AssertCacheResult {
+            AssertResult {
                 line: 8,
                 success: true,
                 message: None,
+                ..Default::default()
             },
         ]);
         let file_lines: Vec<&str> = vec![
@@ -14401,20 +14262,23 @@ mod tests {
     #[test]
     fn assert_section_hover_with_failure() {
         let entry = make_entry(vec![
-            AssertCacheResult {
+            AssertResult {
                 line: 5,
                 success: true,
                 message: None,
+                ..Default::default()
             },
-            AssertCacheResult {
+            AssertResult {
                 line: 7,
                 success: true,
                 message: None,
+                ..Default::default()
             },
-            AssertCacheResult {
+            AssertResult {
                 line: 8,
                 success: false,
                 message: Some("actual value is 0".to_string()),
+                ..Default::default()
             },
         ]);
         let file_lines: Vec<&str> = vec![
@@ -14444,10 +14308,11 @@ mod tests {
 
     #[test]
     fn assert_line_hover_passed() {
-        let entry = make_entry(vec![AssertCacheResult {
+        let entry = make_entry(vec![AssertResult {
             line: 7,
             success: true,
             message: None,
+            ..Default::default()
         }]);
         let result = format_assert_line_hover(&entry, 7);
         let text = result.unwrap();
@@ -14459,10 +14324,11 @@ mod tests {
 
     #[test]
     fn assert_line_hover_failed() {
-        let entry = make_entry(vec![AssertCacheResult {
+        let entry = make_entry(vec![AssertResult {
             line: 8,
             success: false,
             message: Some("actual value is 0".to_string()),
+            ..Default::default()
         }]);
         let result = format_assert_line_hover(&entry, 8);
         let text = result.unwrap();
@@ -14473,10 +14339,11 @@ mod tests {
 
     #[test]
     fn assert_line_hover_no_match() {
-        let entry = make_entry(vec![AssertCacheResult {
+        let entry = make_entry(vec![AssertResult {
             line: 7,
             success: true,
             message: None,
+            ..Default::default()
         }]);
         let result = format_assert_line_hover(&entry, 99);
         assert!(result.is_none());
@@ -14485,15 +14352,17 @@ mod tests {
     #[test]
     fn assert_line_hover_multiple_asserts_same_line() {
         let entry = make_entry(vec![
-            AssertCacheResult {
+            AssertResult {
                 line: 5,
                 success: true,
                 message: None,
+                ..Default::default()
             },
-            AssertCacheResult {
+            AssertResult {
                 line: 5,
                 success: false,
                 message: Some("wrong status".to_string()),
+                ..Default::default()
             },
         ]);
         let result = format_assert_line_hover(&entry, 5);
