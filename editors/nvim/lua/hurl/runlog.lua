@@ -22,7 +22,7 @@ local function str(v)
     if v == nil or v == vim.NIL then
         return nil
     end
-    return type(v) == "string" and v or vim.json.encode(v)
+    return require("hurl.json").text(v)
 end
 
 local function absolute(root, file)
@@ -79,7 +79,7 @@ function M.read(path, body_of)
     local log = { steps = {} }
     for line in f:lines() do
         -- A torn line is left out: the others still say what happened.
-        local ok, doc = pcall(vim.json.decode, line, { luanil = { object = true } })
+        local ok, doc = pcall(require("hurl.json").decode, line, { luanil = { object = true } })
         if ok and type(doc) == "table" then
             if doc.dropped then
                 log.dropped = doc.dropped

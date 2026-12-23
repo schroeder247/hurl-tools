@@ -176,7 +176,7 @@ end
 function M.as_text(r)
     local resp = results.response(r)
     if not resp then
-        return { "(not sent)" }
+        return { "(no response)" }
     end
     local out = { "HTTP " .. tostring(resp.status) }
     local headers = {}
@@ -276,6 +276,10 @@ function M.compare(r)
         prompt = "Hurl: compare with",
         format_item = function(c)
             local text = results.summary(vim.tbl_extend("force", c.result, { source = "run" }))
+            local profile = c.run.doc.profile
+            if type(profile) == "string" then
+                text = text .. " · " .. profile
+            end
             return M.local_time(c.run.doc.timestamp or "?") .. "  " .. text
         end,
     }, function(c)

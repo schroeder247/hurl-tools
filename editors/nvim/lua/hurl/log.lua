@@ -180,7 +180,7 @@ function M.results(list)
         if r.skipped then
             vim.list_extend(row, { { "⊘", "HurlSkipped", target }, { "  skipped  ", "HurlSkipped" } })
         elseif not resp then
-            vim.list_extend(row, { { "✗", "HurlFail", target }, { "  not sent  ", "HurlFail" } })
+            vim.list_extend(row, { { "✗", "HurlFail", target }, { "  no response  ", "HurlFail" } })
         else
             local failed = results.failed(r)
             local code = tonumber(resp.status)
@@ -282,6 +282,9 @@ function M.toggle()
         require("hurl.project").close_window(win)
     else
         M.open()
+        if vim.api.nvim_buf_line_count(buf) == 1 and vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] == "" then
+            vim.notify("The run log is empty: nothing has run since Neovim started.", vim.log.levels.INFO)
+        end
     end
 end
 

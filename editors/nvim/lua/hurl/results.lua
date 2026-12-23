@@ -231,7 +231,7 @@ function M.summary(r)
     end
     local resp = M.response(r)
     if not resp then
-        return "✗ not sent", "HurlFail"
+        return "✗ no response", "HurlFail"
     end
     local failed = 0
     for _, a in ipairs(r.asserts) do
@@ -505,7 +505,7 @@ function M.from_stored(e, source, at, body_of)
         body = body_of(resp.body_ref)
     end
     if body ~= nil and type(body) ~= "string" then
-        body = vim.json.encode(body)
+        body = require("hurl.json").text(body)
     end
     local calls = {}
     if e.status ~= nil and e.status ~= vim.NIL then
@@ -555,7 +555,8 @@ local function read_json(path)
     end
     local text = f:read("*a")
     f:close()
-    local ok, data = pcall(vim.json.decode, text, { luanil = { object = true, array = true } })
+    local json = require("hurl.json")
+    local ok, data = pcall(json.decode, json.keep_bodies(text), { luanil = { object = true, array = true } })
     return ok and data or nil
 end
 M.read_json = read_json

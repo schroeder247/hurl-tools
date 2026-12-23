@@ -135,7 +135,7 @@ local function no_response(r, lines, hls)
     if r.skipped then
         return add(lines, hls, "Skipped: " .. r.skipped, "HurlWarn")
     end
-    add(lines, hls, "Not sent: there is no response.", "HurlWarn")
+    add(lines, hls, "There is no response.", "HurlWarn")
     local seen = {}
     local function reason(message)
         if not seen[message] then
@@ -483,7 +483,7 @@ function view_builders.captures(r, lines, hls)
         local v = c.value
         if type(v) == "table" then
             -- Objects and arrays pretty-printed under their name.
-            local out = json.format(vim.json.encode(v))
+            local out = json.format(json.text(v))
             if out and #out > 1 then
                 add(lines, hls, c.name .. " =", "@variable", 0, #c.name)
                 for _, l in ipairs(out) do
@@ -492,9 +492,7 @@ function view_builders.captures(r, lines, hls)
                 goto continue
             end
         end
-        if type(v) ~= "string" then
-            v = vim.json.encode(v == nil and vim.NIL or v)
-        end
+        v = json.text(v == nil and vim.NIL or v)
         if v:find("\n") then
             add(lines, hls, c.name .. " =", "@variable", 0, #c.name)
             for _, l in ipairs(vim.split(v, "\r?\n")) do
@@ -861,7 +859,7 @@ function M.header()
     if r.skipped then
         h.outcome = { "⊘ skipped", "HurlSkipped" }
     elseif not resp then
-        h.outcome = { "✗ not sent", "HurlFail" }
+        h.outcome = { "✗ no response", "HurlFail" }
     else
         local code = tonumber(resp.status)
         local class = code and math.floor(code / 100) or 0
@@ -886,10 +884,9 @@ function M.header()
         h.outcome = { table.concat(parts, " · "), hl }
         h.outcome_parts = parts
     end
-    local root = r.file and project.root(r.file)
-    local profile = root and require("hurl.state").profile(root)
-    if profile then
-        h.profile = { "· " .. profile, "HurlMuted" }
+    -- The profile it ran with (the cache doesn't say), whatever is chosen now.
+    if type(r.profile) == "string" and r.profile ~= "" then
+        h.profile = { "· " .. r.profile, "HurlMuted" }
     end
     if r.source == "history" or r.source == "cache" then
         h.when = { "(" .. (r.at and require("hurl.history").local_time(r.at) or "earlier") .. ")", "HurlMuted" }
@@ -1128,6 +1125,29 @@ local function open_win(buf)
         vim.api.nvim_set_current_win(prev)
     end
     return w
+end
+
+--- Opens a panel of `width` columns at the right and enters it. When the response window is
+--- there already and both would squeeze the file, the panel goes under the response instead.
+function M.open_panel(buf, width)
+    local win = M.is_open() and M.s.win
+    if
+        win
+        and vim.api.nvim_win_get_tabpage(win) == vim.api.nvim_get_current_tabpage()
+        and vim.wo[win].winfixwidth
+        and vim.o.columns - vim.api.nvim_win_get_width(win) - width < 60
+    then
+        local height = math.floor(vim.api.nvim_win_get_height(win) * 0.6)
+        vim.api.nvim_set_current_win(win)
+        vim.cmd("belowright " .. math.max(5, height) .. "split")
+        -- A split starts with the response window's options.
+        vim.api.nvim_set_option_value("winbar", vim.go.winbar, { scope = "local", win = 0 })
+        vim.api.nvim_set_option_value("winfixheight", true, { scope = "local", win = 0 })
+    else
+        vim.cmd("botright vertical " .. width .. "split")
+    end
+    vim.api.nvim_win_set_buf(0, buf)
+    return vim.api.nvim_get_current_win()
 end
 
 --- Draws the current view of the current result.
