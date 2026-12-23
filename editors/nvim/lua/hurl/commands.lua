@@ -204,10 +204,20 @@ M.subcommands = {
         end,
     },
     find = {
-        fn = function()
-            require("hurl.nav").find()
+        fn = function(a, opts)
+            require("hurl.nav").find(path_arg(a, opts))
         end,
-        desc = "Find a request anywhere in the project and go to it",
+        desc = "Find a request anywhere in the project and go to it (:Hurl find login)",
+        complete = function()
+            local names = {}
+            local nav = require("hurl.nav")
+            for _, it in ipairs(nav.project_requests(require("hurl.project").current_root())) do
+                if it.name and not vim.tbl_contains(names, it.name) then
+                    table.insert(names, it.name)
+                end
+            end
+            return names
+        end,
     },
     scratch = {
         fn = function()
@@ -219,7 +229,7 @@ M.subcommands = {
         fn = function()
             run().watch()
         end,
-        desc = "Run the file every time it is saved (again: stop)",
+        desc = "Run the file every time it, or a script or .env file it can use, is saved (again: stop)",
     },
     var = {
         fn = function(a, opts)
@@ -270,10 +280,13 @@ M.subcommands = {
         desc = "Run every file of the project (files.patterns)",
     },
     rerun = {
-        fn = function()
-            run().rerun()
+        fn = function(a)
+            run().rerun(a[1] == "failed")
         end,
-        desc = "Run the last run again",
+        desc = "Run the last run again (failed: only the files that have failures)",
+        complete = function()
+            return { "failed" }
+        end,
     },
     cancel = {
         fn = function()

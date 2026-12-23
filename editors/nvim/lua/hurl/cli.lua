@@ -59,7 +59,7 @@ M.terminal = terminal
 -- ---------------------------------------------------------------------------
 
 function M.init(dir)
-    local function go(path, url)
+    local function go(path, url, adopting)
         local args = { "init", path }
         if url and url ~= "" then
             vim.list_extend(args, { "-u", url })
@@ -69,11 +69,15 @@ function M.init(dir)
                 notify(vim.trim(res.stderr ~= "" and res.stderr or res.stdout), vim.log.levels.ERROR)
                 return
             end
-            notify("Created a Hurl project in " .. vim.fn.fnamemodify(path, ":~:."))
-            local settings = vim.fs.joinpath(path, ".hurl", "settings.json")
-            if vim.fn.filereadable(settings) == 1 then
-                vim.cmd("edit " .. vim.fn.fnameescape(settings))
+            path = vim.fs.normalize(path)
+            notify("Created a Hurl project in " .. vim.fn.fnamemodify(path, ":~"))
+            if adopting then
+                -- What still needs a value is listed here.
+                vim.cmd("edit " .. vim.fn.fnameescape(vim.fs.joinpath(path, ".hurl", ".env")))
+                return
             end
+            -- The next thing to do is write a request; the settings need no change yet.
+            M.new_request(nil, path)
         end)
     end
     local function ask_url(path)
@@ -82,7 +86,7 @@ function M.init(dir)
             return name:match("%.hurl$") ~= nil
         end, { path = path, type = "file" })
         if #found > 0 then
-            return go(path)
+            return go(path, nil, true)
         end
         require("hurl.pick").input({ prompt = "API base URL (empty for an example): " }, function(url)
             if url == nil then
@@ -157,9 +161,11 @@ local function url_variables(root)
     return out
 end
 
-function M.new_request(name)
+---@param name? string the file's name, or a path
+---@param into? string the folder (default: the current .hurl file's, else the project)
+function M.new_request(name, into)
     local here = vim.api.nvim_buf_get_name(0)
-    local dir = (vim.bo.filetype == "hurl" and here ~= "") and vim.fs.dirname(here) or current_root()
+    local dir = into or (vim.bo.filetype == "hurl" and here ~= "") and vim.fs.dirname(here) or current_root()
     local function create(n)
         if not n or vim.trim(n) == "" then
             return
@@ -175,7 +181,10 @@ function M.new_request(name)
             return
         end
         local base = base_variable(project.root(path))
-        local text = base and { "GET {{" .. base .. "}}", "HTTP 200" } or { "GET https://example.org", "HTTP 200" }
+        -- `:Hurl new orders` starts at /orders: the name is most often the resource's.
+        local stem = vim.fs.basename(path):gsub("%.hurl$", ""):gsub("^_", "")
+        local at = stem:match("^[%w%-%.]+$") and stem ~= "request" and ("/" .. stem) or "/"
+        local text = { "GET " .. (base and ("{{" .. base .. "}}") or "https://example.org") .. at, "HTTP 200" }
         local made, err = pcall(function()
             vim.fn.mkdir(vim.fs.dirname(path), "p")
             vim.fn.writefile(text, path)
@@ -273,6 +282,11 @@ function M.paste_curl(source, line1, line2)
         end
         local lines = M.tidy_imported(vim.trim(res.stdout), root)
         if line1 and line2 then
+            local above = vim.api.nvim_buf_get_lines(buf, line1 - 2, line1 - 1, false)[1]
+            if line1 > 1 and vim.trim(above or "") ~= "" and vim.trim(above):sub(1, 1) ~= "#" then
+                table.insert(lines, 1, "")
+            end
+            row = line1 - 1
             vim.api.nvim_buf_set_lines(buf, line1 - 1, line2, false, lines)
         else
             local cur = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
@@ -280,6 +294,10 @@ function M.paste_curl(source, line1, line2)
                 table.insert(lines, 1, "")
             end
             vim.api.nvim_buf_set_lines(buf, row, row, false, lines)
+        end
+        -- On the new request, ready to send.
+        if vim.api.nvim_get_current_buf() == buf then
+            pcall(vim.api.nvim_win_set_cursor, 0, { row + (lines[1] == "" and 2 or 1), 0 })
         end
         notify("Pasted " .. #lines .. " lines of Hurl.")
     end)
