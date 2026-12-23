@@ -29,7 +29,10 @@ export async function findProjects(): Promise<string[]> {
     const roots = new Set<string>();
     for (const u of await vscode.workspace.findFiles('**/.hurl/**', '**/node_modules/**', 2000)) {
         const parts = u.fsPath.split(path.sep);
-        const i = parts.lastIndexOf('.hurl');
+        // The first one in the workspace: .hurl/history/ has a .hurl/ of its own once a file
+        // in .hurl/ (a scratch request, a generated one) has run.
+        const above = vscode.workspace.getWorkspaceFolder(u)?.uri.fsPath.split(path.sep).length ?? 0;
+        const i = parts.indexOf('.hurl', above);
         if (i > 0) {
             roots.add(parts.slice(0, i).join(path.sep) || path.sep);
         }
@@ -1321,7 +1324,8 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         if (node?.type !== 'entry') {
             return;
         }
-        const others = (await this.responsesOf(node)).filter((x) => x.id !== this.idOf(node));
+        const all = await this.responsesOf(node); // The newest first.
+        const others = all.filter((x) => x.id !== this.idOf(node));
         if (!others.length) {
             void vscode.window.showInformationMessage('No other response of this request to compare with.');
             return;
@@ -1331,7 +1335,10 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             return { label: x.when, description: `${res ? `HTTP ${res.status}` : 'no response'} · ${x.entry.time} ms`, x };
         }), { title: `Compare ${path.basename(node.file)}:${node.entry.line} with…`, placeHolder: 'Pick a run of this request' });
         if (pick) {
-            await this.diff(`${path.basename(node.file)}:${node.entry.line}`, pick.x, { entry: node.entry, when: node.when ?? 'this response' });
+            const mine = { entry: node.entry, when: node.when ?? 'this response' };
+            const at = all.findIndex((x) => x.id === this.idOf(node));
+            const pair = at >= 0 && all.indexOf(pick.x) < at ? [mine, pick.x] : [pick.x, mine];
+            await this.diff(`${path.basename(node.file)}:${node.entry.line}`, pair[0], pair[1]);
         }
     }
 
@@ -1391,10 +1398,14 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
             return;
         }
         const thisLabel = self?.label ?? 'this run';
+        const pair = [{ label: pick.r.label, entries: pick.r.entries }, { label: thisLabel, entries: mine }];
+        if (self?.at !== undefined && pick.r.at !== undefined && pick.r.at > self.at) {
+            pair.reverse(); // The older one is on the left.
+        }
         await vscode.commands.executeCommand('vscode.diff',
-            responseDocs.put(`${path.basename(file)} (${pick.r.label})`, runForDiff(pick.r.entries)),
-            responseDocs.put(`${path.basename(file)} (${thisLabel})`, runForDiff(mine)),
-            `${path.basename(file)}: ${pick.r.label} ↔ ${thisLabel}`,
+            responseDocs.put(`${path.basename(file)} (${pair[0].label})`, runForDiff(pair[0].entries)),
+            responseDocs.put(`${path.basename(file)} (${pair[1].label})`, runForDiff(pair[1].entries)),
+            `${path.basename(file)}: ${pair[0].label} ↔ ${pair[1].label}`,
             { viewColumn: hurlColumn(), preview: true });
     }
 

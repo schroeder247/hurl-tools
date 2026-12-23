@@ -833,3 +833,99 @@ fn a_failed_test_says_which_line_of_the_script_failed() {
         .unwrap();
     assert_eq!(out.tests[0].line, Some(3), "{:?}", out.tests);
 }
+
+#[test]
+fn hooks_have_url_timers_and_structured_clone() {
+    let tmp = project(&[(
+        "std.js",
+        r##"
+        const u = new URL("https://ada:pw@Api.example.com:8443/v1/orders?b=2&a=x%20y&b=3#top");
+        vars.set("parts", [u.origin, u.host, u.hostname, u.port, u.pathname, u.search, u.hash, u.username].join(" "));
+        vars.set("params", [u.searchParams.get("a"), u.searchParams.getAll("b").join("+"), String(u.searchParams.get("zz"))]);
+        u.searchParams.set("b", "é&");
+        u.searchParams.append("c", 1);
+        vars.set("edited", u.href);
+        u.search = "?only=1";
+        vars.set("followed", [...u.searchParams].map((p) => p.join("=")).join("&"));
+        u.pathname = "/v2";
+        u.port = "";
+        vars.set("json", JSON.stringify({ u }));
+        vars.set("relative", new URL("../b?x=1", "http://h/a/c/d").toString());
+        vars.set("can", [URL.canParse("nope"), URL.canParse("http://x"), URL.parse("nope") === null]);
+        let bad;
+        try { new URL("{{host}}/x"); } catch (e) { bad = `${e.name}: ${e.message}`; }
+        vars.set("bad", bad);
+        const p = new URLSearchParams({ q: "a b", n: 5 });
+        p.delete("n"); p.append("z", "1"); p.append("q", "2"); p.sort();
+        vars.set("query", `${p} ${p.size} ${p.has("q", "2")} ${new URLSearchParams([["k", "v"]])} ${new URLSearchParams("?m=1")}`);
+
+        const order = [];
+        await new Promise((done) => setTimeout(done, 30));
+        order.push("awaited");
+        const never = setTimeout(() => order.push("cancelled"), 5);
+        clearTimeout(never);
+        let n = 0;
+        const each = setInterval(() => { if (++n === 3) clearInterval(each); vars.set("ticks", n); }, 5);
+        // Not awaited: the hook still ends after it.
+        setTimeout((what) => { order.push(what); vars.set("order", order); }, 40, "late");
+        const copy = structuredClone({ a: [1, { b: 2 }] });
+        copy.a[1].b = 3;
+        vars.set("copy", copy);
+        "##,
+    ), (
+        "throws.js",
+        "console.log('before it broke', secrets.get('token'));\ntest('fine', () => {});\nsetTimeout(() => null.y, 5);\n",
+    ), (
+        "forever.js",
+        "console.log('looping');\nsetInterval(() => {}, 5);\n",
+    )]);
+    let run = |script: &str, ms: u64| {
+        host(&tmp)
+            .with_timeout(Duration::from_millis(ms))
+            .run(Path::new(script), &input(Phase::Before))
+    };
+    let out = run("std.js", 5000).unwrap();
+    let v = |k: &str| out.vars[k].clone();
+    assert_eq!(
+        v("parts"),
+        json!("https://api.example.com:8443 api.example.com:8443 api.example.com 8443 /v1/orders ?b=2&a=x%20y&b=3 #top ada")
+    );
+    assert_eq!(v("params"), json!(["x y", "2+3", "null"]));
+    assert_eq!(
+        v("edited"),
+        json!("https://ada:pw@api.example.com:8443/v1/orders?b=%C3%A9%26&a=x+y&c=1#top")
+    );
+    assert_eq!(v("followed"), json!("only=1"));
+    assert_eq!(
+        v("json"),
+        json!(r##"{"u":"https://ada:pw@api.example.com/v2?only=1#top"}"##)
+    );
+    assert_eq!(v("relative"), json!("http://h/a/b?x=1"));
+    assert_eq!(v("can"), json!([false, true, true]));
+    assert_eq!(
+        v("bad"),
+        json!("TypeError: Invalid URL: \"{{host}}/x\" (its first {{variable}} has no value yet)")
+    );
+    assert_eq!(v("query"), json!("q=a+b&q=2&z=1 3 true k=v m=1"));
+    assert_eq!(v("order"), json!(["awaited", "late"]));
+    assert_eq!(v("ticks"), json!(3));
+    assert_eq!(v("copy"), json!({"a": [1, {"b": 3}]}));
+
+    // A hook that fails keeps what it logged, with secrets masked.
+    let err = run("throws.js", 5000).unwrap_err();
+    assert!(format!("{err:#}").contains("TypeError"), "{err:#}");
+    let partial = &err
+        .downcast_ref::<hurl_script::HookFailure>()
+        .unwrap()
+        .partial;
+    assert_eq!(partial.logs[0].message, "before it broke ***");
+    assert_eq!(partial.tests.len(), 1);
+
+    let err = run("forever.js", 300).unwrap_err();
+    assert!(format!("{err:#}").contains("scripts.timeoutMs"), "{err:#}");
+    let partial = &err
+        .downcast_ref::<hurl_script::HookFailure>()
+        .unwrap()
+        .partial;
+    assert_eq!(partial.logs[0].message, "looping");
+}

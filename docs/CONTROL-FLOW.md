@@ -158,7 +158,7 @@ if (event.status === 401) {
   and JS file:line, the error, and the request and response.
 - **What a handler decides**: one decision, by calling `retry()`, `skip()` or `abort()` (doing
   nothing continues), or in a module script by returning it. The binary carries it out:
-  - `retry`, optionally with changed variables or a changed request
+  - `retry`, optionally with changed variables, or after a wait
   - `skip`
   - `continue`
   - `abort`

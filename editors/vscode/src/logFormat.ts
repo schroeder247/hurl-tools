@@ -153,6 +153,8 @@ function short(v: unknown): string {
 
 /** A problem from a run, for the Problems panel. Lines and columns are 0-based. */
 export interface RunProblem {
+    /** The file Hurl named, when it did: a script may have run another one. */
+    file?: string;
     line: number;
     column: number;
     message: string;
@@ -179,9 +181,10 @@ export function parseProblems(stderr: string): RunProblem[] {
             title = err[1] === 'error' ? err[2] : '';
             continue;
         }
-        const at = /^\s*-->\s+.*?:(\d+):(\d+)\s*$/.exec(raw);
+        // A hook's failure has a line only.
+        const at = /^\s*-->\s+(.*?):(\d+)(?::(\d+))?\s*$/.exec(raw);
         if (at && title) {
-            current = { line: Math.max(Number(at[1]) - 1, 0), column: Math.max(Number(at[2]) - 1, 0), message: title };
+            current = { file: at[1], line: Math.max(Number(at[2]) - 1, 0), column: Math.max(Number(at[3] ?? 1) - 1, 0), message: title };
             continue;
         }
         const detail = /^\s+\|\s{2,}(\S.*)$/.exec(raw);
@@ -202,15 +205,22 @@ export function runProblems(run: LogRun): RunProblem[] {
     const entries = run.files.flatMap((f) => f.entries).sort((a, b) => a.line - b.line);
     const owner = (line0: number) => entries.filter((e) => e.line - 1 <= line0).at(-1);
     const settled = (e: LogEntry | undefined) => !!e && (!!e.skipped || ((e.retries ?? 0) > 0 && e.calls.length > 0 && e.asserts.every((a) => a.success)));
-    const reported = parseProblems(run.stderr).filter((p) => !settled(owner(p.line)));
+    // Hurl names a file as it was given: absolute, or from the project's folder.
+    const slashes = (f: string) => f.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+    const file = slashes(run.file);
+    const own = (p: RunProblem) => p.file === undefined || file === slashes(p.file) || file.endsWith(`/${slashes(p.file)}`);
+    const all = parseProblems(run.stderr);
+    // Those in files a script ran are on their own lines there.
+    const others = run.exitCode === 0 ? [] : all.filter((p) => !own(p));
+    const reported = all.filter((p) => own(p) && !settled(owner(p.line)));
     if (reported.length) {
-        return reported;
+        return [...reported.map(({ line, column, message }) => ({ line, column, message })), ...others];
     }
     // A skipped request (an onError `skip` after failed attempts) keeps its last attempt's
     // asserts in the report, but it is not a failure.
-    return run.files.flatMap((f) => f.entries.filter((e) => !e.skipped).flatMap((e) =>
+    return [...run.files.flatMap((f) => f.entries.filter((e) => !e.skipped).flatMap((e) =>
         e.asserts.filter((a) => !a.success).map((a) => ({ line: Math.max(a.line - 1, 0), column: 0, message: a.message ?? 'Assert failed' }))
-    ));
+    )), ...others];
 }
 
 /** Hurl/curl errors that say what failed but not why, with what to do about it. */

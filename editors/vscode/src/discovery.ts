@@ -3,8 +3,8 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { projectRoot } from './run';
 
-/** Folders never worth scanning for requests. */
-const ALWAYS_EXCLUDED = ['**/node_modules/**', '**/.git/**'];
+/** Folders never worth scanning for requests; .hurl/cache holds the scratch file. */
+const ALWAYS_EXCLUDED = ['**/node_modules/**', '**/.git/**', '**/.hurl/cache/**', '**/.hurl/history/**'];
 
 /** Combines globs into one `{a,b}` pattern. */
 function union(globs: string[]): string | undefined {

@@ -14,13 +14,27 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 
 - **A settings page for `.hurl/settings.json`.** **Hurl: Open Project Settings** lists every setting with its default, the value runs use and where it comes from, with a tab for the project, each workspace level and each profile. A change edits only that value, keeps comments, and can be undone. In a terminal, `hurl-tools settings`.
 - **Settings in Neovim.** `:Hurl settings` opens the same list as a panel, and `:Hurl settings http.maxTime=30` changes one as `:set` does, with completion. `.hurl/settings.json` itself gets completion, hover and checks, and misspelled plugin options are reported instead of ignored.
+- **Send without saving a file.** **Hurl: New Scratch Request** (also in **File > New File...**) opens a request to try things in, kept out of Git and test runs. Sending from an unsaved tab works too.
+- **Pasting a cURL command** on an empty line of a `.hurl` file pastes the Hurl request.
+- **Scripts have `URL`, `URLSearchParams`, `setTimeout`, `setInterval` and `structuredClone`**, so signing a path or waiting needs no workaround.
+- **`retry({ wait: 2000 })`** in an `@onError` script sends the request again after a wait, for example the one in `Retry-After`. The wait doesn't count toward `scripts.timeoutMs`.
 - **VS Code's own Hurl settings are in groups**: editor, runs and responses, testing, project checks, AI agents, and tools.
 
 ### Changed
+- **Ctrl+Enter above the first request sends that request**, as in a new project's `example.hurl`.
+- **A request without a response section** is a hint, not a warning.
+- **Comparing two responses or runs puts the older one on the left.**
 - **Redirects are followed only when you turn them on**, as in plain Hurl: with `"location": true` in the `http` section of `.hurl/settings.json`, or `location: true` in a request's `[Options]`. Adding anything to that section, even a timeout, used to turn them on.
 - **A profile can turn certificate checks back on** with `"insecure": false`, when the project skips them. It could only turn them off.
 
 ### Fixed
+- **Enter after a URL no longer rewrites it.** `GET {{host}}/health` could turn into a snippet, `/token` into `/{{token}}`, and a synced API could swap the host variable you typed. Snippets are offered at the start of a line only.
+- **A half-typed variable completes.** `{{to` and <kbd>Tab</kbd> inserted a whole request inside the braces.
+- **A request polled with `retry` shows its last result.** A poll that passed read as "7 requests, 2 failed", and Send opened the first failed try.
+- **A script that fails keeps what it logged**, and a failed `hurl.run()` names the cause, such as an undefined variable. The problem also shows on that line in the file that was run.
+- **Valid scripts are no longer underlined** when they put numbers or objects in variables or compute with them.
+- **The message beside a failed line** says what was wrong first: "Assert status code: actual value is <429>".
+- **Secrets set as `HURL_SECRET_<name>`** in the environment are not asked for again.
 - **What a hook changes is sent when `run.parallel` is on.** Hurl read the original file, so a header set by a `@before` script was left out.
 - **Retries wait one second by default**, as Hurl does. Without a `run` section in settings they were sent with no wait.
 - **Paste cURL as Hurl keeps `location: true`** unless your settings follow redirects.

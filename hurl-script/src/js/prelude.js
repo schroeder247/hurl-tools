@@ -489,6 +489,206 @@
     globalThis.CryptoKey = CryptoKey;
   }
 
+  // URL and URLSearchParams, as in browsers and Node. The parsing is Rust's (url_ops.rs).
+  class URLSearchParams {
+    #list = [];
+    #url = null;
+    constructor(init = "") {
+      if (typeof init === "object" && init !== null) {
+        const pairs = typeof init[Symbol.iterator] === "function" ? [...init] : Object.entries(init);
+        for (const pair of pairs) {
+          const [name, value, ...rest] = pair;
+          if (value === undefined || rest.length) throw new TypeError("URLSearchParams: each pair needs a name and a value");
+          this.#list.push([String(name), String(value)]);
+        }
+      } else {
+        this.#list = JSON.parse(ops.op_hurl_query_parse(String(init).replace(/^\?/, "")));
+      }
+    }
+    // The searchParams of a URL: `changed` gets the query after each change.
+    static linked(search, changed) {
+      const p = new URLSearchParams(search);
+      p.#url = changed;
+      return [p, (next) => (p.#list = new URLSearchParams(next).#list)];
+    }
+    #changed() {
+      this.#url?.(this.toString());
+    }
+    get size() {
+      return this.#list.length;
+    }
+    get(name) {
+      return this.#list.find(([n]) => n === String(name))?.[1] ?? null;
+    }
+    getAll(name) {
+      return this.#list.filter(([n]) => n === String(name)).map(([, v]) => v);
+    }
+    has(name, value) {
+      return this.#list.some(([n, v]) => n === String(name) && (value === undefined || v === String(value)));
+    }
+    append(name, value) {
+      this.#list.push([String(name), String(value)]);
+      this.#changed();
+    }
+    set(name, value) {
+      const at = this.#list.findIndex(([n]) => n === String(name));
+      if (at < 0) {
+        this.#list.push([String(name), String(value)]);
+      } else {
+        this.#list[at] = [String(name), String(value)];
+        this.#list = this.#list.filter(([n], i) => i <= at || n !== String(name));
+      }
+      this.#changed();
+    }
+    delete(name, value) {
+      this.#list = this.#list.filter(([n, v]) => n !== String(name) || (value !== undefined && v !== String(value)));
+      this.#changed();
+    }
+    sort() {
+      this.#list.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      this.#changed();
+    }
+    forEach(fn, self) {
+      for (const [name, value] of this) fn.call(self, value, name, this);
+    }
+    *entries() {
+      for (const [name, value] of this.#list) yield [name, value];
+    }
+    *keys() {
+      for (const [name] of this.#list) yield name;
+    }
+    *values() {
+      for (const [, value] of this.#list) yield value;
+    }
+    [Symbol.iterator]() {
+      return this.entries();
+    }
+    toString() {
+      return ops.op_hurl_query_encode(JSON.stringify(this.#list));
+    }
+    toJSON() {
+      return this.toString();
+    }
+  }
+  const linkedParams = URLSearchParams.linked;
+  delete URLSearchParams.linked;
+  const parseUrl = (url, base) => {
+    const raw = ops.op_hurl_url_parse(String(url), base === undefined ? null : String(base));
+    return raw ? JSON.parse(raw) : undefined;
+  };
+  class URL {
+    #parts;
+    #params;
+    #follow;
+    constructor(url, base) {
+      this.#parts = parseUrl(url, base);
+      if (!this.#parts) {
+        const why = /^\{\{/.test(String(url)) ? " (its first {{variable}} has no value yet)" : "";
+        throw new TypeError(`Invalid URL: ${show(String(url))}${why}`);
+      }
+    }
+    static canParse(url, base) {
+      return parseUrl(url, base) !== undefined;
+    }
+    static parse(url, base) {
+      return URL.canParse(url, base) ? new URL(url, base) : null;
+    }
+    static part(url, name) {
+      return url.#parts[name];
+    }
+    static change(url, name, value) {
+      const raw = ops.op_hurl_url_set(url.#parts.href, name, String(value));
+      if (!raw) throw new TypeError(`Invalid URL: ${show(String(value))}`);
+      url.#parts = JSON.parse(raw);
+      if (name === "href" || name === "search") url.#follow?.(url.#parts.search);
+    }
+    get searchParams() {
+      if (!this.#params) {
+        [this.#params, this.#follow] = linkedParams(this.#parts.search, (query) => {
+          this.#parts = JSON.parse(ops.op_hurl_url_set(this.#parts.href, "search", query));
+        });
+      }
+      return this.#params;
+    }
+    get origin() {
+      return this.#parts.origin;
+    }
+    toString() {
+      return this.#parts.href;
+    }
+    toJSON() {
+      return this.#parts.href;
+    }
+  }
+  {
+    const { part, change } = URL;
+    for (const name of ["href", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"]) {
+      Object.defineProperty(URL.prototype, name, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          return part(this, name);
+        },
+        set(value) {
+          change(this, name, value);
+        },
+      });
+    }
+    // Only for this file.
+    delete URL.part;
+    delete URL.change;
+  }
+  if (ops.op_hurl_url_parse) {
+    globalThis.URL ??= URL;
+    globalThis.URLSearchParams ??= URLSearchParams;
+  }
+
+  // setTimeout and setInterval. A hook is done when its timers are, as a Node program is:
+  // __hurlInvoke waits for them, within the hook's time limit.
+  const timers = new Map();
+  let timerId = 0;
+  let timerError = null;
+  let timersDone = null;
+  const endTimer = (id) => {
+    timers.delete(id);
+    if (timers.size === 0) timersDone?.();
+  };
+  const startTimer = (repeat) => (fn, delay = 0, ...args) => {
+    if (typeof fn !== "function") throw new TypeError(`${repeat ? "setInterval" : "setTimeout"}: the first argument must be a function`);
+    const id = ++timerId;
+    const call = async () => {
+      try {
+        await fn(...args);
+      } catch (e) {
+        timerError ??= { error: e };
+        if (repeat) globalThis.clearInterval(id);
+      }
+      if (!repeat) endTimer(id);
+    };
+    timers.set(id, core.createTimer(call, Math.max(0, Number(delay) || 0), undefined, repeat, true, false));
+    return id;
+  };
+  const clearTimer = (id) => {
+    const timer = timers.get(id);
+    if (timer) {
+      core.cancelTimer(timer);
+      endTimer(id);
+    }
+  };
+  const settleTimers = async () => {
+    if (timers.size) await new Promise((done) => (timersDone = done));
+    if (timerError) throw timerError.error;
+  };
+  if (core?.createTimer) {
+    globalThis.setTimeout ??= startTimer(false);
+    globalThis.setInterval ??= startTimer(true);
+    globalThis.clearTimeout ??= clearTimer;
+    globalThis.clearInterval ??= clearTimer;
+  }
+  if (core?.structuredClone) {
+    globalThis.structuredClone ??= (value) => core.structuredClone(value);
+  }
+
   const uuid = () => {
     const b = new Uint8Array(16);
     if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(b);
@@ -505,6 +705,8 @@
     const places = { vars: {}, secrets: {}, cookies: [], decision: null };
     const logs = [];
     const tests = [];
+    // What a script that throws had logged and checked until then.
+    globalThis.__hurlPartial = () => JSON.stringify({ logs, tests });
     const setVars = {};
     const persist = [];
     const secretWrites = {};
@@ -746,7 +948,11 @@
     const retry = (options = {}) => {
       onlyOnError("retry");
       places.decision = place() ?? null;
-      decided = { action: "retry", ...(options?.vars ? { vars: options.vars } : {}) };
+      const wait = options?.wait;
+      if (wait !== undefined && !(Number(wait) >= 0 && Number.isFinite(Number(wait)))) {
+        throw new Error(`retry({ wait }): give the milliseconds to wait, not ${show(wait)}`);
+      }
+      decided = { action: "retry", ...(options?.vars ? { vars: options.vars } : {}), ...(wait ? { wait: Number(wait) } : {}) };
     };
     const abort = (reason) => {
       onlyOnError("abort");
@@ -789,6 +995,7 @@
       expect: (v) => makeExpect(v),
       profile: projectApi.profile,
     });
+    await settleTimers();
     await Promise.all(pending);
     const edits = { ...requestEdits };
     if (!edits.headers?.length) delete edits.headers;
