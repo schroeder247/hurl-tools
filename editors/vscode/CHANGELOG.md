@@ -55,7 +55,7 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **The run trace lists the failed asserts** of a request that `@onError` sent again. The list was empty.
 - **Problems in a `settings.json` with comments** are shown on the right line, and a missing `scripts.onError` file is reported like the other hooks.
 - **`js cookies.delete()` in the Debug Console** changes the cookies the next request sends. It did nothing.
-- **Completion and checks find schemas pulled right after VS Code starts.** They could be missed until a schema file changed again.
+- **Completion and checks find schemas pulled right after VS Code starts**, or together with a new folder. They could be missed until a schema file changed again.
 
 ## [0.2.1] - 2026-12-21
 

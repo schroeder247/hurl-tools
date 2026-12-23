@@ -6165,6 +6165,12 @@ impl LanguageServer for HurlLanguageServer {
                             glob_pattern: GlobPattern::String("**/schemas.json".to_string()),
                             kind: Some(WatchKind::all()),
                         },
+                        // Folders too: of a new folder with files in it (a pull, a checkout),
+                        // editors may only report the folder.
+                        FileSystemWatcher {
+                            glob_pattern: GlobPattern::String("**/.hurl/schemas/**".to_string()),
+                            kind: Some(WatchKind::all()),
+                        },
                     ],
                 })
                 .unwrap(),
@@ -6242,7 +6248,10 @@ impl LanguageServer for HurlLanguageServer {
         let mut levels: Vec<PathBuf> = Vec::new();
         for event in &params.changes {
             let path = event.uri.path();
-            if path.ends_with(".schema.json") || path.ends_with("schemas.json") {
+            if path.ends_with(".schema.json")
+                || path.ends_with("schemas.json")
+                || path.contains("/.hurl/schemas/")
+            {
                 if !schemas {
                     self.reload_schemas(path).await;
                     schemas = true; // One reload is enough
