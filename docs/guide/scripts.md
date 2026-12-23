@@ -78,7 +78,7 @@ the response: each header, parameter, cookie or body it put in links to the line
 | `cookies` | the project's cookie jar: `get`, `find`, `all` | `set`, `delete`, `clear` |
 | `project` | `project.variables.host`, `project.sources.host`, root, scope, profile | assigning `project.variables.x` is `vars.set` |
 | `workspace` | `workspace.variables.x`: the workspace level's own values | |
-| `steps` | the file's other requests, by position or `# @name` | |
+| `steps` | the file's other requests, by position or `# @name`; another file's with `steps.from("login.hurl")` | |
 | `hurl` | `newUuid()`, `newDate()`, `getEnv(name)`, `version`, `hash(algorithm, data)`, `hmac(algorithm, key, data)` | `run(file, options)`, `stop(reason)` |
 | `run` | id, file, phase, os, arch, ci, startedAt, versions | |
 | `profile` | the active profile's name | |
@@ -186,6 +186,30 @@ GET {{host}}/me
 vars.set("token", steps.login.response.json().token);
 ```
 
+`steps.from(file)` gives the requests of another file in the same way: from this run if that file
+ran earlier in it, otherwise from the cache. The path is relative to the running file or to the
+project folder.
+
+```js
+const login = steps.from("auth/login.hurl").login;
+request.headers.set("X-User", login.response.json().user.id);
+```
+
+A request that never ran is `undefined`, so a script can run what is missing. This logs in once
+for all files of a `hurl-tools run`, and again when the token has expired:
+
+```js
+// .hurl/scripts/ensure-login.js  (@before)
+if (!vars.get("token")) vars.set("token", hurl.run("_login.hurl").captures.token);
+```
+
+```js
+// .hurl/scripts/renew-login.js  (@onError)
+if (event.status === 401 && event.canRetry) {
+  retry({ vars: { token: hurl.run("_login.hurl").captures.token } });
+}
+```
+
 ### Skip a request
 
 ```js
@@ -203,7 +227,7 @@ Everything in scope is typed, so completion works with no setup. The extension g
 gitignored). Types follow your project: `vars.get` and `secrets.get` complete your variable
 and secret names, and after a run
 `steps.login.response.json()` is typed from the real cached body, so `.token` completes and a
-typo is flagged.
+typo is flagged. `steps.from("` completes the files that ran.
 
 ![Completion on response in a hook script](../images/tour-04-hook-intellisense.jpg)
 

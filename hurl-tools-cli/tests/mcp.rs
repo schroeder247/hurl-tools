@@ -832,18 +832,6 @@ async fn results_read_well_for_an_agent() {
     .unwrap();
     let client = connect(dir.path(), Agent::new(None, ProtocolVersion::LATEST), &[]).await;
 
-    // A JSON body comes back parsed.
-    let (_, run, text) = call(
-        &client,
-        "hurl_run",
-        json!({"file": "chain.hurl", "name": "first"}),
-    )
-    .await;
-    assert_eq!(
-        run["entries"][0]["response"]["json"]["path"], "/a",
-        "{text}"
-    );
-
     // A request whose capture is missing fails on that entry, with the way out.
     let (_, run, text) = call(
         &client,
@@ -873,6 +861,27 @@ async fn results_read_well_for_an_agent() {
         "{text}"
     );
     assert_eq!(reqs[1]["unresolved"], json!(["id"]), "{text}");
+
+    // A JSON body comes back parsed.
+    let (_, run, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "chain.hurl", "name": "first"}),
+    )
+    .await;
+    assert_eq!(
+        run["entries"][0]["response"]["json"]["path"], "/a",
+        "{text}"
+    );
+
+    // From here on the capture is kept: the second request runs on its own.
+    let (_, run, text) = call(
+        &client,
+        "hurl_run",
+        json!({"file": "chain.hurl", "name": "second"}),
+    )
+    .await;
+    assert_eq!(run["ok"], true, "{text}");
 
     // Drafts can be checked without naming a file.
     let (err, check, text) = call(

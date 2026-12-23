@@ -46,7 +46,7 @@ So the nearest level wins: a project's `.env` overrides a value the workspace's
 `settings.json` sets.
 
 Captures kept from an earlier run with the same profile
-([below](#captured-values-and-cookies-between-runs)) win over the project's `.env` files, and lose to its
+([below](#values-from-other-files-and-earlier-runs)) win over the project's `.env` files, and lose to its
 `settings.json`.
 
 Hover any `{{name}}` to see its value and where it came from. The **Variables & Profiles**
@@ -83,11 +83,41 @@ value back, and **Undo** at the top takes back your changes to files, newest fir
 - A file with unsaved changes in an editor, or a `settings.json` with a syntax error, is
   not written to. The page says so.
 
-## Captured values and cookies between runs
+## Values from other files and earlier runs
 
-**Send** keeps what a request captures, so you can log in once and then send any other
-request on its own, also from another file. On the command line,
-`hurl-tools run --cache-captures` does the same.
+What one file captures, the next one can use as `{{name}}`. So can what a script sets with
+`vars.set()` or `vars.persist()`.
+
+```hurl
+# 1-login.hurl
+POST {{host}}/login
+HTTP 200
+[Captures]
+token: jsonpath "$.token"
+```
+
+```hurl
+# 2-orders.hurl
+GET {{host}}/orders
+Authorization: Bearer {{token}}
+```
+
+- **In one run**, values go from each file to the files after it: `hurl-tools run`, a folder,
+  CI and Test Explorer alike. A folder runs in the order of the file names, so number them or
+  name the files in order. Files that use each other's captures run one after another, also with
+  `"parallel": true`.
+- **Between runs**, `.hurl/.env.cache` keeps captured values, so you can log in once and then send
+  any other request on its own. Values that span several lines are for the current run only.
+- **What a script sets** with `vars.set()` lasts for the run, so each `hurl-tools run` starts
+  fresh. `vars.persist()` keeps a value for good. The editors keep both between sends, and so does
+  `hurl-tools run --cache-captures`.
+- **A capture marked `redact`** reaches the files after it, but is never saved.
+- `settings.json`, the profile, `--variable` and secrets win over a value from another file.
+- **Each project keeps its own values.** In a workspace with several projects, a script gets what
+  another one has with `steps.from("../auth/login.hurl")`.
+
+If a run lacks a value, it says which file captures it. Scripts can also read whole responses of
+other files: see [Read other requests](./scripts.md#read-other-requests).
 
 **Each profile keeps its own captures and cookies.** A token or session from `dev` is never
 sent to `staging`: after you switch, send the login once with the new profile. A run that lacks
