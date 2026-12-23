@@ -92,10 +92,11 @@ Then get hurl-tools:
 On Windows, download it from
 https://github.com/schroeder247/hurl-tools/releases and put it on PATH.
 
-The plugin looks for hurl-tools in this order: the `cmd` option, PATH, the
-folder `:Hurl install` uses, then a VS Code (or Cursor, VSCodium, Windsurf)
-extension that bundles it. |:Hurl-health| says which one it found. Its folder
-is added to Neovim's PATH, so |:terminal| has the same `hurl-tools`.
+The plugin uses the `cmd` option when it is set. Otherwise it takes the newer of
+the hurl-tools on PATH and the one from `:Hurl install`, else one that a VS Code
+(or Cursor, VSCodium, Windsurf) extension bundles. One on PATH that is too old
+to work is passed over. |:Hurl-health| says which one it found. Its folder is
+added to Neovim's PATH, so |:terminal| has the same `hurl-tools`.
 
 ==============================================================================
 3. Quick start                                               *hurl-quickstart*
@@ -147,7 +148,7 @@ Each request line gets a mark at its end:
 
     `✓ 200 · 12 ms`                        passed
     `✗ 500 · 3 ms · 1 assert failed`       an assert failed
-    `✗ not sent`                           connection, TLS or another error
+    `✗ no response`                        connection, TLS or another error
     `⊘ skipped: <reason>`                  a script skipped it
     `●` with a 4xx or 5xx status           an error that no `HTTP` line checks
 

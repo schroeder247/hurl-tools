@@ -103,7 +103,7 @@ function M.parse_output(stdout)
     if not last then
         return nil
     end
-    local ok, doc = pcall(vim.json.decode, last, { luanil = { object = true, array = true } })
+    local ok, doc = pcall(require("hurl.json").decode, last, { luanil = { object = true, array = true } })
     if ok and type(doc) == "table" then
         return doc
     end
@@ -406,7 +406,7 @@ function M.finish(req, root, profile, res, on_done)
                     end
                 end
                 if not msg then
-                    table.insert(qf, { filename = path, lnum = r.line, text = "request not sent", type = "E" })
+                    table.insert(qf, { filename = path, lnum = r.line, text = "no response", type = "E" })
                 end
             end
         end

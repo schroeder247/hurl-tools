@@ -20,8 +20,8 @@ local M = {}
 
 ---@class hurl.Config
 M.defaults = {
-    --- The hurl-tools binary. nil looks on PATH, then in the folder `:Hurl install` uses,
-    --- then in a VS Code extension that bundles it.
+    --- The hurl-tools binary. nil uses the newer of the one on PATH and the one from
+    --- `:Hurl install`, else one a VS Code extension bundles.
     ---@type string|nil
     cmd = nil,
     --- Start the language server for .hurl files and .hurl/.env files.

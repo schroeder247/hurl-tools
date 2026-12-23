@@ -77,6 +77,50 @@ end
 -- Unit tests
 -- ---------------------------------------------------------------------------
 
+test("tool: a hurl-tools too old to use on PATH gives way to the one from :Hurl install", function()
+    local tool = require("hurl.tool")
+    local options = require("hurl.config").options
+    local path, cmd, install_dir = vim.env.PATH, options.cmd, tool.install_dir
+    local dirs = { path = vim.fn.tempname(), install = vim.fn.tempname() }
+    local function put(where, body)
+        vim.fn.mkdir(dirs[where], "p")
+        local file = dirs[where] .. "/hurl-tools"
+        vim.fn.writefile({ "#!/bin/sh", body }, file)
+        vim.fn.setfperm(file, "rwxr-xr-x")
+        return file
+    end
+    local function find()
+        tool.reset()
+        return (tool.find())
+    end
+    local done, err = pcall(function()
+        options.cmd = nil
+        vim.env.PATH = dirs.path .. ":/usr/bin:/bin"
+        tool.install_dir = function()
+            return dirs.install
+        end
+        -- The first builds had no --version, run or lsp.
+        local old = put("path", "exit 2")
+        eq(nil, vim.startswith(find() or "", dirs.path) or nil, "too old, nothing installed")
+        eq(old, tool.too_old, "too old")
+        local installed = put("install", "echo hurl-tools 0.2.1")
+        eq(installed, find(), "too old on PATH")
+        eq(old, tool.too_old, "still named")
+        put("path", "echo hurl-tools 0.1.0")
+        eq(installed, find(), "older on PATH")
+        eq(nil, tool.too_old, "usable")
+        for _, version in ipairs({ "0.2.1", "0.3.0" }) do
+            put("path", "echo hurl-tools " .. version)
+            eq(old, find(), version .. " on PATH")
+        end
+    end)
+    vim.env.PATH, options.cmd, tool.install_dir = path, cmd, install_dir
+    tool.reset()
+    if not done then
+        error(err, 0)
+    end
+end)
+
 test("json: formats with paths, keeps key order and number spelling", function()
     local json = require("hurl.json")
     local lines, meta = json.format('{"b":1.50,"a b":{"x":[true,null]},"e":[],"s":"q\\"t"}')
@@ -625,7 +669,80 @@ test("run: results from a run outside Neovim (.hurl/cache)", function()
     ok(r and r.source == "cache", vim.inspect(r and r.source))
     local text = results.summary(r)
     ok(text:match("✓ 200"), text)
+    -- The profile chosen now isn't the one that run had.
+    local state = require("hurl.state")
+    local before = state.profile(root)
+    state.set_profile(root, "dev")
+    local response = require("hurl.response")
+    response.s.result = r
+    ok(not response.header().profile, "a profile it may not have run with")
+    response.s.result = vim.tbl_extend("force", r, { profile = "eu" })
+    eq("· eu", response.header().profile[1])
+    state.set_profile(root, before)
 end, { tool = true })
+
+test("json: a stored body keeps the server's key order and numbers", function()
+    local json = require("hurl.json")
+    local stored = table.concat({
+        "{",
+        '  "entries": [',
+        "    {",
+        '      "captures": [ { "name": "id", "value": 1871234567890123456 } ],',
+        '      "response": {',
+        '        "body": {',
+        '          "zeta": 1.10,',
+        '          "a": { "body": "x: 1871234567890123456 \\" {" },',
+        '          "body": {',
+        '            "huge": 1e400',
+        "          }",
+        "        }",
+        "      },",
+        '      "line": 3',
+        "    }",
+        "  ]",
+        "}",
+    }, "\n")
+    local e = json.decode(json.keep_bodies(stored)).entries[1]
+    eq(3, e.line)
+    eq('{"zeta": 1.10,"a": { "body": "x: 1871234567890123456 \\" {" },"body": {"huge": 1e400}}', e.response.body)
+    eq("1871234567890123456", json.text(e.captures[1].value))
+    -- Inside a captured object too, and only numbers a Lua number would change.
+    local v = json.decode('{"o": [-1871234567890123456, 12, 0.5, "1871234567890123456", 1e999]}').o
+    eq(12, v[2])
+    eq('[-1871234567890123456,12,0.5,"1871234567890123456",1e999]', json.text(v))
+    -- Text it can't read is left for the decoder.
+    eq("{ torn", json.keep_bodies("{ torn"))
+end)
+
+test("panels: beside an open response, they go under it", function()
+    local response = require("hurl.response")
+    vim.cmd("tabnew | setlocal nonumber")
+    local file = vim.api.nvim_get_current_win()
+    local columns, options = vim.o.columns, require("hurl.config").options.response
+    local position = options.position
+    vim.o.columns, options.position = 170, "right"
+    response.show({
+        file = "/x.hurl",
+        line = 1,
+        calls = {
+            { request = { method = "GET", url = "http://x/" }, response = { status = 200, headers = {} } },
+        },
+        asserts = {},
+        captures = {},
+    })
+    local before = vim.api.nvim_win_get_width(file)
+    local win = response.open_panel(vim.api.nvim_create_buf(false, true), 64)
+    eq(before, vim.api.nvim_win_get_width(file), "width left to the file")
+    eq("", vim.wo[win].winbar)
+    ok(vim.api.nvim_win_get_height(response.s.win) > 5, "the response keeps some room")
+    vim.api.nvim_win_close(win, true)
+    -- With room for all three, side by side.
+    vim.o.columns = 260
+    win = response.open_panel(vim.api.nvim_create_buf(false, true), 64)
+    eq(64, vim.api.nvim_win_get_width(win))
+    vim.cmd("tabclose")
+    vim.o.columns, options.position = columns, position
+end)
 
 test("run: this session's runs aren't replaced by the cache they wrote", function()
     setup_project()
@@ -691,7 +808,7 @@ test("run: a request that can't be sent", function()
     run_and_wait({ file = root .. "/down.hurl" })
     local results = require("hurl.results")
     local r = results.get(root .. "/down.hurl", 1)
-    eq("✗ not sent", (results.summary(r)))
+    eq("✗ no response", (results.summary(r)))
     local d = vim.diagnostic.get(0, { namespace = results.ns_diag })
     eq(1, #d)
     ok(d[1].message:match("HTTP connection"), d[1].message)
