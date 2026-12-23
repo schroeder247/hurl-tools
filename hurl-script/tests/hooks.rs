@@ -914,6 +914,9 @@ fn hooks_have_url_timers_and_structured_clone() {
     ), (
         "forever.js",
         "console.log('looping');\nsetInterval(() => {}, 5);\n",
+    ), (
+        "waits.js",
+        "console.log('waiting');\nsetTimeout(() => {}, 60_000);\n",
     )]);
     let run = |script: &str, ms: u64| {
         host(&tmp)
@@ -964,4 +967,15 @@ fn hooks_have_url_timers_and_structured_clone() {
         .unwrap()
         .partial;
     assert_eq!(partial.logs[0].message, "looping");
+
+    // The limit also ends a wait, when none of the hook's code runs.
+    let start = std::time::Instant::now();
+    let err = run("waits.js", 300).unwrap_err();
+    assert!(start.elapsed() < Duration::from_secs(30));
+    assert!(format!("{err:#}").contains("scripts.timeoutMs"), "{err:#}");
+    let partial = &err
+        .downcast_ref::<hurl_script::HookFailure>()
+        .unwrap()
+        .partial;
+    assert_eq!(partial.logs[0].message, "waiting");
 }
