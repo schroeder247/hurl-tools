@@ -94,8 +94,8 @@ See [Scripts and hooks](./scripts.md).
 
 ### The CLI says "No input files provided"
 
-Pass files, or set `"files": { "patterns": ["**/*.hurl"] }` in `.hurl/settings.json`.
-**Hurl: Add CI Workflow...** sets it for you.
+The folder has no Hurl project (`.hurl/`), so there is nothing to choose files from. Pass
+files or a folder, or run the command in the project's folder.
 
 ### The language server won't start
 

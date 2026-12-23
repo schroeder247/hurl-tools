@@ -59,7 +59,7 @@ M.terminal = terminal
 -- ---------------------------------------------------------------------------
 
 function M.init(dir)
-    local function go(path, url)
+    local function go(path, url, adopting)
         local args = { "init", path }
         if url and url ~= "" then
             vim.list_extend(args, { "-u", url })
@@ -71,11 +71,23 @@ function M.init(dir)
             end
             path = vim.fs.normalize(path)
             notify("Created a Hurl project in " .. vim.fn.fnamemodify(path, ":~"))
+            if adopting then
+                -- What still needs a value is listed here.
+                vim.cmd("edit " .. vim.fn.fnameescape(vim.fs.joinpath(path, ".hurl", ".env")))
+                return
+            end
             -- The next thing to do is write a request; the settings need no change yet.
             M.new_request(nil, path)
         end)
     end
     local function ask_url(path)
+        -- Files that are already here have their own variables: init finds them.
+        local found = vim.fs.find(function(name)
+            return name:match("%.hurl$") ~= nil
+        end, { path = path, type = "file" })
+        if #found > 0 then
+            return go(path, nil, true)
+        end
         require("hurl.pick").input({ prompt = "API base URL (empty for an example): " }, function(url)
             if url == nil then
                 return

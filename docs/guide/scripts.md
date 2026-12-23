@@ -122,6 +122,11 @@ request.headers.set("X-Signature", hurl.hmac("sha256", secrets.get("API_SECRET")
 request.headers.set("X-Content-SHA256", hurl.hash("sha256", request.body.text()));
 ```
 
+`request.body.text()` is the body as it is sent: with variables filled in, and for a
+` ```graphql ` body the JSON with `query` and `variables` that Hurl makes of it. A function
+such as `{{newUuid}}` only gets its value when the request goes out, so set such a value in
+the script when it has to be part of the signature.
+
 Code written for browsers, Node or Deno works too: scripts have the standard Web Crypto
 calls a signature needs, computed natively, not in JavaScript.
 

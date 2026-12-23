@@ -1,5 +1,6 @@
 //! Project initialization command.
 
+use crate::adopt::{self, Existing};
 use anyhow::{Context, Result};
 use hurl_runner::git_ignore::HURL_GITIGNORE;
 use std::fs;
@@ -31,12 +32,18 @@ const SETTINGS_JSON: &str = r#"{
 }
 "#;
 
-/// Initialize a new Hurl project with config files and optional examples.
+/// The URL of a project created without one.
+pub const NO_URL: &str = "https://api.example.com";
+
+/// Initialize a new Hurl project with config files and optional examples. A folder that
+/// already has Hurl files gets settings that fit them, and no example.
 pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     if !path.exists() {
         fs::create_dir_all(path)
             .with_context(|| format!("Failed to create directory: {}", path.display()))?;
     }
+
+    let existing = adopt::look(path);
 
     // Create .hurl directory structure
     let hurl_dir = path.join(".hurl");
@@ -48,9 +55,11 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     if !env_path.exists() {
         let env_content = format!(
             "# Hurl Environment Variables\n\
-             # These variables are automatically loaded by hurl-tools run\n\n\
-             host={}\n",
-            base_url
+             # These variables are automatically loaded by hurl-tools run\n\n{}",
+            match &existing {
+                Some(found) => env_lines(found, base_url),
+                None => format!("host={base_url}\n"),
+            }
         );
         fs::write(&env_path, env_content)?;
         println!("Created: {}", env_path.display());
@@ -63,7 +72,11 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     if !settings_path.exists() {
         let url = serde_json::to_string(base_url)?;
         let url = &url[1..url.len() - 1];
-        fs::write(&settings_path, SETTINGS_JSON.replace("{{BASE_URL}}", url))?;
+        let text = match &existing {
+            Some(found) => settings_for(found)?,
+            None => SETTINGS_JSON.replace("{{BASE_URL}}", url),
+        };
+        fs::write(&settings_path, text)?;
         println!("Created: {}", settings_path.display());
     } else {
         println!("Skipped (exists): {}", settings_path.display());
@@ -110,7 +123,7 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     }
 
     // Create example files if requested
-    if examples {
+    if examples && existing.is_none() {
         let example_path = path.join("example.hurl");
         if !example_path.exists() {
             let example_content = if is_jsonplaceholder(base_url) {
@@ -124,6 +137,10 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     }
 
     println!("\nHurl project initialized!");
+    if let Some(found) = &existing {
+        print_found(found);
+        return Ok(());
+    }
     println!("\nNext steps:");
     println!("  1. Edit .hurl/.env to set your API base URL ({{{{host}}}})");
     println!("  2. Create .hurl test files");
@@ -133,6 +150,67 @@ pub fn init_project(path: &Path, base_url: &str, examples: bool) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Settings for files that were here before: every one of them, with their variable files.
+fn settings_for(found: &Existing) -> Result<String> {
+    let mut settings = serde_json::json!({
+        "$schema": "./schemas/settings.schema.json",
+        "files": { "patterns": ["**/*.hurl"] },
+    });
+    if !found.variable_files.is_empty() {
+        settings["variables"] = serde_json::json!({ "files": found.variable_files });
+    }
+    Ok(serde_json::to_string_pretty(&settings)? + "\n")
+}
+
+/// The values the repo passes with `--variable`, then the names it gives no value.
+fn env_lines(found: &Existing, base_url: &str) -> String {
+    let mut out = String::new();
+    if !found.values.is_empty() {
+        out.push_str("# Passed with --variable in this repo's scripts\n");
+        for (name, value) in &found.values {
+            out.push_str(&format!("{name}={value}\n"));
+        }
+        out.push('\n');
+    }
+    let mut missing: Vec<&str> = found.missing.iter().map(String::as_str).collect();
+    if base_url != NO_URL && found.missing.contains("host") {
+        out.push_str(&format!("host={base_url}\n\n"));
+        missing.retain(|n| *n != "host");
+    }
+    if !missing.is_empty() {
+        out.push_str(
+            "# Used in your Hurl files, with no value found. Private ones go in .env.local\n",
+        );
+        for name in missing {
+            out.push_str(&format!("# {name}=\n"));
+        }
+    }
+    out
+}
+
+fn print_found(found: &Existing) {
+    let n = found.hurl_files;
+    println!(
+        "\nFound {n} Hurl file{}. Nothing in them changed.",
+        if n == 1 { "" } else { "s" }
+    );
+    for f in &found.variable_files {
+        println!("  Variables from {f}");
+    }
+    for f in &found.other_files {
+        println!("  Not loaded: {f}, which gives the same variables other values");
+    }
+    if !found.values.is_empty() {
+        let names: Vec<_> = found.values.keys().map(String::as_str).collect();
+        println!("  From --variable in your scripts: {}", names.join(", "));
+    }
+    if !found.missing.is_empty() {
+        let names: Vec<_> = found.missing.iter().map(String::as_str).collect();
+        println!("  Still need a value in .hurl/.env: {}", names.join(", "));
+    }
+    println!("\nRun them with: hurl-tools run");
 }
 
 /// The full sample suite only works against JSONPlaceholder's paths and data.
@@ -392,5 +470,36 @@ mod tests {
         init_project(demo.path(), "https://jsonplaceholder.typicode.com", true).unwrap();
         let text = std::fs::read_to_string(demo.path().join("example.hurl")).unwrap();
         assert!(text.contains("GET {{host}}/posts"));
+    }
+
+    #[test]
+    fn init_fits_the_hurl_files_that_are_already_there() {
+        let tmp = TempDir::new().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(tmp.path().join(name), text).unwrap();
+        write(
+            "a.hurl",
+            "GET {{url}}/{{tenant}}\nX-Key: {{key}}\nHTTP 200\n",
+        );
+        write("vars.env", "url=http://localhost:1\n");
+        write(
+            "run.sh",
+            "hurl --variables-file vars.env --variable tenant=acme --variable key=$KEY *.hurl\n",
+        );
+        init_project(tmp.path(), NO_URL, true).unwrap();
+        let read = |name: &str| std::fs::read_to_string(tmp.path().join(name)).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(&read(".hurl/settings.json")).unwrap();
+        assert_eq!(
+            settings["variables"]["files"],
+            serde_json::json!(["vars.env"])
+        );
+        assert!(settings["profiles"].is_null());
+        let env = read(".hurl/.env");
+        assert!(
+            env.contains("\ntenant=acme\n") && env.contains("\n# key=\n"),
+            "{env}"
+        );
+        assert!(!env.contains("host"), "{env}");
+        assert!(!tmp.path().join("example.hurl").exists());
     }
 }

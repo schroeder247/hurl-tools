@@ -520,7 +520,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Glob patterns for input files"
+          "description": "Glob patterns for the files `hurl-tools run` runs when none are named. Without it, every .hurl file of the project."
         }
       },
       "additionalProperties": false

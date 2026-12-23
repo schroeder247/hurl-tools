@@ -8,6 +8,7 @@
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+mod adopt;
 mod check;
 mod config;
 mod cookies;
@@ -40,14 +41,15 @@ struct Args {
 
 #[derive(clap::Subcommand, Debug)]
 enum Command {
-    /// Initialize a new Hurl project with config files and examples
+    /// Create a Hurl project. In a folder that already has Hurl files it picks up the
+    /// variable files and values your scripts and CI pass to them
     Init {
         /// Project directory (default: current directory)
         #[arg(default_value = ".")]
         path: PathBuf,
 
         /// API base URL for the project
-        #[arg(short = 'u', long, default_value = "https://api.example.com")]
+        #[arg(short = 'u', long, default_value = init::NO_URL)]
         base_url: String,
 
         /// Include example test files
