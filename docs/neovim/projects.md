@@ -95,6 +95,7 @@ are folded; `<CR>` on their heading shows them.
 `:Hurl cookies` lists the cookies kept between runs, by domain, with what set each one. `<CR>` goes to
 that script line or request, `K` shows every detail, `c` changes the value, `a` adds a cookie and `D`
 deletes one. `g?` lists the keys. A change applies from the next run.
+Each profile keeps its own cookies: the panel shows those of the profile the project runs with.
 
 ## Secrets
 

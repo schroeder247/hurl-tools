@@ -46,7 +46,7 @@ So the nearest level wins: a project's `.env` overrides a value the workspace's
 `settings.json` sets.
 
 Captures kept from an earlier run with the same profile
-([below](#captured-values-between-runs)) win over the project's `.env` files, and lose to its
+([below](#captured-values-and-cookies-between-runs)) win over the project's `.env` files, and lose to its
 `settings.json`.
 
 Hover any `{{name}}` to see its value and where it came from. The **Variables & Profiles**
@@ -83,28 +83,26 @@ value back, and **Undo** at the top takes back your changes to files, newest fir
 - A file with unsaved changes in an editor, or a `settings.json` with a syntax error, is
   not written to. The page says so.
 
-## Captured values between runs
+## Captured values and cookies between runs
 
 **Send** keeps what a request captures, so you can log in once and then send any other
 request on its own, also from another file. On the command line,
 `hurl-tools run --cache-captures` does the same.
 
-**Each profile keeps its own.** A token captured with `dev` is never sent to `staging`: after
-you switch, send the login once with the new profile. A run that lacks a value says which
-profile has it. `steps` in scripts follows the same rule: it holds earlier results of the
+**Each profile keeps its own captures and cookies.** A token or session from `dev` is never
+sent to `staging`: after you switch, send the login once with the new profile. A run that lacks
+a value says which profile has it. `steps` in scripts follows the same rule: it holds earlier results of the
 current profile only.
 
-| Runs with | Captures are in |
-|---|---|
-| No profile | `.hurl/.env.cache` |
-| Profile `dev` | `.hurl/.env.cache.dev` |
+| Runs with | Captures | Cookies |
+|---|---|---|
+| No profile | `.hurl/.env.cache` | `.hurl/cache/cookies.txt` |
+| Profile `dev` | `.hurl/.env.cache.dev` | `.hurl/cache/cookies.dev.txt` |
 
-The **Variables & Profiles** view lists them as **Captured values**, with a button to clear
-each. Renaming a profile there keeps its values, and deleting one deletes them. Git ignores
-these files: a run adds them to `.hurl/.gitignore` when no rule covers them yet.
-
-Cookies are kept apart by host name, not by profile. Two profiles on one host, such as
-`localhost:3000` and `localhost:4000`, share them, as in a browser.
+The **Variables & Profiles** view lists the captures as **Captured values**, with a button to
+clear each, and the **Cookies** view shows the cookies of the profile you have selected.
+Renaming a profile in the sidebar keeps both, and deleting one deletes them. Git ignores these
+files: a run adds them to `.hurl/.gitignore` when no rule covers them yet.
 
 ## Secrets
 

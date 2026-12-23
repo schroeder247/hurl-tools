@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { captureFile, capturesOf, curlImportContext, hookScriptBase, hookTemplate, isOldJsconfig, scriptPhase, isValidSecretName, JSCONFIG, missingSecrets, parseDotenv, parseSettings, profileSummary, projectLocation, projectTypes, proxyEnvFrom, secretEnv } from '../project';
+import { captureFile, capturesOf, cookieJarFile, curlImportContext, hookScriptBase, hookTemplate, isOldJsconfig, scriptPhase, isValidSecretName, JSCONFIG, missingSecrets, parseDotenv, parseSettings, profileFiles, profileSummary, projectLocation, projectTypes, proxyEnvFrom, secretEnv } from '../project';
 
 describe('project settings', () => {
     it('reads profiles and required secrets', () => {
@@ -174,6 +174,8 @@ describe('captureFile', () => {
             assert.strictEqual(capturesOf(file), profile);
         }
         assert.strictEqual(captureFile(undefined), '.env.cache');
+        assert.strictEqual(cookieJarFile(undefined), 'cookies.txt');
+        assert.deepStrictEqual(profileFiles('a b'), ['.env.cache.a%20b', 'cache/cookies.a%20b.txt', 'cache/cookies.a%20b.origins']);
         assert.strictEqual(capturesOf('.env.cached'), undefined);
         assert.strictEqual(capturesOf('.env.local'), undefined);
     });

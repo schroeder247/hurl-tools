@@ -99,7 +99,8 @@ only the log has; the log says how many more ran.
 
 The **Cookies** view in the Hurl sidebar lists the cookies kept between runs, by domain, with what
 set each one. Click a cookie to go to that script line or request, or hover for its value, path and
-expiry. An expired cookie is marked: it isn't sent any more.
+expiry. An expired cookie is marked: it isn't sent any more. Each profile keeps its own cookies: the
+view shows those of the profile you have selected.
 
 - **Edit Cookie...** changes the value, and **Delete Cookie** removes it. Try a request with an old
   session, or without one.

@@ -711,7 +711,7 @@ impl HurlDebugSession {
 
         // 3. What earlier runs with this profile captured (after settings files, before
         // inline vars)
-        let cache_path = hurl_script::captures::capture_file(&root, profile);
+        let cache_path = hurl_script::profile_files::capture_file(&root, profile);
         if cache_path.exists() && !self.env_files.contains(&cache_path) {
             tracing::debug!("Found env cache: {}", cache_path.display());
             self.env_files.push(cache_path);

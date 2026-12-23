@@ -1409,6 +1409,13 @@ test("cookies: the panel shows what set each one, and changes the jar", function
         cookies.source()
         eq(root .. "/.hurl/scripts/sign.js", vim.fn.resolve(vim.api.nvim_buf_get_name(0)))
         eq(5, vim.api.nvim_win_get_cursor(0)[1])
+        -- Each profile has a jar of its own; switching shows it.
+        require("hurl.state").set_profile(root, "other one")
+        shows("No cookies kept", true)
+        shows("profile other one", true)
+        eq(1, vim.fn.filereadable(root .. "/.hurl/cache/cookies.txt"))
+        require("hurl.state").set_profile(root, nil)
+        shows("tracking", true)
         answers = { "Delete" }
         cookies.clear()
         shows("No cookies kept", true)

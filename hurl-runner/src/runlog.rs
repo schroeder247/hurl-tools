@@ -10,7 +10,7 @@
 //! run. Secret values are masked when the log leaves this module ([`take`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use hurl_embedded::{SentBodies, SentBody};
@@ -858,26 +858,28 @@ pub fn used(
 
 // ---- What set each cookie ----
 
-/// Where the origins of the cookies in the project's jar are kept, next to it: names and
-/// steps, no values.
-pub const ORIGINS: &str = ".hurl/cache/cookies.origins";
+/// Where the origins of the cookies in `jar` are kept, next to it (`cookies.origins`): names
+/// and steps, no values.
+fn origins_file(jar: &Path) -> PathBuf {
+    jar.with_extension("origins")
+}
 
 fn bare(domain: &str) -> String {
     domain.trim_start_matches('.').to_ascii_lowercase()
 }
 
-/// What set each cookie of the project's jar, by its domain (with no leading dot) and name.
-pub fn origins(path: &Path) -> HashMap<(String, String), By> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+/// What set each cookie of `jar`, by its domain (with no leading dot) and name.
+pub fn origins(jar: &Path) -> HashMap<(String, String), By> {
+    let text = std::fs::read_to_string(origins_file(jar)).unwrap_or_default();
     let list: Vec<(String, String, By)> = serde_json::from_str(&text).unwrap_or_default();
     list.into_iter()
         .map(|(domain, name, by)| ((domain, name), by))
         .collect()
 }
 
-/// Reads what earlier runs know about the cookies of the project's jar.
-pub fn load_origins(path: &Path) {
-    let mut known = origins(path);
+/// Reads what earlier runs know about the cookies of `jar`.
+pub fn load_origins(jar: &Path) {
+    let mut known = origins(jar);
     known.values_mut().for_each(|by| by.earlier = true);
     log(|l| l.cookies = Some(known));
 }
@@ -927,9 +929,9 @@ fn cookie_origin(host: &str, name: &str) -> By {
     .unwrap_or_else(|| By::kind("jar"))
 }
 
-/// Saves the origins of the cookies that are in the project's jar now. Runs at the same
+/// Saves the origins of the cookies that are in `jar` now. Runs at the same
 /// time take turns, so each keeps what the others noted.
-pub fn save_origins(path: &Path, jar: &Path) -> std::io::Result<()> {
+pub fn save_origins(jar: &Path) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
     let mine = log(|l| l.cookies.clone()).unwrap_or_default();
     let mut file = std::fs::OpenOptions::new()
@@ -937,7 +939,7 @@ pub fn save_origins(path: &Path, jar: &Path) -> std::io::Result<()> {
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path)?;
+        .open(origins_file(jar))?;
     file.lock()?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
@@ -1119,13 +1121,13 @@ mod tests {
     #[test]
     fn origins_follow_the_jar() {
         let dir = tempfile::tempdir().unwrap();
-        let (jar, origins) = (dir.path().join("jar"), dir.path().join("origins"));
+        let (jar, origins) = (dir.path().join("jar.txt"), dir.path().join("jar.origins"));
         std::fs::write(&jar, "a.test\tFALSE\t/\tFALSE\t0\tsid\t1\n").unwrap();
         std::fs::write(&origins, "not json").unwrap();
         cookie_set(".a.test", "sid", By::response("login.hurl#1"));
         cookie_set("a.test", "gone", By::response("login.hurl#1"));
-        save_origins(&origins, &jar).unwrap();
-        let saved = super::origins(&origins);
+        save_origins(&jar).unwrap();
+        let saved = super::origins(&jar);
         assert_eq!(saved.len(), 1, "{saved:?}");
         assert_eq!(
             cookie_origin("api.a.test", "sid").from.as_deref(),

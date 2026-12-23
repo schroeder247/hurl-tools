@@ -28,7 +28,7 @@ use dashmap::DashMap;
 use globwalk::GlobWalkerBuilder;
 use hurl_core::parser;
 use hurl_core::types::ToSource;
-use hurl_script::captures::{capture_file, capture_file_name};
+use hurl_script::profile_files::{capture_file, capture_file_name};
 use once_cell::sync::Lazy;
 use quick_xml::events::Event;
 use quick_xml::Reader;

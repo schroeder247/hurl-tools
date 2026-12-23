@@ -42,7 +42,7 @@ first writes captures.
 | `schemas/` | You, or API sync | Completion and body checks |
 | `generated/`, `sync.lock` | API sync | You, Test Explorer, the next sync |
 | `cache/<file>.hurl.json` | Every run (overwritten) | **Send** (captures), completion from responses, `steps` in scripts, the graph |
-| `cache/cookies.txt`, `cache/cookies.origins` | Every run, the Cookies view | The next request, in any file of the project; what set each cookie |
+| `cache/cookies.txt`, `cache/cookies.origins`; `cache/cookies.<profile>.txt` and `.origins` with a profile | Every run, the Cookies view | The next request, in any file of the project with the same profile; what set each cookie |
 | `history/` | Every run (last 10 per file) | Run history, the Log tab, compare, traces |
 | `types/`, `jsconfig.json` | The extension | VS Code's JavaScript IntelliSense in scripts |
 
