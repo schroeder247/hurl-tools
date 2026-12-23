@@ -354,6 +354,22 @@ describe('Regression: realistic workflows', function () {
         await eventually('the problems to clear', () => (at('inner.hurl').length + at('outer.hurl').length ? undefined : true));
     });
 
+    it('sends a request while others in the file have syntax errors', async () => {
+        fs.writeFileSync(f('typing.hurl'), 'GET {{host}}/text\nHTTP 200\n\nPOST {{host}}/users\n[Assertz]\nx\n\nGET {{host}}/html\nHTTP 200\n\npo\n');
+        for (const line of [1, 8]) {
+            await open('typing.hurl', line);
+            const run = await newRun(() => exec('hurl.sendRequest'));
+            assert.strictEqual(run.exitCode, 0, run.stderr);
+            assert.deepStrictEqual(run.files.flatMap((x) => x.entries.map((e) => e.line)), [line]);
+        }
+        assert.deepStrictEqual(api.results(f('typing.hurl')), { 1: true, 8: true });
+        // The broken one says what is wrong with it, on its own line.
+        await open('typing.hurl', 4);
+        const run = await newRun(() => exec('hurl.sendRequest'));
+        assert.notStrictEqual(run.exitCode, 0);
+        assert.match(run.stderr, /typing\.hurl:5:/);
+    });
+
     it('sends from an unsaved tab, and pastes cURL as a request', async () => {
         await closeAll();
         const doc = await vscode.workspace.openTextDocument({ language: 'hurl', content: '# try\nGET {{host}}/text\nHTTP 200\n' });

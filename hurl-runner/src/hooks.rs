@@ -751,7 +751,7 @@ impl EntryRunner {
             hurl_version: hurl_embedded::HURL_VERSION.trim().to_string(),
             tools_version: env!("CARGO_PKG_VERSION").to_string(),
         };
-        let content = fs::read_to_string(file).unwrap_or_default();
+        let content = crate::partial::read(file).unwrap_or_default();
         let auth_requests = if run.auth.is_some() {
             crate::auth::requests(&content)
         } else {
@@ -1863,7 +1863,19 @@ impl EntryRunner {
                     path
                 }
             }
-            None => self.file.clone(),
+            None => {
+                // A broken request elsewhere in the file is left out of what Hurl reads.
+                if crate::partial::text_of(&self.file).is_some() {
+                    let path = self
+                        .run
+                        .report_dir
+                        .join(format!("partial-{}.hurl", self.start));
+                    fs::write(&path, &self.content)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    text_from = Some(path);
+                }
+                self.file.clone()
+            }
         };
 
         // Runs from `hurl-tools mcp` without approval: a hook may not turn a request into
