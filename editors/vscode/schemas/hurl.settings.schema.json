@@ -90,7 +90,7 @@
         "insecure": {
           "type": "boolean",
           "default": false,
-          "description": "Skip the check of TLS certificates. Off, so that a wrong or expired certificate fails. For a local server with its own certificate, turn it on in that profile only, or name the certificate in `cacert`."
+          "description": "Skip the check of TLS certificates. Off by default, so that a wrong or expired certificate fails. For a local server with its own certificate, turn it on in that profile only, or name the certificate in `cacert`."
         },
         "ipv4": {
           "type": "boolean",
@@ -114,12 +114,12 @@
         "location": {
           "type": "boolean",
           "default": false,
-          "description": "Follow HTTP redirects. Off, as in Hurl: a test then sees the redirect itself (`HTTP 302` and its `Location`). For one request, use `location: true` in its [Options]."
+          "description": "Follow HTTP redirects. Off by default, as in Hurl: a test then sees the redirect itself (`HTTP 302` and its `Location`). For one request, use `location: true` in its [Options]."
         },
         "locationTrusted": {
           "type": "boolean",
           "default": false,
-          "description": "Follow redirects and send credentials to every host they lead to. Off, so that a redirect can't pass a password or token to another server."
+          "description": "Follow redirects and send credentials to every host they lead to. Off by default, so that a redirect can't pass a password or token to another server."
         },
         "maxFilesize": {
           "type": "integer",
@@ -335,7 +335,7 @@
         "continueOnError": {
           "type": "boolean",
           "default": false,
-          "description": "Run a file's remaining requests after one fails. Off, as in Hurl: later requests usually need what the failed one should have returned. The other files run either way."
+          "description": "Run a file's remaining requests after one fails. Off by default, as in Hurl: later requests usually need what the failed one should have returned. The other files run either way."
         },
         "delay": {
           "type": "integer",
@@ -366,7 +366,7 @@
         "parallel": {
           "type": "boolean",
           "default": false,
-          "description": "Run files at the same time. Off, so that files run in order and a login in one reaches the next. Turn it on when the files don't depend on each other: they then share no cookies. Files that use each other's captures, or scripts, run in order all the same."
+          "description": "Run files at the same time. Off by default, so that files run in order and a login in one reaches the next. Turn it on when the files don't depend on each other: they then share no cookies. Files that use each other's captures, or scripts, run in order all the same."
         },
         "repeat": {
           "type": "integer",
@@ -389,7 +389,7 @@
         "savedValues": {
           "type": "boolean",
           "default": false,
-          "description": "Start a run of a folder or the whole project with the captured values and cookies that earlier runs saved. Off, so that it gives the same result every time and in CI. A file or request that you run by name always starts with them. For one run, use --saved-values or --fresh."
+          "description": "Start a run of a folder or the whole project with the captured values and cookies that earlier runs saved. Off by default, so that it gives the same result every time and in CI. A file or request that you run by name always starts with them. For one run, use --saved-values or --fresh."
         },
         "test": {
           "type": "boolean",
