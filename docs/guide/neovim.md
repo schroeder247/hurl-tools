@@ -24,7 +24,7 @@ Neovim 0.10 or newer. Install [hurl-tools.nvim](https://github.com/schroeder247/
 with your plugin manager; with lazy.nvim:
 
 ```lua
-{ "schroeder247/hurl-tools.nvim", ft = "hurl", opts = {} }
+{ "schroeder247/hurl-tools.nvim", ft = "hurl", cmd = "Hurl", opts = {} }
 ```
 
 Then `:Hurl install` downloads `hurl-tools` (Linux and macOS), or install it as in

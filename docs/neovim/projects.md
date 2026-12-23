@@ -162,6 +162,16 @@ vim.lsp.config("ts_ls", {
 vim.lsp.enable("ts_ls")
 ```
 
+### Try a script while you write it
+
+Stay in the script and use `:Hurl send`: it runs the last request again, or the first one that names the
+script. The script is saved first, so what runs is what you see. Or turn on watch mode in the
+`.hurl` file, and every `:w` in the script runs it.
+
+A failed `test()` or an exception is a diagnostic on the script's line, and `console.log()` shows in
+the response's [Log view](./responses#what-was-written-what-was-put-in). From the `.hurl` file, `gd`
+anywhere on the `# @after` line opens the script.
+
 [Scripts and hooks](../guide/scripts) has everything a script can do, and
 [Loops, retries and skips](../guide/control-flow) how one decides what runs next.
 

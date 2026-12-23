@@ -22,7 +22,12 @@ the current view. In a window under 60 columns the view names are short, such as
 | `7` | Log | Every step of the run: [what was written, what was put in](#what-was-written-what-was-put-in) |
 
 `<Tab>` and `<S-Tab>` go through them. `]r` and `[r` show the next and previous request's result,
-and `<CR>` goes to the request in its file.
+and `<CR>` goes to the request in its file. In the Asserts view `<CR>` goes to the assert, or to the
+script line that failed.
+
+When the status is wrong, the Asserts view shows the start of the body too, since that is where an API
+says why. A request that wasn't sent says the reason in every view, and which earlier request captures
+a variable that is missing.
 
 ## What was written, what was put in
 
@@ -31,6 +36,8 @@ every request in the order it ran, also those a script ran with `hurl.run()`, tr
 again, and requests a hook skipped.
 
 ![The Log view: what a hook changed, with the script line of each change](../images/nvim-run-steps.jpg)
+
+What scripts write with `console.log()` is here too, under the request they ran for.
 
 `+` was added, `~` changed and `-` removed, compared with the request in your file. After the `←` is
 what did it: a script and its line, `auth`, a file with variables, or the request whose response set

@@ -73,6 +73,38 @@ function M.save(file)
     return saved
 end
 
+--- Saves what a run of project `root` reads besides its .hurl files: changed buffers of
+--- hook scripts, .env files, settings and schemas in `.hurl/`, and helper files that hooks
+--- run (`_login.hurl`), here and in the levels above.
+function M.save_support(root)
+    local levels = vim.tbl_map(M.real, M.levels(root))
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.api.nvim_buf_is_loaded(b) and vim.bo[b].modified and vim.bo[b].buftype == "" then
+            local name = vim.api.nvim_buf_get_name(b)
+            local path = name ~= "" and M.real(name)
+            if path and M.supports(path, levels) and not M.save(path) then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+--- Whether a file is one that runs of a project with these `levels` read, besides the
+--- .hurl file that runs: in a level's `.hurl/` (not its cache or history), or a helper.
+function M.supports(path, levels)
+    for _, level in ipairs(levels) do
+        if path:sub(1, #level + 1) == level .. "/" then
+            local rel = path:sub(#level + 2)
+            if rel:match("^%.hurl/") then
+                return not (rel:match("^%.hurl/cache/") or rel:match("^%.hurl/history/") or rel:match("^%.hurl/types/"))
+            end
+            return path:match("%.hurl$") ~= nil and M.is_library(path)
+        end
+    end
+    return false
+end
+
 --- A panel's buffer while it is loaded. After `:bdelete` a buffer is still valid, but its
 --- text, keys and options are gone: it is wiped, so the panel makes a new one.
 function M.live(buf)
@@ -296,34 +328,49 @@ function M.required_secrets(root)
 end
 
 --- Whether a run of `files` can use secret `name`: a file names it, or a level's hook
---- scripts or settings (sign-in, `{{name}}`) do. A run that can't use it isn't asked for it.
+--- scripts, the .hurl files they run (`hurl.run("_login.hurl")`) or settings (sign-in,
+--- `{{name}}`) do. A run that can't use it isn't asked for it.
 function M.secret_used(root, name, files)
-    local function has(path, needle)
+    local function read(path)
+        local buf = M.buffer(path)
+        if buf then
+            return table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+        end
         local f = io.open(path, "r")
         if not f then
-            return false
+            return ""
         end
-        local text = f:read("*a")
+        -- Opening a folder works on Linux; reading it gives nil.
+        local text = f:read("*a") or ""
         f:close()
-        return text:find(needle, 1, true) ~= nil
+        return text
     end
+    local function has(text)
+        return text:find(name, 1, true) ~= nil
+    end
+    local dirs = { root }
     for _, f in ipairs(files or {}) do
-        local buf = M.buffer(f)
-        if buf then
-            if table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"):find(name, 1, true) then
-                return true
-            end
-        elseif has(f, name) then
+        if has(read(f)) then
             return true
         end
+        table.insert(dirs, vim.fs.dirname(f))
     end
     for _, level in ipairs(M.levels(root)) do
-        if has(vim.fs.joinpath(level, ".hurl", "settings.json"), "{{" .. name .. "}}") then
+        if read(vim.fs.joinpath(level, ".hurl", "settings.json")):find("{{" .. name .. "}}", 1, true) then
             return true
         end
-        for entry in vim.fs.dir(vim.fs.joinpath(level, ".hurl", "scripts"), { depth = 3 }) do
-            if has(vim.fs.joinpath(level, ".hurl", "scripts", entry), name) then
+        local scripts = vim.fs.joinpath(level, ".hurl", "scripts")
+        for entry, kind in vim.fs.dir(scripts, { depth = 4 }) do
+            local text = kind ~= "directory" and entry:match("%.m?js$") and read(vim.fs.joinpath(scripts, entry)) or ""
+            if has(text) then
                 return true
+            end
+            for called in text:gmatch("[\"'`]([^\"'`\n]+%.hurl)[\"'`]") do
+                for _, dir in ipairs(vim.list_extend({ level }, dirs)) do
+                    if has(read(vim.fs.joinpath(dir, called))) then
+                        return true
+                    end
+                end
             end
         end
     end

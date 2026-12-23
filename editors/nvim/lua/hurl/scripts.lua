@@ -115,6 +115,98 @@ function M.list(root)
     return out
 end
 
+--- Finds a script by its name in a hook comment, in the project or a level above it.
+---@return string|nil
+function M.path(root, name)
+    for _, level in ipairs(require("hurl.project").levels(root)) do
+        local f = vim.fs.joinpath(level, ".hurl", "scripts", name)
+        if vim.uv.fs_stat(f) then
+            return f
+        end
+    end
+end
+
+--- Where in a script a failed check or an exception is, and what it says without that:
+--- hooks report `sign.js:4:1: TypeError: …` and `check.js:4: test 'x' failed: …`.
+---@param r hurl.Result
+---@param a { message?: string, test?: string, success: boolean }
+---@return { file: string, line: integer, col?: integer, text: string }|nil
+function M.where(r, a)
+    local message = require("hurl.results").short_message(a.message)
+    local name, line, col, text = message:match("^([^%s:]+%.m?js):(%d+):(%d+): (.*)$")
+    if not name then
+        name, line, text = message:match("^([^%s:]+%.m?js):(%d+): (.*)$")
+    end
+    if a.success or not r.file then
+        return nil
+    end
+    -- A file that a hook ran: `rows.js: test '_order.hurl[42]' failed: line 6: Assert …`.
+    local called = not name and a.test and a.test:gsub("%[.*%]$", ""):match("^.+%.hurl$")
+    if called then
+        local at, why = message:match("' failed: line (%d+): (.*)$")
+        local project = require("hurl.project")
+        for _, dir in ipairs(at and { vim.fs.dirname(r.file), project.root(r.file) } or {}) do
+            local file = vim.fs.joinpath(dir, called)
+            if vim.uv.fs_stat(file) then
+                return { file = vim.fs.normalize(file), line = tonumber(at), text = "test " .. a.test .. ": " .. why }
+            end
+        end
+    end
+    if not name then
+        return nil
+    end
+    local file = M.path(require("hurl.project").root(r.file), name)
+    if not file then
+        return nil
+    end
+    if a.test then
+        local start = "test '" .. a.test .. "' failed: "
+        text = "test " .. a.test .. ": " .. (text:sub(1, #start) == start and text:sub(#start + 1) or text)
+    end
+    return { file = file, line = tonumber(line), col = tonumber(col), text = text }
+end
+
+M.ns = vim.api.nvim_create_namespace("hurl.scripts")
+
+--- Marks what failed in the last results on the lines of open scripts.
+function M.render()
+    local results = require("hurl.results")
+    local open = {}
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+        local name = vim.api.nvim_buf_is_loaded(b) and vim.api.nvim_buf_get_name(b) or ""
+        if name:gsub("\\", "/"):find("/%.hurl/scripts/") then
+            open[results.norm(name)] = { buf = b, items = {}, seen = {} }
+        end
+    end
+    if not next(open) then
+        return
+    end
+    for file, by_line in pairs(require("hurl.config").options.results.diagnostics and results.by_file or {}) do
+        for _, r in pairs(by_line) do
+            for _, a in ipairs(r.skipped and {} or r.asserts) do
+                local at = not a.success and M.where(r, a)
+                local script = at and open[results.norm(at.file)]
+                if script and at.line <= vim.api.nvim_buf_line_count(script.buf) then
+                    local key = at.line .. at.text
+                    if not script.seen[key] then
+                        script.seen[key] = true
+                        table.insert(script.items, {
+                            lnum = at.line - 1,
+                            col = math.max((at.col or 1) - 1, 0),
+                            severity = vim.diagnostic.severity.ERROR,
+                            source = "hurl",
+                            message = at.text .. " (" .. vim.fs.basename(file) .. ":" .. r.line .. ")",
+                        })
+                    end
+                end
+            end
+        end
+    end
+    for _, script in pairs(open) do
+        vim.diagnostic.set(M.ns, script.buf, script.items)
+    end
+end
+
 --- A script name for the request: its `# @name`, else `<file>-<index>`.
 local function suggested(e, file, phase)
     local base = e.name or (vim.fn.fnamemodify(file, ":t:r") .. "-" .. e.index)

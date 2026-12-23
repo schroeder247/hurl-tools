@@ -66,10 +66,10 @@ nvim-lspconfig is not needed.
 Install `schroeder247/hurl-tools.nvim` with a plugin manager.
 
 lazy.nvim: >lua
-    { "schroeder247/hurl-tools.nvim", ft = "hurl", opts = {} }
+    { "schroeder247/hurl-tools.nvim", ft = "hurl", cmd = "Hurl", opts = {} }
 <
-    Add `cmd = "Hurl"` to have |:Hurl| before a .hurl file is open, for
-    example for |:Hurl-init|, and `version = "*"` to follow releases.
+    `cmd = "Hurl"` gives you |:Hurl| before a .hurl file is open, for example
+    for |:Hurl-init|. Add `version = "*"` to follow releases.
 
 vim.pack (Neovim 0.12): >lua
     vim.pack.add({ "https://github.com/schroeder247/hurl-tools.nvim" })
@@ -100,8 +100,8 @@ is added to Neovim's PATH, so |:terminal| has the same `hurl-tools`.
 ==============================================================================
 3. Quick start                                               *hurl-quickstart*
 >vim
-    :Hurl init            " a project: .hurl/ with settings and a .env
-    :Hurl new users       " users.hurl, with a first request
+    :Hurl init            " a project (asks for the base URL and a first file)
+    :Hurl new users       " another file, starting with GET {{host}}/users
 <
     <CR>               send the request under the cursor
     .                  send it again
@@ -274,9 +274,9 @@ gd                      On a `{{variable}}`, go to where it is set: `.env`,
                         settings.json or a capture. On `# @before x.js` and
                         the like, open the script.
 
-|:Hurl-find|              Any request of the project, through |vim.ui.select()|:
-                        Telescope, fzf-lua, snacks and mini.pick show it when
-                        they replace that function.
+|:Hurl-find|              Any request of the project, or the one you name, through
+                        |vim.ui.select()|: Telescope, fzf-lua, snacks and
+                        mini.pick show it when they replace that function.
 
                                                              *hurl-ftplugin*
 In .hurl buffers 'commentstring' is `# %s`, so |gc| comments requests out;
@@ -468,13 +468,18 @@ Running ~
 :Hurl run-all           Run the project's files, those `files.patterns` names.
 
                                                                  *:Hurl-rerun*
-:Hurl rerun             Run the last run again.
+:Hurl rerun [failed]    Run the last run again. With `failed`, run only the
+                        project's files whose last results have a failure. In
+                        full, since a request can need what an earlier one
+                        captured.
 
                                                                 *:Hurl-cancel*
 :Hurl cancel            Stop running requests. Quitting Neovim does too.
 
                                                                  *:Hurl-watch*
-:Hurl watch             Run the file each time it is saved. Again: stop.
+:Hurl watch             Run the file each time it is saved, or a hook script,
+                        `.env` file, setting or helper file it can use is.
+                        Again: stop.
 
 Results ~
                                                               *:Hurl-response*
@@ -536,11 +541,15 @@ Results ~
 
 Finding and writing ~
                                                                   *:Hurl-find*
-:Hurl find              Go to any request of the project.
+:Hurl find [text]       Go to any request of the project. With {text}, only
+                        those with it in their name, URL or file; when one is
+                        left, go there. <Tab> completes `# @name`s.
 
                                                                    *:Hurl-new*
 :Hurl new [name]        Create a .hurl file beside the current one, with a
-                        first request. If the file is there, open it.
+                        first request at the path [name] says: `orders` starts
+                        with `GET {{host}}/orders`. If the file is there, open
+                        it.
 
                                                                *:Hurl-scratch*
 :Hurl scratch           Open the project's scratch file,
@@ -562,7 +571,8 @@ Finding and writing ~
                                                              *:Hurl-copy-curl*
 :Hurl copy-curl         Copy the request under the cursor as cURL. The command
                         comes from sending it, so it asks first when the
-                        request hasn't been sent.
+                        request hasn't been sent, or was edited or ran with
+                        another profile since.
 
                                                                 *:Hurl-export*
 :Hurl export [json|html]
@@ -575,7 +585,8 @@ Finding and writing ~
 Project ~
                                                                   *:Hurl-init*
 :Hurl init [dir]        Create a project: `.hurl/` with settings, `.env` and
-                        `.gitignore`. Asks for the base URL.
+                        `.gitignore`. Asks for the base URL, then for the name
+                        of a first request file.
 
                                                                *:Hurl-profile*
 :Hurl profile [name]    Pick the profile the project runs with. `none` for no

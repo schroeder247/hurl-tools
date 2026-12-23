@@ -82,6 +82,22 @@ function M.select(inner)
     vim.api.nvim_win_set_cursor(0, { f, 0 })
 end
 
+--- `gd`: where the {{variable}} under the cursor is set. On a hook comment
+--- (`# @after check.js`) the script, wherever on the line the cursor is.
+function M.definition()
+    local text = vim.api.nvim_get_current_line()
+    local name = text:match("^%s*#%s*@before%s+(%S+)")
+        or text:match("^%s*#%s*@after%s+(%S+)")
+        or text:match("^%s*#%s*@onError%s+(%S+)")
+    local file = name and require("hurl.scripts").path(project.root(vim.api.nvim_buf_get_name(0)), name)
+    if file then
+        vim.cmd("normal! m'")
+        vim.cmd("edit " .. vim.fn.fnameescape(file))
+        return
+    end
+    vim.lsp.buf.definition()
+end
+
 --- The .hurl files of a project (not under .hurl/ or node_modules/).
 function M.project_files(root)
     local files = vim.fs.find(function(name)
@@ -115,7 +131,10 @@ function M.project_requests(root)
             if r then
                 mark = results.failed(r) and "✗" or "✓"
             end
-            table.insert(out, { file = f, line = e.line, label = project.label(e), rel = rel, mark = mark })
+            table.insert(
+                out,
+                { file = f, line = e.line, label = project.label(e), name = e.name, rel = rel, mark = mark }
+            )
         end
     end
     return out
@@ -123,9 +142,37 @@ end
 
 --- Picks a request anywhere in the project and goes to it (vim.ui.select: Telescope,
 --- fzf-lua, snacks or mini.pick show it when they replace vim.ui.select).
-function M.find()
+---@param text? string only requests with this in their name, URL or file; one goes there
+function M.find(text)
     local root = project.current_root()
     local items = M.project_requests(root)
+    if text and text ~= "" and #items > 0 then
+        local exact = {}
+        local all = items
+        items = vim.tbl_filter(function(it)
+            if it.name == text then
+                table.insert(exact, it)
+            end
+            return (it.label .. " " .. it.rel):lower():find(text:lower(), 1, true) ~= nil
+        end, all)
+        items = #exact > 0 and exact or items
+        if #items == 0 then
+            vim.notify("No request matches " .. text, vim.log.levels.WARN, { title = "Hurl" })
+            return
+        end
+    end
+    local function go(it)
+        if not it then
+            return
+        end
+        vim.cmd("normal! m'")
+        vim.cmd("edit " .. vim.fn.fnameescape(it.file))
+        vim.api.nvim_win_set_cursor(0, { it.line, 0 })
+        vim.cmd("normal! zz")
+    end
+    if text and text ~= "" and #items == 1 then
+        return go(items[1])
+    end
     if #items == 0 then
         vim.notify("No requests in " .. vim.fn.fnamemodify(root, ":~"), vim.log.levels.WARN, { title = "Hurl" })
         return
@@ -145,14 +192,7 @@ function M.find()
             end
             return string.format("%s %-" .. width .. "s  %s:%d", it.mark, label, it.rel, it.line)
         end,
-    }, function(it)
-        if not it then
-            return
-        end
-        vim.cmd("edit " .. vim.fn.fnameescape(it.file))
-        vim.api.nvim_win_set_cursor(0, { it.line, 0 })
-        vim.cmd("normal! zz")
-    end)
+    }, go)
 end
 
 --- The file's requests in the location list (gO, as in help and markdown files).
