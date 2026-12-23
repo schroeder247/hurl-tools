@@ -119,13 +119,13 @@ export function registerWorkflows(context: vscode.ExtensionContext, tool: () => 
     const variablesView = new VariablesView(secrets, profiles, store, auth);
     const scriptsView = new ScriptsView();
     const responsesView = new ResponsesView(store);
-    const cookiesView = new CookiesView(tool);
+    const cookiesView = new CookiesView(tool, profiles);
     context.subscriptions.push(
         variablesView, scriptsView, responsesView, cookiesView,
         vscode.window.createTreeView('hurl.variables', { treeDataProvider: variablesView, showCollapseAll: true }),
         vscode.window.createTreeView('hurl.scripts', { treeDataProvider: scriptsView }),
         vscode.window.createTreeView('hurl.responses', { treeDataProvider: responsesView }),
-        vscode.window.createTreeView('hurl.cookies', { treeDataProvider: cookiesView, showCollapseAll: true })
+        cookiesView.view = vscode.window.createTreeView('hurl.cookies', { treeDataProvider: cookiesView, showCollapseAll: true })
     );
     context.subscriptions.push(store.onDidRecord(() => cookiesView.soon()));
     const viewCommands: Record<string, (node: any) => unknown> = {

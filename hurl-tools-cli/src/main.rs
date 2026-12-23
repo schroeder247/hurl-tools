@@ -165,6 +165,9 @@ enum Command {
     Cookies {
         #[command(subcommand)]
         action: Option<cookies::Action>,
+        /// The cookies of runs with this profile: each keeps its own
+        #[arg(short, long, global = true)]
+        profile: Option<String>,
         /// Project folder (default: the nearest folder with .hurl/)
         #[arg(long, global = true)]
         root: Option<PathBuf>,
@@ -324,7 +327,12 @@ fn main() -> Result<()> {
             std::process::exit(code);
         }
         Command::Check { root, json } => check::run(root, json),
-        Command::Cookies { action, root, json } => cookies::run(action, root, json),
+        Command::Cookies {
+            action,
+            profile,
+            root,
+            json,
+        } => cookies::run(action, root, profile, json),
         Command::Settings {
             filter,
             all,

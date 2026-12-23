@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { findHurlFiles } from './discovery';
 import { parseJson } from './json';
 import { parseEntries } from './model';
-import { captureFile, capturesOf, hookTemplate, scriptPhase, isValidSecretName, parseDotenv, inheritedLevels, readSettings } from './project';
+import { capturesOf, profileFiles, hookTemplate, scriptPhase, isValidSecretName, parseDotenv, inheritedLevels, readSettings } from './project';
 import {
     addProfile, attachHook, removeDotenv, removeProfile, removeSettingsVariable, renameDotenv, renameProfile,
     renameSettingsVariable, requireSecret, setDotenv, unrequireSecret, setSettingsVariable, settingsVariables, typedValue, readSettingsJson
@@ -593,11 +593,14 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         const to = await askName(`Rename profile ${node.name}`, node.name, ownProfiles(node.root), 'already a profile', '');
         if (to && to !== node.name) {
             await editText(settingsFile(node.root), (text) => renameProfile(text, node.name, to));
-            // What its runs captured goes with it.
-            const captures = (name: string) => path.join(node.root, '.hurl', captureFile(name));
-            await fs.promises.rm(captures(to), { force: true });
-            if (fs.existsSync(captures(node.name))) {
-                await fs.promises.rename(captures(node.name), captures(to));
+            // What its runs captured, and their cookies, go with it.
+            const files = (name: string) => profileFiles(name).map((f) => path.join(node.root, '.hurl', f));
+            const from = files(node.name);
+            for (const [i, file] of files(to).entries()) {
+                await fs.promises.rm(file, { force: true });
+                if (fs.existsSync(from[i])) {
+                    await fs.promises.rename(from[i], file);
+                }
             }
             if (this.profiles.forRoot(node.root) === node.name) {
                 await this.profiles.setForRoot(node.root, to);
@@ -612,7 +615,9 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         const ok = await vscode.window.showWarningMessage(`Delete profile ${node.name} and its variables?`, { modal: true }, 'Delete');
         if (ok === 'Delete') {
             await editText(settingsFile(node.root), (text) => removeProfile(text, node.name));
-            await fs.promises.rm(path.join(node.root, '.hurl', captureFile(node.name)), { force: true });
+            for (const file of profileFiles(node.name)) {
+                await fs.promises.rm(path.join(node.root, '.hurl', file), { force: true });
+            }
             if (this.profiles.forRoot(node.root) === node.name) {
                 await this.profiles.setForRoot(node.root, undefined);
             }

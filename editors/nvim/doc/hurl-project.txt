@@ -251,7 +251,8 @@ body.
 
 Cookies a server sets are kept in `.hurl/cache/cookies.txt` and sent with
 later requests of the project, also from other files and in later runs, so a
-login in one file serves the others. The Headers view lists the cookies a
+login in one file serves the others. Each profile keeps its own, in
+`cookies.<profile>.txt` there. The Headers view lists the cookies a
 response set. To add one yourself, use a [Cookies] section.
 
 `"cookies": { "persist": false }` keeps them within a run. See

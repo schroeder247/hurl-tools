@@ -1,13 +1,13 @@
-//! `hurl-tools cookies`: the cookies kept between runs (`.hurl/cache/cookies.txt`), with
-//! what set each one, to list, set and delete. The editors' cookie views use it too.
+//! `hurl-tools cookies`: the cookies kept between runs (`.hurl/cache/cookies.txt`, or
+//! `cookies.<profile>.txt` for a profile), with what set each one, to list, set and delete. The editors' cookie views use it too.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use hurl_runner::cookie_jar::{self, JarCookie};
+use hurl_runner::cookie_jar_file;
 use hurl_runner::runlog::{self, By};
-use hurl_runner::COOKIE_JAR;
 
 #[derive(clap::Subcommand, Debug)]
 pub enum Action {
@@ -96,11 +96,17 @@ fn checked(what: &str, text: &str, or: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn run(action: Option<Action>, root: Option<PathBuf>, json: bool) -> Result<()> {
+pub fn run(
+    action: Option<Action>,
+    root: Option<PathBuf>,
+    profile: Option<String>,
+    json: bool,
+) -> Result<()> {
     let root = project(root)?;
-    let jar = root.join(COOKIE_JAR);
+    let profile = profile.as_deref().filter(|p| !p.is_empty());
+    let jar = cookie_jar_file(&root, profile);
     let changed = match action.unwrap_or(Action::List) {
-        Action::List => return list(&root, json),
+        Action::List => return list(&root, profile, &jar, json),
         Action::Set {
             domain,
             name,
@@ -175,11 +181,10 @@ pub fn run(action: Option<Action>, root: Option<PathBuf>, json: bool) -> Result<
         })?,
     };
     if jar.exists() {
-        runlog::save_origins(&root.join(runlog::ORIGINS), &jar)
-            .context("could not note what set the cookies")?;
+        runlog::save_origins(&jar).context("could not note what set the cookies")?;
     }
     if json {
-        return list(&root, true);
+        return list(&root, profile, &jar, true);
     }
     println!(
         "{changed} cookie{} changed",
@@ -202,9 +207,9 @@ fn remove(jar: &Path, gone: impl Fn(&JarCookie) -> bool) -> Result<usize> {
     Ok(n)
 }
 
-fn list(root: &Path, json: bool) -> Result<()> {
-    let cookies = cookie_jar::read(&root.join(COOKIE_JAR));
-    let origins = runlog::origins(&root.join(runlog::ORIGINS));
+fn list(root: &Path, profile: Option<&str>, jar: &Path, json: bool) -> Result<()> {
+    let cookies = cookie_jar::read(jar);
+    let origins = runlog::origins(jar);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -227,12 +232,12 @@ fn list(root: &Path, json: bool) -> Result<()> {
             .collect();
         println!(
             "{}",
-            serde_json::json!({ "version": 1, "root": root, "cookies": list })
+            serde_json::json!({ "version": 1, "root": root, "profile": profile, "cookies": list })
         );
         return Ok(());
     }
     if cookies.is_empty() {
-        println!("No cookies in {}.", root.join(COOKIE_JAR).display());
+        println!("No cookies in {}.", jar.display());
     }
     let mut cookies = cookies;
     cookies.sort_by(|a, b| (&a.domain, &a.path, &a.name).cmp(&(&b.domain, &b.path, &b.name)));

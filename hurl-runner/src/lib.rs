@@ -37,7 +37,8 @@ pub mod request_edit;
 pub mod runlog;
 pub mod trace;
 
-use hurl_script::captures::capture_file;
+use hurl_script::profile_files::capture_file;
+pub use hurl_script::profile_files::cookie_jar as cookie_jar_file;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -462,7 +463,7 @@ struct ReportsConfig {
 struct CookiesConfig {
     input: Option<PathBuf>,
     output: Option<PathBuf>,
-    /// Keep cookies between runs and files in the project's jar ([`COOKIE_JAR`]), so a
+    /// Keep cookies between runs and files in the project's jar ([`cookie_jar_file`]), so a
     /// login in one file serves the others. On unless `"persist": false`, or `input` /
     /// `output` name files of their own.
     persist: Option<bool>,
@@ -473,6 +474,9 @@ struct CookiesConfig {
     /// the same time don't overwrite each other's cookies. Set by the runner, not settings.
     #[serde(skip)]
     run_jar: Option<PathBuf>,
+    /// The profile the run uses: each has a jar of its own. Set with the profile.
+    #[serde(skip)]
+    profile: Option<String>,
 }
 
 impl CookiesConfig {
@@ -483,11 +487,12 @@ impl CookiesConfig {
             && self.input.is_none()
             && self.output.is_none()
     }
-}
 
-/// The project's cookie jar (Netscape format, as Hurl reads and writes it). Under
-/// `.hurl/cache/`, so it is never committed and Clear Cache leaves it alone.
-pub const COOKIE_JAR: &str = ".hurl/cache/cookies.txt";
+    /// The project's jar for the run's profile, relative to the project.
+    fn project_jar(&self) -> PathBuf {
+        cookie_jar_file(Path::new(""), self.profile.as_deref())
+    }
+}
 
 /// Whether `dir` is a project folder: it has `.hurl/` and is not itself inside one. A file
 /// kept in `.hurl/` (the scratch file in `.hurl/cache/`) belongs to the project above, even
@@ -711,6 +716,7 @@ impl HurlConfig {
             if let Some(a) = &profile.auth {
                 auth::overlay(&mut self.auth, a);
             }
+            self.cookies.profile = Some(profile_name.to_string());
         } else {
             anyhow::bail!("Profile '{}' not found", profile_name);
         }
@@ -1053,12 +1059,12 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
         let jar = config
             .cookies
             .run_jar
-            .as_deref()
-            .unwrap_or(Path::new(COOKIE_JAR));
+            .clone()
+            .unwrap_or_else(|| config.cookies.project_jar());
         if jar.is_file() {
-            builder.option_path("--cookie", jar);
+            builder.option_path("--cookie", &jar);
         }
-        builder.option_path("--cookie-jar", jar);
+        builder.option_path("--cookie-jar", &jar);
     }
 
     // Files
@@ -1742,10 +1748,11 @@ pub fn session_settings(
     config.variables.inline.clear();
     if config.cookies.uses_project_jar() {
         let jar = scratch.join("cookies.txt");
-        let known = cookie_jar::without_redacted(cookie_jar::read(Path::new(COOKIE_JAR)));
+        let project_jar = config.cookies.project_jar();
+        let known = cookie_jar::without_redacted(cookie_jar::read(&project_jar));
         fs::write(&jar, cookie_jar::serialize(&known))
             .context("copying the project's cookie jar")?;
-        runlog::load_origins(Path::new(runlog::ORIGINS));
+        runlog::load_origins(&project_jar);
         config.cookies.run_jar = Some(jar);
     } else {
         config.cookies.output = None;
@@ -2200,20 +2207,21 @@ fn run_hurl_with_report(
 
     // The project's cookie jar exists before the run, so every request (also when hooks run
     // them one by one) reads what the previous ones set, and Hurl can write it at the end.
-    if config.cookies.uses_project_jar() && !Path::new(COOKIE_JAR).exists() {
+    let project_jar = config.cookies.project_jar();
+    if config.cookies.uses_project_jar() && !project_jar.exists() {
         let _ = create_private_dir(Path::new(".hurl/cache"));
-        let _ = fs::write(COOKIE_JAR, "# Netscape HTTP Cookie File\n");
+        let _ = fs::write(&project_jar, "# Netscape HTTP Cookie File\n");
     }
     // Hurl writes the run's cookies to a copy; the changes go back into the project's jar
     // when the run ends, under a lock, so concurrent runs keep each other's cookies.
     let jar_before = if config.cookies.uses_project_jar() {
         let copy = report_dir.join("cookies.txt");
-        let before = cookie_jar::read(Path::new(COOKIE_JAR));
+        let before = cookie_jar::read(&project_jar);
         let sent = cookie_jar::without_redacted(before.clone());
         fs::write(&copy, cookie_jar::serialize(&sent))
             .context("copying the project's cookie jar")?;
         config.cookies.run_jar = Some(copy);
-        runlog::load_origins(Path::new(runlog::ORIGINS));
+        runlog::load_origins(&project_jar);
         Some(before)
     } else {
         None
@@ -2334,9 +2342,10 @@ fn run_hurl_with_report(
     if let (Some(before), Some(copy)) = (&jar_before, &config.cookies.run_jar) {
         // A redacted cookie isn't saved: it is a secret, and useless as `***`.
         let after = cookie_jar::without_redacted(cookie_jar::read(copy));
-        if let Err(e) = cookie_jar::merge_into(Path::new(COOKIE_JAR), before, &after) {
+        if let Err(e) = cookie_jar::merge_into(&project_jar, before, &after) {
             logging::warn_user(&format!(
-                "could not update the cookie jar {COOKIE_JAR}: {e}"
+                "could not update the cookie jar {}: {e}",
+                project_jar.display()
             ));
         }
     }
@@ -2344,7 +2353,8 @@ fn run_hurl_with_report(
     // A server can echo a secret back (in a body or header). Hurl only redacts what it
     // prints itself, so mask secret values in the report before the cache and `--json`.
     redact_report(&report_dir, &known_secrets(&config));
-    curl_with_project_jar(&report_dir, config.cookies.uses_project_jar());
+    let kept = config.cookies.uses_project_jar();
+    curl_with_project_jar(&report_dir, kept.then_some(project_jar.as_path()));
     flag_failed_captures(&report_dir);
     // Files run by Hurl in one go: their steps, from its report.
     let scripted_paths: Vec<&PathBuf> = scripted.iter().map(|(f, _)| f).collect();
@@ -2358,7 +2368,7 @@ fn run_hurl_with_report(
         &sources,
     );
     if jar_before.is_some() {
-        let saved = runlog::save_origins(Path::new(runlog::ORIGINS), Path::new(COOKIE_JAR));
+        let saved = runlog::save_origins(&project_jar);
         if let Err(e) = saved {
             tracing::warn!(error = %e, "could not save where the cookies came from");
         }
@@ -2780,7 +2790,7 @@ fn secret_values(config: &HurlConfig) -> BTreeMap<String, String> {
 /// The cURL commands in the report read the run's private copy of the cookie jar, which is
 /// gone once the run ends: point them at the project's jar (run from the project folder),
 /// or drop the option when the project keeps no jar.
-fn curl_with_project_jar(report_dir: &Path, project_jar: bool) {
+fn curl_with_project_jar(report_dir: &Path, project_jar: Option<&Path>) {
     let report = report_dir.join("report.json");
     let Some(mut doc) = fs::read_to_string(&report)
         .ok()
@@ -2790,9 +2800,9 @@ fn curl_with_project_jar(report_dir: &Path, project_jar: bool) {
     };
     let copy = report_dir.join("cookies.txt").display().to_string();
     // Absolute, so the copied command works from any folder.
-    let jar = project_jar.then(|| {
-        fs::canonicalize(COOKIE_JAR)
-            .unwrap_or_else(|_| PathBuf::from(COOKIE_JAR))
+    let jar = project_jar.map(|jar| {
+        fs::canonicalize(jar)
+            .unwrap_or_else(|_| jar.to_path_buf())
             .display()
             .to_string()
     });

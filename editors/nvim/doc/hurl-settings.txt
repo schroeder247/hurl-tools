@@ -531,8 +531,8 @@ cookies.output                                  *hurl-settings-cookies.output*
 
 cookies.persist                                *hurl-settings-cookies.persist*
     Keep cookies in the project's jar (.hurl/cache/cookies.txt) between
-    requests, files and runs, so a login in one file serves the others.
-    Ignored when input or output names a file.
+    requests, files and runs, so a login in one file serves the others. Each
+    profile has a jar of its own. Ignored when input or output names a file.
     Type: boolean. Default: true.
 
 ==============================================================================

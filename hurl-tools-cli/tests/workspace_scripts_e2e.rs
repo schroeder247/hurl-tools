@@ -610,3 +610,59 @@ fn hooks_see_earlier_results_of_their_own_profile_only() {
     me("prod", "none");
     me("dev", "/secret");
 }
+
+#[test]
+fn each_profile_keeps_its_own_cookies() {
+    let host = echo_server();
+    let p = tempfile::tempdir().unwrap();
+    let root = p.path();
+    write(
+        &root.join(".hurl/settings.json"),
+        &format!(
+            r#"{{"variables": {{"inline": {{"host": "{host}"}}}}, "profiles": {{"dev": {{}}, "x y": {{}}}}}}"#
+        ),
+    );
+    write(
+        &root.join(".hurl/scripts/login.js"),
+        r#"cookies.set("sid", vars.get("who"), { domain: "127.0.0.1" });"#,
+    );
+    write(
+        &root.join("login.hurl"),
+        "# @after login.js\nGET {{host}}/login\nHTTP 200\n",
+    );
+    write(
+        &root.join("sent.hurl"),
+        "GET {{host}}/me\nHTTP 200\n[Asserts]\njsonpath \"$.headers.cookie\" == \"sid={{who}}\"\n",
+    );
+    write(
+        &root.join("none.hurl"),
+        "GET {{host}}/me\nHTTP 200\n[Asserts]\njsonpath \"$.headers.cookie\" not exists\n",
+    );
+    let ok = |profile: &str, who: &str, file: &str| {
+        let who = format!("who={who}");
+        let mut args = vec!["--variable", &who, file];
+        if !profile.is_empty() {
+            args.extend(["--profile", profile]);
+        }
+        let (code, _, err) = run(root, &args);
+        assert_eq!(code, 0, "{profile:?} {file}: {err}");
+    };
+    ok("dev", "dev", "login.hurl");
+    ok("dev", "dev", "sent.hurl");
+    ok("x y", "", "none.hurl");
+    ok("", "", "none.hurl");
+    ok("x y", "xy", "login.hurl");
+    ok("", "plain", "login.hurl");
+    for (profile, who) in [("dev", "dev"), ("x y", "xy"), ("", "plain")] {
+        ok(profile, who, "sent.hurl");
+        let out = Command::new(BIN)
+            .args(["cookies", "--json", "--profile", profile])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["cookies"].as_array().unwrap().len(), 1, "{doc}");
+        assert_eq!(doc["cookies"][0]["value"], who, "{doc}");
+        assert!(doc["cookies"][0]["by"].is_object(), "{doc}");
+    }
+}
