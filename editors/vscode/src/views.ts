@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { findHurlFiles, isLibraryFile } from './discovery';
+import { findHurlFiles, isLibraryFile, onFoldersChange } from './discovery';
 import { calledHelpers } from './helpers';
 import { HurlEntry, parseEntries } from './model';
 import { inheritedLevels, levelValueCount } from './project';
@@ -33,6 +33,7 @@ export class RequestsView implements vscode.TreeDataProvider<RequestNode>, vscod
             watcher,
             watcher.onDidCreate(() => this.refresh(true)),
             watcher.onDidDelete(() => this.refresh(true)),
+            onFoldersChange(() => this.refresh(true)),
             watcher.onDidChange(() => this.refresh()),
             vscode.workspace.onDidChangeWorkspaceFolders(() => this.refresh(true)),
             vscode.workspace.onDidChangeTextDocument((e) => {

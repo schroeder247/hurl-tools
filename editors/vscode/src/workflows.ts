@@ -27,7 +27,7 @@ import { RequestLog } from './log';
 import { summarize } from './logFormat';
 import { readProfiles } from './profiles';
 import { addCi } from './ci';
-import { findHurlFiles } from './discovery';
+import { findHurlFiles, onFoldersChange } from './discovery';
 import { RunDiagnostics } from './problems';
 import { Scratch } from './scratch';
 import { ApiSync } from './sync';
@@ -703,6 +703,6 @@ function trackHurlPresence(context: vscode.ExtensionContext): void {
         timer = setTimeout(() => void update(), 500);
     };
     const watcher = vscode.workspace.createFileSystemWatcher('**/{*.hurl,.hurl/**}', false, true, false);
-    context.subscriptions.push(watcher, watcher.onDidCreate(soon), watcher.onDidDelete(soon), vscode.workspace.onDidChangeWorkspaceFolders(soon), { dispose: () => clearTimeout(timer) });
+    context.subscriptions.push(watcher, watcher.onDidCreate(soon), watcher.onDidDelete(soon), onFoldersChange(soon), vscode.workspace.onDidChangeWorkspaceFolders(soon), { dispose: () => clearTimeout(timer) });
     void update();
 }
