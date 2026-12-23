@@ -14,6 +14,7 @@ name = "hurl-dap"
 path = "src/main.rs"
 
 [dependencies]
+hurl-project = { path = "../hurl-project" }
 hurl-embedded = { path = "../hurl-embedded" }
 hurl-runner = { path = "../hurl-runner", default-features = false }
 chrono.workspace = true

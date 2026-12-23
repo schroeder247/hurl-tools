@@ -85,7 +85,7 @@ Next: the 10-minute tutorial [Your first API tests](https://github.com/schroeder
 | Path | What |
 |---|---|
 | `hurl-tools-cli/` | The `hurl-tools` binary: `run`, `lsp`, `dap`, `mcp`, `init`, `sync`, `check`, `auth`, `hurl`... |
-| `hurl-runner/`, `hurl-lsp/`, `hurl-dap/`, `hurl-script/`, `hurl-mcp/` | The runner, language server, debug adapter, script engine and MCP server it's built from |
+| `hurl-project/`, `hurl-runner/`, `hurl-lsp/`, `hurl-dap/`, `hurl-script/`, `hurl-mcp/` | What a project's files mean, and the runner, language server, debug adapter, script engine and MCP server built on it |
 | `editors/vscode/`, `editors/nvim/`, `editors/agent-plugin/` | Editor and agent integrations |
 | `docs/`, `wiki/` | The user guide and the wiki's source |
 

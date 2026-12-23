@@ -23,13 +23,10 @@
 pub mod auth;
 pub mod cookie_jar;
 pub mod dataflow;
-pub mod dotenv;
 pub mod git_ignore;
 pub mod header_check;
 pub mod history;
 pub mod hooks;
-pub mod jsonc;
-pub mod levels;
 pub mod logging;
 pub mod partial;
 pub mod passing;
@@ -38,8 +35,10 @@ pub mod request_edit;
 pub mod runlog;
 pub mod trace;
 
-use hurl_script::profile_files::capture_file;
-pub use hurl_script::profile_files::cookie_jar as cookie_jar_file;
+use hurl_project::profile_files::capture_file;
+pub use hurl_project::profile_files::cookie_jar as cookie_jar_file;
+pub use hurl_project::{dotenv, is_project_dir, jsonc, levels};
+use hurl_project::{requests, variables};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -48,8 +47,8 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -63,12 +62,6 @@ const DEFAULT_RETRY_INTERVAL: u64 = 1000;
 
 /// Estimated number of arguments for pre-allocation.
 const ESTIMATED_ARG_COUNT: usize = 64;
-
-/// Environment file patterns to discover.
-static ENV_PATTERNS: &[&str] = &[".hurl/.env", ".hurl/.env.local"];
-
-/// Config file name.
-static CONFIG_FILE: &str = ".hurl/settings.json";
 
 /// Special variable keys that should not be passed as --variable.
 static SPECIAL_VAR_KEYS: Lazy<[&str; 6]> = Lazy::new(|| {
@@ -96,7 +89,14 @@ struct Args {
     command: Option<Command>,
 
     #[command(flatten)]
-    run: Option<RunArgs>,
+    run: RunArgs,
+}
+
+/// Run .hurl files with the project's settings, profiles, .env files, scripts and auth
+#[derive(Parser, Debug)]
+struct RunCommand {
+    #[command(flatten)]
+    run: RunArgs,
 }
 
 /// Arguments for running Hurl files.
@@ -223,6 +223,12 @@ struct HurlConfig {
     /// The settings file each inline variable came from, when levels were merged.
     #[serde(skip)]
     inline_origins: HashMap<String, PathBuf>,
+    /// Inline variables of upper levels: a captured value wins over them.
+    #[serde(skip)]
+    under_captures: BTreeSet<String>,
+    /// Variables in the project's own `variables.files`: they win over a captured value.
+    #[serde(skip)]
+    over_captures: BTreeSet<String>,
     /// Authentication for every request (`docs/AUTH.md`): an object, `"none"` or absent.
     #[serde(default)]
     auth: Value,
@@ -496,13 +502,6 @@ impl CookiesConfig {
     }
 }
 
-/// Whether `dir` is a project folder: it has `.hurl/` and is not itself inside one. A file
-/// kept in `.hurl/` (the scratch file in `.hurl/cache/`) belongs to the project above, even
-/// once its results were cached in a `.hurl/cache/.hurl/` of their own.
-pub fn is_project_dir(dir: &Path) -> bool {
-    dir.join(".hurl").is_dir() && !dir.components().any(|c| c.as_os_str() == ".hurl")
-}
-
 /// File handling configuration.
 #[derive(Debug, Default, Clone, Deserialize)]
 struct FilesConfig {
@@ -630,84 +629,65 @@ fn toml_to_json(toml: toml::Value) -> serde_json::Value {
 // ============================================================================
 
 impl HurlConfig {
-    /// Loads configuration from the specified path or discovers it automatically.
-    ///
-    /// # Config File Discovery
-    ///
-    /// If no path is specified, searches current and parent directories for:
-    /// 1. `hurl.settings.json`
-    /// 2. `hurl.config`
-    fn load(path: Option<&Path>) -> Result<Self> {
-        if path.is_none() {
-            // The workspace's and projects' settings, the nearest winning.
-            let lv = levels::levels(&std::env::current_dir()?);
-            if lv.iter().any(|l| l.settings_path().is_file()) {
-                for l in &lv {
-                    let p = l.settings_path();
-                    if let Ok(text) = fs::read_to_string(&p) {
-                        jsonc::parse(&text)
-                            .map_err(anyhow::Error::msg)
-                            .with_context(|| {
-                                format!("Failed to parse JSON config: {}", p.display())
-                            })?;
-                    }
-                }
-                let (merged, origins) = levels::merged_settings(&lv);
-                let mut config: Self = serde_json::from_value(merged)
-                    .context("A setting has a value of the wrong type (`hurl-tools check` shows which one, and where)")?;
-                config.inline_origins = origins.into_iter().collect();
-                tracing::debug!(levels = ?lv.iter().map(|l| l.dir.display().to_string()).collect::<Vec<_>>(), "settings levels");
-                return Ok(config);
+    /// Loads the settings file at `path` (JSON, or TOML), or those of the project at `dir`.
+    fn load(path: Option<&Path>, dir: &Path) -> Result<Self> {
+        let Some(path) = path else {
+            let (settings, origins) = levels::project_settings(dir)?;
+            if settings.is_null() {
+                return Ok(Self::default());
             }
-        }
-        let config_path = match path {
-            Some(p) => Some(p.to_path_buf()),
-            None => Self::find_config()?,
+            let mut config: Self = serde_json::from_value(settings)
+                .context("A setting has a value of the wrong type (`hurl-tools check` shows which one, and where)")?;
+            config.inline_origins = origins.into_iter().collect();
+            return Ok(config);
         };
-
-        match config_path {
-            Some(path) => {
-                let content = fs::read_to_string(&path)
-                    .with_context(|| format!("Failed to read config: {}", path.display()))?;
-
-                if path.extension().is_some_and(|e| e == "json") {
-                    jsonc::parse_into(&content)
-                        .with_context(|| format!("Failed to parse JSON config: {}", path.display()))
-                } else {
-                    let toml_value: toml::Value = toml::from_str(&content).with_context(|| {
-                        format!("Failed to parse TOML config: {}", path.display())
-                    })?;
-
-                    let json_value = toml_to_json(toml_value);
-                    serde_json::from_value(json_value).with_context(|| {
-                        format!("Failed to convert TOML config: {}", path.display())
-                    })
-                }
-            }
-            None => Ok(Self::default()),
+        let content = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read config: {}", path.display()))?;
+        if path.extension().is_some_and(|e| e == "json") {
+            return jsonc::parse_into(&content)
+                .with_context(|| format!("Failed to parse JSON config: {}", path.display()));
         }
+        let toml_value: toml::Value = toml::from_str(&content)
+            .with_context(|| format!("Failed to parse TOML config: {}", path.display()))?;
+        serde_json::from_value(toml_to_json(toml_value))
+            .with_context(|| format!("Failed to convert TOML config: {}", path.display()))
     }
 
-    /// Searches for a config file in current and parent directories.
-    fn find_config() -> Result<Option<PathBuf>> {
-        let mut current = std::env::current_dir()?;
-        loop {
-            let config_path = current.join(CONFIG_FILE);
-            if config_path.exists() {
-                return Ok(Some(config_path));
-            }
-            if !current.pop() {
-                break;
-            }
+    /// The variables that runs of the project at `root` start with, each kind where it
+    /// ranks ([`variables`]). `own_file`: these settings are from one file (`--config`), not
+    /// from the project's levels.
+    fn order_variables(&mut self, root: &Path, captures: &Path, own_file: bool) {
+        let lv = levels::levels(root);
+        let naming = (!own_file).then(|| variables::naming_level(&lv)).flatten();
+        let order = variables::Order::new(root, &lv, &self.variables.files, naming, captures);
+        for name in order.overridden(&self.inline_origins) {
+            tracing::debug!(variable = %name, "a nearer level's file overrides the workspace settings");
+            self.variables.inline.remove(&name);
+            self.inline_origins.remove(&name);
         }
-        Ok(None)
+        self.under_captures = self
+            .inline_origins
+            .iter()
+            .filter(|(_, from)| !order.is_own(from))
+            .map(|(name, _)| name.clone())
+            .collect();
+        self.over_captures = order.over_captures();
+        self.variables.files = order.paths();
+    }
+
+    /// Sets a variable over everything the settings and files say (a profile's, or
+    /// `--variable`).
+    fn set_variable(&mut self, name: &str, value: Value) {
+        self.inline_origins.remove(name);
+        self.under_captures.remove(name);
+        self.variables.inline.insert(name.to_string(), value);
     }
 
     /// Applies a named profile's settings to this config.
     fn apply_profile(&mut self, profile_name: &str) -> Result<()> {
-        if let Some(profile) = self.profiles.get(profile_name) {
-            for (k, v) in &profile.variables {
-                self.variables.inline.insert(k.clone(), v.clone());
+        if let Some(profile) = self.profiles.get(profile_name).cloned() {
+            for (k, v) in profile.variables {
+                self.set_variable(&k, v);
             }
             if let Some(insecure) = profile.insecure {
                 self.http.insecure = insecure;
@@ -1016,11 +996,8 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     }
     for (name, value) in &config.variables.inline {
         if !SPECIAL_VAR_KEYS.contains(&name.as_str()) {
-            let value_str = match value {
-                serde_json::Value::String(s) => s.clone(),
-                serde_json::Value::Number(n) => n.to_string(),
-                serde_json::Value::Bool(b) => b.to_string(),
-                _ => continue,
+            let Some(value_str) = scalar_text(value) else {
+                continue;
             };
             builder.option_str("--variable", &dotenv::variable_arg(name, &value_str));
         }
@@ -1096,35 +1073,18 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
 // Entry Detection
 // ============================================================================
 
-/// HTTP methods that start an entry.
-static HTTP_METHODS: &[&str] = &[
-    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT", "LINK",
-    "UNLINK", "PURGE", "LOCK", "UNLOCK", "PROPFIND", "VIEW",
-];
-
 /// Finds the entry number (1-indexed) that contains the given line number.
 ///
 /// A line in the comment block right above a request (`# @name`, `# @before`, a
 /// description) belongs to that request, and so does anything before the first request:
-/// `--at-line` must never widen to the whole file. Lines inside a ``` body never start a
-/// request. Returns None only for a file without requests.
+/// `--at-line` must never widen to the whole file. Returns None only for a file without requests.
 fn find_entry_at_line(content: &str, line_number: u32) -> Option<u32> {
     let lines: Vec<&str> = content.lines().collect();
-    let mut starts: Vec<usize> = Vec::new(); // 1-indexed request lines
-    let mut fenced = false;
-    for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced {
-            continue;
-        }
-        if partial::is_request_line(trimmed) {
-            starts.push(idx + 1);
-        }
-    }
+    // From 1, as `line_number`.
+    let starts: Vec<usize> = requests::request_lines(&lines)
+        .into_iter()
+        .map(|i| i + 1)
+        .collect();
     if starts.is_empty() {
         return None;
     }
@@ -1146,38 +1106,6 @@ fn find_entry_at_line(content: &str, line_number: u32) -> Option<u32> {
 }
 
 // ============================================================================
-// Environment File Discovery
-// ============================================================================
-
-/// Discovers the `.env` files of the workspace and project levels above the current
-/// directory, lowest precedence first: upper levels before lower ones, and in each level
-/// `.env`, `.env.local`, then `.env.<HURL_ENV>`.
-fn discover_env_files() -> SmallVec<[PathBuf; 4]> {
-    let current_dir = std::env::current_dir().unwrap_or_default();
-    let hurl_env = std::env::var("HURL_ENV").ok();
-    let lv = levels::levels(&current_dir);
-    if !lv.is_empty() {
-        return levels::env_files(&lv, hurl_env.as_deref())
-            .into_iter()
-            .collect();
-    }
-    let mut env_files = SmallVec::new();
-    for pattern in ENV_PATTERNS {
-        let path = current_dir.join(pattern);
-        if path.exists() {
-            env_files.push(path);
-        }
-    }
-    if let Some(env) = hurl_env {
-        let env_specific = current_dir.join(format!(".hurl/.env.{}", env));
-        if env_specific.exists() {
-            env_files.push(env_specific);
-        }
-    }
-    env_files
-}
-
-// ============================================================================
 // Main Entry Point
 // ============================================================================
 
@@ -1187,44 +1115,23 @@ pub fn main() -> Result<()> {
 }
 
 /// Runs hurl-runner with `args` (the first item is the program name).
-pub fn main_with_args<I, T>(args: I) -> Result<()>
+fn main_with_args<I, T>(args: I) -> Result<()>
 where
     I: IntoIterator<Item = T>,
-    T: Into<std::ffi::OsString> + Clone,
+    T: Into<OsString> + Clone,
 {
     let args = Args::parse_from(args);
-
-    // Handle subcommands
-    if let Some(command) = args.command {
-        return match command {
-            Command::Run(run_args) => run_hurl(run_args),
-        };
+    match args.command {
+        Some(Command::Run(run)) => run_hurl(run),
+        None => run_hurl(args.run),
     }
+}
 
-    // Handle direct file arguments (default run mode)
-    // If no arguments at all, still try run_hurl — glob patterns from config may provide files
-    let run_args = args.run.unwrap_or_else(|| RunArgs {
-        files: Vec::new(),
-        folders: Vec::new(),
-        config: None,
-        profile: None,
-        output: None,
-        format: "text".to_string(),
-        verbose: false,
-        at_line: None,
-        to_line: None,
-        from_line: None,
-        cache_captures: false,
-        cache_file: None,
-        no_color: false,
-        secret: Vec::new(),
-        variable: Vec::new(),
-        secrets_file: None,
-        json: false,
-        log_level: None,
-        trace: None,
-    });
-    run_hurl(run_args)
+/// `hurl-tools run` with `args`, without the program's name. There are no commands here: a
+/// folder can be called `run`.
+pub fn run_command(args: impl IntoIterator<Item = OsString>) -> Result<()> {
+    let name = OsString::from("hurl-tools run");
+    run_hurl(RunCommand::parse_from(std::iter::once(name).chain(args)).run)
 }
 
 fn run_hurl(mut args: RunArgs) -> Result<()> {
@@ -1258,43 +1165,17 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
                 .with_context(|| format!("entering the project {}", root.display()))?;
         }
     }
-    let mut config = HurlConfig::load(args.config.as_deref())
+    let mut config = HurlConfig::load(args.config.as_deref(), &std::env::current_dir()?)
         .context("loading the project settings (.hurl/settings.json)")?;
     tracing::debug!(config = ?args.config, cwd = %std::env::current_dir().unwrap_or_default().display(), "settings loaded");
 
-    // Discover and add .env files
-    let discovered_env_files = discover_env_files();
-    // Env files first, in order (Hurl lets a later variables file win), then the files
-    // settings name.
-    config
-        .variables
-        .files
-        .retain(|f| !discovered_env_files.contains(f));
-    let named = std::mem::take(&mut config.variables.files);
-    config.variables.files = discovered_env_files.iter().cloned().chain(named).collect();
-
-    // What earlier runs with the same profile captured
-    let cache_file = args.cache_file.clone().unwrap_or_else(|| {
-        let root = std::env::current_dir().unwrap_or_default();
-        capture_file(&root, args.profile.as_deref())
-    });
-    if cache_file.exists() && !config.variables.files.contains(&cache_file) {
-        // Insert cache file right after discovered env files, before inline vars
-        let insert_pos = config
-            .variables
-            .files
-            .iter()
-            .rposition(|f| discovered_env_files.contains(f))
-            .map(|i| i + 1)
-            .unwrap_or(config.variables.files.len());
-        config
-            .variables
-            .files
-            .insert(insert_pos, cache_file.clone());
-    }
-
-    // The nearest level wins: a value in a project's .env beats a workspace's settings.
-    shadow_inline_by_nearer_env(&mut config, &discovered_env_files);
+    // The project's variables, with what earlier runs with the same profile captured.
+    let root = std::env::current_dir().unwrap_or_default();
+    let captures = args
+        .cache_file
+        .clone()
+        .unwrap_or_else(|| capture_file(&root, args.profile.as_deref()));
+    config.order_variables(&root, &captures, args.config.is_some());
 
     // Apply profile if specified
     if let Some(ref profile) = args.profile {
@@ -1307,10 +1188,7 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         let (name, value) = v
             .split_once('=')
             .with_context(|| format!("--variable {v:?}: expected NAME=VALUE"))?;
-        config
-            .variables
-            .inline
-            .insert(name.trim().to_string(), Value::String(value.to_string()));
+        config.set_variable(name.trim(), Value::String(value.to_string()));
     }
 
     // --output in the --format asked for.
@@ -1503,7 +1381,7 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
     }
 
     // Always run with --report-json to capture assertion results
-    run_hurl_with_report(args, config, &cache_file)
+    run_hurl_with_report(args, config, &captures)
 }
 
 /// What `hurl-tools auth` does.
@@ -1540,16 +1418,8 @@ pub fn auth_command(
     };
     std::env::set_current_dir(&root)
         .with_context(|| format!("entering the project {}", root.display()))?;
-    let mut config = HurlConfig::load(None).context("loading .hurl/settings.json")?;
-    let env_files = discover_env_files();
-    config.variables.files.retain(|f| !env_files.contains(f));
-    let named = std::mem::take(&mut config.variables.files);
-    config.variables.files = env_files.iter().cloned().chain(named).collect();
-    let cache = capture_file(&root, profile);
-    if cache.exists() {
-        config.variables.files.push(cache);
-    }
-    shadow_inline_by_nearer_env(&mut config, &env_files);
+    let mut config = HurlConfig::load(None, &root).context("loading .hurl/settings.json")?;
+    config.order_variables(&root, &capture_file(&root, profile), false);
     if let Some(p) = profile {
         config.apply_profile(p)?;
     }
@@ -1647,16 +1517,11 @@ fn prepare_auth(config: &mut HurlConfig, args: &RunArgs) -> Result<()> {
 /// What auth credentials read `{{variables}}` and secrets from: the run's variables
 /// (environment, env files, settings and profile), then its secrets.
 fn auth_resolver(config: &HurlConfig) -> auth::Resolver {
-    let text = |v: &Value| match v {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    };
+    let text = scalar_text;
     let mut vars: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in hooks::env_variables()
         .into_iter()
-        .chain(hooks::read_dotenv_files(&config.variables.files))
+        .chain(dotenv::read(&config.variables.files))
     {
         if let Some(t) = text(&v) {
             vars.insert(k, t);
@@ -1717,6 +1582,48 @@ pub struct SessionSettings {
     pub continue_on_error: bool,
 }
 
+/// The variables that a run of the project at `root` starts with, for the debugger.
+#[derive(Debug, Clone, Default)]
+pub struct SessionVariables {
+    /// Files with variables, lowest precedence first.
+    pub files: Vec<PathBuf>,
+    /// What settings and the profile set, over all files.
+    pub inline: BTreeMap<String, String>,
+    /// The hooks that settings run around every request.
+    pub scripts: hooks::ScriptsConfig,
+}
+
+/// Reads [`SessionVariables`] as [`run_hurl`] does.
+pub fn session_variables(root: &Path, profile: Option<&str>) -> Result<SessionVariables> {
+    let mut config = HurlConfig::load(None, root)
+        .context("loading the project settings (.hurl/settings.json)")?;
+    config.order_variables(root, &capture_file(root, profile), false);
+    if let Some(p) = profile {
+        config.apply_profile(p)?;
+    }
+    Ok(SessionVariables {
+        files: config.variables.files,
+        inline: config
+            .variables
+            .inline
+            .into_iter()
+            .filter(|(name, _)| !SPECIAL_VAR_KEYS.contains(&name.as_str()))
+            .filter_map(|(name, v)| Some((name, scalar_text(&v)?)))
+            .collect(),
+        scripts: config.scripts,
+    })
+}
+
+/// The text of a settings value that can be a variable: not a list or an object.
+pub fn scalar_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
 /// Reads [`SessionSettings`] for the project at `root`. Makes `root` the current folder, as
 /// runs do, because settings name files (certificates, a secrets file) relative to it.
 /// Cookies start from the project's jar and are kept in `scratch`, never written back.
@@ -1729,8 +1636,8 @@ pub fn session_settings(
 ) -> Result<SessionSettings> {
     std::env::set_current_dir(root)
         .with_context(|| format!("entering the project {}", root.display()))?;
-    let mut config =
-        HurlConfig::load(None).context("loading the project settings (.hurl/settings.json)")?;
+    let mut config = HurlConfig::load(None, root)
+        .context("loading the project settings (.hurl/settings.json)")?;
     if let Some(p) = profile {
         config.apply_profile(p)?;
     }
@@ -1750,7 +1657,7 @@ pub fn session_settings(
         test: false,
         ..config.run
     };
-    // The debugger has its own reading of these, with the launch configuration's on top.
+    // The debugger adds [`session_variables`], with the launch configuration's on top.
     config.variables.files.clear();
     config.variables.inline.clear();
     if config.cookies.uses_project_jar() {
@@ -1768,7 +1675,7 @@ pub fn session_settings(
         .variables
         .secrets_file
         .iter()
-        .flat_map(|f| hooks::read_dotenv_files(std::slice::from_ref(f)).into_keys())
+        .flat_map(|f| dotenv::read(std::slice::from_ref(f)).into_keys())
         .collect();
     Ok(SessionSettings {
         args: build_hurl_args(&config, &[]),
@@ -1777,19 +1684,6 @@ pub fn session_settings(
         http: auth_http(&config),
         continue_on_error: config.run.continue_on_error,
     })
-}
-
-/// Drops inline settings variables that a nearer level's env file also defines.
-///
-/// Hurl lets `--variable` (settings) win over `--variables-file` (.env), which is right
-/// within one level but wrong across levels: a project's own `.env` must win over the
-/// workspace's settings, as every other value does ("nearest wins").
-fn shadow_inline_by_nearer_env(config: &mut HurlConfig, env_files: &[PathBuf]) {
-    for name in levels::shadowed_inline(&config.inline_origins, env_files) {
-        tracing::debug!(variable = %name, "a nearer level's .env overrides the workspace settings");
-        config.variables.inline.remove(&name);
-        config.inline_origins.remove(&name);
-    }
 }
 
 fn absolute(file: &Path, cwd: &Path) -> PathBuf {
@@ -2008,75 +1902,11 @@ fn project_groups(files: &[PathBuf], cwd: &Path) -> Vec<(PathBuf, Vec<PathBuf>)>
 /// the same options. With `--json` the results are merged into one document.
 fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Result<()> {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let given: Vec<std::ffi::OsString> = args
-        .files
-        .iter()
-        .chain(&args.folders)
-        .map(|f| f.clone().into_os_string())
-        .collect();
-    // The original command line without its files, then each group's files.
-    let mut argv = std::env::args_os();
-    let program = argv.next().unwrap_or_default();
-    let mut options: Vec<std::ffi::OsString> = Vec::new();
-    // Paths given to options are relative to where the command ran, not to each project.
-    const PATH_OPTIONS: [&str; 5] = [
-        "-o",
-        "--output",
-        "--trace",
-        "--cache-file",
-        "--secrets-file",
-    ];
-    // The value of any other option may be spelled like a file or folder that was given
-    // (`--profile staging staging`).
-    const VALUE_OPTIONS: [&str; 12] = [
-        "-c",
-        "--config",
-        "-p",
-        "--profile",
-        "-f",
-        "--format",
-        "--at-line",
-        "--to-line",
-        "--from-line",
-        "--secret",
-        "--variable",
-        "--log-level",
-    ];
-    let mut path_next = false;
-    let mut value_next = false;
-    for a in argv {
-        let text = a.to_string_lossy().into_owned();
-        if path_next {
-            options.push(cwd.join(&a).into_os_string());
-            path_next = false;
-        } else if value_next {
-            options.push(a);
-            value_next = false;
-        } else if given.contains(&a) {
-            continue;
-        } else if VALUE_OPTIONS.contains(&text.as_str()) {
-            options.push(a);
-            value_next = true;
-        } else if PATH_OPTIONS.contains(&text.as_str()) {
-            options.push(a);
-            path_next = true;
-        } else if let Some((flag, value)) = text
-            .split_once('=')
-            .filter(|(f, _)| PATH_OPTIONS.contains(f))
-        {
-            options.push(format!("{flag}={}", cwd.join(value).display()).into());
-        } else {
-            options.push(a);
-        }
-    }
     // Hurl adds each project's results to the same JUnit, TAP or HTML report. The JSON
     // results document and the trace are ours: each project writes its own part, and the
     // parts are merged below.
-    let json_out = args
-        .output
-        .as_ref()
-        .filter(|_| args.format == "json")
-        .map(|o| cwd.join(o));
+    let output = args.output.as_ref().map(|o| cwd.join(o));
+    let json_out = output.as_ref().filter(|_| args.format == "json");
     let trace_out = args.trace.as_ref().map(|t| cwd.join(t));
     let parts = tempfile::tempdir().context("creating a folder for the results")?;
     let mut code = 0;
@@ -2085,19 +1915,16 @@ fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Resu
     for (n, (root, list)) in groups.into_iter().enumerate() {
         let json_part = parts.path().join(format!("{n}.json"));
         let trace_part = parts.path().join(format!("{n}.trace.json"));
-        let swaps: Vec<(&PathBuf, &PathBuf)> = [(&json_out, &json_part), (&trace_out, &trace_part)]
-            .into_iter()
-            .filter_map(|(out, part)| out.as_ref().map(|o| (o, part)))
-            .collect();
-        let options: Vec<std::ffi::OsString> = options
-            .iter()
-            .map(|o| swap_path_option(o, &swaps))
-            .collect();
+        let options = ProjectRun {
+            cwd: &cwd,
+            output: json_out.map(|_| &json_part).or(output.as_ref()),
+            trace: trace_out.as_ref().map(|_| &trace_part),
+        };
         tracing::info!(project = %root.display(), files = list.len(), "running a project");
         let mut cmd = std::process::Command::new(
-            std::env::current_exe().unwrap_or_else(|_| program.clone().into()),
+            std::env::current_exe().context("finding this program to run each project with")?,
         );
-        cmd.args(&options)
+        cmd.args(options.args(args))
             .env(
                 SUITE_ENV,
                 root.strip_prefix(&cwd)
@@ -2145,7 +1972,7 @@ fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Resu
     }
     let results =
         serde_json::json!({"version": JSON_RESULTS_VERSION, "exitCode": code, "files": files});
-    if let Some(out) = &json_out {
+    if let Some(out) = json_out {
         fs::write(out, serde_json::to_string_pretty(&results)? + "\n")
             .with_context(|| format!("writing the results to {}", out.display()))?;
     }
@@ -2160,24 +1987,89 @@ fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Resu
     std::process::exit(code);
 }
 
-/// `option` with a path in `swaps` replaced by its stand-in, as `--trace <path>` or
-/// `--trace=<path>`.
-fn swap_path_option(
-    option: &std::ffi::OsStr,
-    swaps: &[(&PathBuf, &PathBuf)],
-) -> std::ffi::OsString {
-    for (from, to) in swaps {
-        if Path::new(option) == from.as_path() {
-            return to.as_os_str().to_os_string();
-        }
-        let text = option.to_string_lossy();
-        if let Some((flag, value)) = text.split_once('=') {
-            if Path::new(value) == from.as_path() {
-                return format!("{flag}={}", to.display()).into();
+/// How one project's part of a run over several projects differs from the whole run.
+struct ProjectRun<'a> {
+    /// Where the whole run started: paths in its options are relative to it.
+    cwd: &'a Path,
+    output: Option<&'a PathBuf>,
+    trace: Option<&'a PathBuf>,
+}
+
+impl ProjectRun<'_> {
+    /// The command line, without files, that runs one project with the options of `run`.
+    /// Built from every field, so a new option can't be forgotten here.
+    fn args(&self, run: &RunArgs) -> Vec<OsString> {
+        let RunArgs {
+            files: _,
+            folders: _,
+            config,
+            profile,
+            output: _,
+            format,
+            verbose,
+            at_line,
+            to_line,
+            from_line,
+            cache_captures,
+            cache_file,
+            no_color,
+            secret,
+            variable,
+            secrets_file,
+            json,
+            log_level,
+            trace: _,
+        } = run;
+        let mut out: Vec<OsString> = vec!["run".into()];
+        // `--name=value`: a value may start with a dash.
+        let mut option = |name: &str, value: &OsStr| {
+            let mut arg = OsString::from(format!("--{name}="));
+            arg.push(value);
+            out.push(arg);
+        };
+        let path = |p: &PathBuf| self.cwd.join(p).into_os_string();
+        let paths = [
+            ("config", config.as_ref()),
+            ("output", self.output),
+            ("cache-file", cache_file.as_ref()),
+            ("secrets-file", secrets_file.as_ref()),
+            ("trace", self.trace),
+        ];
+        for (name, value) in paths {
+            if let Some(p) = value {
+                option(name, &path(p));
             }
         }
+        for (name, value) in [("profile", profile), ("log-level", log_level)] {
+            if let Some(v) = value {
+                option(name, v.as_ref());
+            }
+        }
+        option("format", format.as_ref());
+        let lines = [
+            ("at-line", at_line),
+            ("to-line", to_line),
+            ("from-line", from_line),
+        ];
+        for (name, value) in lines {
+            if let Some(v) = value {
+                option(name, v.to_string().as_ref());
+            }
+        }
+        for (name, values) in [("secret", secret), ("variable", variable)] {
+            for v in values {
+                option(name, v.as_ref());
+            }
+        }
+        let flags = [
+            ("--verbose", verbose),
+            ("--cache-captures", cache_captures),
+            ("--no-color", no_color),
+            ("--json", json),
+        ];
+        out.extend(flags.iter().filter(|(_, on)| **on).map(|(f, _)| f.into()));
+        out
     }
-    option.to_os_string()
 }
 
 /// Runs hurl with --report-json to capture assertion results and optionally variables.
@@ -2745,7 +2637,7 @@ fn run_logs(
 ) -> BTreeMap<String, Value> {
     let secrets = known_secrets(config);
     let mut vars = hooks::env_variables();
-    vars.extend(hooks::read_dotenv_files(&config.variables.files));
+    vars.extend(dotenv::read(&config.variables.files));
     vars.extend(config.variables.inline.clone());
     let args = build_hurl_args(hurl_config, &[]);
     let files = fs::read_to_string(report_dir.join("report.json"))
@@ -3044,13 +2936,20 @@ fn walkdir_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Names whose value a file of the run can't replace for the files after it: what
-/// settings.json, the profile, `--variable` and secrets define, as with cached captures.
+/// Names whose value a file of the run can't replace for the files after it, as with cached
+/// captures: what the project's own settings and the files they name, the profile,
+/// `--variable` and secrets define.
 fn fixed_names(config: &HurlConfig, hurl_args: &[String]) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = config.variables.inline.keys().cloned().collect();
+    let mut names = config.over_captures.clone();
+    let inline = config.variables.inline.keys();
+    names.extend(
+        inline
+            .filter(|n| !config.under_captures.contains(*n))
+            .cloned(),
+    );
     names.extend(secret_values(config).into_keys());
     for pair in hurl_args.windows(2).filter(|a| a[0] == "--secrets-file") {
-        names.extend(hooks::read_dotenv_files(&[PathBuf::from(&pair[1])]).into_keys());
+        names.extend(dotenv::read(&[PathBuf::from(&pair[1])]).into_keys());
     }
     names
 }
@@ -3096,7 +2995,7 @@ fn run_in_turn(
 
     // Lowest precedence first: environment, files, then settings.
     let mut vars = hooks::env_variables();
-    vars.extend(hooks::read_dotenv_files(&config.variables.files));
+    vars.extend(dotenv::read(&config.variables.files));
     vars.extend(
         config
             .variables
@@ -3508,7 +3407,7 @@ fn variable_sources(config: &HurlConfig, profile: Option<&str>) -> BTreeMap<Stri
     let root = std::env::current_dir().unwrap_or_default();
     for file in &config.variables.files {
         let label = levels::shown_from(file, &root);
-        for name in hooks::read_dotenv_files(std::slice::from_ref(file)).into_keys() {
+        for name in dotenv::read(std::slice::from_ref(file)).into_keys() {
             sources.insert(name, label.clone());
         }
     }
@@ -5073,7 +4972,6 @@ mod env_cache_tests {
 #[cfg(test)]
 mod workspace_tests {
     use super::*;
-    use serde_json::json;
 
     fn write(root: &Path, files: &[(&str, &str)]) {
         for (name, body) in files {
@@ -5081,46 +4979,6 @@ mod workspace_tests {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, body).unwrap();
         }
-    }
-
-    #[test]
-    fn a_projects_own_env_wins_over_workspace_settings() {
-        let dir = tempfile::tempdir().unwrap();
-        let ws = dir.path().canonicalize().unwrap();
-        write(
-            &ws,
-            &[
-                (".hurl/.env", "shared=ws\n"),
-                ("orders/.hurl/.env", "user=thomas o'neil\n"),
-                ("orders/.hurl/settings.json", "{}"),
-            ],
-        );
-        let mut config = HurlConfig::default();
-        for (k, v) in [("user", "thomas"), ("region", "eu"), ("own", "x")] {
-            config.variables.inline.insert(k.into(), json!(v));
-        }
-        let ws_settings = ws.join(".hurl/settings.json");
-        config
-            .inline_origins
-            .insert("user".into(), ws_settings.clone());
-        config.inline_origins.insert("region".into(), ws_settings);
-        // The project's own settings stay above its own .env.
-        config
-            .inline_origins
-            .insert("own".into(), ws.join("orders/.hurl/settings.json"));
-        write(
-            &ws,
-            &[("orders/.hurl/.env.local", "own=from-env\nregion=\n")],
-        );
-        let env = [
-            ws.join(".hurl/.env"),
-            ws.join("orders/.hurl/.env"),
-            ws.join("orders/.hurl/.env.local"),
-        ];
-        shadow_inline_by_nearer_env(&mut config, &env);
-        assert!(!config.variables.inline.contains_key("user"));
-        assert!(!config.variables.inline.contains_key("region"));
-        assert_eq!(config.variables.inline["own"], json!("x"));
     }
 
     #[test]

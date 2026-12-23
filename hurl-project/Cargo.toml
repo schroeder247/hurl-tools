@@ -1,0 +1,16 @@
+[package]
+name = "hurl-project"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "What a Hurl project's files mean: settings, levels, .env files, variable order, requests"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jsonc-parser.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

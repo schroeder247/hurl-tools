@@ -653,7 +653,7 @@ fn workspace_info(root: &Path) -> Option<ProjectInfo> {
         let mut own = BTreeMap::new();
         for f in level.env_files(hurl_env.as_deref()) {
             let label = crate::levels::shown_from(&f, root);
-            for (k, v) in read_dotenv_files(std::slice::from_ref(&f)) {
+            for (k, v) in crate::dotenv::read(std::slice::from_ref(&f)) {
                 sources.insert(k.clone(), label.clone());
                 own.insert(k, v);
             }
@@ -735,7 +735,7 @@ impl EntryRunner {
             .base_args
             .windows(2)
             .filter(|a| a[0] == "--secrets-file")
-            .flat_map(|a| read_dotenv_files(&[PathBuf::from(&a[1])]).into_keys())
+            .flat_map(|a| crate::dotenv::read(&[PathBuf::from(&a[1])]).into_keys())
             .collect();
         let root = project_root(file);
         let shown = |p: &Path| p.display().to_string().replace('\\', "/");
@@ -3495,7 +3495,6 @@ fn merge_file_results(files: &mut Vec<Value>, start: usize) {
     files.push(merged);
 }
 
-/// Reads `KEY=value` lines of dotenv files, later files winning.
 /// Variables Hurl takes from `HURL_VARIABLE_<name>` environment variables, so hooks see
 /// the same values as requests.
 pub fn env_variables() -> BTreeMap<String, Value> {
@@ -3505,39 +3504,6 @@ pub fn env_variables() -> BTreeMap<String, Value> {
                 .map(|n| (n.to_string(), Value::String(v)))
         })
         .collect()
-}
-
-pub fn read_dotenv_files(files: &[PathBuf]) -> BTreeMap<String, Value> {
-    let mut vars = BTreeMap::new();
-    for f in files {
-        let Ok(text) = fs::read_to_string(f) else {
-            continue;
-        };
-        // The capture cache quotes text, so what isn't quoted is a number, a list, ...
-        let typed = text.starts_with(crate::dotenv::CACHE_HEADER);
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            // `export NAME=value` is the same variable, as runs read it (dotenv::to_hurl).
-            let line = line.strip_prefix("export ").unwrap_or(line);
-            if let Some((k, v)) = line.split_once('=') {
-                let v = v.trim();
-                if let (true, Ok(value)) = (typed && !v.starts_with('"'), serde_json::from_str(v)) {
-                    vars.insert(k.trim().to_string(), value);
-                    continue;
-                }
-                let v = v
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .or_else(|| v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-                    .unwrap_or(v);
-                vars.insert(k.trim().to_string(), Value::String(v.to_string()));
-            }
-        }
-    }
-    vars
 }
 
 /// Removes `--from-entry N` / `--to-entry N` pairs (a scripted run sets them per request).
@@ -3704,7 +3670,7 @@ mod tests {
         let b = tmp.path().join(".env.local");
         fs::write(&a, "# c\nhost=http://a\nname=\"Ada\"\n").unwrap();
         fs::write(&b, "host=http://b\nexport token=t1\n").unwrap();
-        let v = read_dotenv_files(&[a, b]);
+        let v = crate::dotenv::read(&[a, b]);
         assert_eq!(v["host"], "http://b");
         assert_eq!(v["name"], "Ada");
         // Runs read `export NAME=value` as NAME; scripts must too.

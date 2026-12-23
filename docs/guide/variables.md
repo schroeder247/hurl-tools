@@ -35,7 +35,9 @@ From lowest to highest; a later source overrides an earlier one:
 
 1. `HURL_VARIABLE_<name>` environment variables.
 2. Each [level](./workspaces.md), from the workspace down to the file's project. In each
-   level: `.env`, then `.env.local`, then `.env.<HURL_ENV>`, then `settings.json`.
+   level: `.env`, then `.env.local`, then `.env.<HURL_ENV>`, then the files that
+   `variables.files` in its `settings.json` names, then the variables in `settings.json`
+   itself. A project's own `variables.files` replaces the workspace's list.
 3. The active profile.
 4. `--variable name=value` on the command line, a debug configuration's `variables`, and
    `:Hurl var session` in Neovim.
@@ -46,8 +48,9 @@ So the nearest level wins: a project's `.env` overrides a value the workspace's
 `settings.json` sets.
 
 Captures kept from an earlier run with the same profile
-([below](#values-from-other-files-and-earlier-runs)) win over the project's `.env` files, and lose to its
-`settings.json`.
+([below](#values-from-other-files-and-earlier-runs)) win over the project's `.env` files and the
+workspace's variables, and lose to the project's own `settings.json` and the files it names. A run,
+the debugger and the editor all use this order.
 
 Hover any `{{name}}` to see its value and where it came from. The **Variables & Profiles**
 view in the sidebar lists every value by level, and you can add, edit, rename or delete

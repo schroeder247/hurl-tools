@@ -240,7 +240,7 @@ fn shell(cmd: &str) -> std::process::Command {
 /// Replaces `{{name}}` in a source header with a secret or variable of the project.
 fn expand(root: &Path, text: &str) -> Result<String> {
     let files = [root.join(".hurl/.env"), root.join(".hurl/.env.local")];
-    let dotenv = hurl_runner::hooks::read_dotenv_files(&files);
+    let dotenv = hurl_project::dotenv::read(&files);
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
@@ -762,7 +762,7 @@ pub fn plan_accepting(
 /// `Some("")` when it is defined some other way, or `None`.
 fn defined(root: &Path, var: &str) -> Option<String> {
     let files = [root.join(".hurl/.env"), root.join(".hurl/.env.local")];
-    if let Some(v) = hurl_runner::hooks::read_dotenv_files(&files).get(var) {
+    if let Some(v) = hurl_project::dotenv::read(&files).get(var) {
         return Some(v.as_str().unwrap_or_default().to_string());
     }
     if std::env::var(format!("HURL_{var}")).is_ok() {
@@ -1122,7 +1122,7 @@ fn seed_hosts(root: &Path, sources: &[Source], only: &Option<String>) {
             continue;
         }
         let files = [env.clone(), root.join(".hurl/.env.local")];
-        let defined = hurl_runner::hooks::read_dotenv_files(&files).contains_key(var)
+        let defined = hurl_project::dotenv::read(&files).contains_key(var)
             || std::env::var(format!("HURL_{var}")).is_ok()
             || settings_defines(&settings, var);
         if defined {

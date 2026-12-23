@@ -9,9 +9,11 @@
 //! The capture cache (`.hurl/.env.cache`) is written with [`cache_line`], so that Hurl
 //! reads back exactly the value that was captured.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use serde_json::Value;
 
 /// Names Hurl keeps for its functions: a variable can't use them.
 pub const RESERVED: [&str; 3] = ["getEnv", "newDate", "newUuid"];
@@ -146,6 +148,51 @@ pub fn cache_value(raw: &str) -> &str {
     raw.strip_prefix('"')
         .and_then(|v| v.strip_suffix('"'))
         .unwrap_or(raw)
+}
+
+/// One line of a `.env` file as `(name, value)`: `export ` and spaces around `=` dropped,
+/// one pair of matching quotes removed. `None` for blank lines, comments and lines without
+/// a name. A lone quote stays as it is: `KEY="` is half typed, and runs report it.
+pub fn pair(line: &str) -> Option<(&str, &str)> {
+    let (name, value) = raw_pair(line)?;
+    let unquoted = ['"', '\'']
+        .iter()
+        .find_map(|&q| value.strip_prefix(q).and_then(|v| v.strip_suffix(q)));
+    Some((name, unquoted.unwrap_or(value)))
+}
+
+/// [`pair`], with the value's quotes.
+fn raw_pair(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim_start_matches('\u{feff}').trim();
+    if line.starts_with('#') {
+        return None;
+    }
+    let body = line.strip_prefix("export ").unwrap_or(line);
+    let (name, value) = body.split_once('=')?;
+    Some((name.trim(), value.trim())).filter(|(name, _)| !name.is_empty())
+}
+
+/// The variables of dotenv files, later files winning. A file that can't be read has none.
+pub fn read(files: &[PathBuf]) -> BTreeMap<String, Value> {
+    let mut vars = BTreeMap::new();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
+        // The capture cache quotes text, so what isn't quoted is a number, a list, ...
+        let typed = text.starts_with(CACHE_HEADER);
+        for line in text.lines() {
+            let (Some((name, value)), Some((_, raw))) = (pair(line), raw_pair(line)) else {
+                continue;
+            };
+            let literal = (typed && !raw.starts_with('"'))
+                .then(|| serde_json::from_str(raw).ok())
+                .flatten();
+            let value = literal.unwrap_or_else(|| Value::String(value.to_string()));
+            vars.insert(name.to_string(), value);
+        }
+    }
+    vars
 }
 
 #[cfg(test)]

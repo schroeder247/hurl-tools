@@ -155,7 +155,7 @@ impl Project {
     /// level (upper levels first), inline settings, then the profile's variables.
     pub fn variables(&self, profile: Option<&str>) -> BTreeMap<String, Vec<VarSource>> {
         let mut out: BTreeMap<String, Vec<VarSource>> = BTreeMap::new();
-        for file in levels::env_files(&self.levels, None) {
+        for file in self.levels.iter().flat_map(|l| l.env_files(None)) {
             for (name, value) in read_env_file(&file) {
                 let source = file
                     .file_name()

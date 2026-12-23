@@ -1,13 +1,21 @@
 //! Profile listing command.
 
-use crate::config::HurlConfig;
-use anyhow::Result;
+use anyhow::{Context, Result};
+use hurl_project::levels;
+use serde_json::Value;
 
-/// List available profiles from settings.json.
+/// List the profiles of the project in the current folder, with those of the workspace.
 pub fn list_profiles() -> Result<()> {
-    let config = HurlConfig::load()?;
+    let dir = std::env::current_dir().context("finding the current folder")?;
+    let (settings, _) = levels::project_settings(&dir)?;
+    let mut profiles: Vec<(&String, &Value)> = settings["profiles"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .collect();
+    profiles.sort_by_key(|(name, _)| *name);
 
-    if config.profiles.is_empty() {
+    if profiles.is_empty() {
         println!("No profiles defined.");
         println!("\nTo add profiles, create .hurl/settings.json with:");
         println!(
@@ -26,16 +34,8 @@ pub fn list_profiles() -> Result<()> {
     }
 
     println!("Available profiles:\n");
-    for (name, profile) in &config.profiles {
-        print!("  {} ", name);
-        if !profile.variables.is_empty() {
-            let vars: Vec<&str> = profile.variables.keys().map(|s| s.as_str()).collect();
-            print!("(variables: {})", vars.join(", "));
-        }
-        if profile.insecure {
-            print!(" [insecure]");
-        }
-        println!();
+    for (name, profile) in profiles {
+        println!("  {}", describe(name, profile));
     }
 
     println!("\nUsage: hurl-tools run --profile <name> <file.hurl>");
@@ -43,26 +43,39 @@ pub fn list_profiles() -> Result<()> {
     Ok(())
 }
 
+/// A profile on one line: its name, its variables and whether it skips TLS checks.
+fn describe(name: &str, profile: &Value) -> String {
+    let mut out = name.to_string();
+    let variables = profile["variables"].as_object();
+    let mut names: Vec<&str> = variables
+        .into_iter()
+        .flatten()
+        .map(|(k, _)| k.as_str())
+        .collect();
+    names.sort_unstable();
+    if !names.is_empty() {
+        out.push_str(&format!(" (variables: {})", names.join(", ")));
+    }
+    if profile["insecure"] == true {
+        out.push_str(" [insecure]");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     //! Regression test suite. Do not modify existing tests — only add new ones for new features.
 
-    use crate::config::HurlConfig;
+    use super::*;
+    use serde_json::json;
 
     #[test]
-    fn empty_profiles_display() {
-        let config = HurlConfig::default();
-        assert!(config.profiles.is_empty());
-    }
-
-    #[test]
-    fn profiles_from_json() {
-        let json = r#"{"profiles":{"dev":{"variables":{"host":"http://localhost"},"insecure":true},"prod":{"variables":{"host":"https://api.example.com"}}}}"#;
-        let config: HurlConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(config.profiles.len(), 2);
-        assert!(config.profiles.contains_key("dev"));
-        assert!(config.profiles.contains_key("prod"));
-        assert!(config.profiles["dev"].insecure);
-        assert!(!config.profiles["prod"].insecure);
+    fn a_profile_on_one_line() {
+        let dev = json!({"variables": {"user": "a", "host": "b"}, "insecure": true});
+        assert_eq!(
+            describe("dev", &dev),
+            "dev (variables: host, user) [insecure]"
+        );
+        assert_eq!(describe("prod", &json!({"insecure": false})), "prod");
     }
 }

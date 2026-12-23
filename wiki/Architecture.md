@@ -37,7 +37,8 @@ That's why a pass in the editor is a pass in CI: both run the same code.
 | Path | Language | What |
 |---|---|---|
 | `hurl-tools-cli/` | Rust | The `hurl-tools` binary: argument parsing, and each mode wired to the crates below |
-| `hurl-runner/` | Rust | Running files: config resolution across levels, profiles, variables, secrets, auth, hooks, retries, reports, history, traces |
+| `hurl-project/` | Rust | What a project's files mean, for every other crate: levels and merged settings, the order in which variables win, `.env` files, which lines start a request |
+| `hurl-runner/` | Rust | Running files: profiles, secrets, auth, hooks, retries, reports, history, traces |
 | `hurl-lsp/` | Rust | The language server. `hurl_spec.rs` is the generated catalog of Hurl's keywords |
 | `hurl-dap/` | Rust | The debug adapter |
 | `hurl-script/` | Rust | The JavaScript hook engine: an embedded V8 sandbox with the `request`, `response`, `vars`, `hurl`... API |

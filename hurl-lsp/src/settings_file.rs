@@ -313,7 +313,7 @@ fn starter(nodes: &[&Value]) -> String {
 
 /// The keys the object at `path` has in `text`.
 fn present(text: &str, path: &[String]) -> Vec<String> {
-    let Some(mut v) = crate::jsonc::parse(text).ok() else {
+    let Some(mut v) = hurl_project::jsonc::parse(text).ok() else {
         return Vec::new();
     };
     for p in path {

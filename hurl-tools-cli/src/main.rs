@@ -10,7 +10,6 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod adopt;
 mod check;
-mod config;
 mod cookies;
 mod curl;
 mod export;
@@ -293,9 +292,7 @@ fn main() -> Result<()> {
             },
             exe: std::env::current_exe()?,
         }),
-        Command::Run { args } => {
-            hurl_runner::main_with_args(std::iter::once("hurl-tools run".into()).chain(args))
-        }
+        Command::Run { args } => hurl_runner::run_command(args),
         Command::Hurl { args } => {
             let code = hurl_embedded::run_cli(
                 std::iter::once(std::ffi::OsString::from("hurl")).chain(args),

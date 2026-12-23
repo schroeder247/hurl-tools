@@ -16,7 +16,6 @@
 
 mod body_format;
 pub mod hurl_spec;
-mod jsonc;
 mod payloads;
 pub mod query_params;
 mod script_hooks;
@@ -28,7 +27,12 @@ use dashmap::DashMap;
 use globwalk::GlobWalkerBuilder;
 use hurl_core::parser;
 use hurl_core::types::ToSource;
-use hurl_script::profile_files::{capture_file, capture_file_name};
+use hurl_project::levels::{self, Level};
+use hurl_project::profile_files::{capture_file, capture_file_name};
+use hurl_project::requests::{
+    begins_request, begun_request_lines as request_starts, outside_bodies, METHODS,
+};
+use hurl_project::{dotenv, jsonc, variables};
 use once_cell::sync::Lazy;
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -82,10 +86,6 @@ static VAR_REGEX: Lazy<Regex> =
 
 /// Environment file patterns to search for variables.
 const ENV_FILE_PATTERNS: &[&str] = &[".hurl/.env", ".hurl/.env.local", ".hurl/.env.*"];
-
-const HTTP_METHODS: &[&str] = &[
-    "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE",
-];
 
 const REQUEST_SECTIONS: &[(&str, &str)] = &[
     ("[QueryStringParams]", "Query string parameters (full name)"),
@@ -883,18 +883,17 @@ fn load_cache(uri: &Url, workspace_root: &Path) -> Option<HurlFileCache> {
     serde_json::from_str(&cache_content).ok()
 }
 
+/// The line that starts the request that `line` is in, itself included.
+fn request_start_above(lines: &[&str], line: usize) -> Option<usize> {
+    request_starts(lines).into_iter().rfind(|&s| s <= line)
+}
+
 /// 1-based index of the request that contains 0-based `line` in `content`.
 fn entry_index_at(content: &str, line: u32) -> Option<u32> {
-    let mut index = 0;
-    for (i, l) in content.lines().enumerate() {
-        if i as u32 > line {
-            break;
-        }
-        if is_http_method_line(l.trim_start()) {
-            index += 1;
-        }
-    }
-    (index > 0).then_some(index)
+    let lines: Vec<&str> = content.lines().collect();
+    let above = |start: &usize| *start as u32 <= line;
+    let index = request_starts(&lines).into_iter().filter(above).count();
+    (index > 0).then_some(index as u32)
 }
 
 /// Format hover text for an `[Asserts]` section header.
@@ -1078,40 +1077,13 @@ pub struct ActiveProfileParams {
     pub profile: Option<String>,
 }
 
-/// One `.env` line as `(name, value)`, read the way runs read it (`hurl_runner::dotenv`):
-/// `export ` dropped, spaces around `=` dropped, one pair of matching quotes removed.
-/// None for blank lines, comments and lines without a name. A lone quote stays as it is
-/// (`KEY="` is half-typed, and runs report it), it is never a slice of nothing.
-fn dotenv_pair(line: &str) -> Option<(&str, &str)> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') {
-        return None;
-    }
-    let body = trimmed.strip_prefix("export ").unwrap_or(trimmed);
-    let (name, value) = body.split_once('=')?;
-    let name = name.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let value = value.trim();
-    let unquoted = [('"', '"'), ('\'', '\'')]
-        .iter()
-        .find_map(|&(open, close)| value.strip_prefix(open).and_then(|v| v.strip_suffix(close)));
-    Some((name, unquoted.unwrap_or(value)))
-}
-
-/// Characters a variable's value can't carry inside a URL's query string as-is.
 /// Folding: each request (with its response), each section (`[Asserts]`, …) and each
 /// response, for editors without their own (Neovim's `vim.lsp.foldexpr`).
 fn folding_ranges(content: &str) -> Vec<FoldingRange> {
     let lines: Vec<&str> = content.lines().collect();
     // Requests: from their method line to the line before the next request's comments.
-    let starts: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| is_http_method_line(l.trim_start()))
-        .map(|(i, _)| i)
-        .collect();
+    let starts = request_starts(&lines);
+    let outside = outside_bodies(&lines);
     let last_content = |from: usize, to: usize| -> usize {
         // The last line before `to` that isn't blank or a comment, not before `from`.
         let mut e = to;
@@ -1142,9 +1114,10 @@ fn folding_ranges(content: &str) -> Vec<FoldingRange> {
         let mut marks: Vec<usize> = (start + 1..=end)
             .filter(|&i| {
                 let t = lines[i].trim();
-                (t.starts_with('[') && t.ends_with(']') && t.len() > 2)
-                    || t.starts_with("HTTP ")
-                    || t.starts_with("HTTP/")
+                outside[i]
+                    && ((t.starts_with('[') && t.ends_with(']') && t.len() > 2)
+                        || t.starts_with("HTTP ")
+                        || t.starts_with("HTTP/"))
             })
             .collect();
         marks.push(end + 1);
@@ -1170,11 +1143,15 @@ fn folding_ranges(content: &str) -> Vec<FoldingRange> {
 fn captured_names(content: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_captures = false;
-    for l in content.lines() {
+    let lines: Vec<&str> = content.lines().collect();
+    for (l, outside) in lines.iter().zip(outside_bodies(&lines)) {
+        if !outside {
+            continue;
+        }
         let t = l.trim();
         if t.starts_with('[') && t.ends_with(']') {
             in_captures = t == "[Captures]";
-        } else if is_http_method_line(t) || t.starts_with("HTTP") {
+        } else if begins_request(l) || t.starts_with("HTTP") {
             in_captures = false;
         } else if in_captures {
             if let Some((name, _)) = t.split_once(':') {
@@ -1314,11 +1291,8 @@ fn inline_query_diagnostics(
     workspace_vars: &HashMap<String, VariableInfo>,
 ) -> Vec<Diagnostic> {
     let mut out = Vec::new();
-    for (line_num, line) in lines.iter().enumerate() {
-        let trimmed = line.trim_start();
-        if !is_http_method_line(trimmed) {
-            continue;
-        }
+    for line_num in request_starts(lines) {
+        let line = lines[line_num];
         let Some(q) = line.find('?') else { continue };
         for cap in VAR_REGEX.captures_iter(&line[q..]) {
             let name = &cap[1];
@@ -1732,9 +1706,6 @@ struct SchemaCache {
 // Pure Functions (extracted for testability)
 // ============================================================================
 
-/// The `.hurl/` levels above project `root` whose variables it inherits, the workspace
-/// first: up to the repository root (`.git`), the home folder, or a level whose settings
-/// say `"inherit": false`. Empty when `root` itself says `"inherit": false`.
 /// `loc`'s display name with the level folder in front (`orders/.hurl/.env`), so hovers
 /// tell apart the same file name at different levels.
 fn level_label(loc: &VariableLocation, level: &Path) -> String {
@@ -1747,6 +1718,17 @@ fn level_label(loc: &VariableLocation, level: &Path) -> String {
     };
     let rel = rel.display().to_string().replace('\\', "/");
     loc.file_name.replacen(&*name.to_string_lossy(), &rel, 1)
+}
+
+/// The levels of the project at `root`, itself last, also when it has no `.hurl/` yet.
+fn project_levels(root: &Path) -> Vec<Level> {
+    let mut levels = levels::levels(root);
+    if levels.last().is_none_or(|l| l.dir != root) {
+        levels.push(Level {
+            dir: root.to_path_buf(),
+        });
+    }
+    levels
 }
 
 /// An env file that a run does not read unless `HURL_ENV` names it: `.env.staging`,
@@ -1765,70 +1747,13 @@ fn is_capture_file(file_name: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-fn inherited_levels(root: &Path) -> Vec<PathBuf> {
-    let standalone = |dir: &Path| {
-        fs::read_to_string(dir.join(".hurl/settings.json"))
-            .ok()
-            .and_then(|s| jsonc::parse(&s).ok())
-            .is_some_and(|v| v.get("inherit") == Some(&serde_json::Value::Bool(false)))
-    };
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    let mut out = Vec::new();
-    if standalone(root) || root.join(".git").exists() {
-        return out;
-    }
-    for dir in root.ancestors().skip(1) {
-        if home.as_deref() == Some(dir) {
-            break;
-        }
-        if dir.join(".hurl").is_dir() {
-            out.push(dir.to_path_buf());
-            if standalone(dir) {
-                break;
-            }
-        }
-        if dir.join(".git").exists() {
-            break;
-        }
-    }
-    out.reverse();
-    out
-}
-
-/// Check if a line starts with an HTTP method.
-/// Uses first-byte fast path to avoid unnecessary comparisons.
-#[inline]
-fn is_http_method_line(trimmed: &str) -> bool {
-    match trimmed.as_bytes().first() {
-        Some(b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T') => HTTP_METHODS
-            .iter()
-            .any(|m| trimmed.starts_with(m) && (trimmed.get(m.len()..m.len() + 1) == Some(" "))),
-        _ => false,
-    }
-}
-
-/// Simple glob-style pattern matching for URLs
 /// One symbol per request: its range runs from the method line to the last non-blank line
 /// before the next request, and its selection range is the method line. The selection is
 /// always inside the range, as VS Code requires.
 fn document_symbols(content: &str) -> Vec<DocumentSymbol> {
     let lines: Vec<&str> = content.lines().collect();
     let width = |l: usize| lines.get(l).map_or(0, |s| s.encode_utf16().count() as u32);
-    let starts: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| {
-            let t = l.trim_start();
-            is_http_method_line(t)
-                && HTTP_METHODS.iter().any(|m| {
-                    t.strip_prefix(m)
-                        .is_some_and(|rest| rest.starts_with([' ', '\t']))
-                })
-        })
-        .map(|(i, _)| i)
-        .collect();
+    let starts = request_starts(&lines);
     starts
         .iter()
         .enumerate()
@@ -2190,6 +2115,9 @@ fn validate_xml_syntax(xml: &str) -> std::result::Result<(), String> {
 fn has_body_started(lines: &[&str], from_line: usize) -> (bool, Option<&'static str>) {
     // Scan backwards from current line to find request line
     // Track if we've seen body content
+    let request = from_line
+        .checked_sub(1)
+        .and_then(|above| request_start_above(lines, above));
     for i in (0..from_line).rev() {
         let line = lines.get(i).copied().unwrap_or("");
         let trimmed = line.trim();
@@ -2205,7 +2133,7 @@ fn has_body_started(lines: &[&str], from_line: usize) -> (bool, Option<&'static 
         }
 
         // Stop at request line - no body before this
-        if HTTP_METHODS.iter().any(|m| trimmed.starts_with(m)) {
+        if request == Some(i) {
             return (false, None);
         }
 
@@ -2262,6 +2190,7 @@ fn get_document_context(lines: &[&str], from_line: usize) -> DocumentContext {
         crossed_empty_line = true;
     }
 
+    let request = request_start_above(lines, start_line);
     for i in (0..=start_line).rev() {
         let line = lines[i].trim();
 
@@ -2300,7 +2229,7 @@ fn get_document_context(lines: &[&str], from_line: usize) -> DocumentContext {
         }
 
         // Check for HTTP method (request line)
-        if HTTP_METHODS.iter().any(|m| line.starts_with(m)) {
+        if request == Some(i) {
             if let Some(section) = in_section {
                 return DocumentContext::InSection(section);
             }
@@ -2349,6 +2278,7 @@ fn is_in_json_body(lines: &[&str], current_line: usize) -> bool {
     // Track nesting with a stack: '{' for object, '[' for array
     // We scan forward from the start to accurately track nesting
     let mut stack: Vec<char> = Vec::new();
+    let requests = request_starts(lines);
 
     for i in 0..=current_line {
         let line = lines.get(i).copied().unwrap_or("");
@@ -2364,7 +2294,7 @@ fn is_in_json_body(lines: &[&str], current_line: usize) -> bool {
             if trimmed.starts_with("HTTP") {
                 continue;
             }
-            if HTTP_METHODS.iter().any(|m| trimmed.starts_with(m)) {
+            if requests.contains(&i) {
                 continue;
             }
             // Section headers like [Options] - but only if we're not in JSON
@@ -2460,7 +2390,7 @@ fn find_defined_json_keys(lines: &[&str], current_line: usize) -> Vec<String> {
     let mut depth: i32 = 0;
     for line in lines.iter().skip(current_line + 1) {
         let trimmed = line.trim();
-        if trimmed == "```" || is_http_method_line(trimmed) || trimmed.starts_with("HTTP") {
+        if trimmed == "```" || begins_request(trimmed) || trimmed.starts_with("HTTP") {
             break;
         }
         if depth == 0 {
@@ -2689,46 +2619,25 @@ fn build_schema_detail_summary(prop_schema: &serde_json::Value, schema_name: &st
     format!("{}\u{2003}\u{2014} {}", type_part, schema_name)
 }
 
-/// Find the URL of the current HTTP entry based on cursor position
-/// Looks backward from cursor to find the most recent HTTP method line
-fn find_current_entry_url(lines: &[&str], current_line: usize) -> Option<String> {
-    for i in (0..=current_line).rev() {
-        let line = lines.get(i)?.trim();
-        // Look for HTTP method line
-        for method in HTTP_METHODS {
-            if line.starts_with(method) && line.len() > method.len() {
-                let rest = line[method.len()..].trim();
-                if !rest.is_empty() {
-                    return Some(rest.to_string());
-                }
-            }
-        }
-        // Stop if we hit a response (we've gone past the request)
-        if line.starts_with("HTTP") {
-            continue; // Skip HTTP response lines, keep looking
-        }
-    }
-    None
+/// The method and URL of the request that `current_line` is in. A request whose URL isn't
+/// typed yet doesn't count: the one above it does.
+fn current_request<'a>(lines: &[&'a str], current_line: usize) -> Option<(&'a str, &'a str)> {
+    let above = lines.get(..=current_line.min(lines.len().checked_sub(1)?))?;
+    let starts = request_starts(above);
+    starts.into_iter().rev().find_map(|i| {
+        let (method, url) = lines[i].trim().split_once([' ', '\t'])?;
+        Some((method, url.trim())).filter(|(_, url)| !url.is_empty())
+    })
 }
 
-/// Find the HTTP method of the current entry (e.g. "GET", "POST").
-/// Scans backward from the current line to find the HTTP method line.
+/// The URL of the request that `current_line` is in.
+fn find_current_entry_url(lines: &[&str], current_line: usize) -> Option<String> {
+    current_request(lines, current_line).map(|(_, url)| url.to_string())
+}
+
+/// The method of the request that `current_line` is in.
 fn find_current_entry_method(lines: &[&str], current_line: usize) -> Option<String> {
-    for i in (0..=current_line).rev() {
-        let line = lines.get(i)?.trim();
-        for method in HTTP_METHODS {
-            if line.starts_with(method) && line.len() > method.len() {
-                let rest = line[method.len()..].trim();
-                if !rest.is_empty() {
-                    return Some(method.to_string());
-                }
-            }
-        }
-        if line.starts_with("HTTP") {
-            continue;
-        }
-    }
-    None
+    current_request(lines, current_line).map(|(method, _)| method.to_string())
 }
 
 /// The name typed so far of a `{{variable}}` that is still open before the cursor.
@@ -2767,7 +2676,7 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
 
     // Check for URL completion after HTTP method (e.g., "GET", "GET ", "POST {{host}}")
     let trimmed_upper = trimmed.to_uppercase();
-    for method in HTTP_METHODS {
+    for method in METHODS {
         if trimmed_upper.starts_with(method) {
             let after_method = &trimmed[method.len()..];
             // Trigger if: exactly the method, or method followed by space/content
@@ -2975,7 +2884,7 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
         if upper.starts_with("HTTP") || "HTTP".starts_with(&upper) {
             return CompletionContext::LineStart;
         }
-        for method in HTTP_METHODS {
+        for method in METHODS {
             if method.starts_with(&upper) || upper.starts_with(method) {
                 return CompletionContext::LineStart;
             }
@@ -2989,7 +2898,7 @@ fn get_completion_context(content: &str, position: Position) -> CompletionContex
         if upper.starts_with("HTTP") || "HTTP".starts_with(&upper) {
             return CompletionContext::LineStart;
         }
-        for method in HTTP_METHODS {
+        for method in METHODS {
             if method.starts_with(&upper) || upper.starts_with(method) {
                 return CompletionContext::LineStart;
             }
@@ -3875,18 +3784,18 @@ impl HurlLanguageServer {
 
         // 1–2. Each level from the workspace down to this project: .env files, the
         // capture cache, then settings. Later levels win, so the nearest one does.
-        let levels: Vec<PathBuf> = inherited_levels(root)
-            .into_iter()
-            .chain(std::iter::once(root.to_path_buf()))
-            .collect();
-        let hurl_env = std::env::var("HURL_ENV").ok();
+        let levels = project_levels(root);
+        // A list of files replaces the ones of upper levels, as in runs.
+        let naming = variables::naming_level(&levels);
+        let hurl_env = variables::hurl_env();
         let selected = self
             .active_profiles
             .get(&root_key(root))
             .map(|p| p.value().clone());
         for (i, level) in levels.iter().enumerate() {
+            let level = level.dir.as_path();
             let mut level_vars = HashMap::new();
-            self.load_level_into(level, &mut level_vars);
+            self.load_level_into(level, naming == Some(i), &mut level_vars);
             // Runs read only the project's own captures, of the profile they run with.
             if level == root {
                 self.load_captures_into(root, selected.as_deref(), &mut level_vars);
@@ -3951,7 +3860,8 @@ impl HurlLanguageServer {
     }
 
     /// Variables of one level's `.hurl/`: env files and settings.
-    fn load_level_into(&self, root: &Path, vars: &mut HashMap<String, VariableInfo>) {
+    /// `named`: also the files its settings name.
+    fn load_level_into(&self, root: &Path, named: bool, vars: &mut HashMap<String, VariableInfo>) {
         for pattern in ENV_FILE_PATTERNS {
             if let Ok(walker) = GlobWalkerBuilder::from_patterns(root, &[*pattern])
                 .max_depth(MAX_SEARCH_DEPTH)
@@ -3981,7 +3891,7 @@ impl HurlLanguageServer {
             }
         }
 
-        self.load_hurl_config_into(root, vars);
+        self.load_hurl_config_into(root, named, vars);
     }
 
     /// Parse .env content and add to VariableInfo map.
@@ -3995,7 +3905,7 @@ impl HurlLanguageServer {
         vars: &mut HashMap<String, VariableInfo>,
     ) {
         for (line_num, line) in content.lines().enumerate() {
-            let Some((key, value)) = dotenv_pair(line) else {
+            let Some((key, value)) = dotenv::pair(line) else {
                 continue;
             };
             let loc = VariableLocation {
@@ -4014,7 +3924,12 @@ impl HurlLanguageServer {
     }
 
     /// Load variables from .hurl/settings.json into VariableInfo map
-    fn load_hurl_config_into(&self, root: &Path, vars: &mut HashMap<String, VariableInfo>) {
+    fn load_hurl_config_into(
+        &self,
+        root: &Path,
+        named: bool,
+        vars: &mut HashMap<String, VariableInfo>,
+    ) {
         let config_path = root.join(".hurl/settings.json");
         if !config_path.exists() {
             return;
@@ -4160,7 +4075,7 @@ impl HurlLanguageServer {
                         .unwrap_or_else(|| "secrets".to_string());
                     // Parse secrets file as .env format but mask all values
                     for (i, line) in file_content.lines().enumerate() {
-                        if let Some((name, _)) = dotenv_pair(line) {
+                        if let Some((name, _)) = dotenv::pair(line) {
                             let loc = VariableLocation {
                                 uri: file_uri.clone(),
                                 line: i as u32,
@@ -4180,7 +4095,7 @@ impl HurlLanguageServer {
         }
 
         // Load variables from files specified in variables.files = [...]
-        for file_path in &config.variables.files {
+        for file_path in config.variables.files.iter().filter(|_| named) {
             let full_path = if file_path.is_absolute() {
                 file_path.clone()
             } else {
@@ -4264,7 +4179,6 @@ impl HurlLanguageServer {
         ));
     }
 
-    /// Parse TOML config with flattened [variables] section
     /// Extract variables from [Options] and [Captures] sections in .hurl files
     fn extract_hurl_variables_into(
         &self,
@@ -4276,7 +4190,9 @@ impl HurlLanguageServer {
         let mut in_options = false;
         let mut in_captures = false;
 
-        for (line_num, line) in content.lines().enumerate() {
+        let lines: Vec<&str> = content.lines().collect();
+        let outside = outside_bodies(&lines);
+        for (line_num, &line) in lines.iter().enumerate().filter(|(i, _)| outside[*i]) {
             let trimmed = line.trim();
 
             if trimmed == "[Options]" {
@@ -4287,9 +4203,7 @@ impl HurlLanguageServer {
                 in_captures = true;
                 in_options = false;
                 continue;
-            } else if trimmed.starts_with('[')
-                || HTTP_METHODS.iter().any(|m| trimmed.starts_with(m))
-            {
+            } else if trimmed.starts_with('[') || begins_request(line) {
                 in_options = false;
                 in_captures = false;
                 continue;
@@ -4626,7 +4540,7 @@ impl HurlLanguageServer {
 
         let mut value = String::new();
         for line in content.lines() {
-            if let Some((key, v)) = dotenv_pair(line) {
+            if let Some((key, v)) = dotenv::pair(line) {
                 if key == var_name {
                     value = v.to_string();
                     break;
@@ -4864,10 +4778,10 @@ impl HurlLanguageServer {
         let at = position.line as usize;
         let url = self.find_current_entry_url(&lines, at)?;
         let method = find_current_entry_method(&lines, at);
-        let status = lines[..=at.min(lines.len().saturating_sub(1))]
+        let start = request_start_above(&lines, at)?;
+        let status = lines[start..=at.min(lines.len().saturating_sub(1))]
             .iter()
             .rev()
-            .take_while(|l| !is_http_method_line(l.trim_start()))
             .find_map(|l| {
                 let rest = l.trim_start().strip_prefix("HTTP")?;
                 let rest =
@@ -5310,7 +5224,7 @@ impl HurlLanguageServer {
             ),
 
             Method { name } => {
-                let valid_methods = HTTP_METHODS.join(", ");
+                let valid_methods = METHODS.join(", ");
                 (
                     format!("Unknown HTTP method `{}`. ", name),
                     format!("Valid methods are: {}", valid_methods)
@@ -5904,14 +5818,13 @@ impl HurlLanguageServer {
         if let Some(colon_pos) = trimmed.find(':') {
             // Check if we're in a [Captures] section by looking at previous lines
             let mut in_captures = false;
+            let request = request_start_above(&lines, position.line as usize);
             for i in (0..position.line as usize).rev() {
                 let prev_line = lines.get(i).map(|l| l.trim()).unwrap_or("");
                 if prev_line == "[Captures]" {
                     in_captures = true;
                     break;
-                } else if prev_line.starts_with('[')
-                    || HTTP_METHODS.iter().any(|m| prev_line.starts_with(m))
-                {
+                } else if prev_line.starts_with('[') || request == Some(i) {
                     break;
                 }
             }
@@ -6903,17 +6816,13 @@ impl LanguageServer for HurlLanguageServer {
         let file_path = uri.path();
 
         // Find all HTTP entry lines (GET, POST, etc.)
+        let lines: Vec<&str> = content.lines().collect();
+        let starts = request_starts(&lines);
         let mut entry_index = 0;
-        for (line_num, line) in content.lines().enumerate() {
+        for (line_num, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
 
-            // Skip comments and empty lines
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-
-            // Check if this is an HTTP method line
-            if is_http_method_line(trimmed) {
+            if starts.contains(&line_num) {
                 entry_index += 1;
 
                 // Extract method and URL for display
@@ -7133,7 +7042,7 @@ impl HurlLanguageServer {
         match context {
             CompletionContext::LineStart => {
                 // HTTP methods
-                for method in HTTP_METHODS {
+                for method in METHODS {
                     items.push(CompletionItem {
                         label: method.to_string(),
                         kind: Some(CompletionItemKind::KEYWORD),
@@ -7198,7 +7107,7 @@ impl HurlLanguageServer {
                 let text_before_cursor = &current_line[..col];
 
                 // Extract the URL part after the method
-                let current_url_part = HTTP_METHODS
+                let current_url_part = METHODS
                     .iter()
                     .find(|m| text_before_cursor.trim().to_uppercase().starts_with(*m))
                     .map(|m| text_before_cursor.trim()[m.len()..].trim_start())
@@ -7223,40 +7132,34 @@ impl HurlLanguageServer {
                 }
                 let mut patterns: Vec<UrlPattern> = Vec::new();
 
-                for (line_num, line) in content.lines().enumerate() {
+                for line_num in request_starts(&lines) {
                     if line_num == position.line as usize {
                         continue;
                     }
+                    let request = lines[line_num].trim().split_once([' ', '\t']);
+                    if let Some((method, url_part)) = request {
+                        let url_part = url_part.trim().to_string();
 
-                    let trimmed = line.trim();
-                    let upper = trimmed.to_uppercase();
+                        let vars: Vec<String> = var_re
+                            .captures_iter(&url_part)
+                            .filter_map(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+                            .collect();
 
-                    for method in HTTP_METHODS {
-                        if upper.starts_with(method) && trimmed.len() > method.len() {
-                            let url_part = trimmed[method.len()..].trim().to_string();
+                        let path = url_part.find('/').map(|i| {
+                            let end = url_part[i..]
+                                .find([' ', '?'])
+                                .map(|e| i + e)
+                                .unwrap_or(url_part.len());
+                            url_part[i..end].to_string()
+                        });
 
-                            let vars: Vec<String> = var_re
-                                .captures_iter(&url_part)
-                                .filter_map(|cap| cap.get(1).map(|m| m.as_str().to_string()))
-                                .collect();
-
-                            let path = url_part.find('/').map(|i| {
-                                let end = url_part[i..]
-                                    .find([' ', '?'])
-                                    .map(|e| i + e)
-                                    .unwrap_or(url_part.len());
-                                url_part[i..end].to_string()
-                            });
-
-                            patterns.push(UrlPattern {
-                                full_url: url_part,
-                                method: method.to_string(),
-                                line_num: line_num + 1,
-                                path,
-                                vars,
-                            });
-                            break;
-                        }
+                        patterns.push(UrlPattern {
+                            full_url: url_part,
+                            method: method.to_string(),
+                            line_num: line_num + 1,
+                            path,
+                            vars,
+                        });
                     }
                 }
 
@@ -7556,7 +7459,7 @@ impl HurlLanguageServer {
                 let in_response = above
                     .iter()
                     .rev()
-                    .take_while(|l| !is_http_method_line(l.trim()))
+                    .take_while(|l| !begins_request(l))
                     .any(|l| l.trim_start().starts_with("HTTP"));
                 for (section, desc) in REQUEST_SECTIONS.iter().chain(RESPONSE_SECTIONS.iter()) {
                     items.push(CompletionItem {
@@ -7718,7 +7621,7 @@ impl HurlLanguageServer {
                 }
 
                 // Then HTTP methods for new request
-                for method in HTTP_METHODS {
+                for method in METHODS {
                     items.push(CompletionItem {
                         label: method.to_string(),
                         kind: Some(CompletionItemKind::KEYWORD),
@@ -8948,10 +8851,6 @@ pub struct RequestSchemaParams {
 }
 
 impl HurlLanguageServer {
-    /// `hurl/requestSchema`: what the project's schemas say about the request at a line,
-    /// for the request form. `form` and `multipart` are the JSON schemas matched by URL and
-    /// media type (`name`, `path`, `required`, `properties`); `query` lists the synced
-    /// operation's query parameters. Missing parts are null.
     /// Every variable the project sees, as hover and completion resolve them: for each,
     /// all its sources (highest first: index 0 is the value runs use) with their level.
     /// Also the levels themselves, nearest first, and the selected profile. Secrets are
@@ -8961,8 +8860,7 @@ impl HurlLanguageServer {
         params: VariablesParams,
     ) -> tower_lsp::jsonrpc::Result<serde_json::Value> {
         let root = PathBuf::from(&params.root);
-        let mut chain = inherited_levels(&root);
-        chain.push(root.clone());
+        let chain: Vec<PathBuf> = project_levels(&root).into_iter().map(|l| l.dir).collect();
         let vars = self.load_all_variables(&root);
         let mut names: Vec<&String> = vars.keys().collect();
         names.sort_by_key(|n| n.to_lowercase());
@@ -9015,6 +8913,10 @@ impl HurlLanguageServer {
         }))
     }
 
+    /// `hurl/requestSchema`: what the project's schemas say about the request at a line,
+    /// for the request form. `form` and `multipart` are the JSON schemas matched by URL and
+    /// media type (`name`, `path`, `required`, `properties`); `query` lists the synced
+    /// operation's query parameters. Missing parts are null.
     pub async fn request_schema(
         &self,
         params: RequestSchemaParams,
@@ -9408,18 +9310,18 @@ mod tests {
 
     #[test]
     fn dotenv_lines_read_like_runs_and_never_panic() {
-        assert_eq!(dotenv_pair("host=http://x"), Some(("host", "http://x")));
-        assert_eq!(dotenv_pair("export token = abc "), Some(("token", "abc")));
-        assert_eq!(dotenv_pair("q=\"a b\""), Some(("q", "a b")));
-        assert_eq!(dotenv_pair("q='a b'"), Some(("q", "a b")));
-        assert_eq!(dotenv_pair("eq=a=b"), Some(("eq", "a=b")));
+        assert_eq!(dotenv::pair("host=http://x"), Some(("host", "http://x")));
+        assert_eq!(dotenv::pair("export token = abc "), Some(("token", "abc")));
+        assert_eq!(dotenv::pair("q=\"a b\""), Some(("q", "a b")));
+        assert_eq!(dotenv::pair("q='a b'"), Some(("q", "a b")));
+        assert_eq!(dotenv::pair("eq=a=b"), Some(("eq", "a=b")));
         // Half-typed values: a lone quote is kept, not sliced (this used to panic).
-        assert_eq!(dotenv_pair("lone=\""), Some(("lone", "\"")));
-        assert_eq!(dotenv_pair("lone='"), Some(("lone", "'")));
-        assert_eq!(dotenv_pair("empty=\"\""), Some(("empty", "")));
-        assert_eq!(dotenv_pair("# c=1"), None);
-        assert_eq!(dotenv_pair("=x"), None);
-        assert_eq!(dotenv_pair("no equals"), None);
+        assert_eq!(dotenv::pair("lone=\""), Some(("lone", "\"")));
+        assert_eq!(dotenv::pair("lone='"), Some(("lone", "'")));
+        assert_eq!(dotenv::pair("empty=\"\""), Some(("empty", "")));
+        assert_eq!(dotenv::pair("# c=1"), None);
+        assert_eq!(dotenv::pair("=x"), None);
+        assert_eq!(dotenv::pair("no equals"), None);
     }
 
     fn make_schema(json: serde_json::Value) -> LoadedSchema {
@@ -11511,23 +11413,24 @@ mod tests {
     // ========================================================================
 
     #[test]
-    fn http_method_get() {
-        assert!(is_http_method_line("GET https://example.com"));
-    }
-
-    #[test]
-    fn http_method_post() {
-        assert!(is_http_method_line("POST https://example.com"));
-    }
-
-    #[test]
-    fn not_http_method() {
-        assert!(!is_http_method_line("Content-Type: application/json"));
-    }
-
-    #[test]
-    fn not_method_no_space() {
-        assert!(!is_http_method_line("GETx"));
+    fn every_method_counts_and_body_lines_do_not() {
+        let content = "LOCK {{host}}/f\nHTTP 200\n\nPOST {{host}}/a\n```\nGET http://in-body\n[Asserts]\n```\nHTTP 201\n[Captures]\nid: jsonpath \"$.id\"\n\nPURGE {{host}}/c\n";
+        let symbols = document_symbols(content);
+        let lines: Vec<u32> = symbols.iter().map(|s| s.range.start.line).collect();
+        assert_eq!(lines, [0, 3, 12]);
+        assert_eq!(symbols[0].detail.as_deref(), Some("LOCK"));
+        let folds = folding_ranges(content);
+        let folds: Vec<(u32, u32)> = folds.iter().map(|f| (f.start_line, f.end_line)).collect();
+        assert_eq!(folds, [(0, 1), (3, 10), (9, 10), (8, 10)]);
+        assert_eq!(entry_index_at(content, 5), Some(2));
+        assert_eq!(entry_index_at(content, 12), Some(3));
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(
+            current_request(&lines, 9),
+            Some(("POST", "{{host}}/a")),
+            "a method line in the body is not the request"
+        );
+        assert_eq!(current_request(&lines, 1), Some(("LOCK", "{{host}}/f")));
     }
 
     #[test]

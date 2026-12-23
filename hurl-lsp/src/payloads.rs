@@ -17,7 +17,7 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Posit
 pub fn file_root(project_root: &Path, hurl_file: &Path) -> PathBuf {
     let configured = std::fs::read_to_string(project_root.join(".hurl/settings.json"))
         .ok()
-        .and_then(|s| crate::jsonc::parse(&s).ok())
+        .and_then(|s| hurl_project::jsonc::parse(&s).ok())
         .and_then(|v| {
             v.pointer("/files/root")
                 .and_then(Value::as_str)

@@ -10,6 +10,7 @@ description = "Model Context Protocol server for Hurl projects (`hurl-tools mcp`
 path = "src/lib.rs"
 
 [dependencies]
+hurl-project = { path = "../hurl-project" }
 hurl-runner = { path = "../hurl-runner", default-features = false }
 hurl-lsp = { path = "../hurl-lsp" }
 hurl_core.workspace = true
