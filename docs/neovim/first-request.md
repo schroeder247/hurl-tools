@@ -15,7 +15,7 @@ You need Neovim 0.10 or newer. Add the plugin with your plugin manager:
 ::: code-group
 
 ```lua [lazy.nvim]
-{ "schroeder247/hurl-tools.nvim", ft = "hurl", opts = {} }
+{ "schroeder247/hurl-tools.nvim", ft = "hurl", cmd = "Hurl", opts = {} }
 ```
 
 ```lua [vim.pack (0.12)]
@@ -45,8 +45,8 @@ are ready when the health check says OK for `hurl-tools`.
 The same `hurl-tools` is then on the `PATH` of `:terminal` too.
 
 ::: details Loading the plugin before a .hurl file is open
-With `ft = "hurl"`, lazy.nvim loads the plugin with the first `.hurl` file, so `:Hurl` doesn't
-exist before that. Add `cmd = "Hurl"` to have it everywhere, for example for `:Hurl init`.
+lazy.nvim loads the plugin with the first `.hurl` file, or with the first `:Hurl` command thanks to
+`cmd = "Hurl"`. Without that line, `:Hurl init` doesn't exist until a `.hurl` file is open.
 :::
 
 ## Create a project
@@ -63,13 +63,8 @@ It asks for the API's base URL. Give it:
 https://gitlab.com/api/v4
 ```
 
-The URL is saved as `host` in `.hurl/.env`, and `.hurl/settings.json` opens. There is nothing to
-change in it yet, so move into the folder and make a request file:
-
-```vim
-:cd ~/code/gitlab-tests
-:Hurl new project
-```
+The URL is saved as `host` in `.hurl/.env`. Then it asks for the name of a first request file: call it
+`project`. `project.hurl` opens with a request in it. `:Hurl new` makes more files later.
 
 ## Send it
 

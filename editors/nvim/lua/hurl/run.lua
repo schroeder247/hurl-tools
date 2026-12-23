@@ -151,7 +151,12 @@ function M.execute(req, on_done)
             return
         end
     end
+    -- What is on screen is what runs: hook scripts, .env files and helpers too.
+    if not project.save_support(root) then
+        return
+    end
     req.anchors = file and anchor.of_file(file) or nil
+    req.source = file and vim.fn.readfile(file) or nil
     M.ensure_secrets(root, function(ok)
         if not ok then
             return
@@ -363,9 +368,17 @@ function M.finish(req, root, profile, res, on_done)
         if fdoc.log then
             require("hurl.runlog").build(path, root, fdoc.log, rs)
         end
+        local source_lines = req.source
+        if not source_lines then
+            local read, on_disk = pcall(vim.fn.readfile, path)
+            source_lines = read and on_disk or {}
+        end
+        rs = results.settle(rs, source_lines)
         local here = {}
+        local ran = results.texts(source_lines)
         for _, r in ipairs(rs) do
             r.profile = profile
+            r.text = ran[r.line]
             r.file = path
             r.anchor = (req.anchors or {})[r.line]
             local line = r.anchor and now(r.line) or (not r.anchor and r.line)
@@ -388,12 +401,7 @@ function M.finish(req, root, profile, res, on_done)
                 local msg
                 for _, a in ipairs(r.asserts) do
                     if not a.success then
-                        table.insert(qf, {
-                            filename = path,
-                            lnum = a.line,
-                            text = results.short_message(a.message),
-                            type = "E",
-                        })
+                        table.insert(qf, results.quickfix_item(r, a))
                         msg = true
                     end
                 end
@@ -418,7 +426,17 @@ function M.finish(req, root, profile, res, on_done)
             end
             if not is_assert then
                 table.insert(keep, err)
-                table.insert(qf, { filename = path, lnum = err.line, col = err.col, text = err.message, type = "E" })
+                -- A helper's failure is in the list already, with the row that ran it.
+                local listed = false
+                for _, item in ipairs(qf) do
+                    listed = listed or (item.lnum == err.line and results.norm(item.filename) == path)
+                end
+                if not listed then
+                    table.insert(
+                        qf,
+                        { filename = path, lnum = err.line, col = err.col, text = err.message, type = "E" }
+                    )
+                end
             end
         end
         results.errors[path] = keep
@@ -581,7 +599,41 @@ function M.request_at_cursor()
     return file, e
 end
 
+--- In a hook script, sending means trying the script: the last run again, when it was of
+--- the script's project, else the first request that names the script.
+--- Returns false when the current buffer isn't a script.
+local function send_for_script()
+    local path = project.real(vim.api.nvim_buf_get_name(0))
+    local root, name = path:match("^(.*)/%.hurl/scripts/(.+)$")
+    if not root then
+        return false
+    end
+    local last = M.last and (M.last.file or (M.last.files or {})[1] or M.last.root)
+    if last and vim.tbl_contains(vim.tbl_map(project.real, project.levels(project.root(last))), root) then
+        M.rerun()
+        return true
+    end
+    for _, file in ipairs(require("hurl.nav").project_files(root)) do
+        local buf = project.buffer(file)
+        local lines = buf and vim.api.nvim_buf_get_lines(buf, 0, -1, false) or vim.fn.readfile(file)
+        for i, l in ipairs(lines) do
+            if l:match("^%s*#%s*@%a+%s+(%S+)") == name then
+                local e = project.entry_at(project.entries(lines), lines, i)
+                if e then
+                    M.execute({ file = file, at_line = e.line, label = project.label(e) })
+                    return true
+                end
+            end
+        end
+    end
+    notify("No request names " .. name .. ": add `# @after " .. name .. "` above one.", vim.log.levels.WARN)
+    return true
+end
+
 function M.send(line)
+    if not line and vim.bo.filetype ~= "hurl" and send_for_script() then
+        return
+    end
     local file, e
     if line then
         local buf, lines
@@ -671,17 +723,34 @@ function M.watch(buf)
             buffer = buf,
             once = true,
             callback = function()
+                pcall(vim.api.nvim_del_autocmd, M.watching[buf])
                 M.watching[buf] = nil
             end,
         })
+        local pending = 0
+        local levels = vim.tbl_map(project.real, project.levels(project.root(file)))
         M.watching[buf] = vim.api.nvim_create_autocmd("BufWritePost", {
-            buffer = buf,
-            desc = "Hurl: run the file on save",
-            callback = function()
-                M.execute({ file = vim.api.nvim_buf_get_name(buf), label = vim.fn.fnamemodify(file, ":t") })
+            desc = "Hurl: run the file when it, or a script, .env or helper it can use, is saved",
+            callback = function(ev)
+                local saved = vim.api.nvim_buf_get_name(ev.buf)
+                if ev.buf ~= buf and not (saved ~= "" and project.supports(project.real(saved), levels)) then
+                    return
+                end
+                -- `:wa` saves several of them: one run.
+                pending = pending + 1
+                local mine = pending
+                vim.defer_fn(function()
+                    if mine == pending and M.watching[buf] and vim.api.nvim_buf_is_valid(buf) then
+                        M.execute({ file = vim.api.nvim_buf_get_name(buf), label = vim.fn.fnamemodify(file, ":t") })
+                    end
+                end, 30)
             end,
         })
-        notify("Watching " .. vim.fn.fnamemodify(file, ":t") .. ": every save runs it (:Hurl watch again stops).")
+        notify(
+            "Watching "
+                .. vim.fn.fnamemodify(file, ":t")
+                .. ": saving it, or a script or .env file of the project, runs it (:Hurl watch again stops)."
+        )
     end
     pcall(vim.cmd, "redrawstatus")
 end
@@ -750,7 +819,32 @@ function M.run_project(root)
     M.execute({ root = root, label = vim.fn.fnamemodify(root, ":~") })
 end
 
-function M.rerun()
+--- Runs the project's files whose last results have a failure. Whole files: a request can
+--- need what the ones before it captured.
+function M.rerun_failed()
+    local last = M.last and (M.last.root or M.last.file or (M.last.files or {})[1])
+    local root = last and project.root(last) or project.current_root()
+    local files = {}
+    for _, f in ipairs(require("hurl.nav").project_files(root)) do
+        pcall(results.load_cache, results.norm(f))
+        for _, r in pairs(not project.is_library(f) and results.by_file[results.norm(f)] or {}) do
+            if results.failed(r) then
+                table.insert(files, f)
+                break
+            end
+        end
+    end
+    if #files == 0 then
+        return notify("Nothing failed in the last results.")
+    end
+    M.execute({ files = files, root = root, label = #files == 1 and vim.fs.basename(files[1]) or "failed files" })
+end
+
+---@param failed? boolean only the files that failed
+function M.rerun(failed)
+    if failed then
+        return M.rerun_failed()
+    end
     if not M.last then
         notify("Nothing has run yet.", vim.log.levels.WARN)
         return
@@ -780,25 +874,43 @@ function M.copy_curl()
     if not e then
         return
     end
-    local function copy(r)
+    local function copy(r, earlier)
         if r and r.curl and r.curl ~= "" then
             require("hurl.project").copy(r.curl)
-            notify("Copied: " .. r.curl:sub(1, 120))
+            notify("Copied" .. (earlier and " (as last sent)" or "") .. ": " .. r.curl:sub(1, 120))
         else
             notify("No cURL command for this request (it wasn't sent).", vim.log.levels.WARN)
         end
     end
     local r = results.get(file, e.line)
-    if r and r.curl then
-        return copy(r)
+    -- The last result's command is this request's, unless it was edited or the profile was
+    -- switched since. (A result of an earlier session doesn't say what it sent.)
+    local text = results.texts(vim.api.nvim_buf_get_lines(0, 0, -1, false))[e.line]
+    local changed = r
+        and r.curl
+        and r.text
+        and (
+            r.text ~= text and "changed"
+            or r.profile ~= state.profile(project.root(file)) and "ran with another profile"
+        )
+    if r and r.curl and not changed then
+        return copy(r, r.source ~= "run")
     end
     -- Hurl makes the cURL command as it sends the request: don't send one by surprise
     -- (a DELETE, a POST that creates something).
-    local why = r and " has no saved cURL command (its result is from an earlier version); send it again to get one"
+    local why = changed and (" " .. changed .. " since it was sent; the cURL command comes from sending it")
+        or r and " has no saved cURL command (its result is from an earlier version); send it again to get one"
         or " hasn't been sent yet; its cURL command comes from sending it"
-    require("hurl.pick").select({ "Send it and copy", "Cancel" }, {
+    local choices = { "Send it and copy", "Cancel" }
+    if changed then
+        table.insert(choices, 2, "Copy it as it was sent")
+    end
+    require("hurl.pick").select(choices, {
         prompt = project.label(e) .. why,
     }, function(choice)
+        if choice == "Copy it as it was sent" then
+            return copy(r, true)
+        end
         if choice ~= "Send it and copy" then
             return
         end

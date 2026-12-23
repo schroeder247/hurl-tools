@@ -14,6 +14,7 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 
 - **A settings page for `.hurl/settings.json`.** **Hurl: Open Project Settings** lists every setting with its default, the value runs use and where it comes from, with a tab for the project, each workspace level and each profile. A change edits only that value, keeps comments, and can be undone. In a terminal, `hurl-tools settings`.
 - **Settings in Neovim.** `:Hurl settings` opens the same list as a panel, and `:Hurl settings http.maxTime=30` changes one as `:set` does, with completion. `.hurl/settings.json` itself gets completion, hover and checks, and misspelled plugin options are reported instead of ignored.
+- **Scripts are quicker to work on in Neovim.** `:Hurl send` in a script tries it on the last request, watch mode also reacts to scripts, `.env` files and helpers, failed checks are marked on the script's line, and `console.log()` shows in the response's Log view. `:Hurl rerun failed` runs only the files with failures, and `:Hurl find login` goes straight to a request.
 - **VS Code's own Hurl settings are in groups**: editor, runs and responses, testing, project checks, AI agents, and tools.
 
 ### Changed
@@ -21,6 +22,9 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **A profile can turn certificate checks back on** with `"insecure": false`, when the project skips them. It could only turn them off.
 
 ### Fixed
+- **Neovim: runs work again in projects with required secrets and a subfolder in `.hurl/scripts/`.** Every run stopped with a Lua error. A secret used only by a file that a script runs is now asked for too.
+- **Neovim: a request that Hurl retried counts once.** Polling with `retry:` that succeeded was reported as several failed requests.
+- **Neovim: Copy as cURL no longer copies the old command** of a request you edited, or that ran with another profile.
 - **What a hook changes is sent when `run.parallel` is on.** Hurl read the original file, so a header set by a `@before` script was left out.
 - **Retries wait one second by default**, as Hurl does. Without a `run` section in settings they were sent with no wait.
 - **Paste cURL as Hurl keeps `location: true`** unless your settings follow redirects.

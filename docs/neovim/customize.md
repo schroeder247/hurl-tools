@@ -138,6 +138,7 @@ added by themselves. `lsp_opts` is merged in last:
 {
   "schroeder247/hurl-tools.nvim",
   ft = "hurl",
+  cmd = "Hurl",
   opts = {
     lsp_opts = {
       on_attach = function(client, buf)
