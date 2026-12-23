@@ -17,7 +17,7 @@ export type SettingsMessage =
     | { type: 'profile'; name: string }
     | { type: 'openBroken'; index: number }
     | { type: 'secret'; name: string }
-    | { type: 'undo' | 'retry' | 'editorSettings' | 'variables' | 'addProfile' | 'sync' | 'auth' };
+    | { type: 'undo' | 'retry' | 'trust' | 'settingsFile' | 'editorSettings' | 'variables' | 'addProfile' | 'sync' | 'auth' };
 
 export const SETTINGS_CSS = `
 .top{position:sticky;top:0;z-index:2;background:var(--vscode-editor-background);padding:10px 0 0}
@@ -41,6 +41,8 @@ h2{font-size:1.5em;font-weight:600;margin:20px 0 4px 14px}h3.group{font-size:1.1
 .set.here{border-left-color:var(--vscode-settings-modifiedItemIndicator,var(--info))}
 .set.found{outline:1px solid var(--vscode-focusBorder)}
 .head{display:flex;align-items:center;gap:8px;min-height:22px}.head .t{font-weight:600}.head code{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis}
+/* High contrast themes give code a background that the muted color can't be read on. */
+[class*="vscode-high-contrast"] .head code{color:var(--vscode-textPreformat-foreground,var(--vscode-foreground))}
 .head .acts{margin-left:auto;display:flex;opacity:0}.set:hover .acts,.set:focus-within .acts,.set.here .acts{opacity:1}.head .icon-btn{width:22px;height:22px}
 .desc{margin:2px 0 6px;max-width:70ch;overflow-wrap:anywhere}
 label.check{display:flex;gap:9px;align-items:flex-start;max-width:72ch;margin:2px 0;cursor:pointer}label.check input{margin:2px 0 0;width:16px;height:16px;flex:none;accent-color:var(--vscode-button-background)}
@@ -72,7 +74,7 @@ export function renderSettingsHtml(a: WebviewAssets, state: SettingsState | unde
 const SETTINGS_SCRIPT = `
 const vscode = acquireVsCodeApi();
 const app = document.getElementById('app');
-let state = JSON.parse(document.getElementById('initial').textContent), problem = '';
+let state = JSON.parse(document.getElementById('initial').textContent), problem = '', untrusted = false;
 const ui = Object.assign({ filter: '', changed: false, place: '0:' }, vscode.getState() || {});
 const drafts = new Map(); // setting key -> { text, how }
 const errors = new Map(); // setting key -> message
@@ -270,7 +272,11 @@ function body() {
 }
 
 function page() {
-  if (problem) return [h('div', { class: 'empty' }, ic('warning'), h('div', {}, problem), h('button', { class: 'btn primary', onclick: () => post({ type: 'retry' }) }, 'Try Again'))];
+  if (problem) {
+    const button = (type, label, main) => h('button', { class: main ? 'btn primary' : 'btn', onclick: () => post({ type }) }, label);
+    return [h('div', { class: 'empty' }, ic('warning'), h('div', {}, problem),
+      ...(untrusted ? [h('div', {}, button('trust', 'Manage Workspace Trust', true), ' ', button('settingsFile', 'Open settings.json')) ] : [button('retry', 'Try Again', true)]))];
+  }
   if (!state) return [h('div', { class: 'empty' }, ic('loading'), h('div', {}, 'Reading settings…'))];
   if (!state.places.some((p) => p.id === ui.place)) ui.place = '0:';
   const clear = () => { drafts.clear(); errors.clear(); };
@@ -361,7 +367,7 @@ window.addEventListener('message', (e) => {
     errors.set(m.key, m.message);
     if (drafts.has(m.key)) drafts.get(m.key).sent = undefined;
   } else if (m.type === 'problem') {
-    problem = m.message;
+    problem = m.message; untrusted = !!m.untrusted;
   } else if (m.type === 'reveal') {
     show1(m.key);
     return;

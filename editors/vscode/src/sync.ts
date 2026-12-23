@@ -11,7 +11,7 @@ import {
     parsePlan, pendingBySource, readSources, serverFor, sourceSpan, summary, SyncPlan, SyncSource, withSource, writes
 } from './syncPlan';
 import { runEnvironment } from './run';
-import { ensureTrusted } from './trust';
+import { ensureTrusted, RESTRICTED_SYNC_MESSAGE } from './trust';
 
 const SOURCE = 'Hurl sync';
 const UPSTREAM = 'hurl-sync-upstream';
@@ -128,6 +128,9 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
 
     /** "Hurl: Pull from OpenAPI/Swagger...": adds a description as a source and generates its requests. */
     async pull(arg?: unknown): Promise<boolean> {
+        if (!(await ensureTrusted(RESTRICTED_SYNC_MESSAGE))) {
+            return false;
+        }
         const root = await this.pickRoot(false, arg instanceof vscode.Uri ? arg.fsPath : undefined);
         if (!root) {
             return false;
@@ -200,7 +203,7 @@ export class ApiSync implements vscode.Disposable, vscode.CodeActionProvider, vs
             }
             return false;
         }
-        if (sources.some((s) => s.command) && !(await ensureTrusted())) {
+        if (!(await ensureTrusted(RESTRICTED_SYNC_MESSAGE))) {
             return false;
         }
         const accept = (args?.accept ?? []).flatMap((a) => ['--accept', a]);

@@ -1283,7 +1283,7 @@ export class ResponsesView implements vscode.TreeDataProvider<ResponseNode>, vsc
         const pick = await vscode.window.showQuickPick(runs.map((r) => {
             const entries = readRecordedRun(r.root, r.file);
             const bad = entries.filter(failed).length;
-            return { label: historyStamp(r.file)?.toLocaleString() ?? path.basename(r.file), description: `${entries.length} requests${bad ? `, ${bad} failed` : ''}${r.pinned ? ' · pinned' : ''}`, r };
+            return { label: historyStamp(r.file)?.toLocaleString() ?? path.basename(r.file), description: `${entries.length} request${entries.length === 1 ? '' : 's'}${bad ? `, ${bad} failed` : ''}${r.pinned ? ' · pinned' : ''}`, r };
         }), { title: `${title}: ${path.basename(file)}` });
         return pick?.r;
     }

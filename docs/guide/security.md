@@ -18,7 +18,7 @@ and proxy settings.
 
 A `.hurl` file can send local files to any server, so running is gated on trust. In
 Restricted Mode you can still open, edit, complete and lint `.hurl` files, but requests,
-tests, notebooks, scripts, API sync commands and the debugger only run once you trust the
+tests, notebooks, scripts, API sync and the debugger only run once you trust the
 folder. `hurl.server.path` is ignored in untrusted folders.
 
 ## AI agents

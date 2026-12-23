@@ -637,7 +637,7 @@ impl HurlConfig {
                 return Ok(Self::default());
             }
             let mut config: Self = serde_json::from_value(settings)
-                .context("Failed to read the merged settings of the workspace")?;
+                .context("A setting has a value of the wrong type (`hurl-tools check` shows which one, and where)")?;
             config.inline_origins = origins.into_iter().collect();
             return Ok(config);
         };
