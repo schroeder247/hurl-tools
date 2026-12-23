@@ -4,14 +4,31 @@ All notable changes to the Hurl extension for VS Code. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/): a minor version adds features, a patch
 version only fixes bugs, and settings, commands and the `.hurl/` layout keep working
-across minor versions. Release tags are `v<version>`; every 0.x version is a pre-release.
+across minor versions. Before 1.0, a patch version can also add features and change behavior;
+its notes say what to check. Release tags are `v<version>`; every 0.x version is a pre-release.
 
 ## [Unreleased]
+
+## [0.2.2] - 2026-12-23
+
+**Update if you use 0.2.1 with folders you don't trust.** In Restricted Mode, 0.2.1 still ran API sync, so an untrusted project could have your secrets sent to a server it chose. This release stops that. Still a pre-release, and not on the Marketplace or Open VSX: install the `.vsix` from this release. The highlights:
+
+- **See what a run did**: every step in a Log tab, with what scripts, `auth` and cookies put into each request.
+- **A settings page** in VS Code, and `:Hurl settings` in Neovim.
+- **Files pass captured values on** to the files after them in the same run.
+- **The same variable has the same value** in a run, the debugger and the editor.
+
+Three changes can affect a project that works today:
+
+- **Redirects** are followed only with `"location": true` in the `http` section of `.hurl/settings.json`.
+- **Each profile has its own captured values and cookies**: log in once more per profile.
+- **`hurl-tools run` in a terminal or CI keeps captured values** in `.hurl/.env.cache` for later runs.
+
+[hurl-tools.nvim](https://github.com/schroeder247/hurl-tools.nvim) is released with it; update the plugin and `hurl-tools` together.
 
 ### Added
 - **The Log tab shows every step of a run, and what was put into each request.** It sits beside the response's Body: requests that scripts ran with `hurl.run()`, tries sent again and skipped requests are all there, each with its own response. Whatever a script, `auth` or a cookie added, changed or removed is marked as a diff and links to the script line or request that did it. **Hurl: Show Run Log** opens it, also for runs in Run history. In Neovim it is the response window's seventh view, `:Hurl steps`.
 - **A Cookies view** in the sidebar lists the cookies kept between runs with what set each one, to edit, add and delete them. In Neovim, `:Hurl cookies`; in the debugger, the **Cookie Jar** scope; in a terminal, `hurl-tools cookies`.
-
 - **A settings page for `.hurl/settings.json`.** **Hurl: Open Project Settings** lists every setting with its default, the value runs use and where it comes from, with a tab for the project, each workspace level and each profile. A change edits only that value, keeps comments, and can be undone. In a terminal, `hurl-tools settings`.
 - **Settings in Neovim.** `:Hurl settings` opens the same list as a panel, and `:Hurl settings http.maxTime=30` changes one as `:set` does, with completion. `.hurl/settings.json` itself gets completion, hover and checks, and misspelled plugin options are reported instead of ignored.
 - **Create Hurl Project fits Hurl files you already have.** It asks for no URL and changes none of them: it reads your Makefile, scripts, CI and README, loads the variables file they pass to Hurl, takes over `--variable` values, and lists the names that still need one. The same in Neovim (`:Hurl init`) and with `hurl-tools init`.
@@ -21,7 +38,6 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **`retry({ wait: 2000 })`** in an `@onError` script sends the request again after a wait, for example the one in `Retry-After`. The wait doesn't count toward `scripts.timeoutMs`.
 - **Scripts are quicker to work on in Neovim.** `:Hurl send` in a script tries it on the last request, watch mode also reacts to scripts, `.env` files and helpers, failed checks are marked on the script's line, and `console.log()` shows in the response's Log view. `:Hurl rerun failed` runs only the files with failures, and `:Hurl find login` goes straight to a request.
 - **VS Code's own Hurl settings are in groups**: editor, runs and responses, testing, project checks, AI agents, and tools.
-
 - **Files pass values on.** What a file captures, or its scripts set, the files after it in the same run can use as `{{name}}`. A login file followed by the files that need its token now works in one `hurl-tools run` and in CI, as it did in Test Explorer. A capture marked `redact` is passed on too, and never saved.
 - **`steps.from("login.hurl").login`** gives a script the requests of another file, with their responses and captures: from this run, or from the last one.
 
