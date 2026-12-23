@@ -43,7 +43,7 @@ mod url_ops;
 const PRELUDE: &str = include_str!("js/prelude.js");
 
 /// Default limit for one hook call.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The most heap one hook may use. Past it the hook is stopped with an error; without a
 /// limit V8 aborts the whole process when it runs out of memory.

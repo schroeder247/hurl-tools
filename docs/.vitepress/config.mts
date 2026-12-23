@@ -100,6 +100,7 @@ export default defineConfig({
             { text: 'VS Code commands and settings', link: '/reference/extension' },
             { text: 'Neovim commands and options', link: '/neovim/reference' },
             { text: '.hurl/settings.json', link: '/reference/settings-json' },
+            { text: 'Defaults, and why', link: '/reference/defaults' },
             { text: 'The .hurl/ folder', link: '/reference/project-files' },
             { text: 'Hurl support', link: '/reference/hurl-support' },
             { text: 'Security and enterprise', link: '/guide/security' },

@@ -7,6 +7,7 @@
 //! can pass on: a value of several lines, and one marked `redact`, which stays in memory.
 
 use crate::{dataflow, partial};
+use chrono::{DateTime, Utc};
 use hurl_script::StepInfo;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -23,6 +24,8 @@ struct State {
     /// The run's private folder, which goes away with the run: response bodies don't pile
     /// up in memory.
     dir: PathBuf,
+    /// Results in the project's cache from before this don't count ([`crate::start`]).
+    since: Option<DateTime<Utc>>,
     /// Names a passed value doesn't replace.
     fixed: BTreeSet<String>,
     /// Name to value and the file it is from.
@@ -37,10 +40,11 @@ struct State {
 
 impl Passed {
     /// `dir` is the run's private folder; `fixed` are the names whose value a passed one
-    /// doesn't replace.
-    pub fn new(dir: &Path, fixed: BTreeSet<String>) -> Self {
+    /// doesn't replace; `since` is when a run started that uses no earlier results.
+    pub fn new(dir: &Path, fixed: BTreeSet<String>, since: Option<DateTime<Utc>>) -> Self {
         Self(Arc::new(Mutex::new(State {
             dir: dir.to_path_buf(),
+            since,
             fixed,
             ..Default::default()
         })))
@@ -123,6 +127,11 @@ impl Passed {
             .lock()
             .map(|s| s.secrets.keys().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// When the run started, if results from before it don't count.
+    pub fn since(&self) -> Option<DateTime<Utc>> {
+        self.0.lock().ok()?.since
     }
 
     /// Keeps the results of `file`'s requests for [`Passed::steps`].

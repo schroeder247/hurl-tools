@@ -60,7 +60,8 @@ http.compressed                                *hurl-settings-http.compressed*
     Type: boolean. Default: false.
 
 http.connectTimeout                        *hurl-settings-http.connectTimeout*
-    Maximum time allowed for connection in seconds.
+    Longest time to connect, in seconds, as in Hurl. A lower one, such as 10,
+    makes a run fail sooner when a server is down.
     Type: integer. Default: 300.
 
 http.connectTo                                  *hurl-settings-http.connectTo*
@@ -82,7 +83,9 @@ http.httpVersion                              *hurl-settings-http.httpVersion*
     Type: "1.0" | "1.1" | "2" | "2-prior-knowledge" | "3".
 
 http.insecure                                    *hurl-settings-http.insecure*
-    Allow insecure SSL connections (skip certificate verification).
+    Skip the check of TLS certificates. Off by default, so that a wrong or
+    expired certificate fails. For a local server with its own certificate,
+    turn it on in that profile only, or name the certificate in `cacert`.
     Type: boolean. Default: false.
 
 http.ipv4                                            *hurl-settings-http.ipv4*
@@ -102,11 +105,15 @@ http.limitRate                                  *hurl-settings-http.limitRate*
     Type: integer.
 
 http.location                                    *hurl-settings-http.location*
-    Follow HTTP redirects.
+    Follow HTTP redirects. Off by default, as in Hurl: a test then sees the
+    redirect itself (`HTTP 302` and its `Location`). For one request, use
+    `location: true` in its [Options].
     Type: boolean. Default: false.
 
 http.locationTrusted                      *hurl-settings-http.locationTrusted*
-    Follow redirects and send credentials to all hosts.
+    Follow redirects and send credentials to every host they lead to. Off by
+    default, so that a redirect can't pass a password or token to another
+    server.
     Type: boolean. Default: false.
 
 http.maxFilesize                              *hurl-settings-http.maxFilesize*
@@ -118,7 +125,7 @@ http.maxRedirs                                  *hurl-settings-http.maxRedirs*
     Type: integer. Default: 50.
 
 http.maxTime                                      *hurl-settings-http.maxTime*
-    Maximum time for entire transfer in seconds.
+    Longest time for one request and its response, in seconds, as in Hurl.
     Type: integer. Default: 300.
 
 http.negotiate                                  *hurl-settings-http.negotiate*
@@ -188,7 +195,8 @@ output                                                  *hurl-settings-output*
 Output formatting options
 
 output.color                                      *hurl-settings-output.color*
-    Colorize terminal output.
+    Color the output on a terminal. Output that goes to a file or another
+    program never has color codes.
     Type: boolean. Default: true.
 
 output.curlExport                            *hurl-settings-output.curlExport*
@@ -224,11 +232,12 @@ output.outputFile                            *hurl-settings-output.outputFile*
     Type: string.
 
 output.pretty                                    *hurl-settings-output.pretty*
-    Prettify JSON response output.
+    Format JSON responses on a terminal. A response that goes to a file or
+    another program stays as the server sent it.
     Type: boolean. Default: true.
 
 output.progressBar                          *hurl-settings-output.progressBar*
-    Show progress bar in test mode.
+    Show a progress bar in test mode, on a terminal and not in CI.
     Type: boolean. Default: true.
 
 output.verbose                                  *hurl-settings-output.verbose*
@@ -250,8 +259,9 @@ run                                                        *hurl-settings-run*
 Execution options
 
 run.continueOnError                        *hurl-settings-run.continueOnError*
-    Run a file's remaining requests after one fails (by default a file stops
-    at its first failure, as Hurl does, also with script hooks).
+    Run a file's remaining requests after one fails. Off by default, as in
+    Hurl: later requests usually need what the failed one should have
+    returned. The other files run either way.
     Type: boolean. Default: false.
 
 run.delay                                            *hurl-settings-run.delay*
@@ -267,8 +277,9 @@ run.ignoreAsserts                            *hurl-settings-run.ignoreAsserts*
     Type: boolean. Default: false.
 
 run.jobs                                              *hurl-settings-run.jobs*
-    Maximum parallel jobs (0 = sequential).
-    Type: integer. Default: 1.
+    How many files run at the same time with `parallel` (or `test`). By
+    default, as many as the computer has CPU cores.
+    Type: integer.
 
 run.noJsonpathCoercion                  *hurl-settings-run.noJsonpathCoercion*
     Compare JSONPath results as they are, without coercing a one-item list to
@@ -276,7 +287,10 @@ run.noJsonpathCoercion                  *hurl-settings-run.noJsonpathCoercion*
     Type: boolean. Default: false.
 
 run.parallel                                      *hurl-settings-run.parallel*
-    Run files in parallel.
+    Run files at the same time. Off by default, so that files run in order and
+    a login in one reaches the next. Turn it on when the files don't depend on
+    each other: they then share no cookies. Files that use each other's
+    captures, or scripts, run in order all the same.
     Type: boolean. Default: false.
 
 run.repeat                                          *hurl-settings-run.repeat*
@@ -284,16 +298,26 @@ run.repeat                                          *hurl-settings-run.repeat*
     Type: integer. Default: 1.
 
 run.retry                                            *hurl-settings-run.retry*
-    Maximum retry attempts (0 = no retry, -1 = unlimited).
+    How many times to try a request again when it fails or an assert does not
+    hold (-1 = until it passes). None by default, so an unstable API shows up
+    instead of passing on the second try. For one request that polls, use
+    `retry` in its [Options].
     Type: integer. Default: 0.
 
 run.retryInterval                            *hurl-settings-run.retryInterval*
     Interval between retries in milliseconds.
     Type: integer. Default: 1000.
 
+run.savedValues                                *hurl-settings-run.savedValues*
+    Start a run of a folder or the whole project with the captured values and
+    cookies that earlier runs saved. Off by default, so that it gives the same
+    result every time and in CI. A file or request that you run by name always
+    starts with them. For one run, use --saved-values or --fresh.
+    Type: boolean. Default: false.
+
 run.test                                              *hurl-settings-run.test*
-    Run in Hurl's test mode (a summary per file instead of the last response
-    body).
+    Run in Hurl's test mode: a summary per file instead of the last response
+    body, and files run at the same time, as with `parallel`.
     Type: boolean. Default: false.
 
 run.toEntry                                        *hurl-settings-run.toEntry*
@@ -531,8 +555,11 @@ cookies.output                                  *hurl-settings-cookies.output*
 
 cookies.persist                                *hurl-settings-cookies.persist*
     Keep cookies in the project's jar (.hurl/cache/cookies.txt) between
-    requests, files and runs, so a login in one file serves the others. Each
-    profile has a jar of its own. Ignored when input or output names a file.
+    requests, files and runs, so one login serves every request you send after
+    it. Each profile has a jar of its own, so a session of one environment
+    never reaches another. A run of a folder or the whole project starts
+    without the kept ones (see `run.savedValues`). Ignored when input or
+    output names a file.
     Type: boolean. Default: true.
 
 ==============================================================================
@@ -583,8 +610,9 @@ scripts.after                                    *hurl-settings-scripts.after*
 
 scripts.timeoutMs                            *hurl-settings-scripts.timeoutMs*
     Time limit for one hook call, in milliseconds, including files it runs
-    with hurl.run().
-    Type: integer. Default: 5000.
+    with hurl.run(). 30 seconds is enough to log in or poll a slow API, and
+    still stops a script that hangs.
+    Type: integer. Default: 30000.
 
 scripts.onError                                *hurl-settings-scripts.onError*
     Scripts whose exported onError() runs when any request fails. It returns
@@ -593,7 +621,8 @@ scripts.onError                                *hurl-settings-scripts.onError*
     Type: array.
 
 scripts.maxRetries                          *hurl-settings-scripts.maxRetries*
-    How many times onError handlers may run one request again.
+    How many times onError handlers may run one request again, so a handler
+    that always asks for a retry stops.
     Type: integer. Default: 2.
 
 scripts.maxDepth                              *hurl-settings-scripts.maxDepth*
@@ -632,7 +661,7 @@ Run history in .hurl/history/: the last runs of each file, to compare
 responses. Never commit it.
 
 history.enabled                                *hurl-settings-history.enabled*
-    Record each run.
+    Record each run, to compare it with later ones. Git ignores the folder.
     Type: boolean. Default: true.
 
 history.maxRuns                                *hurl-settings-history.maxRuns*
@@ -660,7 +689,8 @@ mcp.hosts                                            *hurl-settings-mcp.hosts*
 mcp.mutating                                      *hurl-settings-mcp.mutating*
     Requests that change data (any method but GET, HEAD and OPTIONS) from an
     agent: `confirm` asks the person through the agent's client first, `allow`
-    sends them, `deny` never sends them.
+    sends them, `deny` never sends them. The default asks, because an agent
+    can misread a task and a deleted record stays deleted.
     Type: "confirm" | "allow" | "deny". Default: "confirm".
 
 mcp.scripts                                        *hurl-settings-mcp.scripts*

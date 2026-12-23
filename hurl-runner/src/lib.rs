@@ -33,12 +33,14 @@ pub mod passing;
 pub mod reports;
 pub mod request_edit;
 pub mod runlog;
+pub mod start;
 pub mod trace;
 
 use hurl_project::profile_files::capture_file;
 pub use hurl_project::profile_files::cookie_jar as cookie_jar_file;
 pub use hurl_project::{dotenv, is_project_dir, jsonc, levels};
 use hurl_project::{requests, results, variables};
+use start::Start;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -109,6 +111,10 @@ struct RunArgs {
     #[arg(skip)]
     folders: Vec<PathBuf>,
 
+    /// The run is of a folder or the whole project, not of files someone named
+    #[arg(skip)]
+    whole: bool,
+
     /// Settings file to use instead of the project's `.hurl/settings.json` (found in the current or a parent directory)
     #[arg(short, long)]
     config: Option<PathBuf>,
@@ -152,6 +158,16 @@ struct RunArgs {
     /// .hurl/.env.cache.<profile> with --profile)
     #[arg(long)]
     cache_file: Option<PathBuf>,
+
+    /// Start a run of a folder or the whole project with the captured values and cookies that
+    /// earlier runs saved. By default it starts without them, as in CI
+    #[arg(long, conflicts_with = "fresh")]
+    saved_values: bool,
+
+    /// Start without the captured values and cookies that earlier runs saved, also when
+    /// running named files
+    #[arg(long)]
+    fresh: bool,
 
     /// Disable colored output
     #[arg(long)]
@@ -316,6 +332,7 @@ struct HttpConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OutputConfig {
+    /// Colors in what goes to a terminal.
     #[serde(default = "default_true")]
     color: bool,
     #[serde(alias = "curl_export")]
@@ -332,8 +349,10 @@ struct OutputConfig {
     no_pretty: bool,
     #[serde(alias = "output_file")]
     output_file: Option<PathBuf>,
+    /// Formatted JSON in what goes to a terminal.
     #[serde(default = "default_true")]
     pretty: bool,
+    /// In test mode, on a terminal, not in CI.
     #[serde(default = "default_true", alias = "progress_bar")]
     progress_bar: bool,
     #[serde(default)]
@@ -389,8 +408,8 @@ struct RunConfig {
     /// Compare JSONPath results as they are, without coercing them (`--no-jsonpath-coercion`).
     #[serde(default, alias = "no_jsonpath_coercion")]
     no_jsonpath_coercion: bool,
-    #[serde(default = "default_jobs")]
-    jobs: u32,
+    /// Unset: as many as there are CPU cores.
+    jobs: Option<u32>,
     #[serde(default)]
     parallel: bool,
     #[serde(default = "default_repeat")]
@@ -405,6 +424,9 @@ struct RunConfig {
     test: bool,
     #[serde(alias = "to_entry")]
     to_entry: Option<u32>,
+    /// Runs of a folder or the whole project start with what earlier runs saved ([`start`]).
+    #[serde(default, alias = "saved_values")]
+    saved_values: bool,
 }
 
 /// The same values as an empty `run` section, for settings without one.
@@ -416,13 +438,14 @@ impl Default for RunConfig {
             from_entry: None,
             ignore_asserts: false,
             no_jsonpath_coercion: false,
-            jobs: default_jobs(),
+            jobs: None,
             parallel: false,
             repeat: default_repeat(),
             retry: 0,
             retry_interval: default_retry_interval(),
             test: false,
             to_entry: None,
+            saved_values: false,
         }
     }
 }
@@ -543,8 +566,8 @@ fn default_error_format() -> String {
 }
 
 #[inline]
-fn default_jobs() -> u32 {
-    1
+fn default_true() -> bool {
+    true
 }
 
 #[inline]
@@ -555,11 +578,6 @@ fn default_repeat() -> i32 {
 #[inline]
 fn default_retry_interval() -> u64 {
     DEFAULT_RETRY_INTERVAL
-}
-
-#[inline]
-fn default_true() -> bool {
-    true
 }
 
 /// A string or a list of strings (`"resolve": "a:80:127.0.0.1"` or `["…", "…"]`).
@@ -656,10 +674,10 @@ impl HurlConfig {
     /// The variables that runs of the project at `root` start with, each kind where it
     /// ranks ([`variables`]). `own_file`: these settings are from one file (`--config`), not
     /// from the project's levels.
-    fn order_variables(&mut self, root: &Path, captures: &Path, own_file: bool) {
+    fn order_variables(&mut self, root: &Path, captures: Option<&Path>, own_file: bool) {
         let lv = levels::levels(root);
         let naming = (!own_file).then(|| variables::naming_level(&lv)).flatten();
-        let order = variables::Order::new(root, &lv, &self.variables.files, naming, Some(captures));
+        let order = variables::Order::new(root, &lv, &self.variables.files, naming, captures);
         for name in order.overridden(&self.inline_origins) {
             tracing::debug!(variable = %name, "a nearer level's file overrides the workspace settings");
             self.variables.inline.remove(&name);
@@ -910,9 +928,9 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     }
 
     // Output options
-    if config.output.color {
-        builder.flag("--color");
-    } else {
+    // Without a flag, Hurl colors and formats what goes to a terminal, and nothing else: a
+    // response that goes to a file or a program stays as the server sent it.
+    if !config.output.color {
         builder.flag("--no-color");
     }
     if let Some(ref v) = config.output.curl_export {
@@ -930,16 +948,11 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     if config.output.no_output {
         builder.flag("--no-output");
     }
-    if config.output.no_pretty {
+    if config.output.no_pretty || !config.output.pretty {
         builder.flag("--no-pretty");
-    } else if config.output.pretty {
-        builder.flag("--pretty");
     }
     if let Some(ref v) = config.output.output_file {
         builder.option_path("--output", v);
-    }
-    if config.output.progress_bar {
-        builder.flag("--progress-bar");
     }
     if config.output.very_verbose {
         builder.flag("--very-verbose");
@@ -968,8 +981,9 @@ fn build_hurl_args(config: &HurlConfig, files: &[PathBuf]) -> Vec<String> {
     if config.run.no_jsonpath_coercion {
         builder.flag("--no-jsonpath-coercion");
     }
-    if config.run.jobs > 1 {
-        builder.option_num("--jobs", config.run.jobs);
+    if let Some(jobs) = config.run.jobs {
+        // 0 used to mean one at a time, and Hurl refuses it.
+        builder.option_num("--jobs", jobs.max(1));
     }
     if config.run.parallel {
         builder.flag("--parallel");
@@ -1136,6 +1150,9 @@ pub fn run_command(args: impl IntoIterator<Item = OsString>) -> Result<()> {
 
 fn run_hurl(mut args: RunArgs) -> Result<()> {
     logging::init(args.log_level.as_deref());
+    args.whole = args.files.is_empty()
+        || args.files.iter().any(|f| f.is_dir())
+        || start::is_part_of_whole_run();
     expand_folders(&mut args)?;
     if args.config.is_none() && !args.files.is_empty() {
         // Each file runs in its own project: the nearest folder with .hurl/ above it.
@@ -1175,7 +1192,13 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         .cache_file
         .clone()
         .unwrap_or_else(|| capture_file(&root, args.profile.as_deref()));
-    config.order_variables(&root, &captures, args.config.is_some());
+    let start = if starts_fresh(&args, &config) {
+        Start::fresh(&root, args.profile.as_deref())
+    } else {
+        Start::saved(&root, args.profile.as_deref(), &captures)
+    };
+    tracing::debug!(fresh = start.is_fresh(), "what earlier runs left");
+    config.order_variables(&root, start.captures.as_deref(), args.config.is_some());
 
     // Apply profile if specified
     if let Some(ref profile) = args.profile {
@@ -1210,12 +1233,18 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
 
     // Override color from CLI
     // Like Hurl: no color when asked (`--no-color`, `NO_COLOR`) or when standard error
-    // isn't a terminal (a pipe, a file, an editor reading the output).
+    // isn't a terminal (a pipe, a file, an editor reading the output). Else Hurl looks at
+    // each stream, so a response redirected to a file has no color codes in it.
     if args.no_color
         || std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
         || !std::io::IsTerminal::is_terminal(&std::io::stderr())
     {
         config.output.color = false;
+    }
+
+    // Hurl has a flag that forces the progress bar, but none against it.
+    if !config.output.progress_bar {
+        std::env::set_var("HURL_PROGRESS_BAR", "false");
     }
 
     // Merge CLI --secret values into config
@@ -1381,7 +1410,14 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
     }
 
     // Always run with --report-json to capture assertion results
-    run_hurl_with_report(args, config, &captures)
+    run_hurl_with_report(args, config, &captures, &start)
+}
+
+/// Whether the run starts without what earlier runs saved ([`start`]).
+fn starts_fresh(args: &RunArgs, config: &HurlConfig) -> bool {
+    // Someone who names the file for captured values wants those in it.
+    let saved = args.saved_values || config.run.saved_values || args.cache_file.is_some();
+    args.fresh || (args.whole && !saved)
 }
 
 /// What `hurl-tools auth` does.
@@ -1419,7 +1455,7 @@ pub fn auth_command(
     std::env::set_current_dir(&root)
         .with_context(|| format!("entering the project {}", root.display()))?;
     let mut config = HurlConfig::load(None, &root).context("loading .hurl/settings.json")?;
-    config.order_variables(&root, &capture_file(&root, profile), false);
+    config.order_variables(&root, Some(&capture_file(&root, profile)), false);
     if let Some(p) = profile {
         config.apply_profile(p)?;
     }
@@ -1597,7 +1633,7 @@ pub struct SessionVariables {
 pub fn session_variables(root: &Path, profile: Option<&str>) -> Result<SessionVariables> {
     let mut config = HurlConfig::load(None, root)
         .context("loading the project settings (.hurl/settings.json)")?;
-    config.order_variables(root, &capture_file(root, profile), false);
+    config.order_variables(root, Some(&capture_file(root, profile)), false);
     if let Some(p) = profile {
         config.apply_profile(p)?;
     }
@@ -1644,14 +1680,13 @@ pub fn session_settings(
     config.http.insecure |= insecure;
     config.output = OutputConfig {
         color: false,
-        progress_bar: false,
         ..OutputConfig::default()
     };
     config.reports = ReportsConfig::default();
     config.run = RunConfig {
         from_entry: None,
         to_entry: None,
-        jobs: 1,
+        jobs: None,
         parallel: false,
         repeat: 1,
         test: false,
@@ -1940,6 +1975,9 @@ fn run_per_project(args: &RunArgs, groups: Vec<(PathBuf, Vec<PathBuf>)>) -> Resu
                 }
             }))
             .current_dir(&root);
+        if args.whole && !start::is_part_of_whole_run() {
+            cmd.env(start::WHOLE_RUN_ENV, "1");
+        }
         let status_code = if args.json {
             let out = cmd
                 .stderr(std::process::Stdio::inherit())
@@ -2002,6 +2040,7 @@ impl ProjectRun<'_> {
         let RunArgs {
             files: _,
             folders: _,
+            whole: _,
             config,
             profile,
             output: _,
@@ -2012,6 +2051,8 @@ impl ProjectRun<'_> {
             from_line,
             cache_captures,
             cache_file,
+            saved_values,
+            fresh,
             no_color,
             secret,
             variable,
@@ -2064,6 +2105,8 @@ impl ProjectRun<'_> {
         let flags = [
             ("--verbose", verbose),
             ("--cache-captures", cache_captures),
+            ("--saved-values", saved_values),
+            ("--fresh", fresh),
             ("--no-color", no_color),
             ("--json", json),
         ];
@@ -2077,6 +2120,7 @@ fn run_hurl_with_report(
     args: RunArgs,
     mut config: HurlConfig,
     env_cache_file: &Path,
+    start: &Start,
 ) -> Result<()> {
     // A fresh private folder for Hurl's report (response bodies can hold tokens). It is
     // removed when the run ends, also on an error.
@@ -2115,7 +2159,11 @@ fn run_hurl_with_report(
     // when the run ends, under a lock, so concurrent runs keep each other's cookies.
     let jar_before = if config.cookies.uses_project_jar() {
         let copy = report_dir.join("cookies.txt");
-        let before = cookie_jar::read(&project_jar);
+        let before = start
+            .jar
+            .as_deref()
+            .map(cookie_jar::read)
+            .unwrap_or_default();
         let sent = cookie_jar::without_redacted(before.clone());
         fs::write(&copy, cookie_jar::serialize(&sent))
             .context("copying the project's cookie jar")?;
@@ -2205,8 +2253,19 @@ fn run_hurl_with_report(
         );
     }
     let fixed = fixed_names(&config, &hurl_args);
-    // Files that use what another one captures run in turn, not in one Hurl call.
-    let in_turn = !scripted.is_empty() || passing::needs_order(&args.files, &fixed);
+    // Files that use what another one captures run in turn, not in one Hurl call. So do files
+    // that share the project's cookies, which one Hurl call gives each file from the start:
+    // a login in one would not reach the next. Someone who asks for parallel runs has files
+    // that don't depend on each other.
+    let shares_cookies = args.files.len() > 1
+        && config.cookies.uses_project_jar()
+        && !(config.run.parallel || config.run.test)
+        && config.run.repeat == 1
+        // One file for all of them, which a call for each would overwrite.
+        && config.output.output_file.is_none()
+        && config.output.curl_export.is_none();
+    let in_turn =
+        !scripted.is_empty() || shares_cookies || passing::needs_order(&args.files, &fixed);
     let exit_code = if !in_turn {
         // Execute hurl - output goes to stdout, report goes to temp dir
         // Run the embedded Hurl CLI in-process: no separate `hurl` install is needed.
@@ -2237,7 +2296,7 @@ fn run_hurl_with_report(
             &hurl_config,
             &report_dir,
             &scripted,
-            fixed,
+            passing::Passed::new(&report_dir, fixed, start.since),
             masked_output.as_deref(),
         )?
     };
@@ -2245,11 +2304,15 @@ fn run_hurl_with_report(
     if let (Some(before), Some(copy)) = (&jar_before, &config.cookies.run_jar) {
         // A redacted cookie isn't saved: it is a secret, and useless as `***`.
         let after = cookie_jar::without_redacted(cookie_jar::read(copy));
-        if let Err(e) = cookie_jar::merge_into(&project_jar, before, &after) {
-            logging::warn_user(&format!(
-                "could not update the cookie jar {}: {e}",
-                project_jar.display()
-            ));
+        // The next process of a fresh run starts with them, too.
+        let shared = start.jar.iter().filter(|_| start.is_fresh());
+        for jar in std::iter::once(&project_jar).chain(shared) {
+            if let Err(e) = cookie_jar::merge_into(jar, before, &after) {
+                logging::warn_user(&format!(
+                    "could not update the cookie jar {}: {e}",
+                    jar.display()
+                ));
+            }
         }
     }
 
@@ -2422,9 +2485,12 @@ fn run_hurl_with_report(
         }
     }
 
-    if args.cache_file.is_none() {
+    if start.is_fresh() {
+        note_saved_values(env_cache_file, &undefined);
+        note_capturing_files(&args.files, &undefined, true);
+    } else if args.cache_file.is_none() {
         note_captures_elsewhere(&config, args.profile.as_deref(), &mut undefined);
-        note_capturing_files(&args.files, &undefined);
+        note_capturing_files(&args.files, &undefined, false);
     }
     if recorded {
         if let Err(e) = history::prune(&workspace_root, &config.history) {
@@ -2442,6 +2508,10 @@ fn run_hurl_with_report(
     // Later runs read these as {{name}}.
     if !(all_captures.is_empty() && unsaved.is_empty()) {
         update_env_cache(env_cache_file, &all_captures, &unsaved)?;
+        // The next process of a fresh run starts with them, too.
+        if let Some(shared) = start.captures.as_deref().filter(|_| start.is_fresh()) {
+            update_env_cache(shared, &all_captures, &unsaved)?;
+        }
 
         if args.verbose || std::env::var("HURL_RUNNER_DEBUG").is_ok() {
             eprintln!(
@@ -2983,7 +3053,7 @@ fn run_in_turn(
     hurl_config: &HurlConfig,
     report_dir: &Path,
     scripted: &[(PathBuf, Vec<hooks::EntryHooks>)],
-    fixed: BTreeSet<String>,
+    passed: passing::Passed,
     masked_output: Option<&Path>,
 ) -> Result<i32> {
     let root = std::env::current_dir().unwrap_or_default();
@@ -3017,7 +3087,6 @@ fn run_in_turn(
     // adds to what it does not know (hook records, skipped requests), and rereading a
     // growing report for each file would slow long runs down.
     let mut done = Vec::new();
-    let passed = passing::Passed::new(report_dir, fixed);
     for file in &args.files {
         let mut file_args = build_hurl_args(hurl_config, &[]);
         let (mut vars, mut sources, mut secrets) =
@@ -3664,9 +3733,29 @@ fn note_captures_elsewhere(
     });
 }
 
+/// Says which of the variables the run lacked have a saved value, which a fresh run leaves out.
+fn note_saved_values(captures: &Path, undefined: &BTreeSet<String>) {
+    let saved = dotenv::read(&[captures.to_path_buf()]);
+    let names: Vec<&str> = undefined
+        .iter()
+        .filter(|n| saved.contains_key(*n))
+        .map(String::as_str)
+        .collect();
+    if let Some((last, others)) = names.split_last() {
+        let (names, have) = if others.is_empty() {
+            (last.to_string(), "has")
+        } else {
+            (format!("{} and {last}", others.join(", ")), "have")
+        };
+        eprintln!(
+            "note: {names} {have} a value from an earlier run, but a run of a folder or project starts without saved values, as in CI. To use them: --saved-values, or \"run\": {{\"savedValues\": true}} in .hurl/settings.json."
+        );
+    }
+}
+
 /// Says which files capture the variables the run lacked, when they didn't run before the
-/// file that needs them.
-fn note_capturing_files(files: &[PathBuf], undefined: &BTreeSet<String>) {
+/// file that needs them. `fresh`: an earlier run would not help.
+fn note_capturing_files(files: &[PathBuf], undefined: &BTreeSet<String>, fresh: bool) {
     if undefined.is_empty() {
         return;
     }
@@ -3700,7 +3789,12 @@ fn note_capturing_files(files: &[PathBuf], undefined: &BTreeSet<String>) {
         if redacted {
             eprintln!("note: {what}, marked redact, so never saved: run {by} before {user} in the same run.");
         } else {
-            eprintln!("note: {what}: run {by} before {user}, in the same run or an earlier one.");
+            let when = if fresh {
+                "in the same run"
+            } else {
+                "in the same run or an earlier one"
+            };
+            eprintln!("note: {what}: run {by} before {user}, {when}.");
         }
     }
 }
@@ -4001,14 +4095,55 @@ mod tests {
         let files = vec![PathBuf::from("test.hurl")];
         let args = build_hurl_args(&config, &files);
 
-        // OutputConfig manual Default impl sets color=true
-        assert!(args.contains(&"--color".to_string()));
+        // Hurl decides these itself, from where its output goes and the number of cores.
+        for flag in ["--color", "--pretty", "--progress-bar", "--jobs"] {
+            assert!(!args.contains(&flag.to_string()), "{flag} in {args:?}");
+        }
         // Should contain the file at the end
         assert!(args.contains(&"test.hurl".to_string()));
         // Unset limits keep Hurl's defaults: no `--max-redirs 0` and friends.
         for opt in ["--connect-timeout", "--max-redirs", "--max-time"] {
             assert!(!args.contains(&opt.to_string()), "{opt} in {args:?}");
         }
+    }
+
+    /// The defaults that the settings pages and the docs show are the ones a run uses: writing
+    /// them all down changes nothing.
+    #[test]
+    fn published_defaults_are_the_real_ones() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../editors/vscode/schemas/hurl.settings.schema.json"
+        ))
+        .unwrap();
+        let mut written = serde_json::Map::new();
+        for (section, spec) in schema["properties"].as_object().unwrap() {
+            for (key, spec) in spec["properties"].as_object().into_iter().flatten() {
+                if let Some(default) = spec.get("default") {
+                    written.entry(section).or_insert_with(|| json!({}))[key] = default.clone();
+                }
+            }
+        }
+        // Limits are Hurl's own: a run leaves the option out.
+        let mut limits = Vec::new();
+        for (key, flag, hurls) in [
+            ("connectTimeout", "--connect-timeout", 300),
+            ("maxTime", "--max-time", 300),
+            ("maxRedirs", "--max-redirs", 50),
+        ] {
+            assert_eq!(written["http"][key], hurls, "{key}");
+            limits.extend([flag.to_string(), hurls.to_string()]);
+        }
+        let written: HurlConfig = serde_json::from_value(Value::Object(written)).unwrap();
+        let mut args = build_hurl_args(&written, &[]);
+        args.retain(|a| !limits.contains(a));
+        let unset = HurlConfig::default();
+        assert_eq!(args, build_hurl_args(&unset, &[]));
+        assert_eq!(written.run.saved_values, unset.run.saved_values);
+        assert_eq!(written.output.progress_bar, unset.output.progress_bar);
+        let ms = hurl_script::DEFAULT_TIMEOUT.as_millis() as u64;
+        assert_eq!(written.scripts.timeout_ms, Some(ms));
+        assert_eq!(written.scripts.max_retries, Some(hooks::DEFAULT_RETRIES));
+        assert_eq!(written.scripts.max_depth, Some(hooks::DEFAULT_DEPTH));
     }
 
     /// Every key of settings.json turns into arguments the embedded Hurl accepts (a

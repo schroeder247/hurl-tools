@@ -269,6 +269,10 @@ USER_ID=42
 AUTH_TOKEN="abc123"
 ```
 
+A run of a folder or the whole project starts without these, and without kept cookies and earlier
+`steps` (`hurl-runner/src/start.rs`); `--saved-values`, `--fresh` and `run.savedValues` change that.
+Every default and its reason is in `docs/reference/defaults.md`: update it with the default.
+
 Benefits:
 - Variables persist across runs
 - Other hurl files can reference captured values

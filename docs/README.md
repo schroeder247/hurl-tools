@@ -45,6 +45,7 @@ advanced, and [Hurl from basic to advanced](guide/hurl-language.md).
 - [VS Code commands, settings and keys](reference/extension.md)
 - [Neovim commands, keys and options](neovim/reference.md)
 - [.hurl/settings.json](reference/settings-json.md)
+- [Defaults, and why](reference/defaults.md)
 - [The .hurl/ folder](reference/project-files.md)
 - [Hurl support](reference/hurl-support.md)
 

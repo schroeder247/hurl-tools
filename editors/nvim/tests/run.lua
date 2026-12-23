@@ -811,6 +811,37 @@ test("run: folder runs fill the quickfix list", function()
     vim.cmd("cclose")
 end, { tool = true })
 
+test("run: a folder starts without saved values, a file continues from them", function()
+    setup_project()
+    local dir = root .. "/whole"
+    vim.fn.mkdir(dir, "p")
+    vim.fn.writefile({ "GET {{host}}/status/200?v={{late}}", "HTTP 200" }, dir .. "/a.hurl")
+    vim.fn.writefile({ 'late="old"' }, root .. "/.hurl/.env.cache")
+    local results = require("hurl.results")
+    local run = require("hurl.run")
+    local orig, done = run.execute, false
+    run.execute = function(req, cb)
+        orig(req, function(...)
+            done = true
+            if cb then
+                cb(...)
+            end
+        end)
+    end
+    run.run_folder(dir)
+    run.execute = orig
+    wait(function()
+        return done
+    end, "folder run")
+    vim.cmd("cclose")
+    local r = results.get(dir .. "/a.hurl", 1)
+    ok(not r or results.failed(r), "the folder has no value for it")
+    vim.cmd("edit " .. dir .. "/a.hurl")
+    run_and_wait({ file = dir .. "/a.hurl", show = false })
+    ok(not results.failed(results.get(dir .. "/a.hurl", 1)), "the file has the saved one")
+    vim.fn.delete(root .. "/.hurl/.env.cache")
+end, { tool = true })
+
 test("run: a request that can't be sent", function()
     setup_project()
     vim.fn.writefile({ "GET http://127.0.0.1:1/nothing", "HTTP 200" }, root .. "/down.hurl")
