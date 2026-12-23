@@ -6,7 +6,7 @@
 //! and a small payload. Every event is also logged through `tracing` at `debug`.
 //! Secret values never enter the trace: only names.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
@@ -81,6 +81,28 @@ pub fn event(kind: &str, path: &str, hurl: Option<(&Path, u32)>, js: Option<&str
 /// Every event recorded so far, in order.
 pub fn events() -> Vec<TraceEvent> {
     EVENTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The events of one file of a run, for its history: its own and the run's, without those
+/// of the other `files`.
+pub fn events_of(events: &[TraceEvent], file: &Path, files: &[PathBuf]) -> Vec<TraceEvent> {
+    let shown = |f: &Path| f.display().to_string().replace('\\', "/");
+    let own = shown(file);
+    let others: std::collections::BTreeSet<String> = files
+        .iter()
+        .map(|f| shown(f))
+        .filter(|f| *f != own)
+        .collect();
+    let step = format!("{own}#");
+    events
+        .iter()
+        .filter(|e| match &e.hurl {
+            _ if !e.path.is_empty() => e.path.starts_with(&step),
+            Some(at) => !others.contains(&at.file),
+            None => true,
+        })
+        .cloned()
+        .collect()
 }
 
 /// The trace as a JSON document: `{ version, run, events }`.

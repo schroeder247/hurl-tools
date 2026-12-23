@@ -262,6 +262,28 @@ test("cli: pasted cURL uses the project's base URL variable", function()
     )
 end)
 
+test("cli: init in a folder with Hurl files finds their variables and asks nothing", function()
+    local root = vim.fn.tempname()
+    vim.fn.mkdir(root, "p")
+    vim.fn.writefile({ "GET {{url}}/{{tenant}}" }, root .. "/a.hurl")
+    vim.fn.writefile({ "url=http://localhost:1" }, root .. "/vars.env")
+    local pick = require("hurl.pick")
+    local orig, asked = pick.input, 0
+    pick.input = function()
+        asked = asked + 1
+    end
+    require("hurl.cli").init(root)
+    pick.input = orig
+    local path = root .. "/.hurl/settings.json"
+    wait(function()
+        return vim.api.nvim_buf_get_name(0):match("settings%.json$") ~= nil
+    end, "the new settings", 10000)
+    eq(0, asked)
+    eq({ "vars.env" }, vim.json.decode(table.concat(vim.fn.readfile(path), "\n")).variables.files)
+    ok(vim.tbl_contains(vim.fn.readfile(root .. "/.hurl/.env"), "# tenant="), "lists the missing name")
+    vim.cmd("bwipeout!")
+end)
+
 test("commands: completion of subcommands and arguments", function()
     local commands = require("hurl.commands")
     local subs = commands.complete("ru", "Hurl ru")

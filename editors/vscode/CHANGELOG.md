@@ -14,16 +14,21 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 
 - **A settings page for `.hurl/settings.json`.** **Hurl: Open Project Settings** lists every setting with its default, the value runs use and where it comes from, with a tab for the project, each workspace level and each profile. A change edits only that value, keeps comments, and can be undone. In a terminal, `hurl-tools settings`.
 - **Settings in Neovim.** `:Hurl settings` opens the same list as a panel, and `:Hurl settings http.maxTime=30` changes one as `:set` does, with completion. `.hurl/settings.json` itself gets completion, hover and checks, and misspelled plugin options are reported instead of ignored.
+- **Create Hurl Project fits Hurl files you already have.** It asks for no URL and changes none of them: it reads your Makefile, scripts, CI and README, loads the variables file they pass to Hurl, takes over `--variable` values, and lists the names that still need one. The same in Neovim (`:Hurl init`) and with `hurl-tools init`.
 - **VS Code's own Hurl settings are in groups**: editor, runs and responses, testing, project checks, AI agents, and tools.
 
 ### Changed
 - **Redirects are followed only when you turn them on**, as in plain Hurl: with `"location": true` in the `http` section of `.hurl/settings.json`, or `location: true` in a request's `[Options]`. Adding anything to that section, even a timeout, used to turn them on.
+- **Long runs with scripts are much faster.** Each request used to take longer than the one before: 800 requests with a script took 36 seconds and now take about 9. Runs of many files also spend less time on history.
+- **A variable with no value is reported once per file**, not at every use. In a folder without a Hurl project it is only a note, because its value may come from the command line.
 - **A profile can turn certificate checks back on** with `"insecure": false`, when the project skips them. It could only turn them off.
 
 ### Fixed
 - **What a hook changes is sent when `run.parallel` is on.** Hurl read the original file, so a header set by a `@before` script was left out.
 - **Retries wait one second by default**, as Hurl does. Without a `run` section in settings they were sent with no wait.
 - **Paste cURL as Hurl keeps `location: true`** unless your settings follow redirects.
+- **Files with the same name in different folders keep their own results.** `users/list.hurl` and `posts/list.hurl` in one run could both show the results of the first.
+- **A run of many files no longer pushes older runs out of the history.** Every file's record held the events of the whole run, so one run of 80 files filled it.
 - **Results of a file with hooks are no longer lost** when a file without hooks runs after it in the same run. They were missing from `--json`, reports and the editors.
 - **Secrets are masked when they are encoded**, as in a URL, a form or a JSON string. A password with characters such as `&` or `"` could show in the copied cURL command and in recorded runs.
 - **A cookie that isn't valid UTF-8** no longer hides every other kept cookie, and runs that end at the same moment no longer read a half-written cookie file.

@@ -4966,11 +4966,16 @@ impl HurlLanguageServer {
         match parser::parse_hurl_file(content) {
             Ok(hurl_file) => {
                 // File parsed successfully - run linting
+                // An unsaved file has no folder to look in: it is linted like a project's.
+                let in_project = uri.to_file_path().map_or(true, |p| {
+                    p.ancestors().skip(1).any(|d| d.join(".hurl").is_dir())
+                });
                 diagnostics.extend(self.lint_hurl_file(
                     &hurl_file,
                     &lines,
                     &workspace_vars,
                     &hook_variables,
+                    in_project,
                 ));
 
                 // Older keywords Hurl still accepts: shown struck through, with the new name.
@@ -5427,6 +5432,7 @@ impl HurlLanguageServer {
         lines: &[&str],
         workspace_vars: &HashMap<String, VariableInfo>,
         hook_variables: &std::collections::HashSet<String>,
+        in_project: bool,
     ) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
         let mut defined_variables: std::collections::HashSet<String> =
@@ -5532,7 +5538,11 @@ impl HurlLanguageServer {
             }
         }
 
-        // Check for undefined variables (scan raw content for {{var}})
+        // Check for undefined variables (scan raw content for {{var}}), each name once: a
+        // file that uses `{{host}}` in fifty requests has one thing to fix. Files without a
+        // Hurl project get their values on the command line, which can't be seen from here,
+        // so there it is only a note.
+        let mut noted = std::collections::HashSet::new();
         for (line_num, line) in lines.iter().enumerate() {
             for cap in VAR_REGEX.captures_iter(line) {
                 let var_name = &cap[1];
@@ -5543,7 +5553,7 @@ impl HurlLanguageServer {
                     continue;
                 }
 
-                if !defined_variables.contains(var_name) {
+                if !defined_variables.contains(var_name) && noted.insert(var_name.to_string()) {
                     let col = cap.get(0).map(|m| m.start()).unwrap_or(0);
                     diagnostics.push(Diagnostic {
                         range: Range {
@@ -5556,17 +5566,29 @@ impl HurlLanguageServer {
                                 character: (col + var_name.len() + 4) as u32,
                             },
                         },
-                        severity: Some(DiagnosticSeverity::WARNING),
+                        severity: Some(if in_project {
+                            DiagnosticSeverity::WARNING
+                        } else {
+                            DiagnosticSeverity::INFORMATION
+                        }),
                         source: Some("hurl-lsp".to_string()),
                         code: Some(NumberOrString::String("L004".to_string())),
-                        message: format!(
-                            "Variable `{}` is used but not defined.\n\n\
+                        message: if in_project {
+                            format!(
+                                "Variable `{}` is used but not defined.\n\n\
                             Define it in:\n\
                             - .env file: `{}=value`\n\
                             - Command line: `--variable {}=value`\n\
                             - [Captures] section: `{}: jsonpath \"$.field\"`",
-                            var_name, var_name, var_name, var_name
-                        ),
+                                var_name, var_name, var_name, var_name
+                            )
+                        } else {
+                            format!(
+                            "Variable `{var_name}` is used but not defined in this file.\n\n\
+                            If you pass it with `--variable` or a variables file, create a Hurl \
+                            project here (`hurl-tools init`): it finds the values your scripts use."
+                        )
+                        },
                         ..Default::default()
                     });
                 }
@@ -9919,6 +9941,31 @@ mod tests {
                 .any(|d| d.message.contains("space after the colon")),
             "a request line is not a header: {diags:?}"
         );
+    }
+
+    /// A name without a value is one problem, however often it is used. Outside a project it
+    /// is only a note: the value may come from the command line.
+    #[tokio::test]
+    async fn an_undefined_variable_is_reported_once() {
+        let src = "GET {{host}}/a\nHTTP 200\n\nGET {{host}}/b?q={{key}}\nHTTP 200\n";
+        for (project, severity) in [
+            (true, DiagnosticSeverity::WARNING),
+            (false, DiagnosticSeverity::INFORMATION),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            if project {
+                std::fs::create_dir_all(tmp.path().join(".hurl")).unwrap();
+            }
+            let uri = Url::from_file_path(tmp.path().join("a.hurl")).unwrap();
+            let (service, _) = LspService::new(HurlLanguageServer::new);
+            let diags = service.inner().get_diagnostics(&uri, src).await;
+            let undefined: Vec<_> = diags
+                .iter()
+                .filter(|d| d.message.contains("is used but not defined"))
+                .map(|d| (d.range.start.line, d.severity))
+                .collect();
+            assert_eq!(undefined, [(0, Some(severity)), (3, Some(severity))]);
+        }
     }
 
     /// Variables as Hurl reads them: `{{ name }}` with spaces, `-` in names, and names that

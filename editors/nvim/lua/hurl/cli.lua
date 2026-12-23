@@ -77,6 +77,13 @@ function M.init(dir)
         end)
     end
     local function ask_url(path)
+        -- Files that are already here have their own variables: init finds them.
+        local found = vim.fs.find(function(name)
+            return name:match("%.hurl$") ~= nil
+        end, { path = path, type = "file" })
+        if #found > 0 then
+            return go(path)
+        end
         require("hurl.pick").input({ prompt = "API base URL (empty for an example): " }, function(url)
             if url == nil then
                 return

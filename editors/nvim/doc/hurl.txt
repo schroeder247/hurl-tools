@@ -575,7 +575,9 @@ Finding and writing ~
 Project ~
                                                                   *:Hurl-init*
 :Hurl init [dir]        Create a project: `.hurl/` with settings, `.env` and
-                        `.gitignore`. Asks for the base URL.
+                        `.gitignore`. Asks for the base URL, unless the folder
+                        already has Hurl files: then it finds the variable
+                        files and values your scripts pass to them.
 
                                                                *:Hurl-profile*
 :Hurl profile [name]    Pick the profile the project runs with. `none` for no

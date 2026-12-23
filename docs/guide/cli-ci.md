@@ -152,7 +152,7 @@ Add `--profile ci` and `--format junit --output results.xml` to taste.
 
 | Command | Does |
 |---|---|
-| `hurl-tools init [PATH] [-u URL] [--examples]` | Creates a project: `.hurl/settings.json`, `.env`, `.gitignore` |
+| `hurl-tools init [PATH] [-u URL] [--examples]` | Creates a project: `.hurl/settings.json`, `.env`, `.gitignore`. [Fits Hurl files that are already there](./getting-started.md#you-already-have-hurl-files) |
 | `hurl-tools run [FILES]` | Runs requests with settings, profiles, `.env`, secrets and scripts |
 | `hurl-tools sync` | Generates and refreshes requests from OpenAPI or Swagger. See [API sync](./api-sync.md) |
 | `hurl-tools check [--root DIR] [--json]` | Checks every project's `.hurl/` configuration and parses its `.hurl` files, without sending anything |
