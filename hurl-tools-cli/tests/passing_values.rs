@@ -263,7 +263,7 @@ fn a_script_reads_the_requests_of_other_files() {
           expect(steps.from("never.hurl").x).toBe(undefined);
           expect(Object.keys(steps).includes("from")).toBe(false);
         });
-        for (const file of ["gone.hurl", "../../../etc/passwd"]) {
+        for (const file of ["gone.hurl", ".hurl/settings.json"]) {
           try { steps.from(file); } catch (e) { console.log(e.message); }
         }
         console.log("fromCache", login.fromCache);"#;
