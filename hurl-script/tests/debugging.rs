@@ -120,6 +120,67 @@ fn a_debugger_stops_at_a_breakpoint_in_a_hook() {
     assert!(t.ws_url.starts_with("ws://127.0.0.1:"));
 }
 
+/// Breaks on the first line of plain.js and steps twice: the lines it paused on.
+fn step_session(url: &str) -> Vec<u64> {
+    let (mut ws, _) = tungstenite::connect(url).unwrap();
+    let mut id = 0;
+    let mut send = |ws: &mut tungstenite::WebSocket<_>, method: &str, params: Value| {
+        id += 1;
+        let msg = json!({"id": id, "method": method, "params": params}).to_string();
+        ws.send(Message::text(msg)).unwrap();
+    };
+    send(&mut ws, "Debugger.enable", json!({}));
+    send(
+        &mut ws,
+        "Debugger.setBreakpointByUrl",
+        json!({"lineNumber": 0, "urlRegex": "plain\\.js$"}),
+    );
+    send(&mut ws, "Runtime.runIfWaitingForDebugger", json!({}));
+    let mut lines = Vec::new();
+    while let Ok(msg) = ws.read() {
+        let Message::Text(t) = msg else { continue };
+        let msg = serde_json::from_str::<Value>(&t).unwrap();
+        if msg["method"] == "Debugger.paused" {
+            let at = &msg["params"]["callFrames"][0]["location"]["lineNumber"];
+            lines.push(at.as_u64().unwrap());
+            let next = if lines.len() < 3 {
+                "Debugger.stepOver"
+            } else {
+                "Debugger.resume"
+            };
+            send(&mut ws, next, json!({}));
+        }
+    }
+    lines
+}
+
+#[test]
+fn stepping_from_the_first_line_of_a_plain_script_stays_in_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let scripts = tmp.path().join(".hurl/scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(
+        scripts.join("plain.js"),
+        "vars.set('a', 1);\nvars.set('b', 2);\nvars.set('c', 3);\n",
+    )
+    .unwrap();
+    let seen: Arc<Mutex<Option<std::thread::JoinHandle<Vec<u64>>>>> = Arc::default();
+    let seen2 = seen.clone();
+    let host = ScriptHost::new(&scripts)
+        .with_timeout(Duration::from_millis(200))
+        .with_debugging(Debugging {
+            on_wait: Arc::new(move |t: &DebugTarget| {
+                let url = t.ws_url.clone();
+                *seen2.lock().unwrap() = Some(std::thread::spawn(move || step_session(&url)));
+            }),
+            attach_timeout: Duration::from_secs(10),
+        });
+    let out = host.run("plain.js".as_ref(), &input()).unwrap();
+    assert_eq!(out.vars["c"], json!(3));
+    let lines = seen.lock().unwrap().take().unwrap().join().unwrap();
+    assert_eq!(lines, vec![0, 1, 2]);
+}
+
 #[test]
 fn a_hook_runs_when_no_debugger_attaches() {
     let tmp = tempfile::tempdir().unwrap();

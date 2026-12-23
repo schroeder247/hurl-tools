@@ -73,8 +73,7 @@ export class PipelinePanel {
             vscode.workspace.onDidChangeTextDocument((e) => e.document === this.doc && this.renderSoon()),
             vscode.window.onDidChangeActiveTextEditor((e) => {
                 if (e?.document.languageId === 'hurl' && e.document !== this.doc) {
-                    this.doc = e.document;
-                    this.render();
+                    void this.follow(e.document);
                 }
             }),
             store.onDidChange((file) => path.resolve(file) === path.resolve(this.doc.uri.fsPath) && this.render())
@@ -82,19 +81,24 @@ export class PipelinePanel {
         if (profileChanged) {
             this.subs.push(profileChanged(() => this.render()));
         }
-        this.render();
+        void this.follow(this.doc);
     }
 
     static show(doc: vscode.TextDocument, store: ResultStore, profileOf: ProfileOf = () => undefined, profileChanged?: vscode.Event<string>): void {
         if (PipelinePanel.current) {
-            PipelinePanel.current.doc = doc;
-            PipelinePanel.current.render();
+            void PipelinePanel.current.follow(doc);
             PipelinePanel.current.panel.reveal(undefined, true);
             return;
         }
         const panel = vscode.window.createWebviewPanel('hurl.pipeline', 'Hurl Pipeline', { viewColumn: hurlColumn(), preserveFocus: true }, { enableScripts: true });
         panel.iconPath = new vscode.ThemeIcon('type-hierarchy');
         PipelinePanel.current = new PipelinePanel(panel, doc, store, profileOf, profileChanged);
+    }
+
+    /** Shows another file. A notebook cell is one request of its file: that file is shown. */
+    private async follow(doc: vscode.TextDocument): Promise<void> {
+        this.doc = doc.uri.scheme === 'vscode-notebook-cell' ? await vscode.workspace.openTextDocument(vscode.Uri.file(doc.uri.fsPath)) : doc;
+        this.render();
     }
 
     private timer: NodeJS.Timeout | undefined;

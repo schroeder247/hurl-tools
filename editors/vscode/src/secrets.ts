@@ -21,12 +21,16 @@ export class ProjectSecrets implements vscode.Disposable {
         this.subs.push(
             vscode.commands.registerCommand('hurl.setSecret', (uri?: vscode.Uri, name?: string) => this.set(this.rootFor(uri), name)),
             vscode.commands.registerCommand('hurl.removeSecret', (uri?: vscode.Uri) => this.remove(this.rootFor(uri))),
-            vscode.window.onDidChangeActiveTextEditor((e) => {
-                if (e?.document.languageId === 'hurl' && e.document.uri.scheme === 'file') {
-                    void this.promptIfMissing(projectRoot(e.document.uri.fsPath));
-                }
-            })
+            vscode.window.onDidChangeActiveTextEditor((e) => this.offerFor(e)),
+            vscode.workspace.onDidGrantWorkspaceTrust(() => this.offerFor(vscode.window.activeTextEditor))
         );
+    }
+
+    /** Asks for the missing secrets of the project an editor shows, once its folder is trusted. */
+    private offerFor(e: vscode.TextEditor | undefined): void {
+        if (vscode.workspace.isTrusted && e?.document.languageId === 'hurl' && e.document.uri.scheme === 'file') {
+            void this.promptIfMissing(projectRoot(e.document.uri.fsPath));
+        }
     }
 
     private key(root: string): string {

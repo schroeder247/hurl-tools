@@ -253,7 +253,7 @@ interface HurlCookieJar {
     all(domain?: string): HurlJarCookie[];
     /** Adds or changes a cookie. A new cookie needs a domain. */
     set(name: string, value: string, options?: Partial<Omit<HurlJarCookie, 'name' | 'value' | 'expires'>> & { expires?: number | Date }): void;
-    set(cookie: Partial<HurlJarCookie> & { name: string; value: string }): void;
+    set(cookie: Partial<Omit<HurlJarCookie, 'expires'>> & { name: string; value: string; expires?: number | Date }): void;
     /** Removes a cookie (from every domain unless one is given). */
     delete(name: string, domain?: string): void;
     /** Empties the jar. */

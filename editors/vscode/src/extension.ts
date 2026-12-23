@@ -200,7 +200,9 @@ function registerTerminalPath(context: vscode.ExtensionContext): void {
             return;
         }
         env.description = new vscode.MarkdownString(`Puts \`hurl-tools\` (${describeSource(binary)}) on \`PATH\`. Turn off with \`hurl.terminal.addToPath\`.`);
-        env.prepend('PATH', dir + path.delimiter);
+        // Also once the shell's own startup files have run: many put ~/.local/bin or another
+        // folder in front again, and with it an older hurl-tools.
+        env.prepend('PATH', dir + path.delimiter, { applyAtProcessCreation: true, applyAtShellIntegration: true });
     };
     update();
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
@@ -397,7 +399,9 @@ async function attachScriptDebugger(parent: vscode.DebugSession, body: { name?: 
             request: 'attach',
             name: body.name ?? 'Hurl script',
             websocketAddress: body.websocketAddress,
-            continueOnAttach: true
+            continueOnAttach: true,
+            // Stepping past the end of a script goes on, not into the code that runs it.
+            skipFiles: ['<node_internals>/**', 'hurl:*', '**/__hurl_hook__.js']
         },
         { parentSession: parent, compact: true, lifecycleManagedByParent: true }
     );

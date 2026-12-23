@@ -100,6 +100,20 @@
     return v;
   };
 
+  // A part of a cookie must fit on its line of the jar and in a Cookie header, as in
+  // `hurl-tools cookies set`.
+  const cookiePart = (what, v, bad) => {
+    const text = noNewline("cookie", String(v));
+    const c = [...text].find((ch) => /\p{Cc}/u.test(ch) || bad.includes(ch));
+    if (c !== undefined) throw new Error(`a cookie's ${what} can't contain ${show(c)}`);
+    return text;
+  };
+  const cookieExpires = (v) => {
+    const at = Math.floor(v instanceof Date ? v.getTime() / 1000 : Number(v));
+    if (!Number.isSafeInteger(at)) throw new Error("a cookie's expires is a Date or a Unix time in seconds");
+    return at;
+  };
+
   // Base64 without atob/btoa, which a bare isolate may not have.
   const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const fromBase64 = (text) => {
@@ -815,15 +829,18 @@
           throw new Error(`cookies.set(${show(name)}): give a domain for a new cookie`);
         }
         const old = jar.find((c) => matches(c, name, options.domain));
+        if (name == null || name === "") throw new Error("cookies.set(): give a name");
+        const path = cookiePart("path", options.path ?? old?.path ?? "/", ";");
+        if (!path.startsWith("/")) throw new Error("a cookie's path starts with /");
         const cookie = {
-          domain: options.domain ?? old?.domain,
+          domain: cookiePart("domain", options.domain ?? old?.domain, "/:;# "),
           includeSubdomains: options.includeSubdomains ?? old?.includeSubdomains ?? false,
-          path: options.path ?? old?.path ?? "/",
+          path,
           secure: options.secure ?? old?.secure ?? false,
           httpOnly: options.httpOnly ?? old?.httpOnly ?? false,
-          expires: options.expires instanceof Date ? Math.floor(options.expires.getTime() / 1000) : (options.expires ?? old?.expires ?? 0),
-          name: String(name),
-          value: noNewline("cookie", String(value)),
+          expires: cookieExpires(options.expires ?? old?.expires ?? 0),
+          name: cookiePart("name", name, "=; "),
+          value: cookiePart("value", value, ";"),
         };
         if (old) Object.assign(old, cookie);
         else jar.push(cookie);

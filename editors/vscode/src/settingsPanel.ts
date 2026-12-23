@@ -105,7 +105,7 @@ export class SettingsPanel implements vscode.Disposable {
             }
         } catch (err) {
             if (!this.disposed && root === this.root) {
-                await this.panel.webview.postMessage({ type: 'problem', message: err instanceof Error ? err.message : String(err) });
+                await this.panel.webview.postMessage({ type: 'problem', message: err instanceof Error ? err.message : String(err), untrusted: !vscode.workspace.isTrusted });
             }
         }
     }
@@ -245,6 +245,10 @@ export class SettingsPanel implements vscode.Disposable {
                     await this.refresh();
                 }
                 return;
+            case 'trust':
+                return void vscode.commands.executeCommand('workbench.trust.manage');
+            case 'settingsFile':
+                return void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(path.join(this.root, '.hurl', 'settings.json')));
             case 'retry':
                 return this.refresh();
             case 'secret':

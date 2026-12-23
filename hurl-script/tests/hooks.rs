@@ -300,6 +300,42 @@ fn hooks_read_earlier_steps_by_name_and_index() {
 }
 
 #[test]
+fn cookies_a_jar_or_header_cannot_hold_are_refused() {
+    let tmp = project(&[(
+        "bad.js",
+        r#"const on = { domain: "x.test" };
+        const why = (f) => { try { f(); return "ok"; } catch (e) { return e.message; } };
+        vars.set("why", [
+            () => cookies.set("a", "1;2", on),
+            () => cookies.set("a", "1\t2", on),
+            () => cookies.set("a b", "1", on),
+            () => cookies.set("", "1", on),
+            () => cookies.set("a", "1", { domain: "http://x.test" }),
+            () => cookies.set("a", "1", { ...on, path: "x" }),
+            () => cookies.set("a", "1", { ...on, expires: new Date("never") }),
+            () => cookies.set({ name: "a", value: "b=c \"é\"", ...on, expires: 1999.5 }),
+        ].map(why));"#,
+    )]);
+    let out = host(&tmp)
+        .run(Path::new("bad.js"), &input(Phase::Before))
+        .unwrap();
+    assert_eq!(
+        out.vars["why"],
+        serde_json::json!([
+            "a cookie's value can't contain \";\"",
+            "a cookie's value can't contain \"\\t\"",
+            "a cookie's name can't contain \" \"",
+            "cookies.set(): give a name",
+            "a cookie's domain can't contain \":\"",
+            "a cookie's path starts with /",
+            "a cookie's expires is a Date or a Unix time in seconds",
+            "ok",
+        ])
+    );
+    assert_eq!(out.cookies.len(), 1);
+}
+
+#[test]
 fn before_hooks_change_the_request_and_reach_project_data() {
     let tmp = project(&[(
         "edit.js",

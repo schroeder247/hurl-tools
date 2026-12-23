@@ -146,6 +146,8 @@ fn a_profile_env_file_without_a_profile_is_noted() {
         (".hurl/.env.staging", "host=x\n"),
         (".hurl/.env.dev.local", "host=y\n"),
         (".hurl/.env.local", "host=z\n"),
+        (".hurl/.env.cache", "token=a\n"),
+        (".hurl/.env.cache.old", "token=b\n"),
     ]);
     assert_eq!(
         codes(&check_project(dir.path())),
