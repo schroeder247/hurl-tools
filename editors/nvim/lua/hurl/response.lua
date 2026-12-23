@@ -129,17 +129,71 @@ local function render_headers(lines, hls, headers)
     end
 end
 
+--- Why a request has no response: the reason it was skipped, or what failed (a hook, or
+--- Hurl's own error on one of its lines, such as an undefined variable).
+local function no_response(r, lines, hls)
+    if r.skipped then
+        return add(lines, hls, "Skipped: " .. r.skipped, "HurlWarn")
+    end
+    add(lines, hls, "Not sent: there is no response.", "HurlWarn")
+    local seen = {}
+    local function reason(message)
+        if not seen[message] then
+            seen[message] = true
+            add(lines, hls, "")
+            add(lines, hls, message, "HurlFail")
+        end
+    end
+    -- A failed hook comes first: what it didn't set is what Hurl's error is about.
+    for _, a in ipairs(r.asserts) do
+        if not a.success and a.script then
+            reason(results.short_message(a.message))
+        end
+    end
+    local last = r.line
+    local src = project.buffer(r.file)
+    local text = src and vim.api.nvim_buf_get_lines(src, 0, -1, false)
+        or (vim.fn.filereadable(r.file) == 1 and vim.fn.readfile(r.file) or {})
+    for _, e in ipairs(project.entries(text)) do
+        if e.line == r.line then
+            last = e.end_line
+        end
+    end
+    for _, e in ipairs(results.errors[r.file] or {}) do
+        if not e.line or (e.line >= r.line and e.line <= last) then
+            reason(e.message)
+            -- An earlier request of the file captures it: say which, and the way there.
+            local name = e.message:match("you must set the variable ([%w_%-]+)")
+            for _, from in ipairs(name and project.entries(text) or {}) do
+                if from.line < r.line and vim.tbl_contains(from.captures, name) then
+                    local key = config.options.mappings and config.options.mappings.run_to
+                    key = type(key) == "table" and key[1] or key
+                    local leader = vim.g.maplocalleader or "\\"
+                    key = key and key:gsub("<[Ll]ocal[Ll]eader>", vim.pesc(leader == " " and "<Space>" or leader))
+                    add(
+                        lines,
+                        hls,
+                        string.format(
+                            "%s on line %d captures it. %s runs the file up to here.",
+                            project.label(from),
+                            from.line,
+                            key and (key .. " on this request") or ":Hurl run-to"
+                        ),
+                        "HurlMuted"
+                    )
+                    break
+                end
+            end
+        end
+    end
+end
+
 local view_builders = {}
 
 function view_builders.body(r, lines, hls, meta)
     local resp = results.response(r)
     if not resp then
-        add(lines, hls, r.skipped and ("Skipped: " .. r.skipped) or "Not sent: there is no response.", "HurlWarn")
-        local errs = results.errors[r.file] or {}
-        for _, e in ipairs(errs) do
-            add(lines, hls, "")
-            add(lines, hls, e.message, "HurlFail")
-        end
+        no_response(r, lines, hls)
         return "text"
     end
     local text, ft = M.body_of(resp)
@@ -270,7 +324,7 @@ end
 function view_builders.headers(r, lines, hls)
     local resp = results.response(r)
     if not resp then
-        add(lines, hls, "Not sent: there is no response.", "HurlWarn")
+        no_response(r, lines, hls)
         return
     end
     add(
@@ -304,7 +358,7 @@ end
 
 function view_builders.request(r, lines, hls)
     if #r.calls == 0 then
-        add(lines, hls, "Not sent.", "HurlWarn")
+        no_response(r, lines, hls)
     end
     for i, call in ipairs(r.calls) do
         if #r.calls > 1 then
@@ -346,8 +400,12 @@ function view_builders.request(r, lines, hls)
     end
 end
 
-function view_builders.asserts(r, lines, hls)
+function view_builders.asserts(r, lines, hls, meta)
+    meta.asserts = {}
     if #r.asserts == 0 then
+        if #r.calls == 0 then
+            return no_response(r, lines, hls)
+        end
         add(lines, hls, "No asserts.", "HurlMuted")
         return
     end
@@ -365,13 +423,17 @@ function view_builders.asserts(r, lines, hls)
         local key = a.test and ("test:" .. a.test) or at
         local row = by_line[key]
         if not row then
-            row = { line = at, success = true, test = a.test }
+            row = { line = at, success = true, test = a.test, file = r.file }
             by_line[key] = row
             table.insert(rows, row)
         end
         if not a.success then
+            local script = require("hurl.scripts").where(r, a)
+            if row.success then
+                row.message = script and script.text or results.short_message(a.message)
+                row.script = script
+            end
             row.success = false
-            row.message = row.message or a.message
         end
     end
     for _, row in ipairs(rows) do
@@ -379,8 +441,35 @@ function view_builders.asserts(r, lines, hls)
         local what = row.test and ("test " .. row.test) or vim.trim(src[row.line] or "")
         local text = string.format("%s %4d  %s", mark, row.line, what)
         add(lines, hls, text, row.success and "HurlPass" or "HurlFail", 0, #mark)
+        meta.asserts[#lines] = { file = row.file, line = row.line }
         if not row.success then
-            add(lines, hls, "         " .. results.short_message(row.message), "HurlFail")
+            local s = row.script
+            local place = s and (vim.fs.basename(s.file) .. ":" .. s.line .. "  ") or ""
+            local message = row.test and row.message:gsub("^test " .. vim.pesc(row.test) .. ": ", "") or row.message
+            add(lines, hls, "         " .. place .. message, "HurlFail")
+            meta.asserts[#lines] = s and { file = s.file, line = s.line, col = s.col } or meta.asserts[#lines - 1]
+        end
+    end
+    -- A wrong status is explained by the body: most APIs say there what was wrong.
+    local resp = results.response(r)
+    local status_failed = false
+    for _, row in ipairs(rows) do
+        status_failed = status_failed or (not row.success and project.is_status_line(src[row.line] or ""))
+    end
+    if resp and status_failed then
+        local text, ft = M.body_of(resp)
+        if ft ~= "binary" and text ~= "" then
+            local body = ft == "json" and #text <= config.options.response.format_limit and json.format(text)
+                or vim.split(text, "\r?\n")
+            local shown = 20
+            add(lines, hls, "")
+            add(lines, hls, "Response body", "HurlSection")
+            for i = 1, math.min(#body, shown) do
+                add(lines, hls, body[i])
+            end
+            if #body > shown then
+                add(lines, hls, string.format("… %d more lines (1 shows the whole body)", #body - shown), "HurlMuted")
+            end
         end
     end
 end
@@ -557,8 +646,16 @@ local function redraw_log(id)
     end
 end
 
---- <CR> in the log: opens or closes a step; on a change, goes to what made it.
+--- <CR> in the log: opens or closes a step; on a change, goes to what made it. On an
+--- assert, goes to its line, or to the script line that failed.
 function M.log_enter()
+    local assert_at = M.s.view == "asserts"
+        and M.is_open()
+        and (M.s.meta.asserts or {})[vim.api.nvim_win_get_cursor(M.s.win)[1]]
+    if assert_at and assert_at.file then
+        project.open_file(assert_at.file, assert_at.line)
+        return
+    end
     local item = log_item()
     if not item then
         return M.goto_source()
@@ -1044,6 +1141,13 @@ function M.draw()
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.bo[buf].modifiable = false
+    if M.is_open() then
+        -- Sentences wrap (what failed, and why); bodies and headers keep their lines.
+        local text = M.s.view == "asserts" or #r.calls == 0
+        for o, v in pairs({ wrap = text, linebreak = text, breakindent = text }) do
+            vim.api.nvim_set_option_value(o, v, { scope = "local", win = M.s.win })
+        end
+    end
     vim.bo[buf].modified = false
     vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
     for _, h in ipairs(hls) do
@@ -1146,6 +1250,10 @@ end
 --- Shows the result of the request under the cursor; runs it when there's none.
 ---@param view string|nil the view to show it in
 function M.open_at_cursor(view)
+    -- From a script or another panel: the response shown last.
+    if vim.bo.filetype ~= "hurl" and M.s.result then
+        return M.show(M.s.result, view)
+    end
     local file, e = require("hurl.run").request_at_cursor()
     if not e then
         if M.s.result then
@@ -1808,7 +1916,7 @@ M.help = {
     { "Log: o / d", "show the step's response / compare its request as written with what was sent" },
     { "Log: zR / zM", "open / close every step" },
     { "]r / [r", "the next / previous request's result" },
-    { "<CR> / gd", "go to the request in its file" },
+    { "<CR> / gd", "go to the request in its file (on an assert: to its line, or the script's)" },
     { "yp", "copy the JSONPath of the value under the cursor" },
     { "yv", "copy the value under the cursor" },
     { "A", "add an assert: pick from what fits (A<CR>: on a key, it exists; on a value, it equals)" },
@@ -1854,7 +1962,7 @@ function M.keymaps(buf)
             M.step(-1)
         end
     end, "previous request's result")
-    map("<CR>", M.log_enter, "go to the request (in the log: open a step, or what made a change)")
+    map("<CR>", M.log_enter, "go to the request, or the assert (in the log: open a step, or what made a change)")
     map("gd", M.log_goto, "go to the request (in the log: to what made a change)")
     map("o", M.log_open, "show the response of the log's step")
     map("d", M.log_diff, "compare the log step's request as written with what was sent")

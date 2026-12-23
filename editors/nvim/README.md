@@ -43,6 +43,8 @@ scripts, auth) and gives the same result.
   configuration, sign in (OAuth 2 and more), paste cURL as Hurl, export as JSON or HTML.
 - **Script hooks**: `:Hurl hook` adds a JavaScript hook to a request and writes the script
   API's types, so ts_ls or vtsls complete `request`, `response`, `vars`, `expect`, ….
+  `:Hurl send` in a script tries it on the last request; what fails is marked on the script's
+  line, and what it logs shows with the response.
 - `:checkhealth hurl`, and the VS Code extension's snippets for LuaSnip.
 
 ## Learn it
@@ -65,7 +67,7 @@ You need Neovim 0.10 or newer. No `setup()` call is needed: options can go in `v
 **lazy.nvim**
 
 ```lua
-{ "schroeder247/hurl-tools.nvim", ft = "hurl", opts = {} }
+{ "schroeder247/hurl-tools.nvim", ft = "hurl", cmd = "Hurl", opts = {} }
 ```
 
 **vim.pack** (Neovim 0.12)
@@ -100,8 +102,8 @@ Optional: [nvim-dap](https://github.com/mfussenegger/nvim-dap) for debugging,
 ## Sixty seconds
 
 ```vim
-:Hurl init                " a .hurl/ folder with settings and a .env (asks for the base URL)
-:Hurl new users           " users.hurl with a first request
+:Hurl init                " a .hurl/ project: asks for the base URL and a first request file
+:Hurl new users           " another file, starting with GET {{host}}/users
 ```
 
 Put the cursor on a request and press `<CR>` to send it, and `.` to send it again. The
@@ -122,7 +124,7 @@ with `.`.
 | `<LocalLeader>r` / `t` / `e` | Run the file / up to the cursor / from the cursor to the end |
 | `<LocalLeader>a` | Run the project (`files.patterns`) |
 | `<LocalLeader>l` / `x` | Rerun the last run / stop running requests |
-| `<LocalLeader>w` | Watch: run the file on every save (again: stop) |
+| `<LocalLeader>w` | Watch: run the file when it, or a script or `.env` file it uses, is saved (again: stop) |
 | `<LocalLeader>o` | Show the response of the request under the cursor (again: hide it) |
 | `<LocalLeader>p` | Pick the project's profile |
 | `<LocalLeader>g` | Find a request in the project |
@@ -161,11 +163,11 @@ Every action also has a `<Plug>(hurl-…)` mapping (`:help hurl-mappings`) for k
 
 | Command | Does |
 | --- | --- |
-| `:[range]Hurl send`, `run [file]`, `run-to`, `run-from`, `run-folder [dir]`, `run-all`, `rerun`, `cancel` | Run requests |
-| `:Hurl watch` | Run the file on every save (again: stop) |
+| `:[range]Hurl send`, `run [file]`, `run-to`, `run-from`, `run-folder [dir]`, `run-all`, `rerun [failed]`, `cancel` | Run requests |
+| `:Hurl watch` | Run the file when it, or a script or `.env` file it uses, is saved (again: stop) |
 | `:Hurl tests` | Every file and request of the project with its last result, to run from |
 | `:Hurl problems` | Every failure and error of the last results, in the quickfix list |
-| `:Hurl find`, `scratch` | Jump to any request of the project; the project's scratch file |
+| `:Hurl find [text]`, `scratch` | Jump to any request of the project; the project's scratch file |
 | `:Hurl hook [after\|before\|onError] [script]` | Add a script hook to the request under the cursor (and the script's types for ts_ls/vtsls) |
 | `:Hurl var set [name] [value]` | Change a variable where it is stored (`.env`, settings or profile), or add one |
 | `:Hurl var session\|remove\|list [name] [value]` | Variables for this session (win over `.env` and settings) |

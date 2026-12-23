@@ -143,7 +143,9 @@ function M.select(items, opts, on_choice)
     local title = opts.prompt and opts.prompt:gsub("\n", " "):gsub(":%s*$", "")
     local width = vim.fn.strdisplaywidth(title or "")
     for i, item in ipairs(items) do
-        local l = string.format(" %d  %s ", i, (opts.format_item or tostring)(item)):gsub("\n", "⏎")
+        local l = string
+            .format(" %" .. #tostring(#items) .. "d  %s ", i, (opts.format_item or tostring)(item))
+            :gsub("\n", "⏎")
         table.insert(lines, l)
         width = math.max(width, vim.fn.strdisplaywidth(l))
     end

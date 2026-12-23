@@ -163,6 +163,16 @@ function M.short_message(msg)
         actual = actual or l:match("^%s*|%s+actual:%s+(.+)$")
         expected = expected or l:match("^%s*|%s+expected:%s+(.+)$")
     end
+    if title == "Assert status code" and detail then
+        -- Hurl says only what came back; the `HTTP 201` it quotes is what was expected.
+        local got = detail:match("^actual value is <(%d+)>$")
+        for _, l in ipairs(lines) do
+            local want = l:match("^%s*%d+%s*|%s*HTTP%S*%s+(%d+)")
+            if got and want then
+                return "Status is " .. got .. ", expected " .. want
+            end
+        end
+    end
     if actual and expected then
         return title .. ": actual " .. vim.trim(actual) .. ", expected " .. vim.trim(expected)
     end
@@ -270,6 +280,7 @@ function M.render_file(file)
     for _, b in ipairs(buffers_for(file)) do
         M.render(b)
     end
+    require("hurl.scripts").render()
 end
 
 M.ns_anchor = vim.api.nvim_create_namespace("hurl.anchors")
@@ -413,10 +424,73 @@ function M.from_run(file_doc)
             captures = e.captures or {},
             time = e.time,
             curl = e.curl_cmd,
+            hooks = e.hooks,
             skipped = e.skipped,
             retries = e.retries,
             source = "run",
         })
+    end
+    return out
+end
+
+--- Each request's text, by its line: what a result was the answer to.
+---@param lines string[]
+---@return table<integer, string>
+function M.texts(lines)
+    local out = {}
+    for _, e in ipairs(require("hurl.project").entries(lines)) do
+        out[e.line] = table.concat(vim.list_slice(lines, e.line, e.end_line), "\n")
+    end
+    return out
+end
+
+--- A failed assert for the quickfix list: on the script's line when a hook reports it.
+function M.quickfix_item(r, a)
+    local at = require("hurl.scripts").where(r, a)
+    if at then
+        return {
+            filename = at.file,
+            lnum = at.line,
+            col = at.col,
+            type = "E",
+            text = at.text .. " (" .. vim.fs.basename(r.file) .. ":" .. r.line .. ")",
+        }
+    end
+    return {
+        filename = r.file,
+        lnum = a.line or r.line,
+        type = "E",
+        text = (a.test and ("test " .. a.test .. ": ") or "") .. M.short_message(a.message),
+    }
+end
+
+--- One result per request that Hurl retried (`retry: 10`, as polling does): each try is an
+--- entry of its own in the run's JSON, and only the last one says how the request went.
+--- Requests with `repeat:` keep every result: there each one counts. `lines` is the file.
+---@param rs hurl.Result[]
+---@param lines string[]
+function M.settle(rs, lines)
+    local repeats = {}
+    for _, e in ipairs(require("hurl.project").entries(lines)) do
+        for i = e.line, e.end_line do
+            repeats[e.line] = repeats[e.line] or (lines[i] or ""):match("^%s*repeat%s*:") ~= nil
+        end
+    end
+    local out = {}
+    for _, r in ipairs(rs) do
+        local before = out[#out]
+        if
+            before
+            and before.index == r.index
+            and before.line == r.line
+            and M.failed(before)
+            and not repeats[r.line]
+        then
+            r.retries = (r.retries or 0) + (before.retries or 0) + 1
+            out[#out] = r
+        else
+            table.insert(out, r)
+        end
     end
     return out
 end

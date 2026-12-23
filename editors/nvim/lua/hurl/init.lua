@@ -228,7 +228,7 @@ M.actions = {
     },
     definition = {
         function()
-            vim.lsp.buf.definition()
+            require("hurl.nav").definition()
         end,
         "Where a {{variable}} is set (.env, settings, a capture), or a hook's script",
     },

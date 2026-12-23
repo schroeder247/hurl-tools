@@ -314,13 +314,7 @@ function M.problem_items(root)
                     local key = (a.line or e.line) .. (a.message or "")
                     if not a.success and not seen[key] then
                         seen[key] = true
-                        table.insert(items, {
-                            filename = f,
-                            lnum = a.line or e.line,
-                            type = "E",
-                            text = (a.test and ("test " .. a.test .. ": ") or "")
-                                .. results.short_message(a.message or "failed"),
-                        })
+                        table.insert(items, results.quickfix_item(r, a))
                     end
                 end
                 local summary, hl = results.summary(r)
