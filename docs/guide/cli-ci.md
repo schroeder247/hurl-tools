@@ -29,17 +29,18 @@ nothing else is needed.
 ```bash
 hurl-tools run users.hurl                 # one file
 hurl-tools run tests/                     # every test in a folder, without helper files
-hurl-tools run                            # every file in files.patterns (see below)
+hurl-tools run                            # every file of the project (see below)
 hurl-tools run --profile staging          # with a profile
 hurl-tools run --to-line 20 users.hurl    # the requests up to line 20
 hurl-tools run --at-line 20 users.hurl    # only the request at line 20
 hurl-tools run --secret API_KEY=... users.hurl
 ```
 
-With no files, `run` uses `files.patterns` from `.hurl/settings.json`:
+With no files, `run` runs every `.hurl` file under the project's folder. To run only some,
+set `files.patterns` in `.hurl/settings.json`:
 
 ```json
-{ "files": { "patterns": ["**/*.hurl"] } }
+{ "files": { "patterns": ["smoke/**/*.hurl"] } }
 ```
 
 Helper files (`_*.hurl`, `# @library`) are left out. When the files belong to several

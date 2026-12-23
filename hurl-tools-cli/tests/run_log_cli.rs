@@ -152,3 +152,50 @@ fn files_with_the_same_name_keep_their_own_results_and_history() {
     }
     assert_eq!(marks.len(), 7, "each request has its own mark");
 }
+
+/// A `@before` script sees the body that is then sent, so it can sign it.
+#[test]
+fn a_before_script_reads_the_body_as_it_is_sent() {
+    let host = server();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    std::fs::create_dir_all(root.join(".hurl/scripts")).unwrap();
+    // No files.patterns: `run` finds the file by itself.
+    write(
+        ".hurl/settings.json",
+        r#"{"scripts":{"before":["seen.js"],"after":["same.js"]}}"#,
+    );
+    write(
+        ".hurl/.env",
+        &format!("host={host}\nname=a \"b\" \\ c\nn=7\n"),
+    );
+    write(
+        ".hurl/scripts/seen.js",
+        "vars.set('seen', request.body.text());\n",
+    );
+    write(
+        ".hurl/scripts/same.js",
+        "test('the body sent', () => expect(request.body.text()).toBe(vars.get('seen')));\n",
+    );
+    let bodies = [
+        "```graphql\nquery Q($id: ID!) {\n  user(id: $id) { name(as: \"{{n}}\") }\n}\n\nvariables {\n  \"id\": {{n}}, \"tags\": [ \"{{name}}\", true, null ], \"o\": { }\n}\n```",
+        "```graphql\n{ me { name } }\n```",
+        "{\n  \"name\": \"{{name}}\" ,\n  \"n\": {{n}}, \"list\": [ 1, { \"a\\u0020b\": \"x\\ty\" } ]\n}",
+        "```json\n{ \"n\": {{n}} }\n```",
+        "```\nplain {{name}}\n```",
+        "`one {{n}}`",
+    ];
+    let file: String = bodies
+        .iter()
+        .map(|b| format!("POST {{{{host}}}}/x\n{b}\nHTTP 200\n\n"))
+        .collect();
+    write("bodies.hurl", &file);
+    let out = Command::new(env!("CARGO_BIN_EXE_hurl-tools"))
+        .arg("run")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+}

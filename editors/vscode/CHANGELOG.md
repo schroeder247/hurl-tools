@@ -31,6 +31,8 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **What a hook changes is sent when `run.parallel` is on.** Hurl read the original file, so a header set by a `@before` script was left out.
 - **Retries wait one second by default**, as Hurl does. Without a `run` section in settings they were sent with no wait.
 - **Paste cURL as Hurl keeps `location: true`** unless your settings follow redirects.
+- **Scripts can sign GraphQL requests.** In a `@before` script, `request.body` is now the JSON that is sent, not the text in the file, and quotes in variables are escaped as Hurl does. A signature over the body didn't match.
+- **`hurl-tools run` without files runs every file of the project** when settings name no `files.patterns`. It stopped with an error.
 - **Files with the same name in different folders keep their own results.** `users/list.hurl` and `posts/list.hurl` in one run could both show the results of the first.
 - **A run of many files no longer pushes older runs out of the history.** Every file's record held the events of the whole run, so one run of 80 files filled it.
 - **Results of a file with hooks are no longer lost** when a file without hooks runs after it in the same run. They were missing from `--json`, reports and the editors.

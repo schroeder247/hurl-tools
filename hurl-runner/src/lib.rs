@@ -1367,6 +1367,11 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         }
     }
 
+    // A project that names no patterns runs every file it has.
+    if config.files.patterns.is_empty() && Path::new(".hurl").is_dir() {
+        config.files.patterns.push("**/*.hurl".to_string());
+    }
+
     // Resolve glob patterns from config when no explicit files given on CLI
     if args.files.is_empty() && !config.files.patterns.is_empty() {
         let root = config
@@ -1428,7 +1433,7 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
 
     // If still no files, bail
     if args.files.is_empty() {
-        anyhow::bail!("No input files provided. Specify .hurl files on the CLI or set files.patterns in config.");
+        anyhow::bail!("No input files provided. Name .hurl files or a folder, or run this in a folder with a Hurl project (.hurl/).");
     }
 
     // Handle --at-line: find the entry at the given line and run only that entry
