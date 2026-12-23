@@ -9,6 +9,9 @@ its notes say what to check. Release tags are `v<version>`; every 0.x version is
 
 ## [Unreleased]
 
+### Fixed
+- **Go to a setting in `settings.json`** from the settings page right after changing it lands on that setting. It could open the file at its first line.
+
 ## [0.2.2] - 2026-12-23
 
 **Update if you use 0.2.1 with folders you don't trust.** In Restricted Mode, 0.2.1 still ran API sync, so an untrusted project could have your secrets sent to a server it chose. This release stops that. Still a pre-release, and not on the Marketplace or Open VSX: install the `.vsix` from this release. The highlights:
