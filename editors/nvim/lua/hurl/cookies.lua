@@ -204,11 +204,10 @@ end
 
 --- Deletes every cookie (of `domain`), after asking.
 function M.clear(domain)
+    local profile = state.profile(M.s.root)
+    local what = domain or vim.fn.fnamemodify(M.s.root, ":t")
     require("hurl.pick").select({ "Cancel", "Delete" }, {
-        prompt = "Delete every cookie of "
-            .. (domain or vim.fn.fnamemodify(M.s.root, ":t"))
-            .. (state.profile(M.s.root) and (" with profile " .. state.profile(M.s.root)) or "")
-            .. "?",
+        prompt = "Delete every cookie of " .. what .. (profile and (" with profile " .. profile) or "") .. "?",
     }, function(choice)
         if choice == "Delete" then
             exec(domain and { "clear", "--domain", domain } or { "clear" })
