@@ -8,12 +8,14 @@
 //! - [`dotenv`]: how `.env` files are read. [`jsonc`]: how `settings.json` is read.
 //! - [`profile_files`]: where captured values and cookies are kept.
 //! - [`requests`]: which lines of a `.hurl` file start a request.
+//! - [`results`]: the last result of each request, in `.hurl/cache/`.
 
 pub mod dotenv;
 pub mod jsonc;
 pub mod levels;
 pub mod profile_files;
 pub mod requests;
+pub mod results;
 pub mod variables;
 
 use std::path::Path;

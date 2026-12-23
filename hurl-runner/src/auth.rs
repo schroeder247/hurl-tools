@@ -1503,42 +1503,16 @@ pub fn status(cfg: Option<&AuthConfig>, cx: &AuthContext, defined_in: Option<&Pa
 /// The `auth` block that applies to `root` with `profile`, and the settings file that
 /// set its method. Levels and the profile lay over each other, nearest winning.
 pub fn load(root: &Path, profile: Option<&str>) -> Result<(Option<AuthConfig>, Option<PathBuf>)> {
-    let lv = crate::levels::levels(root);
-    let mut merged = Value::Null;
-    let mut defined_in = None;
-    let mut profiles = serde_json::Map::new();
-    let single = || -> Option<PathBuf> {
-        // A project with no levels: its own settings.
-        let p = root.join(".hurl/settings.json");
-        p.is_file().then_some(p)
-    };
-    let files: Vec<PathBuf> = if lv.is_empty() {
-        single().into_iter().collect()
-    } else {
-        lv.iter().map(|l| l.settings_path()).collect()
-    };
-    for f in files {
-        let Ok(text) = fs::read_to_string(&f) else {
-            continue;
-        };
-        let s: Value = crate::jsonc::parse(&text)
-            .map_err(anyhow::Error::msg)
-            .with_context(|| format!("Failed to parse JSON config: {}", f.display()))?;
-        if let Some(a) = s.get("auth") {
-            overlay(&mut merged, a);
-            defined_in = Some(f.clone());
-        }
-        if let Some(p) = s.get("profiles").and_then(Value::as_object) {
-            for (k, v) in p {
-                crate::levels::merge(profiles.entry(k.clone()).or_insert(Value::Null), v.clone());
-            }
-        }
+    let (settings, _) = crate::levels::project_settings(root)?;
+    let mut merged = settings["auth"].clone();
+    if let Some(over) = profile.and_then(|p| settings["profiles"][p].get("auth")) {
+        overlay(&mut merged, over);
     }
-    if let Some(p) = profile {
-        if let Some(a) = profiles.get(p).and_then(|v| v.get("auth")) {
-            overlay(&mut merged, a);
-        }
-    }
+    let levels = crate::levels::levels(root);
+    let mut nearest_first = levels.iter().rev();
+    let defined_in = nearest_first
+        .find(|l| l.settings().get("auth").is_some())
+        .map(|l| l.settings_path());
     Ok((AuthConfig::from_value(&merged)?, defined_in))
 }
 

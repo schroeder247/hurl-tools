@@ -52,7 +52,8 @@ Each source lives in `.hurl/settings.json`:
 
 - **`from`**: a file (JSON or YAML) or an `http(s)` URL.
 - **`headers`**: for a description behind auth. `{{name}}` reads a secret set with **Hurl:
-  Set Secret**, `HURL_SECRET_<name>` in CI, or a variable from `.hurl/.env.local` or `.env`.
+  Set Secret**, `HURL_SECRET_<name>` in CI, or any variable of the project, such as one in
+  `.hurl/.env.local`.
 - **`command`**: a command that prints or exports the description, such as your app's own
   OpenAPI generator. Commands only run in trusted folders.
 

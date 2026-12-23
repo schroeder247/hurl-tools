@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::dataflow::HTTP_METHODS;
+use hurl_project::requests::request_lines;
 
 /// One message per (file, line, variable) where a value with a line break would be sent
 /// in the request line or a header. `vars` are the values known before the run.
@@ -22,13 +22,15 @@ pub fn warnings(file: &Path, content: &str, vars: &BTreeMap<String, Value>) -> V
     }
     let mut out = Vec::new();
     let mut in_request = false;
-    for (i, line) in content.lines().enumerate() {
+    let lines: Vec<&str> = content.lines().collect();
+    let starts = request_lines(&lines);
+    for (i, line) in lines.iter().enumerate() {
         let t = line.trim_start();
         if t.starts_with('#') {
             continue;
         }
         let first = t.split_whitespace().next().unwrap_or("");
-        let request_line = HTTP_METHODS.contains(&first);
+        let request_line = starts.binary_search(&i).is_ok();
         if request_line {
             in_request = true;
         } else if t.is_empty()
