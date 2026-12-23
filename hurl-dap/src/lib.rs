@@ -796,7 +796,7 @@ impl HurlDebugSession {
                 call_path: String::new(),
                 depth: 0,
                 auth,
-                passed: hurl_runner::passing::Passed::new(&report_dir, Default::default()),
+                passed: hurl_runner::passing::Passed::new(&report_dir, Default::default(), None),
             };
             self.runner = Some(EntryRunner::new(run, &file, entries));
         }

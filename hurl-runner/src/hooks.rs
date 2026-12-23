@@ -28,9 +28,14 @@ use hurl_script::{
 };
 
 use crate::runlog::{self, By, Effect, Step};
+use crate::start::Start;
 use crate::{cookie_jar, request_edit, trace};
 use serde::Deserialize;
 use serde_json::Value;
+
+/// `scripts.maxRetries` and `scripts.maxDepth` when settings don't have them.
+pub(crate) const DEFAULT_RETRIES: u32 = 2;
+pub(crate) const DEFAULT_DEPTH: u32 = 16;
 
 /// Hooks for every request, from `.hurl/settings.json`.
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -718,7 +723,7 @@ impl EntryRunner {
         let _ = fs::remove_file(&report);
         let start = done.len();
         let id = RUNNERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let steps = cached_steps(file, &entries, run.profile.as_deref());
+        let steps = cached_steps(file, &entries, run.profile.as_deref(), run.passed.since());
         let (base_args, jar) = split_args(std::mem::take(&mut run.base_args));
         run.base_args = base_args;
         let has_file_root = run.base_args.iter().any(|a| a == "--file-root");
@@ -1484,7 +1489,7 @@ impl EntryRunner {
     }
 
     fn run_attempts(&mut self, index: u32, last: bool) -> Result<EntryOutcome> {
-        let max = self.run.scripts.max_retries.unwrap_or(2);
+        let max = self.run.scripts.max_retries.unwrap_or(DEFAULT_RETRIES);
         let mut attempt = 0;
         // How many times the request was sent, also by Hurl's own `retry`.
         let mut tries = 0;
@@ -2382,7 +2387,12 @@ impl NestedCall {
                 parse_error(&content).unwrap_or_default()
             )
         })?;
-        let steps = cached_steps(&file, &entries, self.run.profile.as_deref());
+        let steps = cached_steps(
+            &file,
+            &entries,
+            self.run.profile.as_deref(),
+            self.run.passed.since(),
+        );
         Ok(serde_json::json!({ "steps": steps.values().collect::<Vec<_>>() }))
     }
 
@@ -2395,7 +2405,7 @@ impl NestedCall {
         }
         let req: NestedRequest =
             serde_json::from_value(asked).context("reading the hurl.run() call")?;
-        let max = self.run.scripts.max_depth.unwrap_or(16);
+        let max = self.run.scripts.max_depth.unwrap_or(DEFAULT_DEPTH);
         if self.run.depth + 1 > max {
             anyhow::bail!(
                 "hurl.run() calls nest deeper than {max} (scripts.maxDepth): is a file running itself?"
@@ -3083,11 +3093,13 @@ pub(crate) fn write_report(path: &Path, files: &[Value]) -> Result<()> {
 /// with a `.hurl` folder, matching where hurl-runner writes it.
 ///
 /// Results of runs with another profile are left out: their captures and bodies can hold a
-/// token of another environment.
+/// token of another environment. So are those from before `since`, when a run started that
+/// uses no earlier results.
 fn cached_steps(
     file: &Path,
     entries: &[EntryHooks],
     profile: Option<&str>,
+    since: Option<chrono::DateTime<chrono::Utc>>,
 ) -> BTreeMap<u32, StepInfo> {
     let mut roots: Vec<PathBuf> = std::env::current_dir().into_iter().collect();
     let abs = if file.is_absolute() {
@@ -3106,7 +3118,7 @@ fn cached_steps(
         .find_map(|root| hurl_project::results::FileResults::read(root, file));
     let mut steps = BTreeMap::new();
     for e in cache.map(|c| c.entries).unwrap_or_default() {
-        if e.profile.as_deref() != profile {
+        if e.profile.as_deref() != profile || !Start::counts(since, e.started_at.as_deref()) {
             continue;
         }
         let Some(entry) = entries.iter().find(|h| h.index == e.index) else {

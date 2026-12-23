@@ -42,7 +42,7 @@
           "type": "integer",
           "default": 300,
           "minimum": 0,
-          "description": "Maximum time allowed for connection in seconds"
+          "description": "Longest time to connect, in seconds, as in Hurl. A lower one, such as 10, makes a run fail sooner when a server is down."
         },
         "connectTo": {
           "oneOf": [
@@ -90,7 +90,7 @@
         "insecure": {
           "type": "boolean",
           "default": false,
-          "description": "Allow insecure SSL connections (skip certificate verification)"
+          "description": "Skip the check of TLS certificates. Off, so that a wrong or expired certificate fails. For a local server with its own certificate, turn it on in that profile only, or name the certificate in `cacert`."
         },
         "ipv4": {
           "type": "boolean",
@@ -114,12 +114,12 @@
         "location": {
           "type": "boolean",
           "default": false,
-          "description": "Follow HTTP redirects"
+          "description": "Follow HTTP redirects. Off, as in Hurl: a test then sees the redirect itself (`HTTP 302` and its `Location`). For one request, use `location: true` in its [Options]."
         },
         "locationTrusted": {
           "type": "boolean",
           "default": false,
-          "description": "Follow redirects and send credentials to all hosts"
+          "description": "Follow redirects and send credentials to every host they lead to. Off, so that a redirect can't pass a password or token to another server."
         },
         "maxFilesize": {
           "type": "integer",
@@ -136,7 +136,7 @@
           "type": "integer",
           "default": 300,
           "minimum": 0,
-          "description": "Maximum time for entire transfer in seconds"
+          "description": "Longest time for one request and its response, in seconds, as in Hurl."
         },
         "negotiate": {
           "type": "boolean",
@@ -252,7 +252,7 @@
         "color": {
           "type": "boolean",
           "default": true,
-          "description": "Colorize terminal output"
+          "description": "Color the output on a terminal. Output that goes to a file or another program never has color codes."
         },
         "curlExport": {
           "type": "string",
@@ -299,12 +299,12 @@
         "pretty": {
           "type": "boolean",
           "default": true,
-          "description": "Prettify JSON response output"
+          "description": "Format JSON responses on a terminal. A response that goes to a file or another program stays as the server sent it."
         },
         "progressBar": {
           "type": "boolean",
           "default": true,
-          "description": "Show progress bar in test mode"
+          "description": "Show a progress bar in test mode, on a terminal and not in CI."
         },
         "verbose": {
           "type": "boolean",
@@ -335,7 +335,7 @@
         "continueOnError": {
           "type": "boolean",
           "default": false,
-          "description": "Run a file's remaining requests after one fails (by default a file stops at its first failure, as Hurl does, also with script hooks)"
+          "description": "Run a file's remaining requests after one fails. Off, as in Hurl: later requests usually need what the failed one should have returned. The other files run either way."
         },
         "delay": {
           "type": "integer",
@@ -355,9 +355,8 @@
         },
         "jobs": {
           "type": "integer",
-          "default": 1,
-          "minimum": 0,
-          "description": "Maximum parallel jobs (0 = sequential)"
+          "minimum": 1,
+          "description": "How many files run at the same time with `parallel` (or `test`). By default, as many as the computer has CPU cores."
         },
         "noJsonpathCoercion": {
           "type": "boolean",
@@ -367,7 +366,7 @@
         "parallel": {
           "type": "boolean",
           "default": false,
-          "description": "Run files in parallel"
+          "description": "Run files at the same time. Off, so that files run in order and a login in one reaches the next. Turn it on when the files don't depend on each other: they then share no cookies. Files that use each other's captures, or scripts, run in order all the same."
         },
         "repeat": {
           "type": "integer",
@@ -379,7 +378,7 @@
           "type": "integer",
           "default": 0,
           "minimum": -1,
-          "description": "Maximum retry attempts (0 = no retry, -1 = unlimited)"
+          "description": "How many times to try a request again when it fails or an assert does not hold (-1 = until it passes). None by default, so an unstable API shows up instead of passing on the second try. For one request that polls, use `retry` in its [Options]."
         },
         "retryInterval": {
           "type": "integer",
@@ -387,10 +386,15 @@
           "minimum": 0,
           "description": "Interval between retries in milliseconds"
         },
+        "savedValues": {
+          "type": "boolean",
+          "default": false,
+          "description": "Start a run of a folder or the whole project with the captured values and cookies that earlier runs saved. Off, so that it gives the same result every time and in CI. A file or request that you run by name always starts with them. For one run, use --saved-values or --fresh."
+        },
         "test": {
           "type": "boolean",
           "default": false,
-          "description": "Run in Hurl's test mode (a summary per file instead of the last response body)"
+          "description": "Run in Hurl's test mode: a summary per file instead of the last response body, and files run at the same time, as with `parallel`."
         },
         "toEntry": {
           "type": "integer",
@@ -502,7 +506,7 @@
         "persist": {
           "type": "boolean",
           "default": true,
-          "description": "Keep cookies in the project's jar (.hurl/cache/cookies.txt) between requests, files and runs, so a login in one file serves the others. Each profile has a jar of its own. Ignored when input or output names a file."
+          "description": "Keep cookies in the project's jar (.hurl/cache/cookies.txt) between requests, files and runs, so one login serves every request you send after it. Each profile has a jar of its own, so a session of one environment never reaches another. A run of a folder or the whole project starts without the kept ones (see `run.savedValues`). Ignored when input or output names a file."
         }
       },
       "additionalProperties": false
@@ -568,8 +572,8 @@
         "timeoutMs": {
           "type": "integer",
           "minimum": 1,
-          "default": 5000,
-          "description": "Time limit for one hook call, in milliseconds, including files it runs with hurl.run()."
+          "default": 30000,
+          "description": "Time limit for one hook call, in milliseconds, including files it runs with hurl.run(). 30 seconds is enough to log in or poll a slow API, and still stops a script that hangs."
         },
         "onError": {
           "type": "array",
@@ -582,7 +586,7 @@
           "type": "integer",
           "minimum": 0,
           "default": 2,
-          "description": "How many times onError handlers may run one request again."
+          "description": "How many times onError handlers may run one request again, so a handler that always asks for a retry stops."
         },
         "maxDepth": {
           "type": "integer",
@@ -680,7 +684,7 @@
         "enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Record each run."
+          "description": "Record each run, to compare it with later ones. Git ignores the folder."
         },
         "maxRuns": {
           "type": "integer",
@@ -716,7 +720,7 @@
             "deny"
           ],
           "default": "confirm",
-          "description": "Requests that change data (any method but GET, HEAD and OPTIONS) from an agent: `confirm` asks the person through the agent's client first, `allow` sends them, `deny` never sends them."
+          "description": "Requests that change data (any method but GET, HEAD and OPTIONS) from an agent: `confirm` asks the person through the agent's client first, `allow` sends them, `deny` never sends them. The default asks, because an agent can misread a task and a deleted record stays deleted."
         },
         "scripts": {
           "type": "boolean",

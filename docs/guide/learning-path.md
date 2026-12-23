@@ -56,6 +56,7 @@ You can sign requests, loop over data, recover from failures, and let an agent u
 |---|---|
 | A Hurl query, filter, predicate or option | [Hurl language](../reference/hurl-language) |
 | A key of `.hurl/settings.json` | [.hurl/settings.json](../reference/settings-json) |
+| What happens when you set nothing | [Defaults, and why](../reference/defaults) |
 | A file in `.hurl/` | [The .hurl/ folder](../reference/project-files) |
 | A VS Code command, setting or key | [VS Code reference](../reference/extension) |
 | A Neovim command, option or key | [Neovim reference](../neovim/reference), or `:help hurl` |

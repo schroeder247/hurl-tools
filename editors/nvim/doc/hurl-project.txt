@@ -108,7 +108,9 @@ as `{{name}}`. `.hurl/.env.cache` keeps it between sends, so a request sent on
 its own can use what an earlier one captured. Each profile keeps its own, in
 `.hurl/.env.cache.<profile>`: a token of one environment never reaches another,
 so log in once after switching. Kept ones win over `.env` files, but not over
-settings.json. Delete the file to forget them.
+settings.json. Delete the file to forget them. |:Hurl-run-all| and
+|:Hurl-run-folder| start without them and without kept cookies, as a run in CI
+does (|hurl-settings-run.savedValues|).
 
 `.env` files: >sh
     # .hurl/.env
@@ -348,7 +350,7 @@ console
     `log`, `info`, `warn` and `error` go to |:Hurl-log|.
 
 Scripts are sandboxed: they can `import` other files in `.hurl/scripts/`, but
-have no npm packages, files, network or processes. One call may take 5 seconds
+have no npm packages, files, network or processes. One call may take 30 seconds
 (`scripts.timeoutMs`), including `hurl.run`: raise it for long loops.
 
                                                   *hurl-scripts-intellisense*

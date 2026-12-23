@@ -107,7 +107,8 @@ view shows those of the profile you have selected.
 - **Add Cookie...** is in the **+** menu and on each domain.
 - **Clear Cookies...** in the view's `...` menu starts over. On a domain, it clears that one.
 
-A change applies from the next run. In the debugger, the **Cookie Jar** scope has the same list while
+A change applies from the next run of a request or file. A run of a folder or the whole project
+[starts without kept cookies](../reference/defaults.md#values-from-earlier-runs). In the debugger, the **Cookie Jar** scope has the same list while
 [you are paused](./testing.md#inside-a-request), and from a terminal it's
 [`hurl-tools cookies`](./cli-ci.md#cookies). To keep no cookies between runs, set
 `"cookies": { "persist": false }` in `.hurl/settings.json`.
