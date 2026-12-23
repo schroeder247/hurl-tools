@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { entryLabel, parseEntries } from './model';
 import { formatRun, gist } from './logFormat';
 import { logOptions } from './log';
-import { findHurlFiles, isLibraryFile } from './discovery';
+import { findHurlFiles, isLibraryFile, onFoldersChange } from './discovery';
 import { calledHelpers } from './helpers';
 import { entryFailed, firstError, HurlEntryResult, projectRoot, ResultStore, runHurl, RunResult, WholeRun } from './run';
 import { inheritedLevels, levelValueCount } from './project';
@@ -84,6 +84,7 @@ export class HurlTestController implements vscode.Disposable {
             scripts.onDidDelete(() => this.rediscoverSoon()),
             watcher.onDidCreate(() => this.rediscoverSoon()),
             watcher.onDidDelete(() => this.rediscoverSoon()),
+            onFoldersChange(() => this.rediscoverSoon()),
             watcher.onDidChange((uri) => void this.refreshFile(uri)),
             vscode.workspace.onDidChangeWorkspaceFolders(() => this.rediscoverSoon()),
             vscode.workspace.onDidGrantWorkspaceTrust(() => this.rediscoverSoon()),
