@@ -588,7 +588,14 @@ pub struct EntryRunner {
     entries: Vec<EntryHooks>,
     report: PathBuf,
     jar: PathBuf,
+    /// Results of the requests that are done. The report on disk only ever holds the
+    /// request that runs now: reading and writing a growing one for each request would
+    /// make every request of a long run slower than the one before it.
+    done: Vec<Value>,
+    /// How many of `done` are other files' results, from before this run.
     start: usize,
+    /// Tells this run's files in the report folder from those of other files.
+    id: usize,
     vars: BTreeMap<String, Value>,
     dynamic: BTreeMap<String, Value>,
     /// Latest data of each request of the file, for `steps` in hooks.
@@ -707,10 +714,16 @@ fn project_root(file: &Path) -> PathBuf {
         .unwrap_or(cwd)
 }
 
+/// Runs started by this process, for `EntryRunner::id`.
+static RUNNERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl EntryRunner {
     pub fn new(mut run: ScriptedRun, file: &Path, entries: Vec<EntryHooks>) -> Self {
         let report = run.report_dir.join("report.json");
-        let start = read_report(&report).len();
+        let done = read_report(&report);
+        let _ = fs::remove_file(&report);
+        let start = done.len();
+        let id = RUNNERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let steps = cached_steps(file, &entries);
         let (base_args, jar) = split_args(std::mem::take(&mut run.base_args));
         run.base_args = base_args;
@@ -763,9 +776,11 @@ impl EntryRunner {
             auth_requests,
             steps,
             entries,
-            jar: jar.unwrap_or_else(|| run.report_dir.join(format!("cookies-{start}.txt"))),
+            jar: jar.unwrap_or_else(|| run.report_dir.join(format!("cookies-{id}.txt"))),
             report,
+            done,
             start,
+            id,
             vars: run.vars.clone(),
             dynamic: BTreeMap::new(),
             run,
@@ -1347,9 +1362,16 @@ impl EntryRunner {
     /// (`retry`, up to `maxRetries`), counts as skipped (`skip`), stays failed (`continue`)
     /// or stops the file (`abort`).
     pub fn run_entry(&mut self, index: u32, last: bool) -> Result<EntryOutcome> {
+        self.set_done_aside();
         let outcome = self.run_attempts(index, last)?;
         self.log_step(true, None);
         Ok(outcome)
+    }
+
+    /// Moves what the report holds of the last request to `done`.
+    fn set_done_aside(&mut self) {
+        self.done.extend(read_report(&self.report));
+        let _ = fs::remove_file(&self.report);
     }
 
     /// Starts the run log's step for `entry`.
@@ -1853,7 +1875,7 @@ impl EntryRunner {
                 let path = self
                     .run
                     .report_dir
-                    .join(format!("edited-{}-{index}.hurl", self.start));
+                    .join(format!("edited-{}-{index}.hurl", self.id));
                 fs::write(&path, &e.content)
                     .with_context(|| format!("writing {}", path.display()))?;
                 if e.moved_up.is_some() {
@@ -2201,9 +2223,14 @@ impl EntryRunner {
     }
 
     /// Merges the per-request results into one result for the file in the report.
-    pub fn finish(self) -> Result<()> {
+    pub fn finish(mut self) -> Result<()> {
         self.redact_jar();
-        merge_file_results(&self.report, self.start)
+        self.set_done_aside();
+        merge_file_results(&mut self.done, self.start);
+        if self.done.is_empty() {
+            return Ok(());
+        }
+        write_report(&self.report, &self.done)
     }
 }
 
@@ -3317,11 +3344,10 @@ fn mark_last_skipped(report: &Path, reason: &str) -> Result<()> {
     write_report(report, &files)
 }
 
-/// Merges the per-request results written since `start` into one result for the file.
-fn merge_file_results(report: &Path, start: usize) -> Result<()> {
-    let mut files = read_report(report);
+/// Merges the per-request results from `start` on into one result for the file.
+fn merge_file_results(files: &mut Vec<Value>, start: usize) {
     if files.len() <= start + 1 {
-        return Ok(());
+        return;
     }
     let parts: Vec<Value> = files.drain(start..).collect();
     let mut merged = parts[0].clone();
@@ -3341,7 +3367,6 @@ fn merge_file_results(report: &Path, start: usize) -> Result<()> {
         .map(|p| p["cookies"].clone())
         .unwrap_or(Value::Array(vec![]));
     files.push(merged);
-    write_report(report, &files)
 }
 
 /// Reads `KEY=value` lines of dotenv files, later files winning.
@@ -3527,16 +3552,12 @@ mod tests {
 
     #[test]
     fn merges_per_request_results() {
-        let tmp = tempfile::tempdir().unwrap();
-        let report = tmp.path().join("report.json");
-        let files = vec![
+        let mut out = vec![
             serde_json::json!({"filename": "other.hurl", "entries": [], "success": true, "time": 1, "cookies": []}),
             serde_json::json!({"filename": "a.hurl", "entries": [{"index": 1}], "success": true, "time": 2, "cookies": []}),
             serde_json::json!({"filename": "a.hurl", "entries": [{"index": 2}], "success": false, "time": 3, "cookies": [1]}),
         ];
-        write_report(&report, &files).unwrap();
-        merge_file_results(&report, 1).unwrap();
-        let out = read_report(&report);
+        merge_file_results(&mut out, 1);
         assert_eq!(out.len(), 2);
         assert_eq!(out[1]["entries"].as_array().unwrap().len(), 2);
         assert_eq!(out[1]["time"], 5);

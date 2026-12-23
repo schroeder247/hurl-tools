@@ -7,7 +7,10 @@
 use std::collections::BTreeMap;
 
 use base64::Engine;
-use hurl_core::ast::{Bytes, OptionKind, SectionValue, Template, TemplateElement};
+use hurl_core::ast::{
+    Bytes, JsonValue, MultilineString, MultilineStringKind, OptionKind, SectionValue, Template,
+    TemplateElement,
+};
 use hurl_script::{Header, ParamEdit, RequestEdits};
 use serde_json::Value;
 
@@ -76,6 +79,84 @@ fn render_text(text: &str, vars: &BTreeMap<String, Value>) -> String {
         None => c[0].to_string(),
     })
     .into_owned()
+}
+
+/// A JSON body as Hurl sends it: values are escaped inside strings, and white space is kept
+/// or left out (Hurl does so for GraphQL variables). Unknown `{{name}}` stay as written.
+fn render_json(json: &JsonValue, vars: &BTreeMap<String, Value>, spaces: bool) -> String {
+    let space = |s: &str| if spaces { s.to_string() } else { String::new() };
+    match json {
+        JsonValue::Null => "null".to_string(),
+        JsonValue::Number(n) => n.clone(),
+        JsonValue::Boolean(b) => b.to_string(),
+        JsonValue::Placeholder(p) => {
+            let name = p.expr.to_string();
+            match vars.get(name.trim()) {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) => v.to_string(),
+                None => format!("{{{{{name}}}}}"),
+            }
+        }
+        JsonValue::String(t) => {
+            let mut out = String::from('"');
+            for e in &t.elements {
+                match e {
+                    TemplateElement::String { source, .. } => out.push_str(source.as_str()),
+                    TemplateElement::Placeholder(p) => {
+                        let name = p.expr.to_string();
+                        match vars.get(name.trim()) {
+                            Some(Value::String(s)) => push_json_escaped(&mut out, s),
+                            Some(v) => push_json_escaped(&mut out, &v.to_string()),
+                            None => out.push_str(&format!("{{{{{name}}}}}")),
+                        }
+                    }
+                }
+            }
+            out.push('"');
+            out
+        }
+        JsonValue::List { space0, elements } => {
+            let items: Vec<String> = elements
+                .iter()
+                .map(|e| {
+                    let value = render_json(&e.value, vars, spaces);
+                    format!("{}{value}{}", space(&e.space0), space(&e.space1))
+                })
+                .collect();
+            format!("[{}{}]", space(space0), items.join(","))
+        }
+        JsonValue::Object { space0, elements } => {
+            let items: Vec<String> = elements
+                .iter()
+                .map(|e| {
+                    format!(
+                        "{}\"{}\"{}:{}{}{}",
+                        space(&e.space0),
+                        render(&e.name, vars),
+                        space(&e.space1),
+                        space(&e.space2),
+                        render_json(&e.value, vars, spaces),
+                        space(&e.space3)
+                    )
+                })
+                .collect();
+            format!("{{{}{}}}", space(space0), items.join(","))
+        }
+    }
+}
+
+/// The characters Hurl escapes in a value put inside a JSON string.
+fn push_json_escaped(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
 }
 
 /// Lines `from..=to` of `lines` (1-based), joined.
@@ -216,8 +297,23 @@ pub fn written_request(
         end_line = end;
         let raw = slice(&lines, start, end);
         body = match &b.value {
-            Bytes::Json(_) | Bytes::Xml(_) => Some(render_text(raw.trim(), vars)),
+            Bytes::Json(json) => Some(render_json(json, vars, true)),
+            Bytes::Xml(_) => Some(render_text(raw.trim(), vars)),
             Bytes::OnelineString(t) => Some(render(t, vars)),
+            // Sent as JSON, which is what a script that signs or checks it needs to see.
+            Bytes::MultilineString(MultilineString {
+                kind: MultilineStringKind::GraphQl(graphql),
+                ..
+            }) => {
+                let query = Value::from(render(&graphql.value, vars).trim());
+                Some(match &graphql.variables {
+                    Some(v) => {
+                        let variables = render_json(&v.value, vars, false);
+                        format!(r#"{{"query":{query},"variables":{variables}}}"#)
+                    }
+                    None => format!(r#"{{"query":{query}}}"#),
+                })
+            }
             Bytes::MultilineString(_) => {
                 let inner = raw.trim();
                 let inner = inner.strip_prefix("```").unwrap_or(inner);

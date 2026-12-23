@@ -1360,6 +1360,11 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
         }
     }
 
+    // A project that names no patterns runs every file it has.
+    if config.files.patterns.is_empty() && Path::new(".hurl").is_dir() {
+        config.files.patterns.push("**/*.hurl".to_string());
+    }
+
     // Resolve glob patterns from config when no explicit files given on CLI
     if args.files.is_empty() && !config.files.patterns.is_empty() {
         let root = config
@@ -1421,7 +1426,7 @@ fn run_hurl(mut args: RunArgs) -> Result<()> {
 
     // If still no files, bail
     if args.files.is_empty() {
-        anyhow::bail!("No input files provided. Specify .hurl files on the CLI or set files.patterns in config.");
+        anyhow::bail!("No input files provided. Name .hurl files or a folder, or run this in a folder with a Hurl project (.hurl/).");
     }
 
     // Handle --at-line: find the entry at the given line and run only that entry
@@ -2370,12 +2375,16 @@ fn run_hurl_with_report(
     // Process each hurl file's report
     let mut all_captures = Vec::new();
     let mut unsaved = BTreeSet::new();
+    let mut recorded = false;
     let hidden = hooks::NOTED
         .lock()
         .map(|n| n.hidden.clone())
         .unwrap_or_default();
+    let results = hooks::read_report(&report_dir.join("report.json"));
+    let events = trace::events();
     for hurl_file in &args.files {
-        if let Some(mut file_results) = parse_file_report(&report_dir, hurl_file, &sources)? {
+        if let Some(result) = result_of(&results, hurl_file) {
+            let mut file_results = parse_file_result(result, hurl_file, &report_dir, &sources)?;
             file_results.profile = args.profile.clone();
             // Save assertion and response cache for this file
             let cache_path = cache_path_for(&workspace_root, hurl_file);
@@ -2390,16 +2399,17 @@ fn run_hurl_with_report(
                 .flatten()
             {
                 let stamp = Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
-                match history::record(
+                match history::write(
                     &workspace_root,
                     &cache_path,
                     &run,
                     &config.history,
                     &stamp,
-                    &trace::events(),
+                    &trace::events_of(&events, hurl_file, &args.files),
                     logs.get(&hurl_file.display().to_string()),
                 ) {
                     Ok(Some(path)) => {
+                        recorded = true;
                         tracing::info!(run = %path.display(), "run recorded in history")
                     }
                     Ok(None) => {}
@@ -2485,6 +2495,13 @@ fn run_hurl_with_report(
                     }
                 }
             }
+        }
+    }
+
+    if recorded {
+        if let Err(e) = history::prune(&workspace_root, &config.history) {
+            tracing::error!(error = %e, "could not prune the run history");
+            eprintln!("hurl-runner: could not prune the run history: {e}");
         }
     }
 
@@ -3017,6 +3034,11 @@ fn run_with_hooks(
     sources.extend(secrets.keys().map(|k| (k.clone(), "secret".to_string())));
 
     let mut code = 0;
+    let report_path = report_dir.join("report.json");
+    // The finished files' results. Each file starts with no report: Hurl drops from one it
+    // adds to what it does not know (hook records, skipped requests), and rereading a
+    // growing report for each file would slow long runs down.
+    let mut done = Vec::new();
     for file in &args.files {
         let mut file_args = build_hurl_args(hurl_config, &[]);
         if let Some(path) = masked_output {
@@ -3051,11 +3073,6 @@ fn run_with_hooks(
                 file_args.push("--no-output".into());
             }
             file_args.push(file.display().to_string());
-            // Hurl drops from a report it adds to what it does not know (hook records,
-            // skipped requests): the earlier files' results go back in front of its own.
-            let report_path = report_dir.join("report.json");
-            let mut earlier = hooks::read_report(&report_path);
-            let _ = fs::remove_file(&report_path);
             let code = hurl_embedded::run_cli(
                 std::iter::once(std::ffi::OsString::from("hurl"))
                     .chain(file_args.iter().map(std::ffi::OsString::from)),
@@ -3071,26 +3088,24 @@ fn run_with_hooks(
                 let own = reports::without_own_reports(build_hurl_args(hurl_config, &[]));
                 runlog::add_plain(result, &name, vars.clone(), &sources, auth, &own, &secrets);
             }
-            if !earlier.is_empty() {
-                earlier.extend(report);
-                hooks::write_report(&report_path, &earlier)?;
-            }
             hurl_embedded::exit_code_to_i32(code)
         };
+        done.extend(hooks::read_report(&report_path));
+        let _ = fs::remove_file(&report_path);
         print_masked_output(masked_output, &known_secrets(config));
         if code == 0 {
             code = file_code;
         }
+    }
+    if !done.is_empty() {
+        hooks::write_report(&report_path, &done)?;
     }
     if config.reports.junit.is_some() || config.reports.tap.is_some() {
         let names: Vec<String> = scripted
             .iter()
             .map(|(f, _)| f.display().to_string())
             .collect();
-        let results: Vec<Value> = fs::read_to_string(report_dir.join("report.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
-            .unwrap_or_default()
+        let results: Vec<Value> = done
             .into_iter()
             .filter(|f| {
                 f["filename"]
@@ -3516,65 +3531,20 @@ struct CaptureResult {
     literal: bool,
 }
 
-/// Parses hurl report for a specific file.
-fn parse_file_report(
-    report_dir: &Path,
-    hurl_file: &Path,
-    sources: &BTreeMap<String, String>,
-) -> Result<Option<HurlFileCache>> {
-    let entries = fs::read_dir(report_dir)
-        .with_context(|| format!("Failed to read report directory: {}", report_dir.display()))?;
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-
-        // Skip response body files, only read main report files
-        if path.extension().map(|e| e == "json").unwrap_or(false)
-            && !path.to_string_lossy().contains("_response")
-            && !path.to_string_lossy().contains("store")
-        {
-            if let Ok(content) = fs::read_to_string(&path) {
-                // Report is an array of file results
-                if let Ok(Value::Array(files)) = serde_json::from_str::<Value>(&content) {
-                    for file_result in files {
-                        // Check if this is the file we're looking for
-                        let report_filename = file_result
-                            .get("filename")
-                            .and_then(|f| f.as_str())
-                            .unwrap_or("");
-
-                        // Match by filename (report uses absolute path)
-                        let hurl_file_str = hurl_file.to_string_lossy();
-                        if !report_filename.ends_with(&*hurl_file_str)
-                            && !hurl_file_str.ends_with(report_filename)
-                        {
-                            // Try matching just the filename
-                            let report_name = Path::new(report_filename)
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            let hurl_name = hurl_file
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            if report_name != hurl_name {
-                                continue;
-                            }
-                        }
-
-                        return Ok(Some(parse_file_result(
-                            &file_result,
-                            hurl_file,
-                            report_dir,
-                            sources,
-                        )?));
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(None)
+/// The result of `hurl_file` among a report's. Folders often hold files with the same name,
+/// so the whole path decides.
+fn result_of<'a>(results: &'a [Value], hurl_file: &Path) -> Option<&'a Value> {
+    let name = |r: &'a Value| r["filename"].as_str().map(Path::new);
+    results
+        .iter()
+        .find(|r| name(r) == Some(hurl_file))
+        .or_else(|| {
+            results.iter().find(|r| {
+                name(r).is_some_and(|n| {
+                    !n.as_os_str().is_empty() && (n.ends_with(hurl_file) || hurl_file.ends_with(n))
+                })
+            })
+        })
 }
 
 /// Parses a single file result from the hurl report.

@@ -102,6 +102,23 @@ pub fn record(
     trace: &[crate::trace::TraceEvent],
     log: Option<&Value>,
 ) -> std::io::Result<Option<PathBuf>> {
+    let file = write(root, cache_path, run, config, stamp, trace, log)?;
+    if file.is_some() {
+        prune(root, config)?;
+    }
+    Ok(file)
+}
+
+/// Records one run without pruning: a run of many files prunes once, after the last.
+pub fn write(
+    root: &Path,
+    cache_path: &Path,
+    run: &Value,
+    config: &HistoryConfig,
+    stamp: &str,
+    trace: &[crate::trace::TraceEvent],
+    log: Option<&Value>,
+) -> std::io::Result<Option<PathBuf>> {
     if !config.enabled || config.max_runs == 0 {
         return Ok(None);
     }
@@ -182,7 +199,6 @@ pub fn record(
         }
         fs::write(log_path(&file), lines)?;
     }
-    prune(root, config)?;
     Ok(Some(file))
 }
 
@@ -259,23 +275,45 @@ pub fn prune(root: &Path, config: &HistoryConfig) -> std::io::Result<()> {
             }
         }
     }
-    // Size cap over runs and bodies, oldest unpinned run first.
+    // Size cap over runs and bodies, oldest unpinned run first. What each run uses is read
+    // once: reading the whole history again for each run dropped takes seconds.
     let cap = (config.max_size_mb * 1024.0 * 1024.0) as u64;
-    let mut remaining: Vec<(PathBuf, bool)> = runs(root);
+    let left: Vec<(PathBuf, bool, BTreeSet<String>)> = runs(root)
+        .into_iter()
+        .map(|(p, pinned)| {
+            let used = bodies_of(&p);
+            (p, pinned, used)
+        })
+        .collect();
+    let mut users: std::collections::BTreeMap<String, usize> = Default::default();
+    for body in left.iter().flat_map(|(_, _, used)| used) {
+        *users.entry(body.clone()).or_default() += 1;
+    }
+    drop_unused_bodies(root, &users);
     let mut size = dir_size(&base);
-    let mut i = 0;
-    while size > cap && i < remaining.len() {
-        if !remaining[i].1 {
-            let p = remaining[i].0.clone();
-            remove_run(&p);
-            gc_bodies(root)?;
-            size = dir_size(&base);
-            remaining.remove(i);
+    for (p, pinned, used) in &left {
+        if size <= cap {
+            break;
+        }
+        if *pinned {
             continue;
         }
-        i += 1;
+        let files = [p.clone(), trace_path(p), log_path(p)];
+        size = size.saturating_sub(files.iter().map(|f| file_size(f)).sum());
+        remove_run(p);
+        for body in used {
+            let Some(n) = users.get_mut(body) else {
+                continue;
+            };
+            *n -= 1;
+            if *n == 0 {
+                let path = base.join(BODIES).join(body);
+                size = size.saturating_sub(file_size(&path));
+                let _ = fs::remove_file(&path);
+                users.remove(body);
+            }
+        }
     }
-    gc_bodies(root)?;
     // Empty folders of files whose runs are all gone.
     for dir in by_dir.keys() {
         let mut d = dir.clone();
@@ -288,43 +326,43 @@ pub fn prune(root: &Path, config: &HistoryConfig) -> std::io::Result<()> {
     Ok(())
 }
 
-fn gc_bodies(root: &Path) -> std::io::Result<()> {
-    let bodies = root.join(DIR).join(BODIES);
-    let Ok(entries) = fs::read_dir(&bodies) else {
-        return Ok(());
-    };
+/// File names of the bodies that a run and its log refer to.
+fn bodies_of(run_file: &Path) -> BTreeSet<String> {
     let mut used = BTreeSet::new();
-    for (p, _) in runs(root) {
-        if let Some(v) = fs::read_to_string(&p)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        {
-            for e in v
-                .get("entries")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(h) = e.pointer("/response/body_ref").and_then(Value::as_str) {
-                    used.insert(format!("{h}.json"));
-                }
-            }
+    let run: Value = fs::read_to_string(run_file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    for e in run["entries"].as_array().into_iter().flatten() {
+        if let Some(h) = e.pointer("/response/body_ref").and_then(Value::as_str) {
+            used.insert(format!("{h}.json"));
         }
-        for line in fs::read_to_string(log_path(&p)).unwrap_or_default().lines() {
-            let step: Value = serde_json::from_str(line).unwrap_or_default();
-            for call in step["entry"]["calls"].as_array().into_iter().flatten() {
-                if let Some(h) = call["response"]["body_ref"].as_str() {
-                    used.insert(format!("{h}.json"));
-                }
+    }
+    let log = fs::read_to_string(log_path(run_file)).unwrap_or_default();
+    for line in log.lines() {
+        let step: Value = serde_json::from_str(line).unwrap_or_default();
+        for call in step["entry"]["calls"].as_array().into_iter().flatten() {
+            if let Some(h) = call["response"]["body_ref"].as_str() {
+                used.insert(format!("{h}.json"));
             }
         }
     }
+    used
+}
+
+fn drop_unused_bodies(root: &Path, users: &std::collections::BTreeMap<String, usize>) {
+    let Ok(entries) = fs::read_dir(root.join(DIR).join(BODIES)) else {
+        return;
+    };
     for e in entries.flatten() {
-        if !used.contains(&e.file_name().to_string_lossy().to_string()) {
+        if !users.contains_key(&*e.file_name().to_string_lossy()) {
             let _ = fs::remove_file(e.path());
         }
     }
-    Ok(())
+}
+
+fn file_size(path: &Path) -> u64 {
+    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
 fn dir_size(dir: &Path) -> u64 {

@@ -66,6 +66,22 @@ layout. The extension puts `hurl-tools` on `PATH` in VS Code's integrated termin
 works there with nothing to install. See [CLI and CI](./cli-ci.md).
 :::
 
+### You already have Hurl files
+
+Create the project in their folder. Your files stay as they are, and you aren't asked for a
+URL: Hurl looks at how your Makefile, scripts, CI and README run them, and sets up `.hurl/`
+to match.
+
+- **A variables file**, passed with `--variables-file` or kept beside the Hurl files as
+  `something.env`, is loaded from where it is. When two files give the same names, as
+  `local.env` and `qa.env` do, the one your scripts use most is loaded and the other is named
+  in the output, to turn into a [profile](./variables.md).
+- **Values passed as `--variable name=value`** go in `.hurl/.env`.
+- **Names with no value anywhere** are listed there as comments, ready to fill in. Private
+  ones belong in `.hurl/.env.local`, which git ignores.
+
+After that, **Send** works in the editor and `hurl-tools run` needs no options.
+
 ## Send your first request
 
 Create `users.hurl` (or run **Hurl: New Request File...**) and type:

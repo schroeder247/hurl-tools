@@ -29,17 +29,18 @@ nothing else is needed.
 ```bash
 hurl-tools run users.hurl                 # one file
 hurl-tools run tests/                     # every test in a folder, without helper files
-hurl-tools run                            # every file in files.patterns (see below)
+hurl-tools run                            # every file of the project (see below)
 hurl-tools run --profile staging          # with a profile
 hurl-tools run --to-line 20 users.hurl    # the requests up to line 20
 hurl-tools run --at-line 20 users.hurl    # only the request at line 20
 hurl-tools run --secret API_KEY=... users.hurl
 ```
 
-With no files, `run` uses `files.patterns` from `.hurl/settings.json`:
+With no files, `run` runs every `.hurl` file under the project's folder. To run only some,
+set `files.patterns` in `.hurl/settings.json`:
 
 ```json
-{ "files": { "patterns": ["**/*.hurl"] } }
+{ "files": { "patterns": ["smoke/**/*.hurl"] } }
 ```
 
 Helper files (`_*.hurl`, `# @library`) are left out. When the files belong to several
@@ -152,7 +153,7 @@ Add `--profile ci` and `--format junit --output results.xml` to taste.
 
 | Command | Does |
 |---|---|
-| `hurl-tools init [PATH] [-u URL] [--examples]` | Creates a project: `.hurl/settings.json`, `.env`, `.gitignore` |
+| `hurl-tools init [PATH] [-u URL] [--examples]` | Creates a project: `.hurl/settings.json`, `.env`, `.gitignore`. [Fits Hurl files that are already there](./getting-started.md#you-already-have-hurl-files) |
 | `hurl-tools run [FILES]` | Runs requests with settings, profiles, `.env`, secrets and scripts |
 | `hurl-tools sync` | Generates and refreshes requests from OpenAPI or Swagger. See [API sync](./api-sync.md) |
 | `hurl-tools check [--root DIR] [--json]` | Checks every project's `.hurl/` configuration and parses its `.hurl` files, without sending anything |
