@@ -83,11 +83,15 @@ export async function findHurlFiles(token?: vscode.CancellationToken): Promise<v
     return remember(found);
 }
 
-/** The files the last search found, to know what a deleted folder held. */
-let lastFound: string[] = [];
+/**
+ * Folders known to hold requests, to tell whether a deleted folder mattered. Only a delete
+ * takes one out: a search that ran just after the delete would no longer find its files,
+ * and the event that comes next would look like nothing.
+ */
+const foldersWithFiles = new Set<string>();
 
 function remember(found: vscode.Uri[]): vscode.Uri[] {
-    lastFound = found.map((u) => u.fsPath);
+    found.forEach((u) => foldersWithFiles.add(path.dirname(u.fsPath)));
     return found;
 }
 
@@ -121,12 +125,14 @@ function watchFolders(changed: () => void): vscode.Disposable {
         watcher,
         watcher.onDidCreate(async (uri) => {
             if (await isFolderWithHurl(uri)) {
+                foldersWithFiles.add(uri.fsPath); // It may go before a search has found it.
                 changed();
             }
         }),
         watcher.onDidDelete((uri) => {
-            const inside = uri.fsPath + path.sep;
-            if (path.basename(uri.fsPath) === '.hurl' || lastFound.some((f) => f.startsWith(inside))) {
+            const gone = [...foldersWithFiles].filter((d) => d === uri.fsPath || d.startsWith(uri.fsPath + path.sep));
+            gone.forEach((d) => foldersWithFiles.delete(d));
+            if (path.basename(uri.fsPath) === '.hurl' || gone.length > 0) {
                 changed();
             }
         })
