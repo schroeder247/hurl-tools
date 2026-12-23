@@ -135,8 +135,9 @@ comments right above a request belong to it.
 - A file stops at its first failure, as Hurl does, unless the project sets
   `run.continueOnError`.
 - A request sent on its own uses the captures of earlier runs, from
-  `.hurl/.env.cache`. A capture marked `redact` is never saved there: use
-  |:Hurl-run-to| for a request that needs it.
+  `.hurl/.env.cache`, or `.hurl/.env.cache.<profile>` with a profile. A capture
+  marked `redact` is never saved there: use |:Hurl-run-to| for a request that
+  needs it.
 - Runs go on in the background. |:Hurl-cancel| stops them.
 
 ==============================================================================

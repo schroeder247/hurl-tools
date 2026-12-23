@@ -4,6 +4,8 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { Cookie, cookieFacts, cookieNote, cookiePartError, deleteArgs, domainOf, setArgs, sortCookies } from './cookiesModel';
 import { parseJson } from './json';
+import { ProfilePicker } from './profiles';
+import { cookieJarFile } from './project';
 import { byTarget, revealLine } from './response';
 import { ToolCommand } from './server';
 import { findProjects, projectItem, targetProject } from './sidebar';
@@ -14,18 +16,21 @@ export type CookieNode =
     | { type: 'domain'; root: string; domain: string; cookies: Cookie[] }
     | { type: 'cookie'; root: string; cookie: Cookie };
 
-/** Hurl's Cookies view: the jar kept between runs (`.hurl/cache/cookies.txt`), and what set each cookie. */
+/** Hurl's Cookies view: the cookies kept between runs with the project's profile, and what set each. */
 export class CookiesView implements vscode.TreeDataProvider<CookieNode>, vscode.Disposable {
     private readonly changed = new vscode.EventEmitter<void>();
     readonly onDidChangeTreeData = this.changed.event;
     private readonly subs: vscode.Disposable[];
     private timer: NodeJS.Timeout | undefined;
+    /** Set once the view exists: its title names the profile. */
+    view: vscode.TreeView<CookieNode> | undefined;
 
-    constructor(private readonly tool: () => ToolCommand) {
+    constructor(private readonly tool: () => ToolCommand, private readonly profiles: ProfilePicker) {
         const watcher = vscode.workspace.createFileSystemWatcher('**/.hurl/cache/cookies.*');
         const soon = () => this.soon();
         this.subs = [
             watcher, watcher.onDidCreate(soon), watcher.onDidDelete(soon), watcher.onDidChange(soon),
+            profiles.onDidChange(() => this.refresh()),
             vscode.workspace.onDidGrantWorkspaceTrust(soon)
         ];
     }
@@ -43,8 +48,9 @@ export class CookiesView implements vscode.TreeDataProvider<CookieNode>, vscode.
     /** `hurl-tools cookies <args>` for `root`: the cookies in its jar after it ran. */
     private exec(root: string, args: string[], stdin = ''): Promise<Cookie[]> {
         const t = this.tool();
+        const profile = this.profiles.forRoot(root);
         const legacy = t.source === 'legacy-setting';
-        const all = [...(legacy ? [] : t.args.slice(0, -1)), 'cookies', '--json', '--root', root, ...args];
+        const all = [...(legacy ? [] : t.args.slice(0, -1)), 'cookies', '--json', '--root', root, ...(profile ? ['--profile', profile] : []), ...args];
         return new Promise((resolve, reject) => {
             const child = execFile(legacy ? 'hurl-tools' : t.command, all, { cwd: root, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
                 if (err) {
@@ -65,7 +71,7 @@ export class CookiesView implements vscode.TreeDataProvider<CookieNode>, vscode.
 
     /** The cookies of `root`; none without a jar, or in Restricted Mode, which runs no tool. */
     async list(root: string): Promise<Cookie[]> {
-        return vscode.workspace.isTrusted && fs.existsSync(path.join(root, '.hurl', 'cache', 'cookies.txt')) ? this.exec(root, ['list']) : [];
+        return vscode.workspace.isTrusted && fs.existsSync(path.join(root, '.hurl', 'cache', cookieJarFile(this.profiles.forRoot(root)))) ? this.exec(root, ['list']) : [];
     }
 
     private async domains(root: string): Promise<CookieNode[]> {
@@ -80,6 +86,10 @@ export class CookiesView implements vscode.TreeDataProvider<CookieNode>, vscode.
     async getChildren(node?: CookieNode): Promise<CookieNode[]> {
         if (!node) {
             const roots = await findProjects();
+            const profile = roots.length === 1 ? this.profiles.forRoot(roots[0]) : undefined;
+            if (this.view) {
+                this.view.description = profile && `profile ${profile}`;
+            }
             if (roots.length === 1) {
                 return this.domains(roots[0]);
             }
@@ -95,7 +105,12 @@ export class CookiesView implements vscode.TreeDataProvider<CookieNode>, vscode.
 
     getTreeItem(node: CookieNode): vscode.TreeItem {
         if (node.type === 'project') {
-            return projectItem(node.root);
+            const item = projectItem(node.root);
+            const profile = this.profiles.forRoot(node.root);
+            if (profile) {
+                item.description = `${item.description}, profile ${profile}`;
+            }
+            return item;
         }
         if (node.type === 'domain') {
             const item = new vscode.TreeItem(node.domain, vscode.TreeItemCollapsibleState.Expanded);
@@ -230,7 +245,8 @@ export class CookiesView implements vscode.TreeDataProvider<CookieNode>, vscode.
             return;
         }
         const domain = node?.type === 'domain' ? node.domain : undefined;
-        const what = domain ? `every cookie of ${domain}` : `every cookie of ${path.basename(root)}`;
+        const profile = this.profiles.forRoot(root);
+        const what = `every cookie of ${domain ?? path.basename(root)}${profile ? ` with profile ${profile}` : ''}`;
         const ok = await vscode.window.showWarningMessage(`Delete ${what}?`, { modal: true, detail: 'The next run starts without them, so signed-in sessions end.' }, 'Delete');
         if (ok === 'Delete') {
             await this.change(root, ['clear', ...(domain ? ['--domain', domain] : [])]);

@@ -187,7 +187,7 @@ All configuration lives in the `.hurl/` directory:
 .hurl/
 ├── .env              # Environment variables
 ├── .env.local        # Local overrides (gitignored)
-├── .env.cache        # Captured variables (auto-generated)
+├── .env.cache        # Captured variables (auto-generated), .env.cache.<profile> with a profile
 ├── settings.json     # Configuration (validated by settings.schema.json)
 ├── cache/            # Assertion results cache
 │   └── *.json
@@ -206,7 +206,7 @@ Environment variables from:
 - `.hurl/.env` - Base variables
 - `.hurl/.env.local` - Local overrides (gitignored)
 - `.hurl/.env.{HURL_ENV}` - Environment-specific (e.g., `.env.staging`)
-- `.hurl/.env.cache` - Auto-generated capture cache
+- `.hurl/.env.cache` - Auto-generated capture cache; `.hurl/.env.cache.<profile>` for runs with a profile, which read only that one
 
 ## Variable Naming
 

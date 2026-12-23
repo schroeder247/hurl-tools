@@ -31,6 +31,16 @@ describe('grouped pipeline', () => {
         assert.deepStrictEqual(runVars(')'), []);
     });
 
+    it('takes captured values from runs with the selected profile only', () => {
+        const { pets } = fixture();
+        fs.writeFileSync(path.join(pets, '.hurl/.env.cache'), 'order=1\n');
+        fs.writeFileSync(path.join(pets, '.hurl/.env.cache.dev'), 'session=1\n');
+        assert.strictEqual(variableSources(pets, undefined, {})('order')?.source, '.env.cache');
+        assert.strictEqual(variableSources(pets, undefined, {})('session'), undefined);
+        assert.strictEqual(variableSources(pets, 'dev', {})('session')?.source, '.env.cache.dev');
+        assert.strictEqual(variableSources(pets, 'dev', {})('order'), undefined);
+    });
+
     it('tells which workspace level and profile each input comes from', () => {
         const { root, pets } = fixture();
         const env = {};

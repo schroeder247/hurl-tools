@@ -201,7 +201,7 @@ export function buildVariables(input: BuildInput): { state: VariablesState; plac
             return { id: 'files', title: 'Set by requests', detail: '[Options] and [Captures] in .hurl files', icon: 'file-code', readOnly: 'Set while a file runs. Edit it in the .hurl file.', collapsed: true };
         }
         if (src.kind === 'cache') {
-            return { id: 'cache', title: 'Captured values', detail: '.env.cache, from the last runs', icon: 'history', readOnly: 'Written by runs. Run the request again to change it.', collapsed: true };
+            return { id: 'cache', title: 'Captured values', detail: `${src.file ? path.basename(src.file) : '.env.cache'}, from the last runs`, icon: 'history', readOnly: 'Written by runs. Run the request again to change it.', collapsed: true };
         }
         if (src.kind === 'system') {
             return { id: 'system', title: 'Environment', detail: 'HURL_VARIABLE_* of your system', icon: 'terminal', readOnly: 'Set in your operating system or shell. Change it there, then restart VS Code.' };

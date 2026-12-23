@@ -12,7 +12,7 @@ pub const HURL_GITIGNORE: &str = "\
 # Per-user Hurl files (auto-generated or local overrides)\n\
 cache/\n\
 history/\n\
-.env.cache\n\
+.env.cache*\n\
 .env.local\n\
 .env.*.local\n\
 # Generated script types\n\

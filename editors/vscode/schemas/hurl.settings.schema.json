@@ -502,7 +502,7 @@
         "persist": {
           "type": "boolean",
           "default": true,
-          "description": "Keep cookies in the project's jar (.hurl/cache/cookies.txt) between requests, files and runs, so a login in one file serves the others. Ignored when input or output names a file."
+          "description": "Keep cookies in the project's jar (.hurl/cache/cookies.txt) between requests, files and runs, so a login in one file serves the others. Each profile has a jar of its own. Ignored when input or output names a file."
         }
       },
       "additionalProperties": false
