@@ -12,13 +12,23 @@ Language tooling for Hurl HTTP testing files: LSP server, DAP server, runner, an
 
 ```
 hurl-tools/
+├── hurl-project/      What a project's files mean: levels, settings, .env, variable order, request lines
+├── hurl-runner/       Runs files with settings, hooks, auth, reports
 ├── hurl-lsp/          Language Server Protocol implementation
 ├── hurl-dap/          Debug Adapter Protocol implementation
-├── hurl-runner/       Hurl executor with config file support
-├── hurl-tools-cli/    Project tooling: init, profiles, schema management
+├── hurl-mcp/          Model Context Protocol server for agents
+├── hurl-script/       JavaScript hooks (V8)
+├── hurl-embedded/     Hurl's own CLI, vendored
+├── hurl-tools-cli/    The `hurl-tools` binary: every mode above, plus init, profiles, sync, check
+├── editors/           VS Code extension and Neovim plugin
 ├── packaging/         Distribution packages (Homebrew, Arch, Debian)
 └── scripts/           Install scripts
 ```
+
+Every rule about reading a project (which value a variable has, how a `.env` line reads,
+which lines start a request) belongs in `hurl-project`. Don't write a second copy in another
+crate: `hurl-tools-cli/tests/same_answers.rs` checks that runs, the debugger and the editor
+agree.
 
 ## Building
 
@@ -122,22 +132,7 @@ env_files: SmallVec<[PathBuf; 4]>, // Avoids heap for <=4 files
 - Small collections stay on stack
 - Falls back to heap only when exceeded
 
-#### 5. First-Byte Fast Path
-```rust
-#[inline]
-fn is_http_method_line(trimmed: &str) -> bool {
-    match trimmed.as_bytes().first() {
-        Some(b'G' | b'P' | b'D' | b'H' | b'O' | b'C' | b'T') => {
-            HTTP_METHODS.iter().any(|m| trimmed.starts_with(m))
-        }
-        _ => false,
-    }
-}
-```
-- Check first byte before full string comparison
-- Early exit for non-matching lines
-
-#### 6. Pre-allocated Buffers
+#### 5. Pre-allocated Buffers
 ```rust
 struct ArgBuilder {
     args: Vec<String>,
@@ -151,7 +146,7 @@ impl ArgBuilder {
 - Avoid reallocations by pre-sizing vectors
 - DAP uses 64KB I/O buffers
 
-#### 7. Zero-Copy Where Possible
+#### 6. Zero-Copy Where Possible
 - Use `&'static str` for event names instead of `String`
 - Return references instead of cloning where lifetime allows
 - Use `Arc<str>` for shared immutable strings

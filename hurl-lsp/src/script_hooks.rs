@@ -88,7 +88,7 @@ pub fn settings_hooks(scripts_dir: &Path) -> Vec<String> {
         let Some(settings) = dir
             .parent()
             .and_then(|hurl| fs::read_to_string(hurl.join("settings.json")).ok())
-            .and_then(|t| crate::jsonc::parse(&t).ok())
+            .and_then(|t| hurl_project::jsonc::parse(&t).ok())
         else {
             continue;
         };
@@ -237,12 +237,9 @@ pub fn resolve(scripts_dir: &Path, name: &str) -> Option<PathBuf> {
 pub fn script_dirs(scripts_dir: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![scripts_dir.to_path_buf()];
     if let Some(project) = scripts_dir.parent().and_then(Path::parent) {
-        dirs.extend(
-            crate::inherited_levels(project)
-                .into_iter()
-                .rev()
-                .map(|l| l.join(SCRIPTS_DIR)),
-        );
+        let above = hurl_project::levels::levels(project);
+        let above = above.iter().rev().filter(|l| l.dir != project);
+        dirs.extend(above.map(|l| l.dir.join(SCRIPTS_DIR)));
     }
     dirs
 }

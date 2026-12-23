@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hurl_runner::hooks::read_dotenv_files;
+use hurl_project::dotenv;
 
 /// Folders with other people's files or build output.
 const SKIPPED: [&str; 8] = [
@@ -97,7 +97,7 @@ pub fn look(dir: &Path) -> Option<Existing> {
     let mut candidates: Vec<(PathBuf, usize, BTreeSet<String>)> = found_files
         .into_iter()
         .map(|(p, named)| {
-            let names = read_dotenv_files(std::slice::from_ref(&p)).into_keys();
+            let names = dotenv::read(std::slice::from_ref(&p)).into_keys();
             let names = names.filter(|n| out.missing.contains(n)).collect();
             (p, named, names)
         })

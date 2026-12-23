@@ -6,7 +6,7 @@
 //! outside that range are replaced by a stand-in that parses. Every line and request keeps
 //! its number, and the requests asked for are never changed.
 
-use crate::HTTP_METHODS;
+use hurl_project::requests::{is_request_line, is_url_start, outside_bodies, METHODS};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -51,24 +51,6 @@ struct Segment {
     index: Option<u32>,
 }
 
-fn is_url_start(text: &str) -> bool {
-    ["http://", "https://", "{{", "/"]
-        .iter()
-        .any(|p| text.starts_with(p))
-}
-
-/// Whether `line` starts a request. Hurl takes any word in capitals as a method, so
-/// `GTE http://x` is a request too, and counts.
-pub(crate) fn is_request_line(line: &str) -> bool {
-    let Some((word, rest)) = line.trim().split_once([' ', '\t']) else {
-        return false;
-    };
-    if !word.bytes().all(|b| b.is_ascii_uppercase()) || word == "HTTP" {
-        return false;
-    }
-    HTTP_METHODS.contains(&word) || is_url_start(rest.trim_start())
-}
-
 /// Whether `line` reads as a request line that isn't finished: the start of a method on its
 /// own (`PO`), or a method in small letters with its URL (`get {{host}}/x`).
 ///
@@ -79,7 +61,7 @@ fn is_request_attempt(line: &str) -> bool {
     match line.split_once([' ', '\t']) {
         None => {
             let word = line.to_ascii_uppercase();
-            !word.is_empty() && HTTP_METHODS.iter().any(|m| m.starts_with(&word))
+            !word.is_empty() && METHODS.iter().any(|m| m.starts_with(&word))
         }
         Some((word, rest)) => {
             ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
@@ -96,12 +78,10 @@ fn is_comment(line: &str) -> bool {
 
 fn segments(lines: &[&str]) -> Vec<Segment> {
     let mut starts: Vec<(usize, Option<u32>)> = Vec::new();
-    let mut fenced = false;
     let mut count = 0;
+    let outside = outside_bodies(lines);
     for (i, line) in lines.iter().enumerate() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-        } else if fenced {
+        if !outside[i] {
             continue;
         } else if is_request_line(line) {
             count += 1;

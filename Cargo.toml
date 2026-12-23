@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["hurl-lsp", "hurl-runner", "hurl-dap", "hurl-tools-cli", "hurl-embedded", "hurl-script", "hurl-mcp"]
+members = ["hurl-lsp", "hurl-runner", "hurl-dap", "hurl-tools-cli", "hurl-embedded", "hurl-script", "hurl-mcp", "hurl-project"]
 exclude = ["vendor"]
 
 [workspace.package]

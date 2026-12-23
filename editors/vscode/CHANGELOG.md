@@ -39,6 +39,10 @@ across minor versions. Release tags are `v<version>`; every 0.x version is a pre
 - **A profile can turn certificate checks back on** with `"insecure": false`, when the project skips them. It could only turn them off.
 
 ### Fixed
+- **A run, the debugger and the editor use the same value for a variable.** With `variables.files` in `settings.json`, or captured values from an earlier run, each could pick another one. The nearest level now always wins: a project's `.env` over a file the workspace's settings name, too. In a level, the files that settings name win over captured values, whether or not there is a `.env`.
+- **Requests with any method show in the outline, folding, CodeLens and completion**, such as `LOCK` or `PURGE`. Lines that look like a request inside a ``` body no longer do.
+- **`hurl-tools profiles` lists the workspace's profiles too**, in alphabetical order.
+- **`hurl-tools run` over several projects** works with a folder called `run`, and with options written together (`-oout.json`), which left a copy of the file in each project.
 - **One broken request no longer stops the others.** Send, Run to here and `hurl-tools run --at-line`, `--to-line` and `--from-line` leave out requests with a syntax error outside the ones they run. They used to send nothing.
 - **Sending a request below one with a method of your own**, such as `SEARCH`, sends the right one. It sent the request before it.
 - **Enter after a URL no longer rewrites it.** `GET {{host}}/health` could turn into a snippet, `/token` into `/{{token}}`, and a synced API could swap the host variable you typed. Snippets are offered at the start of a line only.

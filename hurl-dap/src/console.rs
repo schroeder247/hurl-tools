@@ -30,14 +30,10 @@ pub(crate) fn runs(text: &str) -> bool {
 
 /// Whether console input is a request: a method, then a URL.
 pub(crate) fn is_request(text: &str) -> bool {
-    let mut words = text
-        .lines()
+    text.lines()
         .map(str::trim)
         .find(|l| !l.is_empty() && !l.starts_with('#'))
-        .unwrap_or("")
-        .split_whitespace();
-    let method = words.next().unwrap_or("");
-    HTTP_METHODS.contains(&method) && words.next().is_some()
+        .is_some_and(requests::is_request_line)
 }
 
 /// `name = value`, but not a comparison.
@@ -150,7 +146,7 @@ impl HurlDebugSession {
             .env_files
             .iter()
             .rev()
-            .find(|f| hooks::read_dotenv_files(std::slice::from_ref(f)).contains_key(name));
+            .find(|f| hurl_project::dotenv::read(std::slice::from_ref(f)).contains_key(name));
         match file {
             Some(f) => f
                 .strip_prefix(&self.root)
@@ -533,7 +529,7 @@ impl HurlDebugAdapter {
                 };
                 items.push((query.to_string(), text, "function"));
             }
-            for method in HTTP_METHODS {
+            for method in requests::METHODS {
                 items.push((method.to_string(), format!("{method} "), "keyword"));
             }
             for (word, text) in [("js", "js "), ("help", "help"), ("save", "save")] {

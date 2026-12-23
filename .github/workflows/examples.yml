@@ -5,9 +5,9 @@ name: Examples
 on:
   push:
     branches: [main]
-    paths: ['examples/**', 'hurl-runner/**', 'hurl-script/**', 'hurl-embedded/**', 'hurl-tools-cli/**', '.github/workflows/examples.yml']
+    paths: ['examples/**', 'hurl-project/**', 'hurl-runner/**', 'hurl-script/**', 'hurl-embedded/**', 'hurl-tools-cli/**', '.github/workflows/examples.yml']
   pull_request:
-    paths: ['examples/**', 'hurl-runner/**', 'hurl-script/**', 'hurl-embedded/**', 'hurl-tools-cli/**', '.github/workflows/examples.yml']
+    paths: ['examples/**', 'hurl-project/**', 'hurl-runner/**', 'hurl-script/**', 'hurl-embedded/**', 'hurl-tools-cli/**', '.github/workflows/examples.yml']
   schedule:
     - cron: '17 5 * * *'
   workflow_dispatch:

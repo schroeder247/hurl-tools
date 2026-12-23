@@ -12,6 +12,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
 use serde_json::Value;
 
 /// One folder with a `.hurl/`.
@@ -119,10 +120,10 @@ pub fn workspace_boundary(start: &Path) -> PathBuf {
     top.unwrap_or(start)
 }
 
-/// Merges `over` into `base`: objects key by key, anything else replaced.
 /// The `scripts` lists that add up across levels (see [`merged_settings`]).
 const HOOK_LISTS: [&str; 3] = ["before", "after", "onError"];
 
+/// Merges `over` into `base`: objects key by key, anything else replaced.
 pub fn merge(base: &mut Value, over: Value) {
     match (base, over) {
         (Value::Object(b), Value::Object(o)) => {
@@ -201,41 +202,34 @@ pub fn merged_settings(levels: &[Level]) -> (Value, Vec<(String, PathBuf)>) {
     (merged, origins)
 }
 
-/// Every env file of `levels`, lowest precedence first.
-pub fn env_files(levels: &[Level], hurl_env: Option<&str>) -> Vec<PathBuf> {
-    levels.iter().flat_map(|l| l.env_files(hurl_env)).collect()
-}
-
-/// Inline settings variables (by name, with the settings file each came from) that a
-/// nearer level's env file also defines, so the env file must win.
-///
-/// Hurl lets `--variable` (settings) win over `--variables-file` (.env), which is right
-/// within one level but wrong across levels: a project's own `.env` must win over the
-/// workspace's settings, as every other value does ("nearest wins").
-pub fn shadowed_inline(
-    origins: &std::collections::HashMap<String, PathBuf>,
-    env_files: &[PathBuf],
-) -> Vec<String> {
-    // The folder holding `.hurl/` for a file inside it.
-    let level_of = |file: &Path| file.parent().and_then(Path::parent).map(Path::to_path_buf);
-    let mut shadowed = Vec::new();
-    for (name, origin) in origins {
-        let Some(origin_level) = level_of(origin) else {
-            continue;
+/// The settings of the project at `dir`, as [`merged_settings`] has them. A folder without
+/// levels takes the nearest `.hurl/settings.json` above it, if any (`Null` when none). An
+/// error names the settings file that doesn't parse.
+pub fn project_settings(dir: &Path) -> Result<(Value, Vec<(String, PathBuf)>)> {
+    let read = |path: &Path| -> Result<Value> {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read config: {}", path.display()))?;
+        crate::jsonc::parse(&text)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("Failed to parse JSON config: {}", path.display()))
+    };
+    let lv = levels(dir);
+    let with_settings: Vec<PathBuf> = lv
+        .iter()
+        .map(Level::settings_path)
+        .filter(|p| p.is_file())
+        .collect();
+    if with_settings.is_empty() {
+        let above = dir.ancestors().map(|d| d.join(".hurl/settings.json"));
+        return match above.into_iter().find(|p| p.is_file()) {
+            Some(path) => Ok((read(&path)?, Vec::new())),
+            None => Ok((Value::Null, Vec::new())),
         };
-        let defines = env_files
-            .iter()
-            .filter(|f| {
-                level_of(f).is_some_and(|l| l != origin_level && l.starts_with(&origin_level))
-            })
-            .flat_map(|f| crate::hooks::read_dotenv_files(std::slice::from_ref(f)).into_keys())
-            .any(|k| &k == name);
-        if defines {
-            shadowed.push(name.clone());
-        }
     }
-    shadowed.sort();
-    shadowed
+    for path in &with_settings {
+        read(path)?;
+    }
+    Ok(merged_settings(&lv))
 }
 
 /// The scripts folders (`.hurl/scripts`) of the levels above `root`, nearest first: hooks
@@ -315,10 +309,6 @@ mod tests {
         );
         assert!(origins.contains(&("host".into(), root.join("apis/pets/.hurl/settings.json"))));
         assert!(origins.contains(&("region".into(), root.join(".hurl/settings.json"))));
-        assert_eq!(
-            env_files(&lv, None),
-            [root.join(".hurl/.env"), root.join("apis/pets/.hurl/.env")]
-        );
         assert_eq!(
             shown_from(&root.join(".hurl/.env"), &root.join("apis/pets")),
             "../../.hurl/.env"
