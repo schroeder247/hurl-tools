@@ -11,6 +11,9 @@
 /// The function a wrapped plain script exports; the prelude calls it with the context.
 pub const ENTRY: &str = "__hurlPlain";
 
+/// The function inside it that holds the user's code.
+const BODY: &str = "__hurlScript";
+
 /// Names a plain script can use without declaring them: the context's fields.
 pub const NAMES: &[&str] = &[
     "request",
@@ -203,13 +206,15 @@ pub fn wrap(source: &str) -> String {
     }
     // The user's code is a function of its own inside the one that unpacks the context,
     // so it may declare names of its own (with var, let, const or function), even ones
-    // that shadow the context's, and `return` ends the script.
+    // that shadow the context's, and `return` ends the script. It is called after the
+    // code: with a statement of ours before it, a breakpoint on the first line would stop
+    // there, and a step from it would run the whole script.
     out.push_str(&format!(
-        "export async function {ENTRY}(__hurlCtx) {{ const {{ {} }} = __hurlCtx; return (async () => {{ ",
+        "export function {ENTRY}({{ {} }}) {{ async function {BODY}() {{ ",
         NAMES.join(", ")
     ));
     out.push_str(&body.join("\n"));
-    out.push_str("\n})(); }\n");
+    out.push_str(&format!("\n}} return {BODY}(); }}\n"));
     out
 }
 
@@ -291,6 +296,19 @@ fn base64(bytes: &[u8]) -> String {
 /// A hook error without the engine's own stack frames (the wrapper, the prelude and the
 /// generated entry module), which mean nothing to the script's author.
 pub fn clean_error(text: &str) -> String {
+    // `at __hurlScript (file:///x.js:2:3)` is the script's own code: `at file:///x.js:2:3`.
+    let own = |l: &str| -> Option<String> {
+        let (indent, frame) = l.split_once("at ")?;
+        let place = frame
+            .trim_start_matches("async ")
+            .strip_prefix(BODY)?
+            .strip_prefix(" (")?
+            .strip_suffix(')')?;
+        indent
+            .trim()
+            .is_empty()
+            .then(|| format!("{indent}at {place}"))
+    };
     text.lines()
         .filter(|l| {
             let t = l.trim_start();
@@ -300,6 +318,7 @@ pub fn clean_error(text: &str) -> String {
                     || t.contains(ENTRY)
                     || t.contains("<anonymous>")))
         })
+        .map(|l| own(l).unwrap_or_else(|| l.to_string()))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -434,7 +453,7 @@ mod tests {
         let last = out.lines().last().unwrap();
         assert!(last.starts_with("//# sourceMappingURL=data:application/json;base64,"));
         assert_eq!(out.lines().count(), 4, "code lines, closing line, map");
-        let err = "TypeError: x\n    at file:///s/x.js:2:3\n    at __hurlPlain (file:///s/x.js:3:3)\n    at globalThis.__hurlInvoke (hurl:prelude:1:1)\n    at file:///s/__hurl_hook__.js:2:44";
+        let err = "TypeError: x\n    at __hurlScript (file:///s/x.js:2:3)\n    at __hurlPlain (file:///s/x.js:3:3)\n    at globalThis.__hurlInvoke (hurl:prelude:1:1)\n    at file:///s/__hurl_hook__.js:2:44";
         assert_eq!(clean_error(err), "TypeError: x\n    at file:///s/x.js:2:3");
     }
 
@@ -443,11 +462,11 @@ mod tests {
         let src = "const a = 1;\nvars.set(\"a\", a);\n\ntest(\"x\", () => {});";
         let out = wrap(src);
         let lines: Vec<&str> = out.lines().collect();
-        assert!(lines[0].starts_with("export async function __hurlPlain(__hurlCtx)"));
+        assert!(lines[0].starts_with("export function __hurlPlain({ request,"));
         assert!(lines[0].ends_with("{ const a = 1;"));
         assert_eq!(lines[1], "vars.set(\"a\", a);");
         assert_eq!(lines[3], "test(\"x\", () => {});");
-        assert_eq!(lines[4], "})(); }");
+        assert_eq!(lines[4], "} return __hurlScript(); }");
     }
 
     #[test]

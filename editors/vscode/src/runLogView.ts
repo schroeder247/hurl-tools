@@ -30,6 +30,7 @@ export const LOG_CSS = `
 .ld h4{margin:8px 0 2px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);display:flex;align-items:center;gap:8px}
 .lr{display:grid;grid-template-columns:14px minmax(0,1fr) minmax(0,max-content);gap:0 8px;padding:1px 6px;font-family:var(--mono);font-size:var(--vscode-editor-font-size);border-radius:2px}
 .lr .txt{overflow-wrap:anywhere;white-space:pre-wrap}
+.ld>.lr .txt{max-height:14em;overflow:auto}
 .lr .by{font-family:var(--vscode-font-family);font-size:12px;color:var(--muted);text-align:right;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lr.add{background:var(--vscode-diffEditor-insertedLineBackground,color-mix(in srgb,var(--ok) 12%,transparent))}
 .lr.del{background:var(--vscode-diffEditor-removedLineBackground,color-mix(in srgb,var(--ko) 12%,transparent))}

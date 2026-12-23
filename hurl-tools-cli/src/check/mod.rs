@@ -783,8 +783,10 @@ fn check_dotenv_files(
             .map(|f| f.to_string_lossy().to_string())
             .unwrap_or_default();
         let profile = n.trim_start_matches(".env.").trim_end_matches(".local");
+        // The capture caches are ours, and named after a profile that may be gone.
         if n != ".env"
-            && !["local", "cache", "example", "sample", "template"].contains(&profile)
+            && !n.starts_with(".env.cache")
+            && !["local", "example", "sample", "template"].contains(&profile)
             && !profiles.is_empty()
             && !profiles.contains(profile)
         {

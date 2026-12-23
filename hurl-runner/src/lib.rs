@@ -654,7 +654,7 @@ impl HurlConfig {
                 }
                 let (merged, origins) = levels::merged_settings(&lv);
                 let mut config: Self = serde_json::from_value(merged)
-                    .context("Failed to read the merged settings of the workspace")?;
+                    .context("A setting has a value of the wrong type (`hurl-tools check` shows which one, and where)")?;
                 config.inline_origins = origins.into_iter().collect();
                 tracing::debug!(levels = ?lv.iter().map(|l| l.dir.display().to_string()).collect::<Vec<_>>(), "settings levels");
                 return Ok(config);

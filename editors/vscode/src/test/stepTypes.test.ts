@@ -5,7 +5,10 @@ import * as path from 'path';
 import * as ts from 'typescript';
 import { collectSteps, JSCONFIG, jsonType, projectTypes, untypedHooks } from '../project';
 
-describe('typed steps for hooks', () => {
+describe('typed steps for hooks', function () {
+    // These run the TypeScript compiler, which takes seconds on a busy machine.
+    this.timeout(30_000);
+
     it('finds hook exports without Hurl types', () => {
         const src = [
             'export function before({ steps }) {}',
