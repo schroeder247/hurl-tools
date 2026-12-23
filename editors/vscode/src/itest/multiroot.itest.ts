@@ -86,6 +86,24 @@ describe('Hurl in a multi-root workspace', () => {
         assert.ok(!server.hits.includes('/echo/standalone'));
     });
 
+    it('lists the files of a folder that appears, and drops them when it goes', async function () {
+        this.timeout(120000);
+        await api.testTree();
+        // Several times: VS Code often, not always, reports only the folder.
+        for (let i = 0; i < 5; i++) {
+            const dir = path.join(root, 'monorepo/api-tests', `added-${i}`);
+            const listed = async () => (await api.testTree()).includes(`in-added-${i}.hurl`);
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(path.join(dir, `in-added-${i}.hurl`), 'GET {{host}}/echo/added\n');
+            try {
+                await eventuallyAsync(`added-${i} in Test Explorer`, async () => ((await listed()) ? true : undefined), 10000);
+            } finally {
+                fs.rmSync(dir, { recursive: true, force: true });
+            }
+            await eventuallyAsync(`added-${i} gone from Test Explorer`, async () => ((await listed()) ? undefined : true), 10000);
+        }
+    });
+
     it('runs a folder without the values of earlier runs, and a file on its own with them', async function () {
         this.timeout(90000);
         const project = path.join(root, 'monorepo/api-tests');

@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { findHurlFiles } from './discovery';
+import { findHurlFiles, onFoldersChange } from './discovery';
 import { parseJson } from './json';
 import { parseEntries } from './model';
 import { capturesOf, profileFiles, hookTemplate, scriptPhase, isValidSecretName, parseDotenv, inheritedLevels, readSettings } from './project';
@@ -209,7 +209,7 @@ export class VariablesView implements vscode.TreeDataProvider<VarNode>, vscode.D
         const refresh = () => this.changed.fire();
         this.subs = [
             watcher, watcher.onDidChange(refresh), watcher.onDidCreate(refresh), watcher.onDidDelete(refresh),
-            secrets.onDidChange(refresh), profiles.onDidChange(refresh), store.onDidRecord(refresh),
+            onFoldersChange(refresh), secrets.onDidChange(refresh), profiles.onDidChange(refresh), store.onDidRecord(refresh),
             ...(auth ? [auth.onDidChange(refresh)] : [])
         ];
     }
@@ -692,7 +692,7 @@ export class ScriptsView implements vscode.TreeDataProvider<ScriptNode>, vscode.
     constructor() {
         const watcher = vscode.workspace.createFileSystemWatcher('**/{.hurl/scripts/*.js,*.hurl}');
         const refresh = () => this.changed.fire();
-        this.subs = [watcher, watcher.onDidCreate(refresh), watcher.onDidDelete(refresh), watcher.onDidChange(refresh)];
+        this.subs = [watcher, watcher.onDidCreate(refresh), watcher.onDidDelete(refresh), watcher.onDidChange(refresh), onFoldersChange(refresh)];
     }
 
     refresh(): void {

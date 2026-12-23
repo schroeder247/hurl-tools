@@ -155,6 +155,19 @@ describe('Settings page', function () {
         await rewrite(original, () => state().profiles.length === 2);
     });
 
+    it('goes to a setting that was just saved, while the editor still has the old text', async () => {
+        await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file()), vscode.ViewColumn.Beside);
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+        await rewrite('', () => state().profiles.length === 0);
+        await set('run.retry', 3);
+        await set('variables.requiredSecrets', ['one']);
+        await send({ type: 'open', key: 'variables.requiredSecrets', place: '0:' });
+        const editor = vscode.window.activeTextEditor!;
+        assert.match(editor.document.lineAt(editor.selection.active.line).text, /requiredSecrets/);
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+        await rewrite(original, () => state().profiles.length === 2);
+    });
+
     it('opens at a setting, in settings.json too, and says what VS Code itself can be set to', async () => {
         await vscode.commands.executeCommand('hurl.openSettings', vscode.Uri.file(f('orders', 'list.hurl')), 'mcp.mutating');
         await shot('vscode-04-at-a-setting');

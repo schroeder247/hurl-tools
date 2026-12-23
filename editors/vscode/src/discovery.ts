@@ -74,11 +74,87 @@ export async function findHurlFiles(token?: vscode.CancellationToken): Promise<v
         .filter((u) => u.fsPath.endsWith('.hurl') && !path.basename(u.fsPath).startsWith('.'));
     const projectOnly = cfg.get<'auto' | 'always' | 'never'>('onlyInProjects', 'auto');
     if (projectOnly === 'never') {
-        return found;
+        return remember(found);
     }
     const inProjects = found.filter((u) => inHurlProject(u.fsPath));
     if (projectOnly === 'always' || inProjects.length > 0) {
-        return inProjects;
+        return remember(inProjects);
     }
+    return remember(found);
+}
+
+/**
+ * Folders known to hold requests, to tell whether a deleted folder mattered. Only a delete
+ * takes one out: a search that ran just after the delete would no longer find its files,
+ * and the event that comes next would look like nothing.
+ */
+const foldersWithFiles = new Set<string>();
+
+function remember(found: vscode.Uri[]): vscode.Uri[] {
+    found.forEach((u) => foldersWithFiles.add(path.dirname(u.fsPath)));
     return found;
+}
+
+const folderListeners = new Set<() => void>();
+let folderWatcher: vscode.Disposable | undefined;
+
+/**
+ * Calls `listener` when a folder with requests or a `.hurl/` appears or goes away.
+ *
+ * VS Code reports a folder that is copied, checked out, renamed or deleted as one event for
+ * the folder, often with none for its files (on Linux, nearly always), so a watcher for
+ * `*.hurl` never hears of them. Anything that lists files needs this next to its watcher.
+ */
+export function onFoldersChange(listener: () => void): vscode.Disposable {
+    // A wrapper of its own, so the same function can be registered twice.
+    const call = () => listener();
+    folderListeners.add(call);
+    folderWatcher ??= watchFolders(() => folderListeners.forEach((l) => l()));
+    return new vscode.Disposable(() => {
+        folderListeners.delete(call);
+        if (folderListeners.size === 0) {
+            folderWatcher?.dispose();
+            folderWatcher = undefined;
+        }
+    });
+}
+
+function watchFolders(changed: () => void): vscode.Disposable {
+    const watcher = vscode.workspace.createFileSystemWatcher('**', false, true, false);
+    return vscode.Disposable.from(
+        watcher,
+        watcher.onDidCreate(async (uri) => {
+            if (await isFolderWithHurl(uri)) {
+                foldersWithFiles.add(uri.fsPath); // It may go before a search has found it.
+                changed();
+            }
+        }),
+        watcher.onDidDelete((uri) => {
+            const gone = [...foldersWithFiles].filter((d) => d === uri.fsPath || d.startsWith(uri.fsPath + path.sep));
+            gone.forEach((d) => foldersWithFiles.delete(d));
+            if (path.basename(uri.fsPath) === '.hurl' || gone.length > 0) {
+                changed();
+            }
+        })
+    );
+}
+
+async function isFolderWithHurl(uri: vscode.Uri): Promise<boolean> {
+    const parts = uri.fsPath.split(path.sep);
+    const project = parts.lastIndexOf('.hurl');
+    if (parts.includes('node_modules') || parts.includes('.git') || (project >= 0 && ['cache', 'history'].includes(parts[project + 1]))) {
+        return false;
+    }
+    try {
+        if (!((await vscode.workspace.fs.stat(uri)).type & vscode.FileType.Directory)) {
+            return false;
+        }
+    } catch {
+        return false; // Gone again.
+    }
+    if (project >= 0) {
+        return true;
+    }
+    const pattern = new vscode.RelativePattern(uri, '**/{*.hurl,.hurl/**}');
+    return (await vscode.workspace.findFiles(pattern, union(ALWAYS_EXCLUDED), 1)).length > 0;
 }
