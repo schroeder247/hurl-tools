@@ -2470,7 +2470,7 @@
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
     "mocha": "^12.0.3",
-    "tm-themes": "^1.12.12",
+    "tm-themes": "^1.12.13",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.76.0",
     "vscode-oniguruma": "^2.0.1",
