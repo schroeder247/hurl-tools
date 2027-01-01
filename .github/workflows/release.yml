@@ -244,7 +244,7 @@ jobs:
           node-version: 22
       # A managed identity with a federated credential for this repository's "marketplace"
       # environment; its only right is membership in the Marketplace publisher.
-      - uses: azure/login@v2
+      - uses: azure/login@v3
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -302,7 +302,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: azure/login@v2
+      - uses: azure/login@v3
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
